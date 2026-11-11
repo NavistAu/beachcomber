@@ -160,6 +160,8 @@ pub struct ChildMark {
     /// not a layer: it hangs one level in, under that row, as `origin`, the
     /// word `comb check config --origins` gives what it shows.
     pub origin: bool,
+    /// The approved version of the row above, which `comb trust` shows a changed leaf over.
+    pub was: bool,
 }
 
 /// The branch glyph of a row hanging under the one above: `├─`, or `└─` for
@@ -192,6 +194,9 @@ impl ChildMark {
         if self.line.is_some() {
             // A line is no layer, so it takes no branch.
             return format!("{lead}{}", g.line);
+        }
+        if self.was {
+            return format!("{lead}{} was", self.glyph(ascii));
         }
         if self.origin {
             let shadowed = if self.answered { "" } else { " shadowed" };
@@ -291,6 +296,7 @@ pub fn tree_display_rows(
                 line: None,
                 under: None,
                 origin: false,
+                was: false,
             }));
         }
     }

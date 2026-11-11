@@ -924,9 +924,25 @@ fn plugin_looks_in_the_config_directorys_plugins_by_default() {
 #[test]
 fn an_untrusted_plugin_does_not_load_even_from_the_config_directory() {
     let setup = Setup::new(&[("config.toml", PLUGIN_SOURCE)]);
-    link_untrusted_plugin(&setup.xdg.join("beachcomber").join("plugins"), "demo");
+    let lib = link_untrusted_plugin(&setup.xdg.join("beachcomber").join("plugins"), "demo");
     let d = setup.daemon();
     assert_eq!(get(&d, "lib.first"), None);
+
+    // Its review: each export, the lines that call it, what runs marked `!`.
+    let out = d.comb(&setup.home).arg("trust").arg(&lib).output().unwrap();
+    let review = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(2), "no terminal: refused");
+    assert!(review.contains("FUNCTION"), "{review}");
+    assert!(
+        review
+            .lines()
+            .any(|l| l.starts_with("! bc_sum") && l.contains("lib.s  result.sum")),
+        "{review}"
+    );
+    assert!(
+        review.contains("functions run inside the daemon"),
+        "{review}"
+    );
 }
 
 /// A Source whose whole node is the JSON in `vals.json` at its root, rooted at

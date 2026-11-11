@@ -28,6 +28,7 @@ fn the_cases_share_one_daemon() {
     a_project_file_is_a_nearer_layer_for_its_directory_and_below(&d, &home);
     untrusted_its_acting_calls_fail_naming_comb_trust_and_trusted_they_run(&d, &home);
     an_include_is_in_the_closure_and_a_removed_file_drops_its_layer(&d, &home);
+    comb_trust_reviews_and_refuses_without_a_terminal(&d, &home);
     a_cached_leaf_keeps_its_last_value_once_its_file_is_untrusted(&d, &home);
 }
 
@@ -160,6 +161,53 @@ fn an_include_is_in_the_closure_and_a_removed_file_drops_its_layer(d: &TestDaemo
     assert_eq!(text(&get(d, &c, "pt.tools")), "c's");
     std::fs::remove_file(c.join(".comb.toml")).unwrap();
     assert_eq!(text(&get(d, &c, "pt.tools")), "every tool");
+}
+
+fn comb_trust_reviews_and_refuses_without_a_terminal(d: &TestDaemon, home: &Path) {
+    let e = home.join("ws/e");
+    let file = e.join(".comb.toml");
+    std::fs::write(
+        &file,
+        "[client.providers.pr]\ntemplate.cmd = \"{{ _.exec('ls') }}\"\ntemplate.t = \"x\"\n",
+    )
+    .unwrap();
+    let out = d.comb(&e).args(["trust", ".comb.toml"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "no terminal: refused");
+    let review = text(&out);
+    assert!(
+        review.contains("pr:template") && review.contains("! exec"),
+        "{review}"
+    );
+    assert!(
+        review.contains("not trusted (never approved here)"),
+        "{review}"
+    );
+    assert!(err(&out).contains("no terminal"), "{}", err(&out));
+
+    approve(home, &file);
+    std::fs::write(
+        &file,
+        "[client.providers.pr]\ntemplate.cmd = \"{{ _.exec('ls -a') }}\"\ntemplate.t = \"x\"\n",
+    )
+    .unwrap();
+    let review = text(&d.comb(&e).args(["trust", ".comb.toml"]).output().unwrap());
+    assert!(
+        review.contains("~ cmd") && review.contains("was"),
+        "{review}"
+    );
+    assert!(review.contains("changed since it was trusted"), "{review}");
+
+    let list = text(&d.comb(&e).args(["trust", "--list"]).output().unwrap());
+    assert!(
+        list.contains("changed") && list.contains("ws/e/.comb.toml"),
+        "{list}"
+    );
+    d.comb(&e)
+        .args(["untrust", ".comb.toml"])
+        .assert()
+        .success();
+    let list = text(&d.comb(&e).args(["trust", "--list"]).output().unwrap());
+    assert!(!list.contains("ws/e/.comb.toml"), "{list}");
 }
 
 fn a_cached_leaf_keeps_its_last_value_once_its_file_is_untrusted(d: &TestDaemon, home: &Path) {

@@ -26,7 +26,7 @@ pub use read::{Change, Standing, Verified, What, key_path};
 pub use registry::{Approval, Closure, How, LogEntry, Member, Registry, Slot};
 pub use worktree::main_checkout;
 
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 /// comb's trust registry: `trust.json` beside the daemon's log, in `$XDG_STATE_HOME/beachcomber/`
@@ -48,8 +48,9 @@ pub fn is_terminal() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
-/// Asks `question` on the terminal; true only for an answer starting with `y` or `Y`. Without a
-/// terminal it asks nothing and fails with `PermissionDenied`.
+/// Asks `question` on the terminal and takes one keypress, no Enter: `y` or `Y` approves,
+/// anything else (`n`, Enter, Esc, Ctrl-C, Ctrl-D) declines. The choice is echoed (`y` / `n`).
+/// Without a terminal it asks nothing and fails with `PermissionDenied`.
 pub fn confirm(question: &str) -> io::Result<bool> {
     if !is_terminal() {
         return Err(io::Error::new(
@@ -59,7 +60,77 @@ pub fn confirm(question: &str) -> io::Result<bool> {
     }
     print!("{question} [y/N] ");
     io::stdout().flush()?;
-    let mut line = String::new();
-    io::stdin().lock().read_line(&mut line)?;
-    Ok(line.trim_start().starts_with(['y', 'Y']))
+    let yes = approves(read_key()?);
+    println!("{}", if yes { "y" } else { "n" });
+    Ok(yes)
+}
+
+/// Whether a keypress approves: `y` or `Y` alone.
+pub fn approves(key: Option<u8>) -> bool {
+    matches!(key, Some(b'y' | b'Y'))
+}
+
+/// One byte from the terminal on stdin, read with it in raw mode (no line buffering, no echo,
+/// no signals: Ctrl-C is a byte that declines). The mode is restored on every path, an error
+/// or a panic included. `None` at end of input.
+fn read_key() -> io::Result<Option<u8>> {
+    use std::os::fd::AsRawFd;
+    let fd = io::stdin().as_raw_fd();
+    // SAFETY: a zeroed termios is a valid out-parameter for tcgetattr.
+    let mut was: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is stdin, open for the process's life; `was` is a valid termios.
+    if unsafe { libc::tcgetattr(fd, &mut was) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    struct Restore(i32, libc::termios);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: the settings tcgetattr gave, put back on the same descriptor.
+            unsafe { libc::tcsetattr(self.0, libc::TCSANOW, &self.1) };
+        }
+    }
+    let mut raw = was;
+    raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
+    raw.c_cc[libc::VMIN] = 1;
+    raw.c_cc[libc::VTIME] = 0;
+    // SAFETY: as above, with settings derived from the terminal's own.
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _restore = Restore(fd, was);
+    // A key typed before the question was asked answers nothing.
+    // SAFETY: discards pending input on an open descriptor.
+    unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
+    let mut byte = 0u8;
+    // SAFETY: one byte into a one-byte buffer, from an open descriptor.
+    let n = unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
+    match n {
+        1 => Ok(Some(byte)),
+        0 => Ok(None),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_y_approves() {
+        assert!(approves(Some(b'y')) && approves(Some(b'Y')));
+        for declines in [b'n', b'N', b'\r', b'\n', 0x1b, 0x03, 0x04, b' '] {
+            assert!(!approves(Some(declines)), "{declines:#x}");
+        }
+        assert!(!approves(None), "end of input");
+    }
+
+    #[test]
+    fn without_a_terminal_nothing_is_asked() {
+        // nextest gives a test no terminal on stdin.
+        if is_terminal() {
+            return;
+        }
+        let e = confirm("Trust it?").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
 }

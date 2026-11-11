@@ -632,6 +632,7 @@ impl Sheet {
                     line: Some(line.level),
                     under,
                     origin: false,
+                    was: false,
                 }),
             );
         }
@@ -657,6 +658,7 @@ impl Sheet {
                     line: None,
                     under,
                     origin: true,
+                    was: false,
                 }),
             );
         }

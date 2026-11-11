@@ -59,6 +59,14 @@ pub const STATUS: Shape = Shape {
     read: false,
 };
 
+/// `comb trust`'s review: PROVIDER, FIELD, SOURCE, VALUE and PATH, as `comb status --tree`
+/// lays them out.
+pub const STATUS_REVIEW: Shape = Shape {
+    cols: &[0, 1, 2, 3, 4],
+    margin: 0,
+    read: false,
+};
+
 /// `comb get -v`: the key in FIELD, no PROVIDER, and POLL and TTL only for
 /// `lifecycle` (`-vvv`).
 pub fn read_shape(lifecycle: bool) -> Shape {
