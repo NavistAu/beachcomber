@@ -162,7 +162,7 @@ files and trust](../concepts/trust.md).
 
 - **Trust.** A file and its includes are approved together, by SHA-256, with `comb trust`. Until then, and after any
   edit, its read-only parts apply and its acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, a `listening` probe
-  of another host) fail with `exec() is disabled: <file> is not trusted (comb trust <file>)`, in a template and in a
+  of another host) fail with `exec() is off: <file> is not trusted`, in a template and in a
   Source alike; a cached leaf, and a Source's last good value, stand.
 - **Kept current.** The directories of a file and its includes are watched: an edit reloads the layer and a removed
   file drops it, so a `comb watch` stream sees either. Each read beneath a file also checks it (one `stat` per file it

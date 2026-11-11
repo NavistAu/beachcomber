@@ -123,12 +123,13 @@ impl LibraryLoader for TrustedLoader {
             .map_err(|e| format!("failed to load library '{path}': {e}"))?;
         let why = match &read.standing {
             crate::trust::Standing::Approved => None,
-            crate::trust::Standing::New => Some("is not trusted"),
+            crate::trust::Standing::New => Some("not trusted"),
             crate::trust::Standing::Changed(_) => Some("changed since it was trusted"),
         };
         if let Some(why) = why {
-            let msg = format!("{path} {why}: review it with `comb trust {path}`");
-            tracing::warn!("plugin {msg}");
+            let shown = libbeachcomber::path::Home::from_env().compact(&path);
+            let msg = format!("{why}: comb trust {shown}");
+            tracing::warn!("{msg}");
             return Err(msg);
         }
         let ext = std::path::Path::new(&path)

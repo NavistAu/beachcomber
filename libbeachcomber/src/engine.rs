@@ -118,9 +118,8 @@ impl EngineCtx {
     /// host) may not run because the line is an untrusted project file's: `None` when it is not.
     pub fn untrusted_refusal(&self, function: &str) -> Option<String> {
         let file = self.untrusted.lock().unwrap_or_else(|p| p.into_inner());
-        file.as_ref().map(|file| {
-            format!("{function}() is disabled: {file} is not trusted (comb trust {file})")
-        })
+        file.as_ref()
+            .map(|file| format!("{function}() is off: {file} is not trusted"))
     }
 
     /// `path` is about to be read: noted, where the render keeps account.

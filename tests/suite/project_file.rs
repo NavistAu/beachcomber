@@ -94,7 +94,10 @@ fn a_project_file_is_a_nearer_layer_for_its_directory_and_below(d: &TestDaemon, 
     assert_eq!(text(&out).trim_end(), "\"node and go\"");
     let e = err(&out);
     assert!(e.contains("log_level is ignored"), "{e}");
-    assert!(e.contains("is not trusted"), "{e}");
+    assert!(
+        e.contains("not trusted, its acting calls are off: comb trust ~/ws/a/.comb.toml"),
+        "{e}"
+    );
 }
 
 fn untrusted_its_acting_calls_fail_naming_comb_trust_and_trusted_they_run(
@@ -111,10 +114,13 @@ fn untrusted_its_acting_calls_fail_naming_comb_trust_and_trusted_they_run(
     .unwrap();
     let out = get(d, &b, "px.cmd");
     assert!(!out.status.success());
+    // Said once, the command that fixes it beside it.
+    let e = err(&out);
     assert!(
-        err(&out).contains("is not trusted (comb trust "),
-        "{}",
-        err(&out)
+        e.contains("exec() is off: ~/ws/b/.comb.toml is not trusted\n")
+            && e.contains("  comb trust ~/ws/b/.comb.toml")
+            && e.contains("comb get px.cmd -v"),
+        "{e}"
     );
     assert_eq!(text(&get(d, &b, "px.plain")), "read-only");
 
@@ -252,7 +258,7 @@ fn a_project_file_defines_sources_for_its_directory_and_below(d: &TestDaemon, ho
     let out = d.comb(&f).args(["get", "-v", "proj.x"]).output().unwrap();
     assert_eq!(text(&out), "", "{}", err(&out));
     assert!(
-        err(&out).contains("is not trusted (comb trust "),
+        err(&out).contains("comb trust ~/ws/f/.comb.toml"),
         "{}",
         err(&out)
     );

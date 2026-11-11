@@ -710,10 +710,11 @@ impl<'a> Resolver<'a> {
         let kept = memo.and_then(Memo::from_half);
         // A leaf an untrusted project file set: its acting calls fail naming the file, and a
         // value they made before stands, said as a warning.
+        // Said as `comb status` writes a path: from `~`.
         let untrusted = memo
             .and_then(|m| m.get("untrusted"))
             .and_then(JsonValue::as_str)
-            .map(str::to_string);
+            .map(|file| crate::path::Home::from_env().compact(file));
         let last_good = untrusted
             .as_ref()
             .and(kept.as_ref())

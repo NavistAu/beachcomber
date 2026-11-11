@@ -48,8 +48,7 @@ comb trust ~/.config/beachcomber/plugins/libhello.dylib
 ```
 
 It shows the library's path, size and SHA-256, and each function it exports with the config lines that call it. Rebuild it and it is a new library: it does
-not load until you trust it again. Until then a call fails with `plugin(): <path> is not trusted: review it with
-comb trust <path>`. See [Project files and trust](../concepts/trust.md#plugin-libraries).
+not load until you trust it again. Until then a call fails with `plugin(): not trusted: comb trust <path>`. See [Project files and trust](../concepts/trust.md#plugin-libraries).
 
 ## Call it from a Source
 

@@ -56,7 +56,7 @@ $ comb get -v prompt.tools
 ⬢ 22.22.1  🐍 3.12.4
 FIELD         SOURCE    VALUE               PATH        AGE
 prompt.tools  rendered  ▸ ⬢ 22.22.1  🐍 …   ~/ws/shop     -
-  ┆           [warn] project: ~/ws/shop/.comb.toml is not trusted: its acting calls are off (comb trust ~/ws/shop/.comb.toml)
+  ┆           [warn] project: not trusted, its acting calls are off: comb trust ~/ws/shop/.comb.toml
 ```
 
 ## An untrusted file may read, but not act
@@ -75,7 +75,9 @@ An acting call in an untrusted file fails, and says what to do:
 
 ```shell-session
 $ comb get prompt.cmd
-error: prompt.cmd: expression eval error: exec() is disabled: ~/ws/shop/.comb.toml is not trusted (comb trust ~/ws/shop/.comb.toml)
+error: prompt.cmd: exec() is off: ~/ws/shop/.comb.toml is not trusted
+  comb trust ~/ws/shop/.comb.toml    review and approve it
+  comb get prompt.cmd -v             see how this value was read
 ```
 
 A cached leaf (`| cache()`) that ran before keeps its last value, with a warning on `-v`.
@@ -131,7 +133,7 @@ FUNCTION        USED BY
 ! 2 functions run inside the daemon as you. Trust only a library you built or whose source you trust.
 ```
 
-Until then, a Source that calls it fails with `plugin(): <path> is not trusted: review it with comb trust <path>`, in
+Until then, a Source that calls it fails with `plugin(): not trusted: comb trust <path>`, in
 `comb get -v`, `comb check` and the daemon's log. The daemon opens a private copy of exactly the bytes it checked,
 so a library swapped after the check is not what runs.
 

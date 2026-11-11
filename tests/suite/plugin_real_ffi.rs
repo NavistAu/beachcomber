@@ -168,7 +168,7 @@ fn a_plugin_loads_only_when_its_content_is_trusted() {
         Err(e) => assert!(e.contains(what) && e.contains("comb trust"), "{e}"),
         Ok(_) => panic!("loaded an untrusted library"),
     };
-    refused("is not trusted");
+    refused("not trusted: comb trust ");
 
     let mut reg = Registry::load(&loader.registry).unwrap();
     let c = reg.closure(&lib).unwrap();

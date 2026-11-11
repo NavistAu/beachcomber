@@ -429,7 +429,7 @@ impl Projects {
                         toml::Value::Table(sources.clone()),
                     );
                     if !trusted && untrusted.is_none() {
-                        untrusted = Some(f.display().to_string());
+                        untrusted = Some(shown(f));
                     }
                 }
             }
@@ -612,9 +612,8 @@ impl Projects {
         }
         if !trusted {
             tracing::warn!(
-                "{}: not trusted: its acting calls are off; review it with `comb trust {}`",
-                file.display(),
-                file.display()
+                "not trusted, its acting calls are off: comb trust {}",
+                shown(file)
             );
         }
         self.generation
@@ -749,9 +748,8 @@ impl Projects {
             if let Some(layer) = self.layers.get(file) {
                 if !layer.trusted {
                     out.push(format!(
-                        "{} is not trusted: its acting calls are off (comb trust {})",
-                        file.display(),
-                        file.display()
+                        "not trusted, its acting calls are off: comb trust {}",
+                        shown(file)
                     ));
                 }
                 out.extend(layer.warnings.iter().cloned());
@@ -815,6 +813,13 @@ fn standing_of(
     } else {
         Standing::Changed(Vec::new())
     }
+}
+
+/// `path` as `comb status` writes it: from `~` under the daemon's `$HOME`, found once.
+fn shown(path: &Path) -> String {
+    static HOME: std::sync::OnceLock<libbeachcomber::path::Home> = std::sync::OnceLock::new();
+    HOME.get_or_init(libbeachcomber::path::Home::from_env)
+        .compact_path(path)
 }
 
 /// Take the Sources out of a project file's `layer`: each provider's `sources` table (`_`'s

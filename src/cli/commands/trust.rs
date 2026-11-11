@@ -213,7 +213,7 @@ fn run_list(registry: &Registry) -> Outcome {
         } else {
             String::new()
         };
-        println!("{now:8} {}{members}  {at}  {how}", root.display());
+        println!("{now:8} {}{members}  {at}  {how}", shown(root));
     }
     if !any {
         println!("Nothing is trusted.");

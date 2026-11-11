@@ -207,7 +207,7 @@ A template leaf whose expression pipes through `| cache()` has its value stored 
 - `stale` — whether the memo is past its `ttl`; `age_ms` — how long since it was stored.
 - `data` — the leaf's value. Absent for a **memo of absence**: a leaf that rendered nothing is remembered as having rendered nothing, and `null` is never stored.
 - `untrusted` — the project file (`.comb.toml`) that set this leaf, when that file is not trusted: the client renders
-  the leaf with `_.exec()` and `_.execa()` refused (`exec() is disabled: <file> is not trusted (comb trust <file>)`),
+  the leaf with `_.exec()` and `_.execa()` refused (`exec() is off: <file> is not trusted`),
   and answers a refused leaf with the memo's `data` when there is one, with a warning. A leaf from an untrusted file
   carries this object even with no memo (then it holds only `untrusted`, and is no memo). Omitted otherwise.
 - `log` — the lines the render that stored the memo raised (as a `get`'s [`log`](#response-format) lines), sent only to a `get` that asked for a `log`; omitted when there are none. A client that takes the memo replays them as the read's own, with `origin` `memo`.
