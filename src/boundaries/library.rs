@@ -47,6 +47,101 @@ impl LibraryLoader for LibloadingLoader {
     }
 }
 
+/// The loader the daemon's plugins go through: a library loads only when the trust registry
+/// holds an approval of its exact content, wherever it lives (the config directory's `plugins/`
+/// included). What loads is the content that was checked: the bytes read and hashed are written
+/// to a private copy named by their hash, and that copy is opened, so a library swapped on disk
+/// after the check is not what runs. A changed or new library is refused, with a `warn` in the
+/// daemon's log and the call's error naming `comb trust <path>`.
+///
+/// shortcut: the copy lives in another directory, so a library that finds its own dependencies
+/// by `@loader_path`/`$ORIGIN` does not find them; resolve those against the approved path if a
+/// plugin needs it.
+pub struct TrustedLoader {
+    /// The trust registry (`crate::trust::registry_path`).
+    pub registry: std::path::PathBuf,
+    /// Where approved content is copied to be opened.
+    pub copies: std::path::PathBuf,
+}
+
+impl TrustedLoader {
+    /// comb's registry, and copies in `plugins/` beside it.
+    pub fn new() -> Self {
+        let registry = crate::trust::registry_path();
+        let copies = registry
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join("plugins");
+        Self { registry, copies }
+    }
+
+    /// The private copy of approved content `bytes`, whose hash is `sha256`, written if missing.
+    fn copy_of(
+        &self,
+        sha256: &str,
+        bytes: &[u8],
+        ext: &str,
+    ) -> std::io::Result<std::path::PathBuf> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.copies)?;
+        let copy = self.copies.join(format!("{sha256}.{ext}"));
+        if std::fs::read(&copy).is_ok_and(|held| held == bytes) {
+            return Ok(copy);
+        }
+        let tmp = self
+            .copies
+            .join(format!(".{sha256}.{}", std::process::id()));
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o500)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &copy)?;
+        Ok(copy)
+    }
+}
+
+impl Default for TrustedLoader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LibraryLoader for TrustedLoader {
+    fn load(&self, path: String) -> Result<Box<dyn LoadedLibrary>, String> {
+        let registry = crate::trust::Registry::load(&self.registry)
+            .map_err(|e| format!("the trust registry {}: {e}", self.registry.display()))?;
+        let read = registry
+            .open(&path)
+            .map_err(|e| format!("failed to load library '{path}': {e}"))?;
+        let why = match &read.standing {
+            crate::trust::Standing::Approved => None,
+            crate::trust::Standing::New => Some("is not trusted"),
+            crate::trust::Standing::Changed(_) => Some("changed since it was trusted"),
+        };
+        if let Some(why) = why {
+            let msg = format!("{path} {why}: review it with `comb trust {path}`");
+            tracing::warn!("plugin {msg}");
+            return Err(msg);
+        }
+        let ext = std::path::Path::new(&path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("so");
+        let copy = self
+            .copy_of(&read.sha256, &read.bytes, ext)
+            .map_err(|e| format!("failed to load library '{path}': {e}"))?;
+        LibloadingLoader.load(copy.to_string_lossy().into_owned())
+    }
+}
+
 /// Holds a loaded `libloading::Library` behind a `Mutex`, which serialises
 /// calls into it: a plugin is never entered by two threads at once.
 pub struct LibloadingLoadedLibrary {

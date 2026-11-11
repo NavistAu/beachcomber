@@ -1,4 +1,4 @@
-use crate::boundaries::library::LibloadingLoader;
+use crate::boundaries::library::TrustedLoader;
 use crate::cache::{Cache, Layers};
 use crate::config::Config;
 use crate::engine::PluginSet;
@@ -967,7 +967,7 @@ impl ProviderRegistry {
                 errors.push(e);
                 Vec::new()
             });
-        let plugins = Arc::new(PluginSet::new(search, Arc::new(LibloadingLoader)));
+        let plugins = Arc::new(PluginSet::new(search, Arc::new(TrustedLoader::new())));
         let env = Arc::new(env.clone());
         // Every line below is read in the one engine.
         let probe = load_probe(&plugins);
