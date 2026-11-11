@@ -39,9 +39,10 @@ $ cd ~/ws/shop/src && comb get prompt.tools
 - **Sources too.** A `[daemon.providers.<p>.sources.<s>]` in the file defines (or redefines) that Source for its
   directory and below: a Source with no `root` line has one instance, at the file's directory, and one whose `root`
   finds a directory above the file's is rooted at the file's. Elsewhere your own definition, if any, runs as before.
-- **When it changes.** The next read beneath it sees the edit, a new file, or a removed one. The instances of a
-  Source the edit changed run again against the new text, keeping their values until they do. A file no read has
-  reached for 30 minutes is let go, as an idle value is.
+- **When it changes.** comb watches the file, as it watches its own config: an edit reloads it (a `comb watch`
+  stream sees it), a removed file drops its layer, and a new one is found by the next read beneath it. The
+  instances of a Source the edit changed run again against the new text, keeping their values until they do. A
+  file no read has reached for 30 minutes is let go, as an idle value is.
 - **What it may not set.** Settings that change comb everywhere (`[daemon] socket_path`, `log_level`, `budget`,
   `[daemon.plugin]`) are ignored, with a warning, and so are a provider's own `result`, `return`, `enabled` and
   `cache`, and a Source's `enabled`: they shape every read of the provider, so they are yours to set.

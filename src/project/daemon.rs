@@ -15,9 +15,12 @@
 //!   ([`crate::provider::scoped`]), and a change to them (a file loaded, edited, trusted or
 //!   dropped) puts a registry with the new overlays in force as a config reload does, so the
 //!   instances under it run again against the new definition, or go.
-//! - **Kept current** as a record is: each read beneath a layer stamps its files (the file and
-//!   what it includes), and an edit reloads the layer; a removed file drops it. A layer no read
-//!   has reached for [`IDLE`] is dropped as an idle key is evicted.
+//! - **Kept current** by a file watch on the directories of its files (the file and what it
+//!   includes): an edit reloads the layer, a removed file drops it, and a `watch` stream sees
+//!   it. Each read beneath a layer also stamps its files, because a watch delivers late (an
+//!   FSEvents batch, a poll interval) and a read right after an edit must see it. A layer no
+//!   read has reached for [`IDLE`] is dropped, and its watches with it, as an idle key is
+//!   evicted.
 //! - **Trust**: a layer whose closure is not approved applies with its acting calls off; a read
 //!   is told which leaves those are ([`Untrusted`]). The registry file is stamped per read
 //!   beneath a layer, and when it moved the layers' standings are looked up again by the hashes
@@ -67,6 +70,8 @@ struct Layer {
     namespaces: Vec<String>,
     /// Its `[daemon.providers]` Sources: each provider's `sources`.
     sources: toml::Table,
+    /// The directories watched for its files.
+    watched: Vec<PathBuf>,
     used: Instant,
 }
 
@@ -78,6 +83,13 @@ struct Wiring {
     /// The last registry sent to the scheduler, which the handle lags: the next reload, the
     /// config watch's or this one's, adopts from it.
     last: Arc<tokio::sync::Mutex<Arc<ProviderRegistry>>>,
+}
+
+/// The file watch on the project files' directories: a thread of its own registers them (a
+/// registration can take a second on macOS), by count of the layers whose files are there.
+struct Watching {
+    commands: std::sync::mpsc::Sender<(PathBuf, bool)>,
+    counts: HashMap<PathBuf, usize>,
 }
 
 /// The trust registry as last read, and the stamp of its file.
@@ -97,6 +109,7 @@ pub struct Projects {
     dropped: Mutex<Vec<Layer>>,
     swept: Mutex<Instant>,
     wiring: std::sync::OnceLock<Wiring>,
+    watching: Mutex<Option<Watching>>,
     /// The overlays the registry in force was given, and what it said of them.
     applied: Mutex<(Vec<Overlay>, Vec<String>)>,
     /// Counts each change to the layers in force; `applied_at` is the count the overlays in
@@ -129,6 +142,7 @@ impl Projects {
             dropped: Mutex::new(Vec::new()),
             swept: Mutex::new(Instant::now()),
             wiring: std::sync::OnceLock::new(),
+            watching: Mutex::new(None),
             applied: Mutex::new((Vec::new(), Vec::new())),
             generation: std::sync::atomic::AtomicU64::new(0),
             applied_at: std::sync::atomic::AtomicU64::new(0),
@@ -136,8 +150,15 @@ impl Projects {
     }
 
     /// Give the project files what they need to put their Sources in force (`last` is the
-    /// registry in force, the one the config watch reloads from too).
-    pub fn wire(&self, cache: &Arc<Cache>, handle: &RegistryHandle, scheduler: &SchedulerHandle) {
+    /// registry in force, the one the config watch reloads from too) and watch their files:
+    /// with the kernel's watcher, or by polling every `poll` (a test's daemon).
+    pub fn wire(
+        self: &Arc<Self>,
+        cache: &Arc<Cache>,
+        handle: &RegistryHandle,
+        scheduler: &SchedulerHandle,
+        poll: Option<Duration>,
+    ) {
         let last = Arc::new(tokio::sync::Mutex::new(handle.current()));
         let _ = self.wiring.set(Wiring {
             cache: cache.clone(),
@@ -145,6 +166,9 @@ impl Projects {
             scheduler: scheduler.clone(),
             last,
         });
+        if self.enabled {
+            self.start_watching(poll);
+        }
     }
 
     /// The registry the config watch reloads from, shared with the project files' reloads.
@@ -159,6 +183,114 @@ impl Projects {
             .unwrap_or_else(|e| e.into_inner())
             .0
             .clone()
+    }
+
+    /// Start the watch thread and the task that takes its events.
+    fn start_watching(self: &Arc<Self>, poll: Option<Duration>) {
+        let made = match poll {
+            None => crate::watcher::FsWatcher::new(),
+            Some(interval) => crate::watcher::FsWatcher::new_polling(interval),
+        };
+        let (mut watcher, mut events) = match made {
+            Ok(made) => made,
+            Err(e) => {
+                tracing::warn!("project files: no file watch ({e}); a read notices an edit");
+                return;
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
+        let spawned = std::thread::Builder::new()
+            .name("comb-project-watch".into())
+            .spawn(move || {
+                // Ends when the projects go, and their sender with them.
+                while let Ok((dir, on)) = rx.recv() {
+                    let done = if on {
+                        watcher.watch_entries(&dir)
+                    } else {
+                        watcher.unwatch(&dir)
+                    };
+                    if let Err(e) = done {
+                        tracing::debug!("project watch {}: {e}", dir.display());
+                    }
+                }
+            });
+        if spawned.is_err() {
+            return;
+        }
+        *self.watching.lock().unwrap_or_else(|e| e.into_inner()) = Some(Watching {
+            commands: tx,
+            counts: HashMap::new(),
+        });
+        let me = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                let paths = tokio::select! {
+                    got = events.recv() => match got {
+                        Some(paths) => paths,
+                        None => return,
+                    },
+                    _ = tick.tick() => Vec::new(),
+                };
+                let Some(me) = me.upgrade() else { return };
+                me.heard(&paths).await;
+            }
+        });
+    }
+
+    /// Watch (`on`) or stop watching the directories of `files`, counted per layer.
+    fn watch_dirs(&self, dirs: &[PathBuf], on: bool) {
+        let mut watching = self.watching.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(w) = watching.as_mut() else { return };
+        for dir in dirs {
+            let count = w.counts.entry(dir.clone()).or_default();
+            let send = if on {
+                *count += 1;
+                *count == 1
+            } else {
+                *count = count.saturating_sub(1);
+                *count == 0
+            };
+            if *count == 0 {
+                w.counts.remove(dir);
+            }
+            if send {
+                let _ = w.commands.send((dir.clone(), on));
+            }
+        }
+    }
+
+    /// File events from the watch (none: the idle sweep's tick): each layer with a file among
+    /// `paths` is read again, or dropped when its file is gone; then its Sources are put in
+    /// force.
+    async fn heard(self: &Arc<Self>, paths: &[PathBuf]) {
+        let Some(wiring) = self.wiring.get() else {
+            return;
+        };
+        let cache = wiring.cache.clone();
+        let registry = wiring.handle.current();
+        let touched: Vec<PathBuf> = self
+            .layers
+            .iter()
+            .filter(|l| l.members.iter().any(|(m, ..)| paths.contains(m)))
+            .filter(|l| {
+                !l.stamps
+                    .as_ref()
+                    .is_some_and(|s| s.check() == libbeachcomber::validity::Check::Valid)
+            })
+            .map(|l| l.key().clone())
+            .collect();
+        if !touched.is_empty() {
+            let (me, cache, registry) = (self.clone(), cache.clone(), registry.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                for file in touched {
+                    me.load(&file, &cache, &registry);
+                }
+            })
+            .await;
+        }
+        self.sweep(&cache);
+        self.put_sources_in_force(&registry).await;
     }
 
     /// None at all: a daemon handed a configuration in memory reads no file it was not given.
@@ -502,7 +634,14 @@ impl Projects {
                 tracing::warn!("{}: could not seed {namespace}: {e}", file.display());
             }
         }
-        self.layers.insert(
+        let mut watched: Vec<PathBuf> = members
+            .iter()
+            .filter_map(|(p, ..)| p.parent().map(Path::to_path_buf))
+            .collect();
+        watched.sort();
+        watched.dedup();
+        self.watch_dirs(&watched, true);
+        if let Some(was) = self.layers.insert(
             file.to_path_buf(),
             Layer {
                 dir,
@@ -517,9 +656,12 @@ impl Projects {
                 } else {
                     toml::Table::new()
                 },
+                watched,
                 used: Instant::now(),
             },
-        );
+        ) {
+            self.watch_dirs(&was.watched, false);
+        }
         self.pending_drop(cache);
     }
 
@@ -529,6 +671,7 @@ impl Projects {
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some((_, layer)) = self.layers.remove(file) {
+            self.watch_dirs(&layer.watched, false);
             self.dropped
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

@@ -32,6 +32,7 @@ fn the_cases_share_one_daemon() {
     comb_trust_reviews_and_refuses_without_a_terminal(&d, &home);
     a_cached_leaf_keeps_its_last_value_once_its_file_is_untrusted(&d, &home);
     a_project_file_defines_sources_for_its_directory_and_below(&d, &home);
+    a_watch_stream_sees_a_project_file_edit(&d, &home);
     a_project_file_redefines_a_users_source_beneath_it_alone(&d, &home);
 }
 
@@ -279,6 +280,44 @@ fn a_project_file_defines_sources_for_its_directory_and_below(d: &TestDaemon, ho
     // Gone, its Sources go with it.
     std::fs::remove_file(&file).unwrap();
     assert_eq!(text(&get(d, &f, "proj.v")), "");
+}
+
+fn a_watch_stream_sees_a_project_file_edit(d: &TestDaemon, home: &Path) {
+    use std::io::BufRead;
+    let g = home.join("ws/g");
+    let file = g.join(".comb.toml");
+    std::fs::write(
+        &file,
+        "[client.providers.pt]\ntemplate.tools = \"before\"\n",
+    )
+    .unwrap();
+    assert_eq!(text(&get(d, &g, "pt.tools")), "before");
+    let mut child = d
+        .command(&g)
+        .args(["watch", "pt.tools"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            let _ = tx.send(line);
+        }
+    });
+    let first = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(first.contains("before"), "{first}");
+    // No read beneath it: the watch on the file is what sees the edit.
+    std::fs::write(&file, "[client.providers.pt]\ntemplate.tools = \"after\"\n").unwrap();
+    let seen = (0..20)
+        .map_while(|_| rx.recv_timeout(std::time::Duration::from_secs(5)).ok())
+        .any(|line| line.contains("after"));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(seen, "the stream saw the edit");
 }
 
 fn a_project_file_redefines_a_users_source_beneath_it_alone(d: &TestDaemon, home: &Path) {

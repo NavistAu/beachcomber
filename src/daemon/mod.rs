@@ -216,7 +216,7 @@ async fn run_daemon_with_cancel(
     } else {
         crate::project::Projects::off()
     });
-    projects.wire(&cache, &registry, &handle);
+    projects.wire(&cache, &registry, &handle, polling_watch);
     seed::spawn_config_seeding(
         &cache,
         &registry,

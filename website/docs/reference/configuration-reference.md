@@ -164,11 +164,12 @@ files and trust](../concepts/trust.md).
   edit, its read-only parts apply and its acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, a `listening` probe
   of another host) fail with `exec() is disabled: <file> is not trusted (comb trust <file>)`, in a template and in a
   Source alike; a cached leaf, and a Source's last good value, stand.
-- **Kept current.** Each read beneath a file checks it (one `stat` per file it is made of) and reloads it when it
-  changed; a new file is found by the next read beneath it, from the stamps the read's own path resolution takes, and
-  a removed one drops its layer. A Source the file changes runs again at its instances beneath the file (keeping its
-  value until it does); one only the file defined goes with it. A file no read has reached for 30 minutes is let go,
-  its records with it.
+- **Kept current.** The directories of a file and its includes are watched: an edit reloads the layer and a removed
+  file drops it, so a `comb watch` stream sees either. Each read beneath a file also checks it (one `stat` per file it
+  is made of), because a watch's event can land after the read that follows an edit. A new file is found by the next
+  read beneath it, from the stamps the read's own path resolution takes. A Source the file changes runs again at its
+  instances beneath the file (keeping its value until it does); one only the file defined goes with it. A file no
+  read has reached for 30 minutes is let go, its records and its watch with it.
 - **Warnings** (an ignored key, an include matching nothing, a template that does not compile, the file untrusted)
   are lines of `comb get -v` at any directory beneath it, and lines of the daemon's log.
 
