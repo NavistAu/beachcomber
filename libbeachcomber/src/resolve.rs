@@ -707,9 +707,20 @@ impl<'a> Resolver<'a> {
         memo: Option<&JsonValue>,
     ) -> Result<Option<JsonValue>, ResolveError> {
         self.push(key)?;
+        let kept = memo.and_then(Memo::from_half);
+        // A leaf an untrusted project file set: its acting calls fail naming the file, and a
+        // value they made before stands, said as a warning.
+        let untrusted = memo
+            .and_then(|m| m.get("untrusted"))
+            .and_then(JsonValue::as_str)
+            .map(str::to_string);
+        let last_good = untrusted
+            .as_ref()
+            .and(kept.as_ref())
+            .and_then(|m| m.data.clone());
         let frame = Frame::Leaf(Leaf::new(
             leaf.to_string(),
-            memo.and_then(Memo::from_half),
+            kept,
             self.inputs.force,
             self.inputs.wait,
         ));
@@ -718,7 +729,22 @@ impl<'a> Resolver<'a> {
             .ok()
             .and_then(|(head, _)| crate::key::split_facet(head).ok())
             .and_then(|(base, facet)| facet.is_none().then(|| base.to_string()));
-        let rendered = self.render_frame_with(src, key, provider.as_deref(), &Map::new(), frame);
+        let previous = self.ctx().set_untrusted(untrusted.clone());
+        let mut rendered =
+            self.render_frame_with(src, key, provider.as_deref(), &Map::new(), frame);
+        self.ctx().set_untrusted(previous);
+        if let (Err(ResolveError::Runtime(m)), Some(_), Some(data)) =
+            (&rendered, &untrusted, last_good)
+            && m.contains("is not trusted")
+        {
+            crate::library::log::raise_at(
+                crate::protocol::Level::Warn,
+                None,
+                Some(key),
+                &format!("{m}; its last value stands"),
+            );
+            rendered = Ok(Some(data));
+        }
         self.stack.pop();
         rendered
     }

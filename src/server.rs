@@ -53,6 +53,9 @@ struct Ctx {
     /// What `introspect procs` samples process starts through: the system's
     /// tracer, or a test's stand-in ([`Server::with_process_snapshotter`]).
     procs: Arc<dyn ProcessSnapshotter>,
+    /// The project files reads have found ([`crate::project::Projects`]): none for a daemon
+    /// whose configuration is in memory.
+    projects: Arc<crate::project::Projects>,
 }
 
 pub struct Server {
@@ -88,6 +91,11 @@ impl Server {
         watchers: Arc<WatcherRegistry>,
         config: Config,
     ) -> Self {
+        let projects = Arc::new(if config.config_file().is_some() {
+            crate::project::Projects::new(crate::trust::registry_path())
+        } else {
+            crate::project::Projects::off()
+        });
         Self {
             ctx: Ctx {
                 socket_path,
@@ -101,6 +109,7 @@ impl Server {
                 config: Arc::new(config),
                 reaper: None,
                 procs: Arc::new(RealProcessSnapshotter),
+                projects,
             },
         }
     }

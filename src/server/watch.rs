@@ -31,6 +31,11 @@ pub(super) async fn handle_watch(
     // is made, so a reload during it is not missed.
     let mut swapped = handle.subscribe();
     let registry = swapped.borrow_and_update().clone();
+    if let Ok((dir, by)) = crate::query::Dir::requested_walked(requested, registry.home()) {
+        ctx.projects
+            .ensure(&dir, by.as_ref(), cache, &registry)
+            .await;
+    }
     let mut setup = match watch_setup(&key, requested, registry, scheduler, watchers).await {
         Ok(setup) => setup,
         Err(msg) => {
@@ -40,7 +45,7 @@ pub(super) async fn handle_watch(
     };
 
     // Send initial value
-    let initial = setup.read(cache);
+    let initial = setup.read(cache, &ctx.projects);
     if write_watch_line(writer, &initial).await.is_err() {
         return;
     }
@@ -96,7 +101,7 @@ pub(super) async fn handle_watch(
             }
         }
 
-        let response = setup.read(cache);
+        let response = setup.read(cache, &ctx.projects);
 
         // Field-level filtering: skip if no half changed.
         let current = frame_identity(&response);
@@ -155,7 +160,7 @@ pub(super) struct WatchSetup {
 }
 
 impl WatchSetup {
-    fn read(&self, cache: &Cache) -> Response {
+    fn read(&self, cache: &Cache, projects: &crate::project::Projects) -> Response {
         read_watch_value(
             cache,
             &self.registry,
@@ -163,6 +168,7 @@ impl WatchSetup {
             &self.requested_path,
             &self.instances,
             self.plan.layers,
+            &projects.untrusted(&self.requested_path),
         )
     }
 }

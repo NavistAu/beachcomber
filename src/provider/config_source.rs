@@ -731,6 +731,8 @@ fn source_ctx(
         // Where `_.url()` is: the network is a Source's.
         network: true,
         net: Default::default(),
+        // A Source is the user's config or comb's: never a project file's.
+        untrusted: Default::default(),
     };
     Arc::new(ctx)
 }

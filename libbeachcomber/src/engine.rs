@@ -55,6 +55,9 @@ pub struct EngineCtx {
     pub network: bool,
     /// What `_.net` has read in this render ([`crate::library::host`]).
     pub net: crate::library::host::NetCache,
+    /// The project file the leaf being rendered came from, when that file is not trusted: its
+    /// acting calls (`exec`, `execa`) fail naming it. Set per leaf, as `origin` is.
+    pub untrusted: std::sync::Mutex<Option<String>>,
 }
 
 /// A render with nothing: no environment, no directory, no `exec`, the clock
@@ -72,6 +75,7 @@ impl Default for EngineCtx {
             origin: Default::default(),
             network: false,
             net: Default::default(),
+            untrusted: Default::default(),
         }
     }
 }
@@ -91,6 +95,25 @@ impl EngineCtx {
             &mut *self.origin.lock().unwrap_or_else(|p| p.into_inner()),
             origin,
         )
+    }
+
+    /// Set the untrusted file the render is from; the previous one comes back, to restore.
+    pub fn set_untrusted(&self, file: Option<String>) -> Option<String> {
+        std::mem::replace(
+            &mut *self.untrusted.lock().unwrap_or_else(|p| p.into_inner()),
+            file,
+        )
+    }
+
+    /// Why an acting call may not run in this render: `None` when it may.
+    pub fn refusal(&self, function: &str) -> Option<String> {
+        if !self.allow_exec {
+            return Some("exec() is disabled in this context".to_string());
+        }
+        let file = self.untrusted.lock().unwrap_or_else(|p| p.into_inner());
+        file.as_ref().map(|file| {
+            format!("{function}() is disabled: {file} is not trusted (comb trust {file})")
+        })
     }
 
     /// `path` is about to be read: noted, where the render keeps account.
@@ -272,8 +295,8 @@ pub fn timeout_kwarg(kwargs: &Kwargs, function: &str) -> Result<std::time::Durat
 /// returns `{stdout, stderr, exit_code, signal}` for any exit `ok=` (a list of
 /// exit codes, any when absent) accepts.
 fn exec(ctx: &EngineCtx, name: &str, command: &MjValue, kwargs: Kwargs) -> Result<MjValue, Error> {
-    if !ctx.allow_exec {
-        return Err(op_error("exec() is disabled in this context"));
+    if let Some(refused) = ctx.refusal(name) {
+        return Err(op_error(refused));
     }
     let timeout = timeout_kwarg(&kwargs, name)?;
     let ok = if name == "execa" {

@@ -8,6 +8,7 @@ pub mod engine;
 pub mod persist;
 pub mod plugin;
 pub mod proc_snapshot;
+pub mod project;
 pub mod protocol;
 pub mod provider;
 pub mod query;

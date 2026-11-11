@@ -128,6 +128,7 @@ mod memo_lifecycle;
 mod no_sleep_in_tests;
 mod path_chain;
 mod plugin_real_ffi;
+mod project_file;
 mod provider_conformance;
 mod put_node;
 mod put_persist;

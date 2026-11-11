@@ -1,0 +1,184 @@
+//! `.comb.toml`: a project's config for its directory and below, applied as a layer nearer
+//! than the user's, its acting calls off until `comb trust` approves its exact content.
+
+use crate::common::daemon::TestDaemon;
+use crate::common::socket::IsolatedSocket;
+use std::path::{Path, PathBuf};
+
+fn daemon() -> (TestDaemon, PathBuf) {
+    let socket = IsolatedSocket::new();
+    let home = socket.dir.path().join("home");
+    let xdg = socket.dir.path().join("xdg");
+    std::fs::create_dir_all(xdg.join("beachcomber")).unwrap();
+    for d in ["a/sub", "b", "c", "d", "e"] {
+        std::fs::create_dir_all(home.join("ws").join(d)).unwrap();
+    }
+    std::fs::write(
+        xdg.join("beachcomber").join("config.toml"),
+        "[client.providers.pt]\ntemplate.tools = \"every tool\"\n",
+    )
+    .unwrap();
+    (TestDaemon::serve_in(socket, home.clone(), xdg), home)
+}
+
+/// The cases, one daemon between them: each in a directory of its own under `~/ws`.
+#[test]
+fn the_cases_share_one_daemon() {
+    let (d, home) = daemon();
+    a_project_file_is_a_nearer_layer_for_its_directory_and_below(&d, &home);
+    untrusted_its_acting_calls_fail_naming_comb_trust_and_trusted_they_run(&d, &home);
+    an_include_is_in_the_closure_and_a_removed_file_drops_its_layer(&d, &home);
+    a_cached_leaf_keeps_its_last_value_once_its_file_is_untrusted(&d, &home);
+}
+
+fn get(d: &TestDaemon, cwd: &Path, key: &str) -> std::process::Output {
+    d.comb(cwd).args(["get", key]).output().unwrap()
+}
+
+fn text(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn err(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// Approve `file` as `comb trust` would, in the registry the daemon over `home` reads.
+fn approve(home: &Path, file: &Path) {
+    let mut reg =
+        beachcomber::trust::Registry::load(home.join(".local/state/beachcomber/trust.json"))
+            .unwrap();
+    let read = beachcomber::project::read(&reg, file, home.to_str()).unwrap();
+    reg.approve(
+        &read.closure,
+        beachcomber::trust::How::Api {
+            note: "test".into(),
+        },
+        true,
+    )
+    .unwrap();
+}
+
+fn a_project_file_is_a_nearer_layer_for_its_directory_and_below(d: &TestDaemon, home: &Path) {
+    let a = home.join("ws/a");
+    std::fs::write(
+        a.join(".comb.toml"),
+        "[client.providers.pt]\ntemplate.tools = \"node {{ 1 + 1 }}\"\n\
+         [daemon]\nlog_level = \"debug\"\n",
+    )
+    .unwrap();
+    assert_eq!(text(&get(d, home, "pt.tools")), "every tool");
+    assert_eq!(text(&get(d, &a, "pt.tools")), "node 2");
+    assert_eq!(text(&get(d, &a.join("sub"), "pt.tools")), "node 2");
+    assert_eq!(text(&get(d, &home.join("ws/b"), "pt.tools")), "every tool");
+
+    // A read-only edit applies at once, untrusted as it is.
+    std::fs::write(
+        a.join(".comb.toml"),
+        "[client.providers.pt]\ntemplate.tools = \"node and go\"\n[daemon]\nlog_level = \"x\"\n",
+    )
+    .unwrap();
+    assert_eq!(text(&get(d, &a, "pt.tools")), "node and go");
+
+    // What it may not set is a warning on -v, never on stdout.
+    let out = d
+        .comb(&a)
+        .args(["get", "-v", "-f", "json", "pt.tools"])
+        .output()
+        .unwrap();
+    assert_eq!(text(&out).trim_end(), "\"node and go\"");
+    let e = err(&out);
+    assert!(e.contains("log_level is ignored"), "{e}");
+    assert!(e.contains("is not trusted"), "{e}");
+}
+
+fn untrusted_its_acting_calls_fail_naming_comb_trust_and_trusted_they_run(
+    d: &TestDaemon,
+    home: &Path,
+) {
+    let b = home.join("ws/b");
+    let file = b.join(".comb.toml");
+    std::fs::write(
+        &file,
+        "[client.providers.px]\ntemplate.cmd = \"{{ _.exec('echo ran') | trim }}\"\n\
+         template.plain = \"read-only\"\n",
+    )
+    .unwrap();
+    let out = get(d, &b, "px.cmd");
+    assert!(!out.status.success());
+    assert!(
+        err(&out).contains("is not trusted (comb trust "),
+        "{}",
+        err(&out)
+    );
+    assert_eq!(text(&get(d, &b, "px.plain")), "read-only");
+
+    approve(home, &file);
+    assert_eq!(text(&get(d, &b, "px.cmd")), "ran");
+
+    // An edit, however small, turns the acting calls off until approved again.
+    std::fs::write(
+        &file,
+        "[client.providers.px]\ntemplate.cmd = \"{{ _.exec('echo ran') | trim }}\"\n\
+         template.plain = \"edited\"\n",
+    )
+    .unwrap();
+    assert!(!get(d, &b, "px.cmd").status.success());
+    assert_eq!(text(&get(d, &b, "px.plain")), "edited");
+    approve(home, &file);
+    assert_eq!(text(&get(d, &b, "px.cmd")), "ran");
+}
+
+fn an_include_is_in_the_closure_and_a_removed_file_drops_its_layer(d: &TestDaemon, home: &Path) {
+    let c = home.join("ws/c");
+    std::fs::create_dir_all(c.join(".comb")).unwrap();
+    std::fs::write(
+        c.join(".comb/extra.toml"),
+        "[client.providers.pi]\ntemplate.cmd = \"{{ _.exec('echo inc') | trim }}\"\n",
+    )
+    .unwrap();
+    std::fs::write(c.join(".comb.toml"), "include = [\".comb/*.toml\"]\n").unwrap();
+    assert!(!get(d, &c, "pi.cmd").status.success());
+    approve(home, &c.join(".comb.toml"));
+    assert_eq!(text(&get(d, &c, "pi.cmd")), "inc");
+
+    // The included file is part of what was approved.
+    std::fs::write(
+        c.join(".comb/extra.toml"),
+        "[client.providers.pi]\ntemplate.cmd = \"{{ _.exec('echo changed') | trim }}\"\n",
+    )
+    .unwrap();
+    let out = get(d, &c, "pi.cmd");
+    assert!(err(&out).contains("is not trusted"), "{}", err(&out));
+
+    // Gone, its layer goes: the user's own template answers again.
+    std::fs::write(
+        c.join(".comb.toml"),
+        "[client.providers.pt]\ntemplate.tools = \"c's\"\n",
+    )
+    .unwrap();
+    assert_eq!(text(&get(d, &c, "pt.tools")), "c's");
+    std::fs::remove_file(c.join(".comb.toml")).unwrap();
+    assert_eq!(text(&get(d, &c, "pt.tools")), "every tool");
+}
+
+fn a_cached_leaf_keeps_its_last_value_once_its_file_is_untrusted(d: &TestDaemon, home: &Path) {
+    let dir = home.join("ws/d");
+    let file = dir.join(".comb.toml");
+    std::fs::write(
+        &file,
+        "[client.providers.pm]\ntemplate.v = \"{{ 'echo one' | cache() | exec | trim }}\"\n",
+    )
+    .unwrap();
+    approve(home, &file);
+    assert_eq!(text(&get(d, &dir, "pm.v")), "one");
+    std::fs::write(
+        &file,
+        "[client.providers.pm]\ntemplate.v = \"{{ 'echo two' | cache() | exec | trim }}\"\n",
+    )
+    .unwrap();
+    let out = d.comb(&dir).args(["get", "-v", "pm.v"]).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(text(&out), "one");
+    assert!(err(&out).contains("its last value stands"), "{}", err(&out));
+}

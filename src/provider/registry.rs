@@ -263,7 +263,7 @@ struct KeptRoot {
 
 /// The directories a `root` line's answer for `dir` can depend on, nearest
 /// first: `dir` and each above it, up to `$HOME` (or `/` outside it).
-fn walk_up(dir: &str, home: &crate::query::Home) -> Vec<std::path::PathBuf> {
+pub(crate) fn walk_up(dir: &str, home: &crate::query::Home) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut at = Some(std::path::Path::new(dir));
     while let Some(here) = at {

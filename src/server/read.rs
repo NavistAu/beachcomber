@@ -565,6 +565,10 @@ pub(super) async fn handle_get(
         Err(msg) => return Response::error(msg),
     };
     let provider_name = plan.provider.as_str();
+    // The project files on the read's chain are in force before anything is read.
+    ctx.projects
+        .ensure(&plan.requested_path, plan.walked.as_ref(), cache, registry)
+        .await;
 
     // `p:cache` reports on what is cached: nothing is warmed, no demand
     // is signalled, and no template is attached. It reports the records
@@ -717,7 +721,7 @@ pub(super) async fn handle_get(
     // object without a `foo` is a hit when a template answers there, a
     // miss otherwise. Both halves, assembled the one way `watch`
     // assembles them.
-    let Answered { merged, half } = answer_read(
+    let Answered { merged, mut half } = answer_read(
         cache,
         registry,
         &plan.target,
@@ -725,6 +729,13 @@ pub(super) async fn handle_get(
         plan.layers,
         merged,
         log.is_some(),
+    );
+    half.mark(
+        cache,
+        registry,
+        provider_name,
+        template_path,
+        &ctx.projects.untrusted(&plan.requested_path),
     );
     // `--force` computes the value afresh: a Source re-executes, and
     // a template renders past its memo on the client. A static
@@ -754,6 +765,12 @@ pub(super) async fn handle_get(
         };
         if let Some(msg) = said.filter(|_| level <= Level::Warn) {
             response.log.push(LogLine::new(Level::Warn, "read", msg));
+        }
+        // What the project files on the read's chain ignore, and which are untrusted.
+        if level <= Level::Warn {
+            for msg in ctx.projects.notes(&plan.requested_path) {
+                response.log.push(LogLine::new(Level::Warn, "project", msg));
+            }
         }
         // A stored run from before this ask kept none of its debug lines.
         let debugged = response
