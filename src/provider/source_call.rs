@@ -365,7 +365,7 @@ pub fn tree_barrier<'c>(
     root: Option<&str>,
 ) -> Option<&'c Arc<crate::watcher::Barrier>> {
     let watches = registry
-        .source(provider, source)
+        .source_at(provider, source, root)
         .is_some_and(|s| crate::provider::watches_tree(&s.metadata().schedule));
     (watches && cache.tree_is_watched(provider, root, source))
         .then(|| cache.barrier())

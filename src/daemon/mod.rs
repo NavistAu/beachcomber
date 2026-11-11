@@ -210,6 +210,13 @@ async fn run_daemon_with_cancel(
     // `[client]` key cancels `cancel` and the daemon restarts. The seed is
     // the one the load planned.
     let registry = RegistryHandle::new(registry);
+    // The project files reads find: none for a daemon whose configuration is in memory.
+    let projects = Arc::new(if config.config_file().is_some() {
+        crate::project::Projects::new(crate::trust::registry_path())
+    } else {
+        crate::project::Projects::off()
+    });
+    projects.wire(&cache, &registry, &handle);
     seed::spawn_config_seeding(
         &cache,
         &registry,
@@ -218,6 +225,7 @@ async fn run_daemon_with_cancel(
         &cancel,
         polling_watch,
         &handle,
+        &projects,
     );
 
     match polling_watch {
@@ -247,7 +255,8 @@ async fn run_daemon_with_cancel(
         handle,
         watchers,
         config.clone(),
-    );
+    )
+    .with_projects(projects);
     if let Some(health) = reaper {
         server = server.with_reaper_health(health);
     }

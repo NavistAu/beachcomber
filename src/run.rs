@@ -547,7 +547,11 @@ impl Runs {
                             key.path.as_deref(),
                         ) =>
                 {
-                    let found = registry.source(&key.provider, key.source.name())?;
+                    let found = registry.source_at(
+                        &key.provider,
+                        key.source.name(),
+                        key.path.as_deref(),
+                    )?;
                     slot.queue(registry, cache, false);
                     let queued = slot.queued.take().expect("queued just now");
                     let replaced = std::mem::replace(&mut slot.running, Arc::clone(&queued.state));
@@ -578,7 +582,7 @@ impl Runs {
             debug!("Source '{provider}.{source}' at {root:?} is in failback backoff: not run");
             return None;
         }
-        let found = registry.source(provider, source)?;
+        let found = registry.source_at(provider, source, root)?;
         let state = Arc::new(State::default());
         table.slots.insert(
             key.clone(),
@@ -803,7 +807,11 @@ impl Runs {
             let runs = !stopping
                 && (queued.forced
                     || !in_failback_backoff(&queued.registry, provider, source, root));
-            match queued.registry.source(provider, source).filter(|_| runs) {
+            match queued
+                .registry
+                .source_at(provider, source, root)
+                .filter(|_| runs)
+            {
                 Some(found) => Some((queued, found)),
                 None => {
                     ended.push(queued.state);
@@ -893,7 +901,7 @@ impl Drop for Settle {
 /// is [`Outcome::Dropped`]: neither its result nor its failure counts.
 fn record(registry: &ProviderRegistry, cache: &Cache, key: &Key, result: Ran) -> Outcome {
     let (provider, source_name, root) = (&key.provider, key.source.name(), key.path.as_deref());
-    let Some(source) = registry.source(provider, source_name) else {
+    let Some(source) = registry.source_at(provider, source_name, root) else {
         return Outcome::Dropped;
     };
     let meta = source.metadata();
@@ -1261,6 +1269,7 @@ mod tests {
             ),
             result: ResultSpec::Fields(vec![("v".into(), "{{ data }}".into())]),
             recorded: poll.schedule,
+            project: None,
         };
         let vars: Arc<HashMap<String, String>> = Arc::new(std::env::vars().collect());
         let plugins = Arc::new(crate::engine::PluginSet::new(vec![], Arc::new(loader)));

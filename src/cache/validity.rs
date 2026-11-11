@@ -221,6 +221,18 @@ impl Validity {
     ///
     /// [`Check::Invalid`]: libbeachcomber::validity::Check::Invalid
     /// [`Check::Unknown`]: libbeachcomber::validity::Check::Unknown
+    /// A validity no check passes: a record whose Source's definition changed under it, kept
+    /// as its last good value until a run replaces it.
+    pub fn spent() -> Self {
+        Self {
+            inputs: Arc::from(Vec::new()),
+            tree: None,
+            hash: libbeachcomber::validity::stamps_hash::<&std::path::Path>(&[]).wrapping_add(1),
+            remote: false,
+            racy_until: None,
+        }
+    }
+
     pub fn check(&self) -> libbeachcomber::validity::Check {
         self.check_at(Instant::now())
     }

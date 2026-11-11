@@ -181,6 +181,21 @@ pub struct ConfigSourceSpec {
     pub data: String,
     pub result: ResultSpec,
     pub recorded: crate::provider::Schedule,
+    /// Set when a project file defines the Source: where it applies.
+    pub project: Option<Scope>,
+}
+
+/// Where a Source a project file defines applies: its file's directory and below. Its
+/// instances are rooted there or beneath (a `root` that finds a directory above, or `~`, is
+/// the scope itself; a Source with no `root` line has the scope as its one root), so an
+/// instance's root names the one definition that runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    /// The project file's directory, canonical.
+    pub dir: String,
+    /// The file to trust, while the file (or one it is layered over) is not trusted: the
+    /// Source's acting calls fail naming it.
+    pub untrusted: Option<String>,
 }
 
 pub struct ConfigSource {
@@ -335,10 +350,24 @@ impl ConfigSource {
     /// and `result` lines as resolved, `_` prototypes included. Two Sources
     /// with the same definition compute the same records.
     pub fn definition(&self) -> String {
+        match &self.spec.project {
+            None => self.body(),
+            Some(scope) => format!("{}\nscope: {scope:?}", self.body()),
+        }
+    }
+
+    /// The `root`, `data` and `result` lines alone: what a project file's Source is compared
+    /// with the user's by, to tell one it changed from one it only inherits.
+    pub fn body(&self) -> String {
         format!(
             "root: {:?}\ndata: {:?}\nresult: {:?}",
             self.spec.root, self.spec.data, self.spec.result
         )
+    }
+
+    /// Where a project file's Source applies; `None` for the user's own.
+    pub fn scope(&self) -> Option<&Scope> {
+        self.spec.project.as_ref()
     }
 
     /// The Source `spec` describes, its lines checked in `probe`, the load's
@@ -432,6 +461,7 @@ impl ConfigSource {
         }
 
         if spec.root.is_none()
+            && spec.project.is_none()
             && let Some(problem) = crate::provider::one_instance_problem(
                 &format!("{}.{}", spec.provider, spec.name),
                 &spec.recorded,
@@ -471,6 +501,48 @@ impl ConfigSource {
     /// The Sources the `data` line calls.
     pub fn calls(&self) -> &[Called] {
         &self.calls
+    }
+
+    /// The root as the scope does not yet bound it ([`Self::root`]): the Source's own `root`
+    /// line rendered with cwd = `dir`.
+    fn rendered_root(&self, dir: &str) -> Result<Option<String>, String> {
+        let Some(line) = self.spec.root.as_deref() else {
+            return Ok(None);
+        };
+        // A root is no run's input: what the walk finds is kept per directory
+        // (`ProviderRegistry`'s kept roots), not checked as a record's files.
+        let jinja = daemon_engine_env(self.plugins.clone());
+        let context = MjValue::from_pairs([
+            ("env", MjValue::from(Serde(&*self.env))),
+            ("_", self.underscore(&jinja)),
+        ]);
+        let origin = format!("{}.{}", self.spec.provider, self.spec.name);
+        let rendered = with_ctx(
+            source_ctx(&self.env, Some(dir.into()), None, origin, self.untrusted()),
+            || eval_line_with(&jinja, line, context),
+        )
+        .map_err(|e| stage_error(&self.spec, "root", e))?;
+        match rendered {
+            None => Ok(None),
+            Some(Json::String(s)) if s.is_empty() => Ok(None),
+            Some(Json::String(s)) if Path::new(&s).is_absolute() => Ok(Some(s)),
+            Some(other) => {
+                let got = match other {
+                    Json::String(_) => "a relative path",
+                    other => kind(&other),
+                };
+                Err(stage_error(
+                    &self.spec,
+                    "root",
+                    format!("must render an absolute directory, got {got}"),
+                ))
+            }
+        }
+    }
+
+    /// The project file to trust before the Source's acting calls run, while it is not.
+    fn untrusted(&self) -> Option<String> {
+        self.spec.project.as_ref()?.untrusted.clone()
     }
 
     /// The `~` instance's directory: the daemon's own `HOME`.
@@ -564,6 +636,7 @@ impl ConfigSource {
             Some(cwd),
             crate::run::reads_here(),
             format!("{}.{}", self.spec.provider, self.spec.name),
+            self.untrusted(),
         );
         with_ctx(ctx, || self.render_lines(path))
     }
@@ -659,51 +732,35 @@ impl Source for ConfigSource {
     /// none). A line that fails to render, or renders something other than an
     /// absolute directory, is an `Err`: never the instance at `~`.
     fn root(&self, dir: &str) -> Result<Option<String>, String> {
-        let Some(line) = self.spec.root.as_deref() else {
-            return Ok(None);
+        let found = self.rendered_root(dir)?;
+        let Some(scope) = &self.spec.project else {
+            return Ok(found);
         };
-        // A root is no run's input: what the walk finds is kept per directory
-        // (`ProviderRegistry`'s kept roots), not checked as a record's files.
-        let jinja = daemon_engine_env(self.plugins.clone());
-        let context = MjValue::from_pairs([
-            ("env", MjValue::from(Serde(&*self.env))),
-            ("_", self.underscore(&jinja)),
-        ]);
-        let origin = format!("{}.{}", self.spec.provider, self.spec.name);
-        let rendered = with_ctx(
-            source_ctx(&self.env, Some(dir.into()), None, origin),
-            || eval_line_with(&jinja, line, context),
-        )
-        .map_err(|e| stage_error(&self.spec, "root", e))?;
-        match rendered {
-            None => Ok(None),
-            Some(Json::String(s)) if s.is_empty() => Ok(None),
-            Some(Json::String(s)) if Path::new(&s).is_absolute() => Ok(Some(s)),
-            Some(other) => {
-                let got = match other {
-                    Json::String(_) => "a relative path",
-                    other => kind(&other),
-                };
-                Err(stage_error(
-                    &self.spec,
-                    "root",
-                    format!("must render an absolute directory, got {got}"),
-                ))
-            }
-        }
+        // A project file's Source is rooted at its scope or below: a nearest one that found
+        // nothing has no instance, anything else outside the scope is the scope.
+        Ok(match found {
+            Some(root) if Path::new(&root).starts_with(&scope.dir) => Some(root),
+            None if self.spec.root.is_some() && self.meta.schedule.nearest => None,
+            _ => Some(scope.dir.clone()),
+        })
     }
 
     /// The `root` line: Sources of one provider with the same line find their
     /// root alike, so one request renders it once.
     fn root_key(&self) -> String {
-        self.spec
+        let key = self
+            .spec
             .root
             .clone()
-            .unwrap_or_else(|| self.spec.name.clone())
+            .unwrap_or_else(|| self.spec.name.clone());
+        match &self.spec.project {
+            None => key,
+            Some(scope) => format!("{}\0{key}", scope.dir),
+        }
     }
 
     fn has_root(&self) -> bool {
-        self.spec.root.is_some()
+        self.spec.root.is_some() || self.spec.project.is_some()
     }
 }
 
@@ -715,6 +772,7 @@ fn source_ctx(
     cwd: Option<PathBuf>,
     touched: Option<Arc<Touched>>,
     origin: String,
+    untrusted: Option<String>,
 ) -> Arc<EngineCtx> {
     let ctx = EngineCtx {
         env: env.clone(),
@@ -731,8 +789,8 @@ fn source_ctx(
         // Where `_.url()` is: the network is a Source's.
         network: true,
         net: Default::default(),
-        // A Source is the user's config or comb's: never a project file's.
-        untrusted: Default::default(),
+        // A Source an untrusted project file defines reads, but does not act.
+        untrusted: std::sync::Mutex::new(untrusted),
     };
     Arc::new(ctx)
 }
@@ -813,6 +871,7 @@ mod tests {
             data: data.into(),
             result,
             recorded: recorded(),
+            project: None,
         }
     }
 

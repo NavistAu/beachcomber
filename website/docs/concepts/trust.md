@@ -36,11 +36,15 @@ $ cd ~/ws/shop/src && comb get prompt.tools
 - **Where it applies.** comb finds every `.comb.toml` from the directory a read asks about up to `$HOME`. Each is a
   layer at its own directory: a nearer file's leaf beats a farther one's, and any of them beats your own config,
   which is the default for everywhere. Outside the project nothing changes.
-- **When it changes.** The next read beneath it sees the edit, a new file, or a removed one. A file no read has
+- **Sources too.** A `[daemon.providers.<p>.sources.<s>]` in the file defines (or redefines) that Source for its
+  directory and below: a Source with no `root` line has one instance, at the file's directory, and one whose `root`
+  finds a directory above the file's is rooted at the file's. Elsewhere your own definition, if any, runs as before.
+- **When it changes.** The next read beneath it sees the edit, a new file, or a removed one. The instances of a
+  Source the edit changed run again against the new text, keeping their values until they do. A file no read has
   reached for 30 minutes is let go, as an idle value is.
 - **What it may not set.** Settings that change comb everywhere (`[daemon] socket_path`, `log_level`, `budget`,
-  `[daemon.plugin]`, a provider's `cache` decay) are ignored, with a warning. So are Sources (`[daemon.providers.<p>
-  .sources.<s>]`) for now: put those in your own config.
+  `[daemon.plugin]`) are ignored, with a warning, and so are a provider's own `result`, `return`, `enabled` and
+  `cache`, and a Source's `enabled`: they shape every read of the provider, so they are yours to set.
 - **More than one file.** `include = [".comb/*.toml"]` reads more files after it, in order, a later one winning. A
   path is relative to the project file's directory, may use `~`, and may point anywhere.
 

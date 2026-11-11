@@ -156,15 +156,19 @@ files and trust](../concepts/trust.md).
 | `include` | top level of `.comb.toml` only | a list of paths or globs, relative to its directory, `~` expanded; each match read after it in name order, a later one winning. Each is part of what `comb trust` approves |
 | `[client.providers.<p>]` | yes | templates, vars and macros, as in your own config |
 | `[daemon.providers.<p>] template` | yes | the provider's `template` line, rendered over the file's own `[client]` tree |
-| any other key of `[daemon.providers.<p>]` (`sources`, `result`, `return`, `enabled`, `cache`) | no, with a warning | Sources in a project file are not applied yet; set them in your own config |
+| `[daemon.providers.<p>.sources.<s>]` | yes, at its directory and below | a Source, or a change to one of yours, as in your own config (a Source's `enabled` excepted). Rooted at the file's directory or below it: no `root` line is one instance there, a `root` above it is the file's directory |
+| any other key of `[daemon.providers.<p>]` (`result`, `return`, `enabled`, `cache`) | no, with a warning | they shape every read of the provider: set them in your own config |
 | any other `[daemon]` key, `[daemon.plugin]`, anything else | no, with a warning | what changes comb everywhere is yours to set |
 
 - **Trust.** A file and its includes are approved together, by SHA-256, with `comb trust`. Until then, and after any
-  edit, its read-only parts apply and its acting calls (`_.exec`, `_.execa`) fail with `exec() is disabled: <file> is
-  not trusted (comb trust <file>)`; a cached leaf keeps its last value.
+  edit, its read-only parts apply and its acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, a `listening` probe
+  of another host) fail with `exec() is disabled: <file> is not trusted (comb trust <file>)`, in a template and in a
+  Source alike; a cached leaf, and a Source's last good value, stand.
 - **Kept current.** Each read beneath a file checks it (one `stat` per file it is made of) and reloads it when it
   changed; a new file is found by the next read beneath it, from the stamps the read's own path resolution takes, and
-  a removed one drops its layer. A file no read has reached for 30 minutes is let go, its records with it.
+  a removed one drops its layer. A Source the file changes runs again at its instances beneath the file (keeping its
+  value until it does); one only the file defined goes with it. A file no read has reached for 30 minutes is let go,
+  its records with it.
 - **Warnings** (an ignored key, an include matching nothing, a template that does not compile, the file untrusted)
   are lines of `comb get -v` at any directory beneath it, and lines of the daemon's log.
 

@@ -194,6 +194,7 @@ pub fn build(
                 data,
                 result,
                 recorded,
+                project: None,
             });
         }
         if specs.is_empty() {

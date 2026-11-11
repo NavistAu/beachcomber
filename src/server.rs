@@ -91,11 +91,8 @@ impl Server {
         watchers: Arc<WatcherRegistry>,
         config: Config,
     ) -> Self {
-        let projects = Arc::new(if config.config_file().is_some() {
-            crate::project::Projects::new(crate::trust::registry_path())
-        } else {
-            crate::project::Projects::off()
-        });
+        // None until the daemon hands its own over ([`Self::with_projects`]).
+        let projects = Arc::new(crate::project::Projects::off());
         Self {
             ctx: Ctx {
                 socket_path,
@@ -112,6 +109,12 @@ impl Server {
                 projects,
             },
         }
+    }
+
+    /// Serve reads with `projects`, the daemon's own (wired to its scheduler and watched).
+    pub fn with_projects(mut self, projects: Arc<crate::project::Projects>) -> Self {
+        self.ctx.projects = projects;
+        self
     }
 
     /// Attach reaper health state for introspect surfacing (daemon path only).

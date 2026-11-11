@@ -55,8 +55,9 @@ pub struct EngineCtx {
     pub network: bool,
     /// What `_.net` has read in this render ([`crate::library::host`]).
     pub net: crate::library::host::NetCache,
-    /// The project file the leaf being rendered came from, when that file is not trusted: its
-    /// acting calls (`exec`, `execa`) fail naming it. Set per leaf, as `origin` is.
+    /// The project file the leaf or Source being rendered came from, when that file is not
+    /// trusted: its acting calls (`exec`, `execa`, `url`, `plugin`, a `listening` probe of
+    /// another host) fail naming it. Set per leaf, as `origin` is, or per Source.
     pub untrusted: std::sync::Mutex<Option<String>>,
 }
 
@@ -110,6 +111,12 @@ impl EngineCtx {
         if !self.allow_exec {
             return Some("exec() is disabled in this context".to_string());
         }
+        self.untrusted_refusal(function)
+    }
+
+    /// Why an acting call (`exec`, `execa`, `url`, `plugin`, a `listening` probe of another
+    /// host) may not run because the line is an untrusted project file's: `None` when it is not.
+    pub fn untrusted_refusal(&self, function: &str) -> Option<String> {
         let file = self.untrusted.lock().unwrap_or_else(|p| p.into_inner());
         file.as_ref().map(|file| {
             format!("{function}() is disabled: {file} is not trusted (comb trust {file})")

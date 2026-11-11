@@ -209,7 +209,7 @@ pub(super) fn start_for_read(
     root: Option<&str>,
     read: Read,
 ) -> Option<Pending> {
-    let source = registry.source(provider, source_name)?;
+    let source = registry.source_at(provider, source_name, root)?;
     let want = if read.force {
         Want::Forced
     } else {
@@ -560,15 +560,27 @@ pub(super) async fn handle_get(
     // path, parsed target, and the warming demand. Get and Watch both
     // build this so they share identical key semantics.
     let requested = path;
-    let plan = match QueryPlan::build(key, requested, registry) {
+    let mut plan = match QueryPlan::build(key, requested, registry) {
         Ok(plan) => plan,
         Err(msg) => return Response::error(msg),
     };
-    let provider_name = plan.provider.as_str();
-    // The project files on the read's chain are in force before anything is read.
-    ctx.projects
+    // The project files on the read's chain are in force before anything is read: when that
+    // put their Sources in force, the read is planned again under the registry that has them.
+    let swapped = ctx
+        .projects
         .ensure(&plan.requested_path, plan.walked.as_ref(), cache, registry)
         .await;
+    let registry = match &swapped {
+        Some(next) => {
+            plan = match QueryPlan::build(key, requested, next) {
+                Ok(plan) => plan,
+                Err(msg) => return Response::error(msg),
+            };
+            next
+        }
+        None => registry,
+    };
+    let provider_name = plan.provider.as_str();
 
     // `p:cache` reports on what is cached: nothing is warmed, no demand
     // is signalled, and no template is attached. It reports the records

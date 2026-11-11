@@ -10,6 +10,11 @@
 //!   template` lines are seeded as the user's config files are ([`crate::daemon::seed::plan`]),
 //!   but at the file's directory, so a read beneath it takes the nearest file's leaf, as values
 //!   merge up the chain. Never a `put`.
+//! - **Its Sources** (`[daemon.providers.<p>.sources.<s>]`) apply at its directory and below:
+//!   the files in force are handed to the registry as overlays
+//!   ([`crate::provider::scoped`]), and a change to them (a file loaded, edited, trusted or
+//!   dropped) puts a registry with the new overlays in force as a config reload does, so the
+//!   instances under it run again against the new definition, or go.
 //! - **Kept current** as a record is: each read beneath a layer stamps its files (the file and
 //!   what it includes), and an edit reloads the layer; a removed file drops it. A layer no read
 //!   has reached for [`IDLE`] is dropped as an idle key is evicted.
@@ -20,8 +25,10 @@
 
 use super::{FILE_NAME, Read};
 use crate::cache::{Cache, Origin, Validity};
-use crate::provider::registry::ProviderRegistry;
+use crate::provider::registry::{ProviderRegistry, RegistryHandle};
+use crate::provider::scoped::Overlay;
 use crate::query::{Dir, Home};
+use crate::scheduler::{SchedulerHandle, SchedulerMessage};
 use crate::trust::{self, Standing};
 use dashmap::DashMap;
 use std::collections::HashMap;
@@ -58,7 +65,19 @@ struct Layer {
     warnings: Arc<[String]>,
     /// The namespaces it wrote at `dir`.
     namespaces: Vec<String>,
+    /// Its `[daemon.providers]` Sources: each provider's `sources`.
+    sources: toml::Table,
     used: Instant,
+}
+
+/// What puts a registry with the project files' Sources in force: the daemon's.
+struct Wiring {
+    cache: Arc<Cache>,
+    handle: RegistryHandle,
+    scheduler: SchedulerHandle,
+    /// The last registry sent to the scheduler, which the handle lags: the next reload, the
+    /// config watch's or this one's, adopts from it.
+    last: Arc<tokio::sync::Mutex<Arc<ProviderRegistry>>>,
 }
 
 /// The trust registry as last read, and the stamp of its file.
@@ -77,6 +96,13 @@ pub struct Projects {
     /// Layers dropped where no cache was at hand: their records go at the next read.
     dropped: Mutex<Vec<Layer>>,
     swept: Mutex<Instant>,
+    wiring: std::sync::OnceLock<Wiring>,
+    /// The overlays the registry in force was given, and what it said of them.
+    applied: Mutex<(Vec<Overlay>, Vec<String>)>,
+    /// Counts each change to the layers in force; `applied_at` is the count the overlays in
+    /// force were taken at, so a read with nothing changed computes none.
+    generation: std::sync::atomic::AtomicU64,
+    applied_at: std::sync::atomic::AtomicU64,
 }
 
 /// The untrusted layers a read reaches, by the label their records carry: the leaves they set
@@ -102,7 +128,37 @@ impl Projects {
             layers: DashMap::new(),
             dropped: Mutex::new(Vec::new()),
             swept: Mutex::new(Instant::now()),
+            wiring: std::sync::OnceLock::new(),
+            applied: Mutex::new((Vec::new(), Vec::new())),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            applied_at: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// Give the project files what they need to put their Sources in force (`last` is the
+    /// registry in force, the one the config watch reloads from too).
+    pub fn wire(&self, cache: &Arc<Cache>, handle: &RegistryHandle, scheduler: &SchedulerHandle) {
+        let last = Arc::new(tokio::sync::Mutex::new(handle.current()));
+        let _ = self.wiring.set(Wiring {
+            cache: cache.clone(),
+            handle: handle.clone(),
+            scheduler: scheduler.clone(),
+            last,
+        });
+    }
+
+    /// The registry the config watch reloads from, shared with the project files' reloads.
+    pub fn last(&self) -> Option<Arc<tokio::sync::Mutex<Arc<ProviderRegistry>>>> {
+        self.wiring.get().map(|w| w.last.clone())
+    }
+
+    /// The overlays in force: what a reload of the user's config layers its Sources under.
+    pub fn applied(&self) -> Vec<Overlay> {
+        self.applied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .clone()
     }
 
     /// None at all: a daemon handed a configuration in memory reads no file it was not given.
@@ -165,23 +221,29 @@ impl Projects {
     /// Bring the layers on `dir`'s chain into force for a read there: found, loaded or
     /// reloaded, their standings current. A directory with no project file costs the kept
     /// walk's stamps only.
+    /// When that put a registry with other Sources in force, it comes back: the read goes
+    /// on with it.
     pub async fn ensure(
         self: &Arc<Self>,
         dir: &Dir,
         by: Option<&crate::query::Walked>,
         cache: &Arc<Cache>,
         registry: &Arc<ProviderRegistry>,
-    ) {
-        let Dir::At(at) = dir else { return };
+    ) -> Option<Arc<ProviderRegistry>> {
+        let Dir::At(at) = dir else { return None };
         if !self.enabled {
-            return;
+            return None;
         }
         let (files, walked) = self.files(at, by, registry.home());
         if walked {
             self.pending_drop(cache);
         }
         if files.is_empty() {
-            return;
+            // A layer the walk let go may have held Sources.
+            return match walked {
+                true => self.put_sources_in_force(registry).await,
+                false => None,
+            };
         }
         self.recheck_trust();
         let now = Instant::now();
@@ -211,6 +273,102 @@ impl Projects {
             .await;
         }
         self.sweep(cache);
+        self.put_sources_in_force(registry).await
+    }
+
+    /// The overlays of the layers in force: one per layer that sets Sources, holding those of
+    /// every layer from the outermost above it down to it, nearer winning.
+    fn overlays(&self) -> Vec<Overlay> {
+        let mut with: Vec<(PathBuf, String, toml::Table, bool)> = self
+            .layers
+            .iter()
+            .filter(|l| !l.sources.is_empty())
+            .map(|l| (l.key().clone(), l.dir.clone(), l.sources.clone(), l.trusted))
+            .collect();
+        with.sort_by_key(|(_, dir, ..)| Path::new(dir).components().count());
+        let mut out = Vec::new();
+        for (file, dir, ..) in &with {
+            let mut merged = toml::Value::Table(toml::Table::new());
+            let mut untrusted = None;
+            for (f, d, sources, trusted) in &with {
+                if Path::new(dir).starts_with(d) {
+                    crate::config::deep_merge_toml(
+                        &mut merged,
+                        toml::Value::Table(sources.clone()),
+                    );
+                    if !trusted && untrusted.is_none() {
+                        untrusted = Some(f.display().to_string());
+                    }
+                }
+            }
+            out.push(Overlay {
+                file: file.clone(),
+                scope: dir.clone(),
+                providers: merged.as_table().cloned().unwrap_or_default(),
+                untrusted,
+            });
+        }
+        out
+    }
+
+    /// Put a registry with the overlays of the layers in force in place of `registry`, when
+    /// they are not the ones it has, as a config reload does: the instances of each Source
+    /// they change are evicted and run again. Waits until it is in force, and returns it.
+    async fn put_sources_in_force(
+        &self,
+        registry: &Arc<ProviderRegistry>,
+    ) -> Option<Arc<ProviderRegistry>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let generation = self.generation.load(SeqCst);
+        if generation == self.applied_at.load(SeqCst) {
+            return None;
+        }
+        let overlays = self.overlays();
+        if overlays == self.applied() {
+            self.applied_at.fetch_max(generation, SeqCst);
+            return None;
+        }
+        let wiring = self.wiring.get()?;
+        let mut last = wiring.last.lock().await;
+        // Another read put these in force while this one waited.
+        if overlays == self.applied() {
+            self.applied_at.fetch_max(generation, SeqCst);
+            return (!Arc::ptr_eq(&wiring.handle.current(), registry))
+                .then(|| wiring.handle.current());
+        }
+        let previous = last.clone();
+        let (cache, given) = (wiring.cache.clone(), overlays.clone());
+        // Only the project files' Sources are built: the user's stay as they are.
+        let (next, warnings) = tokio::task::spawn_blocking(move || {
+            let (next, warnings) = previous.with_projects(&given);
+            (next.adopt(&previous, &cache), warnings)
+        })
+        .await
+        .ok()?;
+        for w in &warnings {
+            tracing::warn!("{w}");
+        }
+        *self.applied.lock().unwrap_or_else(|e| e.into_inner()) = (overlays, warnings);
+        self.applied_at.fetch_max(generation, SeqCst);
+        let mut swapped = wiring.handle.subscribe();
+        wiring
+            .scheduler
+            .send(SchedulerMessage::Reload {
+                next: next.clone(),
+                registry: wiring.handle.clone(),
+            })
+            .await;
+        *last = next.clone();
+        drop(last);
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while !Arc::ptr_eq(&swapped.borrow_and_update(), &next) {
+                if swapped.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+        .await;
+        Some(wiring.handle.current())
     }
 
     /// The registry, read again when its file moved; each layer's standing looked up again.
@@ -231,6 +389,8 @@ impl Projects {
         state.registry = Arc::new(registry);
         state.stamp = stamp;
         if changed {
+            self.generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             for mut layer in self.layers.iter_mut() {
                 layer.trusted = standing_of(&state.registry, &layer.members) == Standing::Approved;
             }
@@ -273,6 +433,7 @@ impl Projects {
             mut warnings,
             errors,
         } = read;
+        let (layer, sources) = split_sources(file, layer, &mut warnings);
         let members: Vec<_> = closure
             .members()
             .iter()
@@ -313,19 +474,6 @@ impl Projects {
                     ));
                 }
             }
-            if let Some(providers) = config.daemon().providers.as_table() {
-                for (p, table) in providers {
-                    for key in table.as_table().into_iter().flat_map(|t| t.keys()) {
-                        if key != "template" {
-                            warnings.push(format!(
-                                "{}: [daemon.providers.{p}] {key} is not applied: a project file \
-                                 does not define Sources yet; put it in your own config",
-                                file.display()
-                            ));
-                        }
-                    }
-                }
-            }
         }
         for w in &warnings {
             tracing::warn!("{w}");
@@ -337,6 +485,8 @@ impl Projects {
                 file.display()
             );
         }
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let before: Vec<String> = self
             .layers
             .get(file)
@@ -362,6 +512,11 @@ impl Projects {
                 trusted,
                 warnings: warnings.into(),
                 namespaces,
+                sources: if errors.is_empty() {
+                    sources
+                } else {
+                    toml::Table::new()
+                },
                 used: Instant::now(),
             },
         );
@@ -371,6 +526,8 @@ impl Projects {
     /// Drop `file`'s layer: the next read that reaches it drops its records
     /// ([`Self::pending_drop`]).
     fn forget(&self, file: &Path) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some((_, layer)) = self.layers.remove(file) {
             self.dropped
                 .lock()
@@ -455,6 +612,9 @@ impl Projects {
                     ));
                 }
                 out.extend(layer.warnings.iter().cloned());
+                let shown = file.display().to_string();
+                let applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+                out.extend(applied.1.iter().filter(|w| w.starts_with(&shown)).cloned());
             }
         }
         out
@@ -512,4 +672,56 @@ fn standing_of(
     } else {
         Standing::Changed(Vec::new())
     }
+}
+
+/// Take the Sources out of a project file's `layer`: each provider's `sources` table (`_`'s
+/// too), which the registry layers over the user's ([`Projects::overlays`]). What else a
+/// provider's table holds besides its `template` is warned of: a provider's `result`,
+/// `return`, `enabled` and `cache` are the user's (they shape every read of the provider), as
+/// is a Source's `enabled`.
+fn split_sources(
+    file: &Path,
+    mut layer: toml::Value,
+    warnings: &mut Vec<String>,
+) -> (toml::Value, toml::Table) {
+    let mut sources = toml::Table::new();
+    let Some(providers) = layer
+        .get_mut("daemon")
+        .and_then(|d| d.get_mut("providers"))
+        .and_then(toml::Value::as_table_mut)
+    else {
+        return (layer, sources);
+    };
+    for (p, table) in providers.iter_mut() {
+        let Some(table) = table.as_table_mut() else {
+            continue;
+        };
+        for key in table.keys() {
+            if key != "template" && key != "sources" {
+                warnings.push(format!(
+                    "{}: [daemon.providers.{p}] {key} is not applied: a project file sets a \
+                     provider's templates and Sources; put it in your own config",
+                    file.display()
+                ));
+            }
+        }
+        table.retain(|k, _| k == "template" || k == "sources");
+        if let Some(mut own) = table.remove("sources") {
+            for (s, source) in own.as_table_mut().into_iter().flatten() {
+                if let Some(t) = source.as_table_mut()
+                    && t.remove("enabled").is_some()
+                {
+                    warnings.push(format!(
+                        "{}: [daemon.providers.{p}.sources.{s}] enabled is not applied: \
+                         switching a Source is your own config's",
+                        file.display()
+                    ));
+                }
+            }
+            let mut entry = toml::Table::new();
+            entry.insert("sources".into(), own);
+            sources.insert(p.clone(), toml::Value::Table(entry));
+        }
+    }
+    (layer, sources)
 }

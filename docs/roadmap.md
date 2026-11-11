@@ -13,14 +13,11 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### General
 
-- [ ] **Sources in a project file.** `.comb.toml` and trust shipped (CHANGELOG) for templates, macros and vars; a
-      project file's `[daemon.providers.<p>.sources.<s>]` (and `result`, `return`, `enabled`, `cache`) is ignored with
-      a warning. Applying a Source at a directory and below means a Source whose body is chosen by its instance's root
-      (the nearest project file at or above it), with its acting calls off while the file is untrusted (a failed run
-      keeps the last good value), without a second registry: the scheduler, runs and lifecycle key instances by
-      `(provider, root, source)` alone. Also open: a project file's own macro libraries are imported under the
-      importer's trust, not their file's; an `fs` watch on a project file (today a read beneath it notices an edit, a
-      `watch` stream does not until then).
+- [ ] **A project file's macro libraries are imported under the importer's trust, not their file's.** A
+      `.comb.toml` that imports a macro library takes it into the importer's standing; the library's own file is not
+      in the approval closure.
+- [ ] **An `fs` watch on a project file.** Today a read beneath it notices an edit; a `watch` stream does not until
+      then.
 - [ ] **Precompute a directory's values before the prompt asks.** (Measured with `.comb.toml`, release build: the
       first read in a new directory with a project file is 0.22 ms over the socket against 0.17 ms without one, and the
       same within noise through `comb get`; the project file adds no lag worth precomputing for.) Entering a directory with a project file, or

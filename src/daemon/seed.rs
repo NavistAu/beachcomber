@@ -112,6 +112,7 @@ impl Seed {
 /// daemon takes the mtime backstop alone, polled at that interval, because
 /// registering a kernel fs-event watch costs about 1.2s per call on macOS and
 /// a test that is not about the native backend should not pay it.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_config_seeding(
     cache: &Arc<Cache>,
     registry: &RegistryHandle,
@@ -120,6 +121,7 @@ pub fn spawn_config_seeding(
     cancel: &CancellationToken,
     polling_watch: Option<Duration>,
     scheduler: &SchedulerHandle,
+    projects: &Arc<crate::project::Projects>,
 ) {
     if config.config_file().is_none() {
         return;
@@ -139,7 +141,11 @@ pub fn spawn_config_seeding(
     // until the scheduler has handled the message: the next edit adopts from
     // this one, so two edits in quick succession do not lose what the first
     // carried.
-    let mut last = registry.current();
+    // Shared with the project files, whose Sources a reload puts in force the same way.
+    let shared = projects
+        .last()
+        .unwrap_or_else(|| Arc::new(tokio::sync::Mutex::new(registry.current())));
+    let projects = projects.clone();
     let (interval, fs_events) = match polling_watch {
         None => (super::config_watch::CONFIG_WATCH_POLL_INTERVAL, true),
         Some(interval) => (interval, false),
@@ -152,6 +158,19 @@ pub fn spawn_config_seeding(
         move |kind, loaded| match kind {
             // What was compared and reloaded is what the gate validated.
             super::config_watch::ChangeKind::Providers => {
+                let mut loaded = loaded;
+                // The project files' Sources stand over the user's new config as over the old,
+                // layered over it as it loaded ([`ProviderRegistry::with_projects`]).
+                let applied = projects.applied();
+                if !applied.is_empty() {
+                    let base = Arc::new(std::mem::take(&mut loaded.registry));
+                    let (layered, warnings) = base.with_projects(&applied);
+                    for w in warnings {
+                        tracing::warn!("{w}");
+                    }
+                    loaded.registry = layered;
+                }
+                let mut last = shared.blocking_lock();
                 reload_providers(&cache, &registry, &scheduler, &mut last, loaded);
             }
             super::config_watch::ChangeKind::Settings => {

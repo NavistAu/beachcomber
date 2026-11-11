@@ -30,11 +30,15 @@ pub(super) async fn handle_watch(
     // the one before it, so it is made again. Subscribed before the first plan
     // is made, so a reload during it is not missed.
     let mut swapped = handle.subscribe();
-    let registry = swapped.borrow_and_update().clone();
-    if let Ok((dir, by)) = crate::query::Dir::requested_walked(requested, registry.home()) {
-        ctx.projects
+    let mut registry = swapped.borrow_and_update().clone();
+    if let Ok((dir, by)) = crate::query::Dir::requested_walked(requested, registry.home())
+        && let Some(next) = ctx
+            .projects
             .ensure(&dir, by.as_ref(), cache, &registry)
-            .await;
+            .await
+    {
+        swapped.borrow_and_update();
+        registry = next;
     }
     let mut setup = match watch_setup(&key, requested, registry, scheduler, watchers).await {
         Ok(setup) => setup,

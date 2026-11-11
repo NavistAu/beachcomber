@@ -156,6 +156,9 @@ fn listening(ctx: &EngineCtx, target: &MjValue) -> Result<MjValue, Error> {
         }
         Target::Local(addrs) => connects(addrs),
         Target::Host(host, port) => {
+            if let Some(refused) = ctx.untrusted_refusal("listening") {
+                return Err(op_error(refused));
+            }
             if !ctx.network {
                 return Err(op_error(
                     "listening(): a host other than this one is the network, which runs only in a Source's lines",

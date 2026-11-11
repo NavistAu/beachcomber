@@ -10,12 +10,13 @@ fn daemon() -> (TestDaemon, PathBuf) {
     let home = socket.dir.path().join("home");
     let xdg = socket.dir.path().join("xdg");
     std::fs::create_dir_all(xdg.join("beachcomber")).unwrap();
-    for d in ["a/sub", "b", "c", "d", "e"] {
+    for d in ["a/sub", "b", "c", "d", "e", "f/sub", "g", "h/sub"] {
         std::fs::create_dir_all(home.join("ws").join(d)).unwrap();
     }
     std::fs::write(
         xdg.join("beachcomber").join("config.toml"),
-        "[client.providers.pt]\ntemplate.tools = \"every tool\"\n",
+        "[client.providers.pt]\ntemplate.tools = \"every tool\"\n\
+         [daemon.providers.us.sources.s]\ndata = \"{{ 'user' }}\"\nresult.v = \"{{ data }}\"\n",
     )
     .unwrap();
     (TestDaemon::serve_in(socket, home.clone(), xdg), home)
@@ -30,6 +31,8 @@ fn the_cases_share_one_daemon() {
     an_include_is_in_the_closure_and_a_removed_file_drops_its_layer(&d, &home);
     comb_trust_reviews_and_refuses_without_a_terminal(&d, &home);
     a_cached_leaf_keeps_its_last_value_once_its_file_is_untrusted(&d, &home);
+    a_project_file_defines_sources_for_its_directory_and_below(&d, &home);
+    a_project_file_redefines_a_users_source_beneath_it_alone(&d, &home);
 }
 
 fn get(d: &TestDaemon, cwd: &Path, key: &str) -> std::process::Output {
@@ -229,4 +232,81 @@ fn a_cached_leaf_keeps_its_last_value_once_its_file_is_untrusted(d: &TestDaemon,
     assert!(out.status.success());
     assert_eq!(text(&out), "one");
     assert!(err(&out).contains("its last value stands"), "{}", err(&out));
+}
+
+const SOURCES: &str = "[daemon.providers.proj.sources.v]\ndata = \"{{ 'read-only' }}\"\n\
+                       result.v = \"{{ data }}\"\n\
+                       [daemon.providers.proj.sources.x]\n\
+                       data = \"{{ _.exec('echo ran') | trim }}\"\nresult.x = \"{{ data }}\"\n";
+
+fn a_project_file_defines_sources_for_its_directory_and_below(d: &TestDaemon, home: &Path) {
+    let f = home.join("ws/f");
+    let file = f.join(".comb.toml");
+    std::fs::write(&file, SOURCES).unwrap();
+
+    // Untrusted, a Source reads; one that acts fails, as a failed run does (no value), naming
+    // the file to trust.
+    assert_eq!(text(&get(d, &f, "proj.v")), "read-only");
+    assert_eq!(text(&get(d, &f.join("sub"), "proj.v")), "read-only");
+    let out = d.comb(&f).args(["get", "-v", "proj.x"]).output().unwrap();
+    assert_eq!(text(&out), "", "{}", err(&out));
+    assert!(
+        err(&out).contains("is not trusted (comb trust "),
+        "{}",
+        err(&out)
+    );
+    // Outside its directory the Source is nowhere.
+    let out = get(d, &home.join("ws/g"), "proj.v");
+    assert_eq!(text(&out), "", "{}", err(&out));
+
+    // The review lists each Source leaf, the acting one marked.
+    let review = text(&d.comb(&f).args(["trust", ".comb.toml"]).output().unwrap());
+    assert!(
+        review.contains("proj:source") && review.contains("! exec"),
+        "{review}"
+    );
+
+    approve(home, &file);
+    assert_eq!(text(&get(d, &f, "proj.x")), "ran");
+
+    // An edit re-evaluates against the new text with the acting calls off: the read-only
+    // Source takes the edit, the acting one keeps its last good value.
+    std::fs::write(&file, SOURCES.replace("read-only", "edited")).unwrap();
+    assert_eq!(text(&get(d, &f, "proj.v")), "edited");
+    let out = d.comb(&f).args(["get", "-v", "proj.x"]).output().unwrap();
+    assert_eq!(text(&out), "ran", "{}", err(&out));
+
+    // Gone, its Sources go with it.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(text(&get(d, &f, "proj.v")), "");
+}
+
+fn a_project_file_redefines_a_users_source_beneath_it_alone(d: &TestDaemon, home: &Path) {
+    let h = home.join("ws/h");
+    assert_eq!(text(&get(d, &h, "us.v")), "user");
+    std::fs::write(
+        h.join(".comb.toml"),
+        "[daemon.providers.us.sources.s]\ndata = \"{{ 'project' }}\"\n",
+    )
+    .unwrap();
+    assert_eq!(text(&get(d, &h.join("sub"), "us.v")), "project");
+    assert_eq!(text(&get(d, &h, "us.v")), "project");
+    assert_eq!(text(&get(d, home, "us.v")), "user");
+    assert_eq!(text(&get(d, &home.join("ws/b"), "us.v")), "user");
+
+    // The user's config edited: the project file's Source stands over the new one as over the
+    // old, and the new one is the user's everywhere else.
+    let config = home.parent().unwrap().join("xdg/beachcomber/config.toml");
+    let was = std::fs::read_to_string(&config).unwrap();
+    crate::common::mtime::write_ahead(&config, &was.replace("'user'", "'edited'"));
+    crate::common::poll::poll_until_eq(
+        "the user's edit in force",
+        std::time::Duration::from_secs(10),
+        std::time::Duration::from_millis(20),
+        || text(&get(d, home, "us.v")),
+        "edited".to_string(),
+    );
+    assert_eq!(text(&get(d, &h, "us.v")), "project");
+    std::fs::remove_file(h.join(".comb.toml")).unwrap();
+    assert_eq!(text(&get(d, &h, "us.v")), "edited");
 }
