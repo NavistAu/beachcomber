@@ -16,6 +16,7 @@ pub mod scheduler;
 pub mod server;
 pub mod shape;
 pub mod singleton;
+pub mod trust;
 pub mod watcher;
 pub mod watcher_registry;
 
