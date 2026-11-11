@@ -13,31 +13,17 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### General
 
-- [ ] **Trust for config and plugins not supplied by the user.** Today comb reads config only from the user's own
-      config directory (`defaults/`, `config.toml`, `conf.d/`), and a `put` needs a process already running as the
-      user, so every `exec()` sits behind a trust decision the user already made. A project file (below) and
-      third-party plugins break that (vim's `exrc` problem). The rule: **an untrusted file may read, but not act**:
-      what only reads a value (the `Pure`, `Clock`, `Io` and `Memo` tiers of `libbeachcomber::library::Tier`) runs
-      as the user's own lines do, and what acts on something else needs trust — the `Exec` tier (`exec()`) and the
-      `Daemon` tier (`url()`, whose request carries data out in its URL, and `plugin()`, which runs a library's
-      code), which fail as `exec() is disabled in this context` does. The tier is declared beside each function in
-      `library/mod.rs`, so a new function says which side it is on where it is added. Trust is per file and per content, in the style of `direnv allow` and hush: a sha256 of the file
-      keyed by its resolved path, an edit untrusted until approved again, an unedited copy in a git worktree trusted
-      as its main checkout's is. Not a global `exec` on/off switch (considered and rejected 2026-10-07). The review
-      is comb's own: render what the file would change (its leaves, as `comb status --tree` lays out layers) and
-      what it would `exec()`. hush (`src/eval.rs`, `is_trusted` / `record_trust`) and ambit (`config.py`, `trusted`)
-      keep the same registry; extract it as a small Rust crate when this starts (the registry, the worktree rule,
-      the private-file write, helpers a review renders with), with ambit calling it or keeping its own 20 lines.
-- [ ] **A project config file in a directory.** Config today is global, so there is no way to shape what comb
-      feeds one project's prompt: in a tool-heavy directory it drowns in `mise` tools. A file in the project
-      (`.combrc`, `.beachcomber.toml`?) would carry that directory's config: templates, Sources and settings that
-      apply at it and below, nearer beating farther as values do. Conceptually close to a `put` at a directory,
-      which already gives one project its own value or template (`comb p --path ~/ws/proj …`), but its own
-      mechanism: a config layer found on the directory chain and watched for edits, not a put. Open: its
-      discovery, how it composes with the user's config, and what of `[daemon]` it may set. Needs trust (above),
-      since the file comes from whoever wrote the repo. Acceptance: a project's prompt shows an allowlist of its
-      `mise` tools instead of every one.
-- [ ] **Precompute a directory's values before the prompt asks.** Entering a directory with a project file, or
+- [ ] **Sources in a project file.** `.comb.toml` and trust shipped (CHANGELOG) for templates, macros and vars; a
+      project file's `[daemon.providers.<p>.sources.<s>]` (and `result`, `return`, `enabled`, `cache`) is ignored with
+      a warning. Applying a Source at a directory and below means a Source whose body is chosen by its instance's root
+      (the nearest project file at or above it), with its acting calls off while the file is untrusted (a failed run
+      keeps the last good value), without a second registry: the scheduler, runs and lifecycle key instances by
+      `(provider, root, source)` alone. Also open: a project file's own macro libraries are imported under the
+      importer's trust, not their file's; an `fs` watch on a project file (today a read beneath it notices an edit, a
+      `watch` stream does not until then).
+- [ ] **Precompute a directory's values before the prompt asks.** (Measured with `.comb.toml`, release build: the
+      first read in a new directory with a project file is 0.22 ms over the socket against 0.17 ms without one, and the
+      same within noise through `comb get`; the project file adds no lag worth precomputing for.) Entering a directory with a project file, or
       one direnv binds an environment to, starts cold: the first prompt waits for every Source it reads to run.
       The daemon could warm them ahead of the read: when a project file is trusted or edited, and when direnv
       exports an environment for a directory (ingest it, and key the env-derived entries by `(path, that env)`),

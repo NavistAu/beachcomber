@@ -37,6 +37,8 @@ A template is recognised by its tags, never by not being a format's name: `-f` w
 | `comb d` | `comb daemon` | — |
 | `comb k` | `comb kill` | — |
 | — | `comb migrate` | — |
+| — | `comb trust` | — |
+| — | `comb untrust` | — |
 
 A suffix applies only to a command that has `-f` and that format: `comb p.j` is `comb p takes no format`, and an unknown suffix is `unknown format suffix '.x'`.
 
@@ -643,3 +645,52 @@ comb migrate ~/.config/beachcomber/conf.d/10-mine.toml
 
 **Exit codes:** `0` when done or nothing to do, `2` when a file could not be migrated (unreadable, written for a newer
 comb, not writable); the rest are still migrated.
+
+## `comb trust` `<path>` | `--list`
+
+Review a project file (`.comb.toml`) or a plugin library, and approve it by its exact content. Untrusted, a project
+file applies its read-only parts with its acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, a `listening` probe
+of another host) off, and a plugin does not load. See [Project files and trust](../concepts/trust.md).
+
+- A **project file**: its leaves as `comb status --tree` lays them out (PROVIDER, FIELD, SOURCE, VALUE, PATH), each
+  file it includes named above them, an acting line marked `!` in SOURCE with what it calls (and in bold on a
+  terminal), then what comb ignores in it. A file changed since it was approved shows the change: `+` added, `-`
+  removed, `~` changed with the approved text on a `was` row under it.
+- A **plugin** (a Mach-O or ELF file): a header line with its path, size and SHA-256 (cut to its ends; `--no-trunc`
+  shows it whole), its symlink target if any, then a row per function it exports (read with `nm` from a copy of the
+  bytes reviewed), each marked `!` (it runs inside the daemon) with the config lines that call it (USED BY: a
+  Source's `provider.source  leaf`, or `-`), from your config and the project files you have approved. A library
+  changed since it was approved is marked `~` with the approved size and hash on a `was` line, and an export added or
+  gone `+` / `-`.
+- Then its standing (`trusted`, `not trusted (never approved here)`, `changed since it was trusted (edited)`), and,
+  when it is not trusted, `Trust <path>? [y/N]`, answered by one key, no Enter: `y` approves, any other (`n`, Enter,
+  Esc, Ctrl-C, Ctrl-D) declines, and a key typed before the question counts for nothing. Without a terminal on stdin
+  and stdout it asks nothing and exits 2 (`no terminal to ask on`), having printed the review.
+- What is approved is what was shown: the bytes read for the review, not the file as it is when you answer.
+- `--list` prints every approval: `trusted`, `changed` or `missing` now, its file (with how many it includes), how
+  long ago, and how it was given.
+
+```shell-session
+$ comb trust .comb.toml
+project file  ~/ws/shop/.comb.toml
+
+PROVIDER         FIELD     SOURCE   VALUE                              PATH
+prompt:template  ~ cmd     ! exec   {{ _.exec('make version') }}       ~/ws/shop
+                   └─ was  ! exec   {{ _.exec('make -s version') }}    ~/ws/shop
+prompt:template    tools     reads  node {{ mise.node }}               ~/ws/shop
+
+! 1 line(s) act: run a program, reach the network or load code. Untrusted, they are off and the rest applies.
+
+~/ws/shop/.comb.toml: changed since it was trusted (edited)
+Trust ~/ws/shop/.comb.toml? [y/N] n
+```
+
+The registry is `$XDG_STATE_HOME/beachcomber/trust.json` (else `~/.local/state/beachcomber/trust.json`), mode 0600,
+with `trust.json.log` (every approval and withdrawal, one JSON object per line) and `trust.json.snapshots/` (the
+approved content of project files and plugins, for the diff) beside it. The daemon notices an approval at its next read beneath
+the file; a plugin loads at its next call.
+
+## `comb untrust` `<path>`
+
+Withdraw the approval of a project file or plugin library. The project file's acting calls are off from the next read
+beneath it; a plugin already loaded stays loaded until the daemon restarts.
