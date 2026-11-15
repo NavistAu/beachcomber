@@ -10,6 +10,9 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
       by running the binary against them; see `CHANGELOG.md` Unreleased → Docs). What it did not do: for each claim in
       `website/docs/reference/` and `website/docs/internals/`, name the test that asserts it, and add one where none
       does. Goal: the next 0.6.1-class docs-said-X / code-did-Y bug fails a test before a user finds it.
+- [ ] **Sub-millisecond shell reads.** `eval "$(comb init zsh|bash|fish)"` wraps `comb` in a shell function that
+      sends `get`/`eval` to one shared per-user resolver over a FIFO pair, falling back to the binary. Design:
+      `docs/superpowers/specs/2026-11-15-shell-resolver-design.md`. Later: tmux, starship, editors.
 
 ### General
 
@@ -139,7 +142,10 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
       daemon's CPU per warm read in a 2026-11 profile). A memo is only correct if it sees any ancestor renamed or
       replaced by a symlink; a `stat` of the target cannot, and an `lstat` per component costs ~80% of realpath. It
       needs invalidation from directory events on the ancestors. `normalise_follows_the_tree_as_it_changes` pins
-      the behaviour a memo must keep.
+      the behaviour a memo must keep. A cheaper route, from the shell resolver work (2026-11-15): a read at the
+      caller's directory sends `getcwd`'s path, already physical; a request field saying so would let the daemon
+      skip the realpath for those exactly, with no memo. It must be threaded through `resolve::Fetch::get`. Worth
+      ~4–10 µs of the ~25 µs a warm `get` costs the daemon (spec `2026-11-15-shell-resolver-design.md`).
 - [ ] **Event-driven validity for a warm read.** `start_for_read` → `record_state` stats every recorded input on each
       read (and, for a Source that read others, each callee's state as well), and the climb re-derives its instances (`kept_root`, `next_instance`) per request. A fast path for an
       already-validated leaf means invalidating on file events instead of stat'ing on read, without a staleness
