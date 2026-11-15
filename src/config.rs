@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod compiled;
 pub mod migrate;
 
 /// Deep-merge `overlay` onto `base`: matching table keys recurse; everything
@@ -112,12 +113,12 @@ fn deserialize_duration_text<'de, D: serde::Deserializer<'de>>(
 /// read through [`Config::daemon`] and [`Config::client`].
 #[derive(Debug, Clone)]
 pub struct Config {
-    daemon: DaemonConfig,
+    daemon: std::sync::Arc<DaemonConfig>,
     /// `[client]`: what a client reads from the daemon's configuration; today
     /// only `providers` (`[client.providers.<p>] template.<leaf> = "…"`, seeded
     /// as `<p>:template.<leaf>`). A `toml::Value`, so that a `[client]` of the
     /// wrong type still composes and the per-file check can report it.
-    client: toml::Value,
+    client: std::sync::Arc<toml::Value>,
     /// The `config.toml` this config was loaded from, whether or not the file
     /// exists — `Config::conf_d_dir_for` gives the other half of the composed
     /// set, so the filename is spelled in one place. `Some` only for a
@@ -132,10 +133,10 @@ pub struct Config {
     /// the one source of truth. `errors()` were found in them and the daemon
     /// seeds its facets from them, so an edit after the load cannot slip past
     /// the check or be seeded unchecked. Empty for the default.
-    layers: Vec<(PathBuf, toml::Value)>,
+    layers: std::sync::Arc<Vec<(PathBuf, toml::Value)>>,
     /// `layers` deep-merged in order ([`deep_merge_toml`]): what the settings
     /// were read from, merged once.
-    composed: toml::Value,
+    composed: std::sync::Arc<toml::Value>,
     /// Everything wrong with `layers`, found once when they were composed: a
     /// file that could not be read or parsed, a rule a file breaks, a value
     /// the composition cannot hold.
@@ -240,11 +241,11 @@ pub struct DaemonConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            daemon: DaemonConfig::default(),
-            client: empty_table(),
+            daemon: Default::default(),
+            client: std::sync::Arc::new(empty_table()),
             config_path: None,
-            layers: Vec::new(),
-            composed: empty_table(),
+            layers: Default::default(),
+            composed: std::sync::Arc::new(empty_table()),
             errors: Vec::new(),
             socket_flag: None,
             puts_file: None,
@@ -382,7 +383,45 @@ impl Config {
     /// not restart into it. The settings of a composition that does not load
     /// are the defaults.
     pub fn load_from(config_path: &Path) -> Self {
-        Self::load_with(config_path, &migrate::Migrator::default())
+        // A process that watches its inputs ([`compiled::set_watching`])
+        // and has seen no change since its last load uses that load; one that
+        // saw a change reads the sources.
+        let changed = match compiled::watched(config_path) {
+            compiled::Watched::Quiet(config) => return config,
+            compiled::Watched::Changed => true,
+            compiled::Watched::Unwatched => false,
+        };
+        // Watched, then stamped, before the read: an edit during it is a
+        // miss next time.
+        let watch = compiled::Watch::new(config_path);
+        let inputs = compiled::inputs(config_path);
+        if !changed && let Some(config) = compiled::remembered(config_path, &inputs) {
+            return config;
+        }
+        let kept = if changed {
+            None
+        } else {
+            compiled::read(config_path, &inputs)
+        };
+        let read = match kept {
+            Some(read) => read,
+            None => {
+                let read = Self::read_layers_with(
+                    Some(&Self::defaults_dir_for(config_path)),
+                    Some(config_path),
+                    &Self::conf_d_dir_for(config_path),
+                    &migrate::Migrator::default(),
+                );
+                compiled::write(config_path, inputs.clone(), &read);
+                read
+            }
+        };
+        let migrated = !read.migrated.is_empty();
+        let config = Self::compose(read, Some(config_path.to_path_buf()));
+        if !migrated {
+            compiled::remember(config_path, inputs, &config, watch);
+        }
+        config
     }
 
     /// [`Self::load_from`], migrating with `migrator`.
@@ -454,11 +493,11 @@ impl Config {
             }
         };
         let mut config = Config {
-            daemon: composed.daemon,
-            client: composed.client,
+            daemon: std::sync::Arc::new(composed.daemon),
+            client: std::sync::Arc::new(composed.client),
             config_path,
-            layers,
-            composed: merged,
+            layers: std::sync::Arc::new(layers),
+            composed: std::sync::Arc::new(merged),
             errors: Vec::new(),
             socket_flag: None,
             puts_file: None,
@@ -768,7 +807,7 @@ impl Config {
     /// block already stands behind, with zero Sources.
     pub fn named_providers(&self) -> Vec<String> {
         let mut names = Vec::new();
-        for (root, client) in [(&self.client, true), (&self.daemon.providers, false)] {
+        for (root, client) in [(&*self.client, true), (&self.daemon.providers, false)] {
             // `[client]` nests the table under `providers`; `[daemon.providers]` is it.
             let table = if client {
                 root.get("providers")
@@ -800,7 +839,7 @@ impl Config {
     /// `[client.providers]` is applied in place. Only the two roots exist
     /// (`crate::shape::seeded::read` refuses any other), so nothing else is kept.
     pub fn settings(&self) -> toml::Value {
-        let mut composed = self.composed.clone();
+        let mut composed = (*self.composed).clone();
         if let Some(table) = composed.as_table_mut() {
             table.retain(|root, _| root == "client" || root == "daemon");
             for root in ["client", "daemon"] {
