@@ -8,6 +8,9 @@ Shell prompts run on every keypress that produces a new prompt line. If your pro
 
 Beachcomber solves this by keeping those values in a shared cache updated by a background daemon. Your prompt calls `comb g`, which reads from that cache over a Unix socket, so no tool runs on the call. The underlying tool (git, kubectl, etc.) runs on a timer in the background, not on your prompt's critical path.
 
+Each `comb g` still starts a process, about 5 ms. To skip that, add `eval "$(comb init zsh)"` (or `bash`, or
+`comb init fish | source`) to your rc file, or run `comb init --install`: see [Faster shell calls](./fast-shell.md).
+
 ## Prerequisites
 
 Before adding shell integration, make sure `comb` is installed and on your `PATH`. Run `comb --version` to confirm.
@@ -172,10 +175,11 @@ Each `comb g` call is one process that reads a cached value over a Unix socket. 
 
 | Source | Typical cost |
 |---|---|
-| `comb g git.branch` (cached), measured | ~4.5 ms, of which `comb --version` alone is 3.0 ms |
+| `comb g git.branch` (cached), measured | ~4.4 ms, of which `comb --version` alone is 3.5 ms |
+| The same after `comb init zsh`, measured | ~0.19 ms (bash 0.25, fish 0.5) |
 | `kubectl config current-context` | 50–150 ms |
 
-The measured rows come from an Apple M2 Max MacBook Pro (12 cores, 32 GB, arm64), timed per process with `hyperfine` in one harness. The cost of `comb g` stays fixed while the tool it replaces gets slower with the repository or the tool. A prompt that reads several values pays for one start per `comb g`. A shell or editor integration that keeps a session open through an SDK pays about 36 µs a read and no process at all.
+The measured rows come from an Apple M2 Max MacBook Pro (12 cores, 32 GB, arm64), timed with `hyperfine` in one harness ([how](../internals/performance.md#a-read-from-a-shell-without-a-process)). The cost of `comb g` stays fixed while the tool it replaces gets slower with the repository or the tool. A prompt that reads several values pays for one start per `comb g`, unless `comb init` has given it the function. A shell or editor integration that keeps a session open through an SDK pays about 36 µs a read and no process at all.
 
 The daemon handles the expensive work on its own schedule, independent of your prompt.
 

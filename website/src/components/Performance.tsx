@@ -21,7 +21,7 @@ const beforeStats = [
 const afterStats = [
   {stat: '1 daemon', desc: 'serving every shell, editor and status bar'},
   {stat: '36µs reads', desc: 'client to daemon and back, on an M2 Max'},
-  {stat: '45k req/s', desc: 'sustained, on a single socket'},
+  {stat: '0.2ms from zsh', desc: 'a comb get, with no process, after comb init'},
 ];
 
 // The chart plays whenever it is scrolled down to, and stays filled when it is scrolled back up to: it empties

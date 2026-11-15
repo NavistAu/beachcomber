@@ -545,15 +545,30 @@ comb e '{{ _.exec(["git", "rev-parse", "--short", "HEAD"]) }}' .
 
 `_.exec()` always runs client-side — the daemon never executes it, the same as every other value expression. See the [Configuration Reference](./template-library.md) for a template that wraps a script call.
 
-## `comb i` (init)
+## `comb i` (init) `[bash|zsh|fish] [--install]`
 
-Detect configured tools, by their config files or env vars (starship, powerlevel10k, tmux, neovim, polybar, waybar, sketchybar, oh-my-zsh, etc.) and print integration snippets for them.
+With no shell: detect configured tools, by their config files or env vars (starship, powerlevel10k, tmux, neovim, polybar, waybar, sketchybar, oh-my-zsh, etc.) and print integration snippets for them.
 
 ```sh
 comb i
 ```
 
-Takes no subcommand. The output is appropriate shell/config fragments that you can source or paste into your shell RC, tmux config, neovim config, etc.
+The output is appropriate shell/config fragments that you can source or paste into your shell RC, tmux config, neovim config, etc.
+
+With a shell: print the `comb` function for it, to load from its rc file. It answers `get` and `eval` through a
+resolver that is already running, with the binary's output and exit status, and runs the binary for anything else.
+bash and zsh also get `comb_into VAR ARGS…`: `VAR=$(comb ARGS…)` without the subshell. See
+[Faster shell calls](../integrations/fast-shell.md).
+
+```sh
+eval "$(comb init zsh)"      # ~/.zshrc
+eval "$(comb init bash)"     # ~/.bashrc (bash 4.4 or later)
+comb init fish | source      # ~/.config/fish/config.fish
+```
+
+`--install` adds that line to the rc file of the shell named, else of `$SHELL`'s: `~/.zshrc` (`$ZDOTDIR`),
+`~/.bashrc` (`~/.bash_profile` on macOS, whose terminals open login shells), or fish's `config.fish`. A file that
+already loads `comb init <shell>` is left as it is. A `$SHELL` that is none of the three is an error naming them.
 
 ## `comb c` (check) `[subcommand]`
 

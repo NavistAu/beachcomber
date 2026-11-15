@@ -10,7 +10,6 @@
 //! template filter is not, since a prompt reads it through a pipe.
 
 use std::ffi::OsStr;
-use std::io::IsTerminal;
 
 /// `--color`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -138,7 +137,7 @@ impl Style {
         Style::new(
             choice,
             no_color(std::env::var_os("NO_COLOR").as_deref()),
-            std::io::stdout().is_terminal(),
+            crate::cli::stdout_is_terminal(),
             ascii,
         )
     }

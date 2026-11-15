@@ -491,7 +491,7 @@ fn with_rendered_rows(
         let rendered = render_template_rows(
             &rows,
             &cwd,
-            &crate::cli::shell_env(),
+            libbeachcomber::env::Vars::vars(&crate::cli::shell_env()),
             session,
             client,
             filters,

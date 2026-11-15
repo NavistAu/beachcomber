@@ -94,6 +94,7 @@ mod cli_refresh;
 mod cli_report;
 mod cli_resolve;
 mod cli_restart_older;
+mod cli_shell_wrapper;
 mod cli_socket;
 mod cli_status_rendered;
 mod cli_style;

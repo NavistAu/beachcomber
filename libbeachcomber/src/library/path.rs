@@ -33,7 +33,7 @@ pub(super) fn add_shorten_path(env: &mut Environment<'_>) {
 }
 
 fn home(ctx: &EngineCtx) -> Option<&str> {
-    ctx.env.get("HOME").map(String::as_str)
+    ctx.var("HOME")
 }
 
 pub(super) fn add_basename(env: &mut Environment<'_>) {

@@ -220,6 +220,20 @@ pub fn write_back(memos: &[MemoWrite], fetch: &mut dyn Fetch) {
     }
 }
 
+/// [`write_back`], unless `inputs`' environment was partial and the
+/// resolution needed a variable it lacked: what that resolution computed may
+/// be wrong, and a memo of it would be served to every later read.
+pub fn write_back_for(inputs: &Inputs<'_>, memos: &[MemoWrite], fetch: &mut dyn Fetch) {
+    if inputs
+        .env
+        .partial()
+        .is_some_and(|p| p.is_some_only() && p.was_missed())
+    {
+        return;
+    }
+    write_back(memos, fetch);
+}
+
 /// Why a resolution failed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ResolveError {
@@ -279,7 +293,7 @@ pub fn resolve(
     fetch: &mut dyn Fetch,
 ) -> Result<Option<JsonValue>, ResolveError> {
     let traced = resolve_traced(key, inputs, fetch)?;
-    write_back(&traced.memos, fetch);
+    write_back_for(inputs, &traced.memos, fetch);
     Ok(traced.value)
 }
 
@@ -355,7 +369,7 @@ pub fn deps(
     fetch: &mut dyn Fetch,
 ) -> Result<Fetched, ResolveError> {
     let traced = resolve_traced(key, inputs, fetch)?;
-    write_back(&traced.memos, fetch);
+    write_back_for(inputs, &traced.memos, fetch);
     Ok(traced.deps)
 }
 
@@ -389,13 +403,27 @@ pub fn eval_with(
     fetch: &mut dyn Fetch,
     locals: &Map<String, JsonValue>,
 ) -> Result<Option<JsonValue>, ResolveError> {
+    let (rendered, memos) = eval_held(src, name, inputs, fetch, locals);
+    write_back_for(inputs, &memos, fetch);
+    rendered
+}
+
+/// [`eval_with`], with the memos it would write handed back rather than
+/// written, for a caller that answers first ([`write_back_for`] them after).
+pub fn eval_held(
+    src: &str,
+    name: &str,
+    inputs: &Inputs<'_>,
+    fetch: &mut dyn Fetch,
+    locals: &Map<String, JsonValue>,
+) -> (Result<Option<JsonValue>, ResolveError>, Vec<MemoWrite>) {
     let mut r = Resolver::new(inputs, fetch);
-    r.push(name)?;
+    if let Err(e) = r.push(name) {
+        return (Err(e), Vec::new());
+    }
     let rendered = r.render_frame_with(src, name, None, locals, Frame::Format);
     r.stack.pop();
-    let memos = std::mem::take(&mut r.memos);
-    write_back(&memos, r.fetch);
-    rendered
+    (rendered, std::mem::take(&mut r.memos))
 }
 
 /// One resolution: its inputs, its transport, its two memos and its
@@ -489,6 +517,7 @@ impl<'a> Resolver<'a> {
         self.ctx.get_or_init(|| {
             Arc::new(EngineCtx {
                 env: self.inputs.env.vars().clone(),
+                partial: self.inputs.env.partial().map(|p| p.track.clone()),
                 cwd: self.inputs.dir().map(Into::into),
                 allow_exec: self.inputs.allow_exec,
                 now: self.inputs.now,
@@ -522,9 +551,14 @@ impl<'a> Resolver<'a> {
     /// so `env | items` and a loop over `env` read the same order every run.
     fn env(&self) -> &MjValue {
         self.env.get_or_init(|| {
-            MjValue::from(Serde(
-                self.inputs.env.vars().iter().collect::<BTreeMap<_, _>>(),
-            ))
+            let vars = self.inputs.env.vars().iter();
+            match self.inputs.env.partial() {
+                None => MjValue::from(Serde(vars.collect::<BTreeMap<_, _>>())),
+                Some(p) => MjValue::from_object(PartialEnv {
+                    vars: vars.map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    track: p.track.clone(),
+                }),
+            }
         })
     }
 
@@ -1272,6 +1306,9 @@ impl<'a> Resolver<'a> {
 
     /// The caller's `$var`; `None` when unset.
     fn env_value(&self, var: &str) -> Option<String> {
+        if let Some(p) = self.inputs.env.partial() {
+            p.covers(var);
+        }
         self.inputs.env.vars().get(var).cloned()
     }
 
@@ -1433,4 +1470,34 @@ fn insert_at(map: &mut Map<String, JsonValue>, key: &str, value: JsonValue) {
         cursor = inner;
     }
     cursor.insert(last.to_string(), value);
+}
+
+/// `env` over a [`crate::env::Partial`]: a variable outside the ones the
+/// caller was asked for, or a listing of them all, marks the resolution.
+#[derive(Debug)]
+struct PartialEnv {
+    vars: BTreeMap<String, String>,
+    track: Arc<crate::env::Track>,
+}
+
+impl minijinja::value::Object for PartialEnv {
+    fn repr(self: &Arc<Self>) -> minijinja::value::ObjectRepr {
+        minijinja::value::ObjectRepr::Map
+    }
+
+    fn get_value(self: &Arc<Self>, key: &MjValue) -> Option<MjValue> {
+        let name = key.as_str()?;
+        self.track.covers(name);
+        self.vars.get(name).map(|v| MjValue::from(v.as_str()))
+    }
+
+    fn enumerate(self: &Arc<Self>) -> minijinja::value::Enumerator {
+        self.track.miss();
+        minijinja::value::Enumerator::Values(
+            self.vars
+                .keys()
+                .map(|k| MjValue::from(k.as_str()))
+                .collect(),
+        )
+    }
 }

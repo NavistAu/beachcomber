@@ -13,7 +13,7 @@ use crate::cli::exit::Outcome;
 use crate::cli::output_format::{Format, render_template};
 use crate::config::Config;
 use libbeachcomber::render::{render_value_in, render_values_in};
-use libbeachcomber::resolve::{Slot, resolve_logged, write_back};
+use libbeachcomber::resolve::{Slot, resolve_logged, write_back_for};
 use serde_json::Value;
 
 /// Whether `s` is a directory rather than a key: it starts with `/`, `~` or
@@ -68,15 +68,16 @@ pub fn run_get(
         Ok(socket) => socket,
         Err(outcome) => return outcome,
     };
-    let mut session = match crate::client::Client::new(socket_path).connect() {
+    let mut pooled = match crate::client::Client::new(socket_path).connect_pooled() {
         Ok(s) => s,
         Err(e) => {
             crate::cli::report::daemon_unreachable(e);
             return Outcome::Error;
         }
     };
+    let session: &mut libbeachcomber::Session = &mut pooled;
 
-    let cwd = std::env::current_dir()
+    let cwd = crate::cli::current_dir()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let env = crate::cli::shell_env();
@@ -100,7 +101,7 @@ pub fn run_get(
     // What `-v` says of each key that resolved: its age and its lines.
     let mut reads = Vec::new();
     for key in keys {
-        let value = match resolve_logged(key, &inputs, &mut session, level) {
+        let value = match resolve_logged(key, &inputs, session, level) {
             Ok(traced) => {
                 memos.extend(traced.memos);
                 if level.is_some() {
@@ -128,7 +129,7 @@ pub fn run_get(
     let rendered = match &format {
         // A template renders as `comb eval` renders one, with the values
         // bound beside every name a template reads.
-        Format::Template(template) => render_template(template, &slots, &inputs, &mut session),
+        Format::Template(template) => render_template(template, &slots, &inputs, session),
         Format::Preset(preset) => {
             let format = preset
                 .value_format()
@@ -165,15 +166,8 @@ pub fn run_get(
         let metas: Vec<Meta<'_>> = reads
             .into_iter()
             .map(|(key, age, log, value)| {
-                let meta = super::verbose::metadata(
-                    &mut session,
-                    key,
-                    path,
-                    age,
-                    log,
-                    verbose,
-                    defs.as_ref(),
-                );
+                let meta =
+                    super::verbose::metadata(session, key, path, age, log, verbose, defs.as_ref());
                 (key, meta, value)
             })
             .collect();
@@ -183,12 +177,12 @@ pub fn run_get(
             color: err_color,
             style,
         };
-        match verbose_text(&metas, &format, &inputs, &mut session, &shown) {
+        match verbose_text(&metas, &format, &inputs, session, &shown) {
             Ok(text) => {
                 // On one terminal the metadata starts on a line of its own;
                 // stdout stays as it is.
-                use std::io::IsTerminal;
-                if open_line && std::io::stdout().is_terminal() && std::io::stderr().is_terminal() {
+                if open_line && crate::cli::stdout_is_terminal() && crate::cli::stderr_is_terminal()
+                {
                     eprintln!();
                 }
                 eprint!("{text}");
@@ -199,7 +193,9 @@ pub fn run_get(
             }
         }
     }
-    write_back(&memos, &mut session);
+    if crate::cli::deliver(outcome) {
+        write_back_for(&inputs, &memos, session);
+    }
     outcome
 }
 
