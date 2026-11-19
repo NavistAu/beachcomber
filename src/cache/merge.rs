@@ -311,8 +311,10 @@ impl Cache {
             &fallback,
             "",
         );
+        let root = entry.puts.get("");
         for (k, v) in &src.fields {
-            note_put_records(entry, &at, &mut out.records, k, v);
+            let tail = libbeachcomber::key::push("", k);
+            note_put_records(entry, &at, &mut out.records, &tail, v, root);
         }
         true
     }
@@ -510,7 +512,10 @@ impl Cache {
             if layers != Layers::Source {
                 hit |= Self::merge_static_records(&entry, layer.address(), target);
             }
-            if hit && cuts {
+            if hit && cuts && out.fields.is_empty() && out.records.is_empty() {
+                // nothing farther to merge into: the layer's read is the read
+                out = local;
+            } else if hit && cuts {
                 merge_read(
                     &mut out.fields,
                     &mut out.records,

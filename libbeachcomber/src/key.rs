@@ -230,12 +230,15 @@ pub fn quote(segment: &str) -> Cow<'_, str> {
 
 /// Append `segment` to the canonical `address`.
 pub fn push(address: &str, segment: &str) -> String {
+    // One allocation, sized: every read builds an address per leaf.
     let quoted = quote(segment);
-    if address.is_empty() || quoted.starts_with('[') {
-        format!("{address}{quoted}")
-    } else {
-        format!("{address}.{quoted}")
+    let mut out = String::with_capacity(address.len() + 1 + quoted.len());
+    out.push_str(address);
+    if !address.is_empty() && !quoted.starts_with('[') {
+        out.push('.');
     }
+    out.push_str(&quoted);
+    out
 }
 
 /// The canonical form of `segments`.

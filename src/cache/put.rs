@@ -214,22 +214,26 @@ fn in_the_way(value: &Value, segment: &str) -> bool {
 }
 
 /// Record the freshness of every leaf of a put value at `tail`, from the put
-/// address that governs it. A leaf no stamp covers keeps the map's own.
+/// address that governs it: the nearest at or above it, `above` being the one
+/// governing `tail`'s parent. A leaf no stamp covers keeps the map's own.
 pub(super) fn note_put_records(
     entry: &CacheEntry,
     at: &Option<Arc<str>>,
     records: &mut HashMap<String, RecordFreshness>,
     tail: &str,
     value: &Value,
+    above: Option<&PutStamp>,
 ) {
+    let stamp = entry.puts.get(tail).or(above);
     match value {
         Value::Object(map) if !map.is_empty() => {
             for (k, v) in map {
-                note_put_records(entry, at, records, &libbeachcomber::key::push(tail, k), v);
+                let below = libbeachcomber::key::push(tail, k);
+                note_put_records(entry, at, records, &below, v, stamp);
             }
         }
         _ => {
-            if let Some(stamp) = entry.put_stamp_for(tail) {
+            if let Some(stamp) = stamp {
                 records.insert(
                     tail.to_string(),
                     RecordFreshness {
