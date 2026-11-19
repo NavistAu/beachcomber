@@ -1,5 +1,7 @@
+#[cfg(not(target_os = "macos"))]
+use notify::RecommendedWatcher;
 use notify::event::{AccessKind, AccessMode};
-use notify::{Config, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, Event, EventKind, PollWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -18,6 +20,9 @@ pub struct FsWatcher {
 impl FsWatcher {
     pub fn new() -> notify::Result<(Self, mpsc::Receiver<Vec<std::path::PathBuf>>)> {
         let (tx, rx) = mpsc::channel(256);
+        #[cfg(target_os = "macos")]
+        let watcher = crate::fsevents::FsEvents::new(tx);
+        #[cfg(not(target_os = "macos"))]
         let watcher = RecommendedWatcher::new(event_handler(tx), Config::default())?;
         Ok((
             Self {
@@ -588,7 +593,11 @@ impl Worker {
     fn acquire(&mut self, on: &Path, recursive: bool) -> notify::Result<()> {
         if let Some(kernel) = self.kernel.get_mut(on) {
             if recursive && !kernel.recursive {
-                let _ = self.watcher.unwatch(on);
+                // macOS's watcher takes the new mode in place, with no moment
+                // unwatched; notify's needs the old one taken down first.
+                if !cfg!(target_os = "macos") {
+                    let _ = self.watcher.unwatch(on);
+                }
                 if let Err(e) = self.watcher.watch(on) {
                     // The paths that rest on it keep what they had.
                     let _ = self.watcher.watch_entries(on);
@@ -1127,13 +1136,14 @@ mod registrar_tests {
         // the unwatch before it has been done.
         r.watch(dir.clone());
         until(&r, &dir, WatchState::Active { via: None });
+        let mut made = vec![Call::Watch(dir.clone(), RecursiveMode::NonRecursive)];
+        if !cfg!(target_os = "macos") {
+            made.push(Call::Unwatch(dir.clone()));
+        }
+        made.push(Call::Watch(dir.clone(), RecursiveMode::Recursive));
         assert_eq!(
             *calls.lock().unwrap(),
-            [
-                Call::Watch(dir.clone(), RecursiveMode::NonRecursive),
-                Call::Unwatch(dir.clone()),
-                Call::Watch(dir.clone(), RecursiveMode::Recursive),
-            ],
+            made,
             "one registration for both; y keeps it when x goes, and a path that \
              needs the whole tree makes it again over the tree"
         );

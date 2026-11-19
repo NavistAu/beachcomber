@@ -592,18 +592,37 @@ pub(crate) fn event_in_tree(
     if !patterns.iter().any(|p| p == ".") {
         return false;
     }
-    let Ok(relative) = event_path.strip_prefix(root) else {
+    let Some(relative) = below(root, event_path) else {
         return false;
     };
-    !relative.as_os_str().is_empty()
+    !relative.is_empty()
         && !patterns
             .iter()
             .filter_map(|p| p.strip_prefix('!'))
-            .any(|left_out| {
-                relative
-                    .components()
-                    .any(|c| c.as_os_str().to_string_lossy() == left_out)
-            })
+            .any(|left_out| names(relative).any(|c| c == left_out.as_bytes()))
+}
+
+/// `path` relative to `root`, as bytes: empty for the root itself, `None` when
+/// it is not at or below it. Event paths are the kernel's, absolute and clean,
+/// so this compares bytes, not [`Path::components`], which every event paid for.
+fn below<'a>(root: &Path, path: &'a Path) -> Option<&'a [u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    let root = root.as_os_str().as_bytes();
+    let root = root.strip_suffix(b"/").unwrap_or(root);
+    let rest = path.as_os_str().as_bytes().strip_prefix(root)?;
+    match rest {
+        [] => Some(rest),
+        [b'/', rest @ ..] => Some(rest.strip_suffix(b"/").unwrap_or(rest)),
+        _ if root.is_empty() => Some(rest),
+        _ => None,
+    }
+}
+
+/// The names of a relative path's components.
+fn names(relative: &[u8]) -> impl Iterator<Item = &[u8]> {
+    relative
+        .split(|b| *b == b'/')
+        .filter(|c| !c.is_empty() && *c != b".")
 }
 
 /// Whether an event at `event_path` matches any of the watch `patterns` of an
@@ -631,11 +650,11 @@ pub(crate) fn event_matches_patterns(
     if patterns.is_empty() {
         return true;
     }
-    let Ok(relative) = event_path.strip_prefix(root) else {
+    let Some(relative) = below(root, event_path) else {
         return false;
     };
     // If event fires on the root itself, match against the root's basename.
-    if relative.as_os_str().is_empty() {
+    if relative.is_empty() {
         if let Some(name) = event_path.file_name() {
             let name_str = name.to_string_lossy();
             return patterns.iter().any(|p| p == name_str.as_ref());
@@ -647,11 +666,14 @@ pub(crate) fn event_matches_patterns(
         if crate::provider::is_tree_pattern(pattern) {
             false
         } else if pattern.contains('/') {
-            relative.starts_with(pattern)
-        } else {
+            // `relative.starts_with(pattern)` as paths: the whole of it, or a
+            // directory of it.
+            let pattern = pattern.trim_start_matches("./").as_bytes();
             relative
-                .components()
-                .any(|c| c.as_os_str().to_string_lossy() == pattern)
+                .strip_prefix(pattern)
+                .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+        } else {
+            names(relative).any(|c| c == pattern.as_bytes())
         }
     })
 }
@@ -1293,7 +1315,20 @@ impl Scheduler {
                 // Filesystem events from watcher. A path watched through a
                 // directory above it may just have been made: it is looked
                 // for again, and its own creation is routed like any change.
-                Some(paths) = fs_rx.recv() => {
+                Some(mut paths) = fs_rx.recv() => {
+                    // Everything already waiting, once each: a build rewrites
+                    // the same files many times over between two wakes.
+                    // Capped, so a flood cannot keep the loop from its other work.
+                    for _ in 0..1024 {
+                        let Ok(more) = fs_rx.try_recv() else { break };
+                        paths.extend(more);
+                    }
+                    {
+                        use std::os::unix::ffi::OsStrExt;
+                        // as bytes: `PathBuf`'s order parses components
+                        paths.sort_unstable_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()));
+                        paths.dedup_by(|a, b| a.as_os_str() == b.as_os_str());
+                    }
                     if let Some(registrar) = &registrar {
                         for path in &paths {
                             registrar.look_again(path);
@@ -1906,7 +1941,7 @@ fn resolve_keys_from_paths(
     let mut keys = Vec::new();
     for changed_path in changed_paths {
         for (watch_path, subscriptions) in watch_paths {
-            if !(changed_path.starts_with(watch_path) || changed_path == watch_path) {
+            if below(watch_path, changed_path).is_none() {
                 continue;
             }
             for sub in subscriptions {
@@ -1937,7 +1972,7 @@ fn resolve_tree_keys(
     let mut keys = Vec::new();
     for changed_path in changed_paths {
         for (watch_path, subscriptions) in watch_paths {
-            if !changed_path.starts_with(watch_path) {
+            if below(watch_path, changed_path).is_none() {
                 continue;
             }
             for sub in subscriptions {
@@ -2074,6 +2109,25 @@ mod tests {
             root,
             Path::new("/r/README.md")
         ));
+    }
+
+    #[test]
+    fn a_path_is_below_a_root_only_at_a_separator() {
+        fn below<'a>(root: &str, path: &'a str) -> Option<&'a [u8]> {
+            super::below(Path::new(root), Path::new(path))
+        }
+        assert_eq!(below("/r", "/r"), Some(&b""[..]));
+        assert_eq!(below("/r", "/r/a/b"), Some(&b"a/b"[..]));
+        assert_eq!(below("/r/", "/r/a"), Some(&b"a"[..]));
+        assert_eq!(below("/r", "/r2/a"), None);
+        assert_eq!(below("/r", "/"), None);
+        assert_eq!(below("/", "/a"), Some(&b"a"[..]));
+        let patterns: Vec<String> = [".git/HEAD", ".git/refs/"].map(String::from).to_vec();
+        let matches = |p: &str| event_matches_patterns(&patterns, Path::new("/r"), Path::new(p));
+        assert!(matches("/r/.git/HEAD"));
+        assert!(matches("/r/.git/refs/heads/main"));
+        assert!(!matches("/r/.git/HEAD.lock"));
+        assert!(!matches("/r/.git/refsx"));
     }
 
     #[test]
