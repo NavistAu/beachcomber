@@ -204,7 +204,7 @@ enum Commands {
     Put {
         /// Node to write (e.g., "myapp" or "myapp.deploy.status")
         key: String,
-        /// JSON data (an object at the root, any JSON below it); `null` removes the node's put, dropping the entry when none remain; provider records are untouched
+        /// JSON data (an object at the root, any JSON below it), or `-` to read it from stdin (at most 1 MB, to EOF within 1s); `null` removes the node's put, dropping the entry when none remain; provider records are untouched
         data: String,
         /// Directory to address, the same as --path; it starts with /, ~ or .
         #[arg(

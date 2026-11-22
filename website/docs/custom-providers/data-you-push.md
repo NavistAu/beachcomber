@@ -32,6 +32,17 @@ comb put deploy '[1,2]'
 error: deploy: put data at the root must be an object
 ```
 
+## From stdin
+
+A program that prints JSON can feed `put` directly: `-` for the data reads it from stdin.
+
+```sh
+some-tool --json | comb put --global tool -
+```
+
+The read is bounded, so a host that never closes stdin cannot hang the call: at most 1 MB, and EOF within 1 second, or
+the put fails and says which bound it hit.
+
 ## Where a value applies
 
 A `put` is stored at a directory: the current one, or the one `--path`/a trailing path argument names. It answers for

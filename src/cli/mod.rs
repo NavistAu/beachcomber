@@ -5,6 +5,7 @@ pub mod exit;
 pub mod output_format;
 pub mod report;
 pub mod status_format;
+pub mod stdin;
 pub mod style;
 
 /// The calling shell's environment: [`libbeachcomber::env::process`], the one

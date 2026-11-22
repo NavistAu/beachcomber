@@ -25,6 +25,20 @@ pub fn run_put(
         },
         None => None,
     };
+    // `-` is the data, from stdin; read before a daemon is started for it.
+    let stdin;
+    let data_str = if data_str == "-" {
+        stdin = match crate::cli::stdin::read() {
+            Ok(text) => text,
+            Err(e) => {
+                crate::cli::report::error(key, e);
+                return Outcome::Error;
+            }
+        };
+        &stdin
+    } else {
+        data_str
+    };
     let socket_path = match crate::cli::connect::connect(config) {
         Ok(socket) => socket,
         Err(outcome) => return outcome,

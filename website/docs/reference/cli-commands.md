@@ -392,7 +392,12 @@ comb p myapp null
 
 # Write a template — the next `comb g myapp.greeting` renders it
 comb p myapp:template.greeting '"hello {{ env.USER }}"'
+
+# Read the data from stdin: `-` for the data, whatever wrote it
+some-tool --json | comb p myapp -
 ```
+
+**Stdin:** `-` as the data reads it from stdin, as JSON under the same rules as inline data, and every flag works as it does there. It is bounded so a host that never closes stdin cannot hang the call: at most 1 MB (1048576 bytes), and stdin must reach EOF within 1 second; either way the put fails, saying which bound. Nothing is written then.
 
 A template is checked as the configuration's are: every `:template` leaf must be a string, and a put of a non-string leaf (`comb p myapp:template.a 5`) is refused; one that does not compile is refused, naming the leaf (`myapp:template.greeting: syntax error: …`), and nothing is written. One that reads a provider nothing has yet is taken, since a later put may make it.
 
