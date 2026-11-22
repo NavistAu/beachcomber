@@ -74,22 +74,24 @@ put `io` near `comb --version` plus the requests: about 4 ms, against 17.8 ms
 for today's cold `claude-scanline` render. To be measured, with the
 template work of a real statusline added.
 
-## The pattern: a back provider per origin, a front that selects
+## The pattern: Sources compute fields, templates select
 
-As `aws_profiles` (every profile) sits behind `aws` (the one in effect, by
-the caller's environment), and `gcloud_configs` behind `gcloud`:
+As `aws` selects the profile in effect (by the caller's environment) from
+what `aws_profiles` computed, one `claude` provider has Sources whose `result`
+lines compute per-session fields, and templates that select the caller's
+session. Nothing raw goes into the tree except what arrives by put:
 
 | Provider | Kind | From |
 |---|---|---|
-| `claude` | front: client templates | selects the caller's session from the backs |
-| `claude_statusline` | back: puts by `comb io` | the statusline's stdin, by session id |
-| `claude_sessions` | back: daemon Source | `~/.claude/sessions/<pid>.json` |
-| `claude_settings` | back: Source over a mod's file | the engine's settings merge |
+| `claude` | client templates | the caller's session, selected from its own Sources and from `claude_statusline` |
+| `claude`, Source `sessions` | daemon Source | `~/.claude/sessions/<pid>.json`: per-session fields (status, cwd, pane, ...) |
+| `claude`, Source `settings` | daemon Source | a mod's file: the engine's settings merge, per session |
+| `claude_statusline` | puts by `comb io` | the statusline's stdin, by session id: the only raw data in the tree, because it arrives by put |
 
 ```toml
 [client.providers.claude]
 template.cache  = "{{ comb.claude_statusline[input.session_id or env.CLAUDE_CODE_SESSION_ID].prompt_cache }}"
-template.status = "{{ comb.claude_sessions.sessions[input.session_id or env.CLAUDE_CODE_SESSION_ID].status }}"
+template.status = "{{ comb.claude.sessions[input.session_id or env.CLAUDE_CODE_SESSION_ID].status }}"
 template.statusline = "{{ ... the rendered statusline ... }}"
 ```
 
