@@ -7,7 +7,11 @@ use minijinja::value::{Kwargs, Rest, Serde, Value as MjValue};
 use minijinja::{Environment, Error, ErrorKind};
 
 pub(super) fn add_fromjson(env: &mut Environment<'_>) {
-    env.add_filter("fromjson", fromjson_filter);
+    env.add_filter("fromjson", |value: MjValue, kwargs: Kwargs| {
+        let strict = kwargs.get::<Option<bool>>("strict")?.unwrap_or(true);
+        kwargs.assert_all_used()?;
+        fromjson_filter(value, strict)
+    });
 }
 
 pub(super) fn add_fromtoml(env: &mut Environment<'_>) {
@@ -46,14 +50,29 @@ pub(super) fn add_fromini(env: &mut Environment<'_>) {
 ///
 /// Text that is not JSON is an `InvalidOperation` error carrying serde's
 /// message, so a tool that printed something else fails at the filter rather
-/// than rendering `undefined` three attributes later.
-fn fromjson_filter(value: MjValue) -> Result<MjValue, Error> {
+/// than rendering `undefined` three attributes later. `strict=false` makes
+/// such text absent instead (a loop over many files survives one caught
+/// mid-write) and raises a warning, naming the text's start, for `comb get -v`.
+fn fromjson_filter(value: MjValue, strict: bool) -> Result<MjValue, Error> {
     if is_absent_text(&value) {
         return Ok(UNDEFINED);
     }
-    serde_json::from_str::<serde_json::Value>(&text("fromjson", &value)?)
-        .map(|v| MjValue::from(Serde(&v)))
-        .map_err(|e| Error::new(ErrorKind::InvalidOperation, format!("fromjson(): {e}")))
+    let src = text("fromjson", &value)?;
+    match serde_json::from_str::<serde_json::Value>(&src) {
+        Ok(v) => Ok(MjValue::from(Serde(&v))),
+        Err(e) if strict => Err(Error::new(
+            ErrorKind::InvalidOperation,
+            format!("fromjson(): {e}"),
+        )),
+        Err(e) => {
+            let head: String = src.chars().take(40).collect();
+            super::log::raise(
+                crate::protocol::Level::Warn,
+                &format!("fromjson(): skipped text that is not JSON ({e}): '{head}'"),
+            );
+            Ok(UNDEFINED)
+        }
+    }
 }
 
 /// `s | fromini`: section -> {key: string}. Keys before any section land
@@ -229,9 +248,10 @@ mod tests {
 
     #[test]
     fn fromjson_parses_an_object_that_round_trips() {
-        let v = fromjson_filter(MjValue::from(
-            r#"{"context": "mycluster", "nodes": [1, 2]}"#,
-        ))
+        let v = fromjson_filter(
+            MjValue::from(r#"{"context": "mycluster", "nodes": [1, 2]}"#),
+            true,
+        )
         .unwrap();
         assert_eq!(
             serde_json::to_value(&v).unwrap(),
@@ -252,12 +272,38 @@ mod tests {
 
     #[test]
     fn fromjson_rejects_text_that_is_not_json() {
-        let err = fromjson_filter(MjValue::from("error: current-context is not set")).unwrap_err();
+        let err =
+            fromjson_filter(MjValue::from("error: current-context is not set"), true).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidOperation);
         assert!(
             err.to_string().contains("fromjson():"),
             "error should name the filter, got: {err}"
         );
+    }
+
+    #[test]
+    fn fromjson_lenient_is_absent_and_warns() {
+        let ((lenient, strict), log) =
+            super::super::log::capture(crate::protocol::Level::Warn, "t", false, || {
+                let env = engine_env();
+                let ev = |e: &str| {
+                    env.compile_expression(e)
+                        .unwrap()
+                        .eval(minijinja::context! { s => r#"{"a": "#, g => r#"{"a": 1}"# })
+                };
+                assert_eq!(
+                    ev("(g | fromjson(strict=false)).a").unwrap().to_string(),
+                    "1"
+                );
+                (
+                    ev("(s | fromjson(strict=false)) is undefined"),
+                    ev("s | fromjson"),
+                )
+            });
+        assert!(lenient.unwrap().is_true());
+        assert!(strict.is_err());
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(log[0].msg.contains("{\"a\": "), "{}", log[0].msg);
     }
 
     #[test]

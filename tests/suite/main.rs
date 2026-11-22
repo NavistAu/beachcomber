@@ -125,6 +125,7 @@ mod integration_scheduler;
 mod json_value_conversion;
 mod key_addressing;
 mod kill_introspect_pid;
+mod lenient_fromjson;
 mod memo_facet;
 mod memo_lifecycle;
 mod no_sleep_in_tests;

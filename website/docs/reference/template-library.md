@@ -127,7 +127,7 @@ the clock of the run they render in, so a stored value is frozen until the next 
 |---|---|
 | `p \| read` | the file's text; a missing file is undefined. A relative path is against the render's directory and `~` is the render's `HOME` |
 | `_.lup(name, all=, files=, dirs=, follow=, git=, root=)` | the nearest path called `name` at or above the render's directory; a miss is undefined |
-| `s \| fromjson`, `s \| fromini` | text to data; text that is not JSON or INI is an error |
+| `s \| fromjson(strict=)`, `s \| fromini` | text to data; text that is not JSON or INI is an error. `fromjson(strict=false)` makes bad JSON undefined instead and raises a warning (the error and the text's start) that `comb get -v` shows |
 | `_.exec(cmd, ...)`, `cmd \| exec()` | runs a command |
 | `_.execa(cmd, ok=, ...)`, `cmd \| execa()` | runs a command as `_.exec()` does (`timeout=`, `stdin=`, `sh=`) and returns `{stdout, stderr, exit_code, signal}` for any exit, a signal included: `exit_code` is none when a signal ended it, `signal` is none otherwise. `ok=[0, 1]` fails an exit code not in the list, or any signal, as `_.exec()` fails. A timeout, oversized stdout or spawn error always fails. `{% set r = 'ssh-add -l' \| execa() %}{% if r.exit_code is none or r.exit_code > 1 %}…{% endif %}`; `('ssh-add -l' \| execa(ok=[0, 1])).stdout` |
 | `p \| realpath` | the absolute path with symlinks followed, against the render's directory and `HOME`; a path that is not there, or `''`, is undefined; any other error names the path. It reads the filesystem, so it is not on a provider's lines |
