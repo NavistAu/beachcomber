@@ -148,3 +148,19 @@ can keep rendering, fed by the same backs.
 - Bounds on stdin: size cap and timeout defaults.
 - Whether `get --stdin` should infer nothing and require the put key, as
   above.
+
+## Also proposed: a lenient JSON parse
+
+A Source that reads many files (Claude Code's session registry: one JSON
+file per session) fails whole when one is malformed, and every entry freezes
+on the last good value. A lenient parse that yields nothing for bad text and
+raises a log line keeps the failure where comb already shows hidden failures,
+in a read's `-v`/`-vv`/`-vvv` metadata, while the other entries stay current.
+Spelling open: `fromjson(strict=false)`, or `_.log.warn` plus an existing
+filter if that composes.
+
+## Roadmap placement
+
+- Now: equal-put renewal, `comb put <key> -`, `comb io`, the lenient parse.
+- Later: rendering plugins (a general renderer such as scanline's), with the
+  client-side vs daemon-side question above settled first.
