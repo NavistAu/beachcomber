@@ -13,7 +13,7 @@ use crate::cli::exit::Outcome;
 use crate::cli::output_format::{Format, render_template};
 use crate::config::Config;
 use libbeachcomber::render::{render_value_in, render_values_in};
-use libbeachcomber::resolve::{Slot, resolve_logged, write_back};
+use libbeachcomber::resolve::{Slot, resolve_logged_with, write_back};
 use serde_json::Value;
 
 /// Whether `s` is a directory rather than a key: it starts with `/`, `~` or
@@ -48,11 +48,20 @@ pub fn split_keys_and_path(
     (positionals, None)
 }
 
+/// Where a read finds the daemon and, when it has to, the configuration
+/// (loaded only then: starting a daemon checks it, `-vv` names its files).
+pub struct Daemon<'a> {
+    pub socket: (std::path::PathBuf, libbeachcomber::socket::SocketSource),
+    pub config: &'a dyn Fn() -> &'a Config,
+}
+
 /// `path` is what `main.rs` already settled: `None` for `--global`, otherwise
-/// `--path`, the trailing positional, or the current directory.
+/// `--path`, the trailing positional, or the current directory. `put_key` is
+/// `comb io`: stdin is put there first, and bound as `input` in the render.
 #[allow(clippy::too_many_arguments)]
 pub fn run_get(
-    config: &Config,
+    daemon: &Daemon<'_>,
+    put_key: Option<&str>,
     keys: &[String],
     path: Option<&str>,
     format: Format,
@@ -62,9 +71,27 @@ pub fn run_get(
     verbose: u8,
     err_color: bool,
 ) -> Outcome {
+    // Stdin first, before a daemon is started for a call that cannot go on.
+    // Input that is not a JSON object stores nothing and the read goes on;
+    // its reason is a hidden failure, shown at -v.
+    let mut input = None;
+    if put_key.is_some() {
+        match crate::cli::stdin::read() {
+            Ok(text) => match libbeachcomber::io::parse(&text) {
+                Ok(value) => input = Some(value),
+                Err(e) if verbose > 0 => crate::cli::report::warning(e),
+                Err(_) => {}
+            },
+            Err(e) => {
+                crate::cli::report::error_named(e);
+                return Outcome::Error;
+            }
+        }
+    }
     // `comb` always requires the daemon (design §2), a key whose answer needs
     // no request (`env.HOME`) included.
-    let socket_path = match crate::cli::connect::connect(config) {
+    let socket_path = match crate::cli::connect::connect_lazy(daemon.socket.clone(), daemon.config)
+    {
         Ok(socket) => socket,
         Err(outcome) => return outcome,
     };
@@ -74,6 +101,23 @@ pub fn run_get(
             crate::cli::report::daemon_unreachable(e);
             return Outcome::Error;
         }
+    };
+
+    let filled;
+    let keys = match put_key {
+        Some(put_key) => {
+            match libbeachcomber::io::prepare(&mut session, put_key, keys, input.as_ref(), path) {
+                Ok(keys) => {
+                    filled = keys;
+                    &filled[..]
+                }
+                Err(e) => {
+                    crate::cli::report::error_named(e);
+                    return Outcome::Error;
+                }
+            }
+        }
+        None => keys,
     };
 
     let cwd = std::env::current_dir()
@@ -100,7 +144,7 @@ pub fn run_get(
     // What `-v` says of each key that resolved: its age and its lines.
     let mut reads = Vec::new();
     for key in keys {
-        let value = match resolve_logged(key, &inputs, &mut session, level) {
+        let value = match resolve_logged_with(key, &inputs, &mut session, level, input.as_ref()) {
             Ok(traced) => {
                 memos.extend(traced.memos);
                 if level.is_some() {
@@ -128,7 +172,9 @@ pub fn run_get(
     let rendered = match &format {
         // A template renders as `comb eval` renders one, with the values
         // bound beside every name a template reads.
-        Format::Template(template) => render_template(template, &slots, &inputs, &mut session),
+        Format::Template(template) => {
+            render_template(template, &slots, &inputs, &mut session, input.as_ref())
+        }
         Format::Preset(preset) => {
             let format = preset
                 .value_format()
@@ -161,7 +207,7 @@ pub fn run_get(
     }
     if level.is_some() {
         session.set_log(None);
-        let defs = (verbose >= 2).then(|| super::verbose::Defs::of(config));
+        let defs = (verbose >= 2).then(|| super::verbose::Defs::of((daemon.config)()));
         let metas: Vec<Meta<'_>> = reads
             .into_iter()
             .map(|(key, age, log, value)| {
@@ -236,7 +282,7 @@ fn verbose_text(
                 .iter()
                 .map(|(k, m, _)| (*k, Some(m.to_json())))
                 .collect();
-            render_template(template, &slots, inputs, session)
+            render_template(template, &slots, inputs, session, None)
         }
         Format::Preset(crate::cli::output_format::Preset::Text) => {
             // POLL and TTL, at -vvv, are what `comb status` says of the rows.

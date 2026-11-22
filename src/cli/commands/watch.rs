@@ -81,7 +81,7 @@ pub fn run_watch(
                 let frame = match (&format, session.as_mut()) {
                     // The frame is a line: the template's text, ended.
                     (Format::Template(template), Some(session)) => {
-                        render_template(template, &[(key, value)], &inputs, session)
+                        render_template(template, &[(key, value)], &inputs, session, None)
                             .map(|text| text + "\n")
                     }
                     (Format::Preset(preset), _) => Ok(render_frame_in(

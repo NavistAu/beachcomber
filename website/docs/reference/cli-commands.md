@@ -36,6 +36,7 @@ A template is recognised by its tags, never by not being a format's name: `-f` w
 | `comb c` | `comb check` | `check config --origins`: `human` (default), `json` |
 | `comb d` | `comb daemon` | — |
 | `comb k` | `comb kill` | — |
+| — | `comb io` | — |
 | — | `comb migrate` | — |
 
 A suffix applies only to a command that has `-f` and that format: `comb p.j` is `comb p takes no format`, and an unknown suffix is `unknown format suffix '.x'`.
@@ -80,7 +81,7 @@ The template filters `fg`, `bg`, `bold` and `dim` follow the same choice without
 
 Query a value. Returns cached data immediately. On a cold cache (first query for a key), executes the provider inline and blocks briefly while it runs — subsequent queries return the cached value with no delay. `comb get` is a client of `libbeachcomber::resolve`, the same function behind `comb eval` and every SDK's `resolve`: it always needs the daemon, even for a key (`env.HOME`) it answers without a request.
 
-**Flags:** `--force` (trigger immediate recomputation before returning: a Source re-executes, and a cached template renders past its memo; on a namespace a `put` made, an address with no template has nothing to force and is an error), `--wait <DURATION|forever>` (how long to wait for a run the read needs before answering what is stored: `--wait 0` answers at once, and takes a cached template's memo past its ttl rather than render it; `--wait forever` waits for the run; without it a stored record waits its Source's `budget` and a cold read waits for its run; the bare `--wait` is a usage error), `-p`/`--path <dir>` (query a directory other than the current one), `--global` (query the global entry, `$HOME`) — see [Addressing a directory](#addressing-a-directory). Multiple keys can be passed in a single connection (variadic).
+**Flags:** `--force` (trigger immediate recomputation before returning: a Source re-executes, and a cached template renders past its memo; on a namespace a `put` made, an address with no template has nothing to force and is an error), `--wait <DURATION|forever>` (how long to wait for a run the read needs before answering what is stored: `--wait 0` answers at once, and takes a cached template's memo past its ttl rather than render it; `--wait forever` waits for the run; without it a stored record waits its Source's `budget` and a cold read waits for its run; the bare `--wait` is a usage error), `-p`/`--path <dir>` (query a directory other than the current one), `--global` (query the global entry, `$HOME`) — see [Addressing a directory](#addressing-a-directory), `--stdin <put-key>` (put stdin, then read: [`comb io`](#comb-io-put-key-get-key)). Multiple keys can be passed in a single connection (variadic).
 
 **Path:** after at least one key, a last argument that starts with `/`, `~` or `.` is the directory to read from (`comb g git.branch .`, `comb g git "$PWD"`); no key starts with those, so a key holding a `/` (`mise.npm:@scope/pkg`) is always a key, and a lone argument is always a key. A leading `~` the shell left unexpanded (it was quoted) is `$HOME`. With no `--path` and no such argument, `get` queries the current working directory. A read at a directory resolves data stored by `put` (and by config) up the directory chain to `$HOME`, the nearest write winning; a provider's own data stays where its source scope puts it. `--global` reads `$HOME` alone and cannot be combined with a path.
 
@@ -483,6 +484,25 @@ Frames render per format exactly as `comb get` renders that same value, with one
 Ctrl-C to stop.
 
 **Exit codes:** `0` — the watch ends cleanly once nothing is left that could ever answer (every subscription the daemon held has closed). `2` — error (daemon unreachable, an env key, a key whose resolution fails).
+
+## `comb io` `<put-key> <get-key> [-p <path>] [--global] [-f <format>] [--force] [--wait <duration>]`
+
+Put what arrives on stdin, then read a render of current state, in one call: for a host that starts a fresh process for every call, hands it a blob on stdin and shows what it prints (Claude Code's statusline, a status-bar script, a prompt hook). `comb get <get-key> --stdin <put-key>` is the same operation spelled as a get; both are one implementation.
+
+```sh
+# Claude Code's statusline: its JSON on stdin is put per session, and the render is read
+comb io 'claude_statusline.{session_id}' claude.statusline
+```
+
+1. stdin is read as JSON, as `comb put <key> -` reads it: at most 1 MB, and EOF within 1 second, or the call fails and says which bound.
+2. It is put at `<put-key>`. The input must be a JSON object; one that is not valid JSON, or not an object, stores nothing, and the call goes on to step 3 (the reason is a warning on stderr from `-v` up, where comb shows hidden failures). `io` addresses the global entry by default, because the input is about a session or a host and not a directory; `--path <dir>` addresses a directory, for the put and the read alike.
+3. `<get-key>` is read on the same connection, once the put has replied, exactly as `comb get` reads it, with the same flags (`-f`, `--wait`, `--force`, `--strict`, `-v`). Templates that read `comb.<provider>` see this call's input. The input is also bound as `input` in the templates this read renders and in an `-f` template (`{{ input.session_id }}`); on an ordinary `get` there is no `input`.
+
+Either key may hold `{field}` placeholders, filled from the input's top-level fields: `claude_statusline.{session_id}` puts at `claude_statusline.<the input's session_id>`. A field that is missing, or is neither a string nor a number, is an error for the whole call: nothing is stored, nothing is rendered and the exit status is 1. The value is written into the key as it is, so a field holding a `.` or `:` addresses deeper.
+
+An unchanged input is cheap: a put of a value equal to what is stored only renews its expiry and notifies no one. Two cautions for the templates it reads: one that memoises with `| cache()` renders stale, because the memo is dropped only by a write at or under its own leaf; and a Source that is stale waits up to its `budget` (50 ms by default) for its run, so a render run every second wants `--wait 0`, or Sources kept warm.
+
+`io` does not load the configuration when a daemon is already serving: it needs only the socket, from `--socket`, `[daemon] socket_path`, `$BEACHCOMBER_SOCKET` or the default, and a daemon that is not running (or is older than this `comb`) is started (restarted) as for any command, which loads it then.
 
 ## `comb e` (eval) `<template> [path] [-p <path>] [--global] [-f <format>]`
 

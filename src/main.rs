@@ -1,6 +1,6 @@
 use beachcomber::cli::commands::check::{CheckCommands, run_check};
 use beachcomber::cli::commands::daemon::run_daemon;
-use beachcomber::cli::commands::get::{run_get, split_keys_and_path};
+use beachcomber::cli::commands::get::{Daemon, run_get, split_keys_and_path};
 use beachcomber::cli::commands::init::run_init;
 use beachcomber::cli::commands::kill::run_kill;
 use beachcomber::cli::commands::put::run_put;
@@ -161,6 +161,34 @@ enum Commands {
         /// How long to wait for a run the read needs before answering what is stored: a duration
         /// (`0` answers at once) or `forever`. Without it, a stored record waits its Source's
         /// budget, and a cold read or --force waits for the run
+        #[arg(long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
+        wait: Option<beachcomber::protocol::Wait>,
+        /// Read stdin as a JSON object, put it at PUT_KEY, then read: `comb io PUT_KEY KEY`
+        /// spelled as a get. Global unless --path names a directory
+        #[arg(long, value_name = "PUT_KEY")]
+        stdin: Option<String>,
+    },
+    /// Put stdin, then read a render of it, in one call: `comb io <put key> <get key>`
+    ///
+    /// Reads stdin (a JSON object, at most 1 MB, to EOF within 1s) and puts it at the put key,
+    /// then reads the get key as `comb get` does, with the input bound as `input` in templates
+    /// (`{{ input.session_id }}`). Either key may hold `{field}`, filled from the input's top-level
+    /// fields: `comb io claude_statusline.{session_id} claude.statusline`. Input that is not a JSON
+    /// object stores nothing (`-v` says why) and the read goes on. Global unless --path says
+    /// otherwise, for the put and the read alike. The same as `comb get <get key> --stdin <put key>`.
+    Io {
+        /// Node to put the input at; `{field}` is filled from the input
+        put_key: String,
+        /// Key to read afterwards, as `comb get` reads it; `{field}` is filled from the input
+        key: String,
+        #[command(flatten)]
+        path: PathArgs,
+        #[arg(short, long, default_value = "text", value_parser = get_format, help = GET.help())]
+        format: Format,
+        /// Re-execute every source the key demands, as `comb get --force`
+        #[arg(long)]
+        force: bool,
+        /// How long to wait for a run the read needs, as `comb get --wait`
         #[arg(long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
         wait: Option<beachcomber::protocol::Wait>,
     },
@@ -413,8 +441,25 @@ fn run(cli: Cli) -> Outcome {
     if let Commands::Migrate { files, dry_run } = &cli.command {
         return beachcomber::cli::commands::migrate::run_migrate(files, *dry_run);
     }
-    let mut config = Config::load();
-    config.set_socket_flag(cli.socket);
+    // What a read that finds a daemon serving needs from the configuration is
+    // its socket, so `io` loads the rest only when it must ([`Daemon`]).
+    let lazy_read = matches!(
+        &cli.command,
+        Commands::Io { .. } | Commands::Get { stdin: Some(_), .. }
+    );
+    let mut loaded = std::cell::OnceCell::new();
+    let socket_flag = cli.socket.clone();
+    let (cli_verbose, cli_color, cli_ascii) = (cli.verbose, cli.color, cli.ascii);
+    let load = || {
+        loaded.get_or_init(|| {
+            let mut config = Config::load();
+            config.set_socket_flag(socket_flag.clone());
+            config
+        })
+    };
+    if !lazy_read {
+        load();
+    }
 
     match cli.command {
         Commands::Daemon {
@@ -423,47 +468,62 @@ fn run(cli: Cli) -> Outcome {
             no_reap: _,
             ready_fd,
         } => {
-            let socket_path = config.resolve_socket_path();
+            let socket_path = load().resolve_socket_path();
+            let config = loaded.take().expect("loaded above");
             run_daemon(socket_path, config, exit_with_parent, ready_fd)
         }
         Commands::Get {
             keys,
-            path: PathArgs { path, global },
+            path,
             format,
             force,
             wait,
+            stdin,
         } => {
-            let (keys, resolved_path) = split_keys_and_path(keys, path);
-            // `--global` addresses $HOME, which the daemon keys as the pathless
-            // global entry, so it is sent as "no path" — and it cannot be
-            // combined with a path, whether that came from `--path` (clap
-            // refuses it) or from a trailing positional.
-            if global && resolved_path.is_some() {
-                beachcomber::cli::report::error("--global", "cannot be combined with a path");
-                return Outcome::Error;
-            }
-            let effective_path = match cli_path(global, resolved_path) {
-                Ok(p) => p,
-                Err(code) => return code,
+            let socket = match stdin {
+                Some(_) => Config::socket_only(socket_flag.as_deref()),
+                None => load().resolve_socket_path_with_source(),
             };
-            run_get(
-                &config,
-                &keys,
-                effective_path.as_deref(),
+            read(
+                &Daemon {
+                    socket,
+                    config: &load,
+                },
+                stdin.as_deref(),
+                keys,
+                path,
                 format,
                 force,
-                wait.unwrap_or_default(),
+                wait,
                 style,
-                cli.verbose,
-                Style::new(
-                    cli.color,
-                    beachcomber::cli::style::no_color(std::env::var_os("NO_COLOR").as_deref()),
-                    std::io::IsTerminal::is_terminal(&std::io::stderr()),
-                    cli.ascii,
-                )
-                .color,
+                cli_verbose,
+                cli_color,
+                cli_ascii,
             )
         }
+        Commands::Io {
+            put_key,
+            key,
+            path,
+            format,
+            force,
+            wait,
+        } => read(
+            &Daemon {
+                socket: Config::socket_only(socket_flag.as_deref()),
+                config: &load,
+            },
+            Some(&put_key),
+            vec![key],
+            path,
+            format,
+            force,
+            wait,
+            style,
+            cli_verbose,
+            cli_color,
+            cli_ascii,
+        ),
         Commands::Status {
             format,
             filter,
@@ -474,7 +534,7 @@ fn run(cli: Cli) -> Outcome {
             depth,
             tree,
         } => beachcomber::cli::commands::status::run_status(
-            &config,
+            load(),
             &format,
             &filter,
             all,
@@ -497,14 +557,7 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_put(
-                &config,
-                &key,
-                &data,
-                ttl,
-                persist,
-                effective_path.as_deref(),
-            )
+            run_put(load(), &key, &data, ttl, persist, effective_path.as_deref())
         }
         Commands::Refresh {
             key,
@@ -515,7 +568,7 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_refresh(&config, &key, effective_path.as_deref())
+            run_refresh(load(), &key, effective_path.as_deref())
         }
         Commands::Watch {
             key,
@@ -527,7 +580,7 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_watch(&config, &key, effective_path.as_deref(), format, style)
+            run_watch(load(), &key, effective_path.as_deref(), format, style)
         }
         Commands::Eval {
             template,
@@ -542,7 +595,7 @@ fn run(cli: Cli) -> Outcome {
                 Err(code) => return code,
             };
             beachcomber::cli::commands::eval::run_eval(
-                &config,
+                load(),
                 &template,
                 path.as_deref(),
                 format,
@@ -553,8 +606,59 @@ fn run(cli: Cli) -> Outcome {
         Commands::Check {
             connect_timeout,
             check_cmd,
-        } => run_check(&config, check_cmd, connect_timeout, style),
-        Commands::Kill { timeout } => run_kill(&config.resolve_socket_path(), timeout),
+        } => run_check(load(), check_cmd, connect_timeout, style),
+        Commands::Kill { timeout } => run_kill(&load().resolve_socket_path(), timeout),
         Commands::Migrate { .. } => unreachable!("run before the config is loaded"),
     }
+}
+
+/// `comb get` and `comb io`: the path rules both share, then the read.
+/// `put_key` is the `io` spelling, whichever way it was written.
+#[allow(clippy::too_many_arguments)]
+fn read(
+    daemon: &Daemon<'_>,
+    put_key: Option<&str>,
+    keys: Vec<String>,
+    PathArgs { path, global }: PathArgs,
+    format: Format,
+    force: bool,
+    wait: Option<beachcomber::protocol::Wait>,
+    style: Style,
+    verbose: u8,
+    color: ColorChoice,
+    ascii: bool,
+) -> Outcome {
+    let (keys, resolved_path) = split_keys_and_path(keys, path);
+    // `--global` addresses $HOME, which the daemon keys as the pathless
+    // global entry, so it is sent as "no path" — and it cannot be
+    // combined with a path, whether that came from `--path` (clap
+    // refuses it) or from a trailing positional.
+    if global && resolved_path.is_some() {
+        beachcomber::cli::report::error("--global", "cannot be combined with a path");
+        return Outcome::Error;
+    }
+    // The input of `io` is about a session or a host, not a directory.
+    let global = global || (put_key.is_some() && resolved_path.is_none());
+    let effective_path = match cli_path(global, resolved_path) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    run_get(
+        daemon,
+        put_key,
+        &keys,
+        effective_path.as_deref(),
+        format,
+        force,
+        wait.unwrap_or_default(),
+        style,
+        verbose,
+        Style::new(
+            color,
+            beachcomber::cli::style::no_color(std::env::var_os("NO_COLOR").as_deref()),
+            std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            ascii,
+        )
+        .color,
+    )
 }

@@ -19,6 +19,7 @@ pub mod engine;
 pub mod env;
 pub mod eval;
 pub mod fs;
+pub mod io;
 // `_.exec()` spawn engine, backing the `_.exec()` jinja function registered in
 // `engine::engine_env`.
 mod exec;

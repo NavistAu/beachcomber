@@ -283,8 +283,13 @@ pub fn render_template(
     slots: &[(&str, Option<serde_json::Value>)],
     inputs: &libbeachcomber::resolve::Inputs<'_>,
     fetch: &mut dyn libbeachcomber::resolve::Fetch,
+    input: Option<&serde_json::Value>,
 ) -> Result<String, String> {
-    libbeachcomber::resolve::eval_with(template, "-f", inputs, fetch, &template_locals(slots))
+    let mut locals = template_locals(slots);
+    if let Some(input) = input {
+        locals.insert("input".into(), input.clone());
+    }
+    libbeachcomber::resolve::eval_with(template, "-f", inputs, fetch, &locals)
         .map(|v| libbeachcomber::render::render_value("", v.as_ref(), ValueFormat::Text))
         .map_err(|e| e.to_string())
 }

@@ -88,6 +88,7 @@ mod cli_get_variadic;
 mod cli_get_verbose;
 mod cli_get_wait_propagation;
 mod cli_golden;
+mod cli_io;
 mod cli_migrate;
 mod cli_paths;
 mod cli_put_stdin;

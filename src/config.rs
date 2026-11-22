@@ -1044,6 +1044,36 @@ impl Config {
         libbeachcomber::socket::resolve(self.socket_flag.as_deref(), configured.as_deref())
     }
 
+    /// [`Self::resolve_socket_path_with_source`] without loading the
+    /// configuration: the one setting a client that finds a daemon serving
+    /// needs from it, `[daemon] socket_path`, read from `config.toml` and
+    /// `conf.d/*.toml` (the last to set it wins, as composing has it). Not from
+    /// `defaults/`, which holds the shipped files, none of which names a socket.
+    /// A file that does not parse says nothing here; loading reports it when
+    /// a daemon has to be started.
+    pub fn socket_only(flag: Option<&Path>) -> (PathBuf, libbeachcomber::socket::SocketSource) {
+        Self::socket_only_from(&Self::config_path(), flag)
+    }
+
+    fn socket_only_from(
+        config_path: &Path,
+        flag: Option<&Path>,
+    ) -> (PathBuf, libbeachcomber::socket::SocketSource) {
+        let configured = std::iter::once(config_path.to_path_buf())
+            .chain(Self::conf_d_files(&Self::conf_d_dir_for(config_path)))
+            .filter_map(|file| std::fs::read_to_string(file).ok())
+            .filter_map(|text| toml::from_str::<toml::Value>(&text).ok())
+            .filter_map(|layer| {
+                layer
+                    .get("daemon")?
+                    .get("socket_path")?
+                    .as_str()
+                    .map(configured_socket)
+            })
+            .next_back();
+        libbeachcomber::socket::resolve(flag, configured.as_deref())
+    }
+
     /// The CLI's `--socket`, which beats every other way of naming the socket.
     pub fn set_socket_flag(&mut self, socket: Option<PathBuf>) {
         self.socket_flag = socket;
@@ -1234,6 +1264,44 @@ mod tests {
             .collect();
         // Lexical, not numeric: "10-a.toml" < "2-b.toml" because '1' < '2'.
         assert_eq!(names, vec!["10-a.toml", "2-b.toml", "z.toml"]);
+    }
+
+    #[test]
+    fn socket_only_agrees_with_a_full_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("config.toml");
+        let conf_d = tmp.path().join("conf.d");
+        std::fs::create_dir(&conf_d).unwrap();
+        let both = |flag: Option<&Path>| {
+            let mut full = Config::load_from(&main);
+            full.set_socket_flag(flag.map(Path::to_path_buf));
+            (
+                full.resolve_socket_path_with_source(),
+                Config::socket_only_from(&main, flag),
+            )
+        };
+        let check = |flag: Option<&Path>| {
+            let (full, only) = both(flag);
+            assert_eq!(full, only);
+            full.0
+        };
+        // Nothing configured: the environment or the default.
+        check(None);
+        std::fs::write(&main, "[daemon]\nsocket_path = \"/a.sock\"\n").unwrap();
+        assert_eq!(check(None), PathBuf::from("/a.sock"));
+        // A later conf.d file overrides; a file that does not parse says nothing.
+        std::fs::write(
+            conf_d.join("10.toml"),
+            "[daemon]\nsocket_path = \"/b.sock\"\n",
+        )
+        .unwrap();
+        std::fs::write(conf_d.join("20.toml"), "[daemon\n").unwrap();
+        assert_eq!(
+            Config::socket_only_from(&main, None).0,
+            PathBuf::from("/b.sock")
+        );
+        // The flag beats the file.
+        assert_eq!(check(Some(Path::new("/f.sock"))), PathBuf::from("/f.sock"));
     }
 
     #[test]

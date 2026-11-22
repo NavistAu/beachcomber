@@ -327,7 +327,21 @@ pub fn resolve_logged(
     fetch: &mut dyn Fetch,
     level: Option<crate::protocol::Level>,
 ) -> Result<Traced, ResolveError> {
+    resolve_logged_with(key, inputs, fetch, level, None)
+}
+
+/// [`resolve_logged`], with `input` bound as `input` in every render of the
+/// resolution, a stored template's among them (`comb io`'s stdin). `None`
+/// binds nothing: `input` is absent, as any unbound name is.
+pub fn resolve_logged_with(
+    key: &str,
+    inputs: &Inputs<'_>,
+    fetch: &mut dyn Fetch,
+    level: Option<crate::protocol::Level>,
+    input: Option<&JsonValue>,
+) -> Result<Traced, ResolveError> {
     let mut r = Resolver::new(inputs, fetch);
+    r.input = input;
     let (value, rendered) = match level {
         Some(level) => crate::library::log::capture(level, "template", true, || r.resolve(key)),
         None => (r.resolve(key), Vec::new()),
@@ -430,6 +444,8 @@ struct Resolver<'a> {
     /// the first render too ([`Self::env`]).
     env: OnceCell<MjValue>,
     fetch: &'a mut dyn Fetch,
+    /// What `input` is in every render ([`resolve_logged_with`]).
+    input: Option<&'a JsonValue>,
     /// The daemon's answers so far: a node, or its refusal of the key.
     memo: HashMap<Coord, Result<Option<Got>, String>>,
     /// What each node resolved to so far: its value, or the message it
@@ -467,6 +483,7 @@ impl<'a> Resolver<'a> {
             libraries: Libraries::default(),
             env: OnceCell::new(),
             fetch,
+            input: None,
             memo: HashMap::new(),
             resolved: HashMap::new(),
             order: Vec::new(),
@@ -750,6 +767,16 @@ impl<'a> Resolver<'a> {
         locals: &Map<String, JsonValue>,
         frame: Frame,
     ) -> Result<Option<JsonValue>, ResolveError> {
+        // `input` is a local that a caller's own local of that name beats.
+        let mut with_input;
+        let locals = match self.input {
+            Some(input) if !locals.contains_key("input") => {
+                with_input = locals.clone();
+                with_input.insert("input".to_string(), input.clone());
+                &with_input
+            }
+            _ => locals,
+        };
         let libraries = self.closure(src, key)?;
         let mut refs: Vec<Ref> = std::iter::once(src)
             .chain(libraries.iter().map(String::as_str))
