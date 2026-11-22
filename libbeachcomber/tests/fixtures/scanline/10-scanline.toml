@@ -60,6 +60,7 @@ dir = "#a0a090"
 bar_empty = "#3e3d32"
 bar_dark_fg = "#1a1a14"
 bar_label_fg = "#ffffff"
+muted = "#b4b4a4"
 
 # ─── Client: status-page constants ───────────────────────────────────────────
 # Which components show, in order, and how; how an incident's impact ranks;
@@ -137,35 +138,38 @@ rate = '''
 {%- endmacro -%}
 '''
 model = '''
-{#- The model name's effort tag, mirroring `fit_model_name` in src/widgets/context.rs. -#}
-{%- macro effort_tag(level, room) -%}
-    {#- The longest `/<form>` of `level` that fits `room` columns. -#}
+{#- The model name's parts, mirroring `fit_model_name` in src/widgets/context.rs. -#}
+{%- macro effort_form(level, i) -%}
+    {#- `/<form>` of `level`: i 0 the mid form, i 1 the letter. -#}
     {%- set l = level | lower -%}
-    {%- set known = {"low": ["Low", "Low", "L"], "medium": ["Medium", "Med", "M"], "high": ["High", "High", "H"], "xhigh": ["Xhigh", "Xhi", "X"], "max": ["Max", "Max", "S"]} -%}
-    {%- set forms = known[l] if (l in known) else [(l[:1] | upper) ~ l[1:], (l[:1] | upper) ~ l[1:3], l[:1] | upper] -%}
-    {%- set pick = namespace(t="") -%}
-    {%- for f in forms -%}
-        {%- set t = "/" ~ f -%}
-        {%- if (not pick.t) and ((t | width) <= room) -%}{%- set pick.t = t -%}{%- endif -%}
-    {%- endfor -%}
-    {{- pick.t -}}
+    {%- set known = {"low": ["Low", "L"], "medium": ["Med", "M"], "high": ["High", "H"], "xhigh": ["Xhi", "X"], "max": ["Max", "S"]} -%}
+    {%- set forms = known[l] if (l in known) else [(l[:1] | upper) ~ l[1:3], l[:1] | upper] -%}
+    {{- "/" ~ forms[i] -}}
 {%- endmacro -%}
-{%- macro fit(short, ics, level, budget) -%}
-    {#- The tag after `short` within `budget` columns; `ics` are the icons. Icons go first: the
-        full word stays only with them, else the longest form that fits without. -#}
-    {%- if level -%}
-        {%- set full = effort_tag(level, 999) -%}
-        {%- set iw = ((ics | width) + 1) if ics else 0 -%}
-        {{- full if (((short | width) + iw + (full | width)) <= budget) else effort_tag(level, budget - (short | width)) -}}
+{%- macro step(short, thinking, fast, level, budget) -%}
+    {#- Which step of the sacrifice order fits `budget` columns: 0 all, 1 no fast, 2 letter effort, 3 no effort, 4 no thinking, 5 none (the name truncates). -#}
+    {%- set base = ((("💭 " | width)) if thinking else 0) + (short | width) -%}
+    {%- set mid = (effort_form(level, 0) | width) if level else 0 -%}
+    {%- set ltr = (effort_form(level, 1) | width) if level else 0 -%}
+    {%- set fw = (" ⚡" | width) if fast else 0 -%}
+    {%- if (base + mid + fw) <= budget -%}
+        {{- 0 -}}
+    {%- elif (base + mid) <= budget -%}
+        {{- 1 -}}
+    {%- elif (base + ltr) <= budget -%}
+        {{- 2 -}}
+    {%- elif base <= budget -%}
+        {{- 3 -}}
+    {%- elif (short | width) <= budget -%}
+        {{- 4 -}}
+    {%- else -%}
+        {{- 5 -}}
     {%- endif -%}
 {%- endmacro -%}
-{%- macro icons_kept(short, ics, level, budget) -%}
-    {#- Whether the icons stay: no effort to show, no form fits, or the full word fits with them (shown as 1, else empty). -#}
-    {%- if (not level) or (fit(short, ics, level, budget) == "") -%}
-        {{- "1" -}}
-    {%- else -%}
-        {%- set iw = ((ics | width) + 1) if ics else 0 -%}
-        {{- "1" if (((short | width) + iw + (effort_tag(level, 999) | width)) <= budget) else "" -}}
+{%- macro style_tag(style, room) -%}
+    {#- `/<style>` in `room` columns, ellipsised to no fewer than 3 visible characters, else empty. -#}
+    {%- if style and (room >= 4) -%}
+        {{- ("/" ~ style) if ((1 + (style | width)) <= room) else ("/" ~ style[:room - 2] ~ "…") -}}
     {%- endif -%}
 {%- endmacro -%}
 '''
@@ -211,7 +215,7 @@ context_bar = '''
 '''
 
 model = '''
-{%- from "scanline:macro.model" import fit, icons_kept -%}
+{%- from "scanline:macro.model" import effort_form, step, style_tag -%}
 {%- set w = env.SCANLINE_WIDTH | int -%}
 {%- set th = scanline.theme -%}
 {%- set m = comb.scanline.model -%}
@@ -223,27 +227,20 @@ model = '''
     {%- set hasmk = q.timed and (q.time_pct > 0) -%}
     {%- set ps = ("%.0f" | format(p)) ~ "%" -%}
     {%- set budget = [0, w - ((ps | width) + 3)] | max -%}
-    {%- set ics = ("⚡" if m.fast else "") ~ ("💭" if m.thinking else "") -%}
-    {%- set tag = fit(m.short, ics, m.effort, budget) -%}
-    {%- set keep = icons_kept(m.short, ics, m.effort, budget) != "" -%}
-    {%- set fast = m.fast and keep -%}
-    {%- set thinking = m.thinking and keep -%}
-    {%- set nm = (m.short ~ tag) | truncate(budget, end="") -%}
-    {%- set spok = (fast or thinking) and (((nm | width) + 1) <= budget) -%}
-    {%- set nm = (nm ~ " ") if spok else nm -%}
-    {%- set ff = fast and spok and (((nm | width) + 2) <= budget) -%}
-    {%- set nm = (nm ~ "⚡") if ff else nm -%}
-    {%- set tf = thinking and spok and ((not fast) or ff) and (((nm | width) + 2) <= budget) -%}
-    {%- set nm = (nm ~ "💭") if tf else nm -%}
+    {%- set c = step(m.short, m.thinking, m.fast, m.effort, budget) | int -%}
+    {%- set eff = (effort_form(m.effort, 0) if (c <= 1) else (effort_form(m.effort, 1) if (c == 2) else "")) if m.effort else "" -%}
+    {%- set room = budget - ((("💭 " | width) if m.thinking else 0) + (m.short | width) + ((effort_form(m.effort, 0) | width) if m.effort else 0) + ((" ⚡" | width) if m.fast else 0)) -%}
+    {%- set nm = (("💭 " if (m.thinking and (c <= 3)) else "") ~ m.short ~ eff ~ (style_tag(m.output_style, room) if (c == 0) else "") ~ (" ⚡" if (m.fast and (c == 0)) else "")) if (c < 5) else (m.short | truncate(budget, end="")) -%}
     {%- set mk = [((q.time_pct / 100 * w) | round | int), ([0, w - 1] | max)] | min -%}
     {%- set rstart = [0, w - ((ps | width) + 1)] | max -%}
     {%- set pstart = ([(nm | width) + 2, rstart] | min) if (hasmk and (mk >= rstart) and (mk < (rstart + (ps | width)))) else rstart -%}
     {{- _.bar(w, {"value": p / 100, "colour": col, "marker": (q.time_pct / 100) if hasmk else none, "text": ((" " ~ nm) | pad(pstart)) ~ ps, "text_fg": th.bar_label_fg}, empty=th.bar_empty, fill_fg=th.bar_dark_fg, bold=true) -}}
 {%- else -%}
-    {%- set ics = ("⚡" if m.fast else "") ~ ("💭" if m.thinking else "") -%}
-    {%- set tag = fit(m.short, ics, m.effort, w) -%}
-    {%- set icons = (" " ~ ics) if (ics and (icons_kept(m.short, ics, m.effort, w) != "")) else "" -%}
-    {{- m.short ~ (tag | dim) ~ icons ~ ((" " ~ (sess.agent | truncate(8))) if sess.agent else "") ~ (" " if sess.name else "") ~ (sess.name | bold) -}}
+    {%- set c = step(m.short, m.thinking, m.fast, m.effort, w) | int -%}
+    {%- set eff = (effort_form(m.effort, 0) if (c <= 1) else (effort_form(m.effort, 1) if (c == 2) else "")) if m.effort else "" -%}
+    {%- set room = w - ((("💭 " | width) if m.thinking else 0) + (m.short | width) + ((effort_form(m.effort, 0) | width) if m.effort else 0) + ((" ⚡" | width) if m.fast else 0)) -%}
+    {%- set sty = style_tag(m.output_style, room) if (c == 0) else "" -%}
+    {{- (("💭 " if (m.thinking and (c <= 3)) else "") ~ m.short) ~ ((eff ~ sty) | dim) ~ (" ⚡" if (m.fast and (c == 0)) else "") ~ ((" " ~ (sess.agent | truncate(8))) if sess.agent else "") ~ (" " if sess.name else "") ~ (sess.name | bold) -}}
 {%- endif -%}
 '''
 
@@ -366,12 +363,23 @@ cache_hit = '''
 {%- set c = scanline.cache -%}
 {%- set hp = (c.hit_pct | float) if (c.hit_pct is number) else 0.0 -%}
 {%- set col = hp | ramp([50, 80], [th.red, th.orange, th.green]) -%}
-{{- (("▹" if (c.hit_pct is number) else "") | dim) ~ (((("%.0f" | format(hp)) ~ "%") if (c.hit_pct is number) else "") | fg(col)) -}}
+{%- set p = c.prompt -%}
+{%- set left = ((p.expires_at | int) - _.now()) if (p and (p.expires_at is number)) else 0 -%}
+{%- set warm = (c.hit_pct is number) and p and p.warm and (left > 0) -%}
+{%- set cold = (c.hit_pct is number) and p and (not warm) and p.caching_observed and (p.cold_tokens is number) -%}
+{%- set ct = p.cold_tokens | int if cold else 0 -%}
+{%- set abbr = (("%.1f" | format(ct / 1000000.0)) ~ "M") if (ct >= 1000000) else ((("%.1f" | format(ct / 1000.0)) ~ "k") if (ct >= 1000) else (ct ~ "")) -%}
+{%- set fifth = ((p.ttl_secs | int) // 5) if warm else 0 -%}
+{%- set tcol = th.yellow if (left < fifth) else th.green -%}
+{{- (("▹" if (c.hit_pct is number) else "") | fg(th.muted)) ~ (((("%.0f" | format(hp)) ~ "%") if (c.hit_pct is number) else "") | fg(col)) ~ ((" ⏲ " ~ (("<1m") if (left < 60) else ((left // 60) ~ "m"))) | fg(tcol) if warm else "") ~ ((" ❄ " ~ abbr) | fg(th.blue) if cold else "") -}}
 '''
 
 cache_churn = '''
+{%- set th = scanline.theme -%}
 {%- set c = scanline.cache -%}
+{%- set p = c.prompt -%}
 {%- set chn = (c.churn | int) if (c.churn is number) else 0 -%}
 {%- set abbr = (("%.1f" | format(chn / 1000000.0)) ~ "M") if (chn >= 1000000) else ((("%.1f" | format(chn / 1000.0)) ~ "k") if (chn >= 1000) else (chn ~ "")) -%}
-{{- ((("+" ~ abbr) if (c.churn is number) else "") | dim) -}}
+{%- set missed = (c.churn is number) and p and (p.misses > 0) and (p.last_miss_at is number) and ((_.now() - (p.last_miss_at | int)) <= 600) -%}
+{{- ((("+" ~ abbr) if (c.churn is number) else "") | fg(th.muted)) ~ ((" ✗ " ~ (p.miss_label | default("miss"))) | fg(th.orange) if missed else "") -}}
 '''
