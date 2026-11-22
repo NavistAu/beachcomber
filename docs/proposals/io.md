@@ -1,6 +1,9 @@
 # Proposal: `comb io`, put stdin and get a render in one call
 
-Status: draft r2, 2026-11-23. r1 proposed client-side input definitions and
+Status: implemented on develop, 2026-11-23 (`comb put -`, `comb io` /
+`get --stdin` with `{field}` keys, a 1 MiB / 1 s stdin bound, equal-put
+renewal; every client read loads config only when it must). The lenient
+parse is in progress; rendering plugins remain future scope. r1 proposed client-side input definitions and
 moving scanline's layout into comb; a comb-design review and the operator's
 direction cut it to this. Origin: claude-comb's statusline
 (`~/ws/claude/plugins/publishable/claude-comb/docs/spec.md`, phase 2).
