@@ -19,7 +19,6 @@
 
 use crate::cli::exit::Outcome;
 use crate::cli::output_format::{Format, render_template};
-use crate::config::Config;
 use libbeachcomber::render::render_frame_in;
 use libbeachcomber::resolve::Slot;
 use libbeachcomber::watch::{ResolvedWatch, WatchOutcome};
@@ -27,13 +26,13 @@ use libbeachcomber::watch::{ResolvedWatch, WatchOutcome};
 /// `path` is what `main.rs` already settled: `None` for `--global`, otherwise
 /// `--path`, the trailing positional, or the current directory.
 pub fn run_watch(
-    config: &Config,
+    daemon: &crate::cli::connect::Daemon<'_>,
     key: &str,
     path: Option<&str>,
     format: Format,
     style: crate::cli::style::Style,
 ) -> Outcome {
-    let socket_path = match crate::cli::connect::connect(config) {
+    let socket_path = match crate::cli::connect::connect(daemon) {
         Ok(socket) => socket,
         Err(outcome) => return outcome,
     };

@@ -4,6 +4,16 @@ use crate::cli::exit::Outcome;
 use crate::config::Config;
 use std::path::PathBuf;
 
+/// Where a command finds the daemon and, when it has to, the configuration:
+/// `socket` is where [`Config::socket_only`] found it, and `config` loads the
+/// whole configuration, called only when it is needed: to start a daemon
+/// (which checks it first), to restart an older one, or at `-vv`. Every command
+/// that only talks to a running daemon is built this way.
+pub struct Daemon<'a> {
+    pub socket: (PathBuf, libbeachcomber::socket::SocketSource),
+    pub config: &'a dyn Fn() -> &'a Config,
+}
+
 /// The daemon's socket, with a daemon serving it. When none is running, the
 /// configuration is checked first — a configuration the daemon would refuse
 /// is reported here, rather than a daemon spawned only to time out waiting
@@ -12,25 +22,14 @@ use std::path::PathBuf;
 /// running daemon is used as it is: a configuration edited to be invalid
 /// leaves it on the last one it loaded — unless it is an older release than
 /// this `comb`, which it is restarted to become ([`restart_if_older`]).
-pub fn connect(config: &Config) -> Result<PathBuf, Outcome> {
-    connect_inner(config.resolve_socket_path_with_source(), &|| config, true)
-}
-
-/// [`connect`] for a caller that has not loaded the configuration: `socket`
-/// is where [`Config::socket_only`] found it, and `config` loads the whole
-/// configuration, called only when the connect needs it: to start a daemon
-/// (which checks it first) or to restart an older one.
-pub fn connect_lazy<'c>(
-    socket: (PathBuf, libbeachcomber::socket::SocketSource),
-    config: &dyn Fn() -> &'c Config,
-) -> Result<PathBuf, Outcome> {
-    connect_inner(socket, config, true)
+pub fn connect(daemon: &Daemon<'_>) -> Result<PathBuf, Outcome> {
+    connect_inner(daemon.socket.clone(), daemon.config, true)
 }
 
 /// [`connect`] that leaves a running daemon as it is, whatever its version:
 /// for `status`, which reports the daemon it finds.
-pub fn connect_as_is(config: &Config) -> Result<PathBuf, Outcome> {
-    connect_inner(config.resolve_socket_path_with_source(), &|| config, false)
+pub fn connect_as_is(daemon: &Daemon<'_>) -> Result<PathBuf, Outcome> {
+    connect_inner(daemon.socket.clone(), daemon.config, false)
 }
 
 fn connect_inner<'c>(

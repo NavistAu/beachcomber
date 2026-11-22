@@ -3,10 +3,9 @@
 //! Moved from `src/main.rs` in Task 2.4.
 
 use crate::cli::exit::Outcome;
-use crate::config::Config;
 
 pub fn run_put(
-    config: &Config,
+    daemon: &crate::cli::connect::Daemon<'_>,
     key: &str,
     data_str: &str,
     ttl: Option<std::time::Duration>,
@@ -39,7 +38,7 @@ pub fn run_put(
     } else {
         data_str
     };
-    let socket_path = match crate::cli::connect::connect(config) {
+    let socket_path = match crate::cli::connect::connect(daemon) {
         Ok(socket) => socket,
         Err(outcome) => return outcome,
     };

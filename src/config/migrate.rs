@@ -2,7 +2,7 @@
 //! `schema.version` (absent is 1), written as dotted keys before its first
 //! table header; [`MIGRATIONS`] takes a file from one schema to the next, and
 //! the current schema is the one past the last of them. A file behind it is
-//! migrated when it is loaded ([`Migrator::load`]) or by `comb migrate`, unless
+//! migrated when the daemon loads it ([`Migrator::load`]) or by `comb migrate`, unless
 //! `schema.migrate = false` turns that off for it: set in `config.toml`, the
 //! default for every `conf.d/` file, each of which may set its own.
 //!
@@ -285,6 +285,10 @@ pub struct Change {
 pub struct Migrator {
     migrations: &'static [Migration],
     state_dir: PathBuf,
+    /// Whether [`Self::load`] writes the files it migrates. A client that
+    /// only reads config sees them migrated, in memory; the daemon and
+    /// `comb migrate` are what write.
+    write: bool,
 }
 
 impl Default for Migrator {
@@ -304,6 +308,16 @@ impl Migrator {
         Self {
             migrations,
             state_dir,
+            write: true,
+        }
+    }
+
+    /// [`Self::default`] that writes nothing: [`Self::load`] hands back the
+    /// layer migrated, the file untouched.
+    pub fn in_memory() -> Self {
+        Self {
+            write: false,
+            ..Self::default()
         }
     }
 
@@ -362,12 +376,12 @@ impl Migrator {
                 "migration is off for it (schema.migrate = false)",
             ));
         }
-        match self.migrate(file, true) {
+        match self.migrate(file, self.write) {
             // Migrated meanwhile by another process: re-read below.
             Ok(None) => {}
             Ok(Some(change)) => {
                 let layer = toml::from_str(&change.after).map_err(|e| format!("{label}: {e}"))?;
-                return Ok((layer, Some(change)));
+                return Ok((layer, self.write.then_some(change)));
             }
             Err(e) => return Err(behind(&label, s.version, current, &e)),
         }
@@ -850,6 +864,31 @@ list = ["{{ _.bar(1) }}", 'x']
         // Loaded at the current schema, it is left alone.
         assert!(d.load().migrated().is_empty());
         assert_eq!(std::fs::read_to_string(&d.main).unwrap(), after);
+    }
+
+    #[test]
+    fn an_in_memory_load_sees_the_file_migrated_and_writes_nothing() {
+        let d = Dir::new();
+        std::fs::write(&d.main, OLD).unwrap();
+        std::fs::write(d.conf_d.join("a.toml"), OLD).unwrap();
+        let reader = Migrator {
+            write: false,
+            ..migrator(&d.root.join("state"))
+        };
+        let config = super::super::Config::load_with(&d.main, &reader);
+        assert_eq!(config.errors(), Vec::<String>::new());
+        assert!(config.migrated().is_empty(), "nothing was written to log");
+        let composed = config.composed().to_string();
+        assert!(composed.contains("new_fn(") && !composed.contains("old_fn("));
+        assert_eq!(std::fs::read_to_string(&d.main).unwrap(), OLD);
+        assert_eq!(
+            std::fs::read_to_string(d.conf_d.join("a.toml")).unwrap(),
+            OLD
+        );
+        assert!(!d.root.join("config.toml.bak").exists());
+        assert!(!d.root.join("state").exists(), "no lock or record either");
+        // The writing load, after it, migrates as before.
+        assert_eq!(d.load().migrated().len(), 2);
     }
 
     #[test]

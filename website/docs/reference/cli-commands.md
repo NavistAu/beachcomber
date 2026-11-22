@@ -502,7 +502,7 @@ Either key may hold `{field}` placeholders, filled from the input's top-level fi
 
 An unchanged input is cheap: a put of a value equal to what is stored only renews its expiry and notifies no one. Two cautions for the templates it reads: one that memoises with `| cache()` renders stale, because the memo is dropped only by a write at or under its own leaf; and a Source that is stale waits up to its `budget` (50 ms by default) for its run, so a render run every second wants `--wait 0`, or Sources kept warm.
 
-`io` does not load the configuration when a daemon is already serving: it needs only the socket, from `--socket`, `[daemon] socket_path`, `$BEACHCOMBER_SOCKET` or the default, and a daemon that is not running (or is older than this `comb`) is started (restarted) as for any command, which loads it then.
+No command that only talks to a running daemon (`get`, `io`, `put`, `refresh`, `watch`, `eval`, `status`, `kill`) loads the configuration when one is serving: it needs only the socket, from `--socket`, `[daemon] socket_path`, `$BEACHCOMBER_SOCKET` or the default, and a daemon that is not running (or is older than this `comb`) is started (restarted) as for any command, which loads it then.
 
 ## `comb e` (eval) `<template> [path] [-p <path>] [--global] [-f <format>]`
 
@@ -622,7 +622,7 @@ $ comb c config --origins client.providers.aws.template.profile
 
 Run the daemon in the foreground. You almost never need this — the daemon is socket-activated automatically. Use it for debugging or for running under a process supervisor.
 
-Socket path resolution order, the same for every command and every SDK: the global `--socket <PATH>` flag (any command takes it, before or after the subcommand) → `daemon.socket_path` in config → `BEACHCOMBER_SOCKET` env var → `/tmp/beachcomber-<uid>/sock`. The SDKs read no config file, so for them it is the variable, then the default (`bc_socket_path` returns it).
+Socket path resolution order, the same for every command and every SDK: the global `--socket <PATH>` flag (any command takes it, before or after the subcommand) → `daemon.socket_path` in config → `BEACHCOMBER_SOCKET` env var → `/tmp/beachcomber-<uid>/sock`. The files that can name it are read in composing order (`defaults/`, `config.toml`, `conf.d/*.toml`; the last to set it wins), and one that does not load (invalid TOML, a newer schema) says nothing, here and in a full load. The SDKs read no config file, so for them it is the variable, then the default (`bc_socket_path` returns it).
 
 ```sh
 # Run with debug logging
@@ -657,8 +657,8 @@ The command asks the daemon for its PID (`introspect{subject:"daemon"}`); there 
 
 Bring config files to this comb's [schema](configuration-reference.md#schema-and-migration), printing a unified diff of
 each file it changes and the `.bak` it kept. With no `FILE`, every `config.toml` and `conf.d/*.toml` migration is on for;
-a `FILE` named is migrated even with `schema.migrate = false`. Loading config migrates the same files by itself; this is
-for the ones it leaves, and for seeing what changes.
+a `FILE` named is migrated even with `schema.migrate = false`. The daemon migrates the same files by itself when it loads config; this
+is for the ones it leaves, for doing it before the daemon next starts, and for seeing what changes.
 
 ```sh
 comb migrate --dry-run            # the diffs; nothing written

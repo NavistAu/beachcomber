@@ -358,9 +358,17 @@ impl Config {
         }
     }
 
-    /// The configuration at the default location: [`Self::load_from`] the
-    /// config home's `config.toml`.
+    /// The configuration at the default location, for a client: the config
+    /// home's `config.toml` composed, a file behind the current schema read as
+    /// migrated but left as it is ([`migrate::Migrator::in_memory`]). Reading
+    /// config never writes it; [`Self::load_for_daemon`] does.
     pub fn load() -> Self {
+        Self::load_with(&Self::config_path(), &migrate::Migrator::in_memory())
+    }
+
+    /// [`Self::load`] for the daemon, which migrates the files migration is
+    /// on for ([`Self::load_from`]).
+    pub fn load_for_daemon() -> Self {
         Self::load_from(&Self::config_path())
     }
 
@@ -385,13 +393,16 @@ impl Config {
         Self::load_with(config_path, &migrate::Migrator::default())
     }
 
-    /// [`Self::load_from`], migrating with `migrator`.
+    /// [`Self::load_from`], migrating with `migrator`. Writing the files it
+    /// migrates is the daemon's: [`Self::load_from`] does, and
+    /// [`migrate::Migrator::in_memory`] does not.
     pub fn load_with(config_path: &Path, migrator: &migrate::Migrator) -> Self {
         let read = Self::read_layers_with(
             Some(&Self::defaults_dir_for(config_path)),
             Some(config_path),
             &Self::conf_d_dir_for(config_path),
             migrator,
+            None,
         );
         Self::compose(read, Some(config_path.to_path_buf()))
     }
@@ -611,7 +622,13 @@ impl Config {
         config_path: Option<&Path>,
         conf_d: &Path,
     ) -> ReadLayers {
-        Self::read_layers_with(defaults, config_path, conf_d, &migrate::Migrator::default())
+        Self::read_layers_with(
+            defaults,
+            config_path,
+            conf_d,
+            &migrate::Migrator::default(),
+            None,
+        )
     }
 
     fn read_layers_with(
@@ -619,6 +636,7 @@ impl Config {
         config_path: Option<&Path>,
         conf_d: &Path,
         migrator: &migrate::Migrator,
+        only: Option<&str>,
     ) -> ReadLayers {
         let mut files: Vec<(PathBuf, Option<&str>)> = Vec::new();
         let plan =
@@ -650,6 +668,13 @@ impl Config {
                     }
                 },
             };
+            // Only the files that could hold `only` are parsed: `config.toml`
+            // always is, for the `schema.migrate` it sets for `conf.d/`.
+            if only.is_some_and(|word| !content.contains(word))
+                && config_path != Some(file.as_path())
+            {
+                continue;
+            }
             let shipped = (i < defaults_count)
                 .then(|| file.file_name().and_then(|n| n.to_str()))
                 .flatten()
@@ -1040,17 +1065,22 @@ impl Config {
     pub fn resolve_socket_path_with_source(
         &self,
     ) -> (PathBuf, libbeachcomber::socket::SocketSource) {
-        let configured = self.daemon.socket_path.as_deref().map(configured_socket);
-        libbeachcomber::socket::resolve(self.socket_flag.as_deref(), configured.as_deref())
+        libbeachcomber::socket::resolve(
+            self.socket_flag.as_deref(),
+            socket_in(&self.layers).as_deref(),
+        )
     }
 
-    /// [`Self::resolve_socket_path_with_source`] without loading the
+    /// [`Self::resolve_socket_path_with_source`] without composing the
     /// configuration: the one setting a client that finds a daemon serving
-    /// needs from it, `[daemon] socket_path`, read from `config.toml` and
-    /// `conf.d/*.toml` (the last to set it wins, as composing has it). Not from
-    /// `defaults/`, which holds the shipped files, none of which names a socket.
-    /// A file that does not parse says nothing here; loading reports it when
-    /// a daemon has to be started.
+    /// needs from it. The same files in the same order (`defaults/`,
+    /// `config.toml`, `conf.d/*.toml`), read by the same code as a full load
+    /// ([`Self::read_layers_with`]) and the setting taken from the layers by
+    /// the same function ([`socket_in`]), so the two cannot disagree; it only
+    /// skips parsing the files that do not mention `socket_path`. A file that
+    /// does not load (it does not parse, it is behind with migration off, it
+    /// is for a newer comb) is no layer, here and in a full load; loading
+    /// reports it when a daemon has to be started.
     pub fn socket_only(flag: Option<&Path>) -> (PathBuf, libbeachcomber::socket::SocketSource) {
         Self::socket_only_from(&Self::config_path(), flag)
     }
@@ -1059,19 +1089,14 @@ impl Config {
         config_path: &Path,
         flag: Option<&Path>,
     ) -> (PathBuf, libbeachcomber::socket::SocketSource) {
-        let configured = std::iter::once(config_path.to_path_buf())
-            .chain(Self::conf_d_files(&Self::conf_d_dir_for(config_path)))
-            .filter_map(|file| std::fs::read_to_string(file).ok())
-            .filter_map(|text| toml::from_str::<toml::Value>(&text).ok())
-            .filter_map(|layer| {
-                layer
-                    .get("daemon")?
-                    .get("socket_path")?
-                    .as_str()
-                    .map(configured_socket)
-            })
-            .next_back();
-        libbeachcomber::socket::resolve(flag, configured.as_deref())
+        let read = Self::read_layers_with(
+            Some(&Self::defaults_dir_for(config_path)),
+            Some(config_path),
+            &Self::conf_d_dir_for(config_path),
+            &migrate::Migrator::in_memory(),
+            Some("socket_path"),
+        );
+        libbeachcomber::socket::resolve(flag, socket_in(&read.layers).as_deref())
     }
 
     /// The CLI's `--socket`, which beats every other way of naming the socket.
@@ -1123,6 +1148,17 @@ impl Config {
 }
 
 /// A configured path with a leading `~` written as this process's `$HOME`.
+/// `[daemon] socket_path` of the layers: the last layer to set it wins, as
+/// composing has it. The one reading of it, for a loaded configuration and
+/// for [`Config::socket_only`].
+fn socket_in(layers: &[(PathBuf, toml::Value)]) -> Option<PathBuf> {
+    layers
+        .iter()
+        .filter_map(|(_, layer)| layer.get("daemon")?.get("socket_path")?.as_str())
+        .next_back()
+        .map(configured_socket)
+}
+
 fn home_relative(path: &str) -> Result<PathBuf, libbeachcomber::path::PathError> {
     libbeachcomber::path::expand_tilde(path, std::env::var("HOME").ok().as_deref())
 }
@@ -1271,36 +1307,43 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let main = tmp.path().join("config.toml");
         let conf_d = tmp.path().join("conf.d");
+        let defaults = Config::defaults_dir_for(&main);
         std::fs::create_dir(&conf_d).unwrap();
-        let both = |flag: Option<&Path>| {
+        std::fs::create_dir(&defaults).unwrap();
+        let socket = |text: &str| format!("[daemon]\nsocket_path = \"{text}\"\n");
+        // A full load and `socket_only` over the same files, with and
+        // without the flag, resolve the same socket.
+        let check = |flag: Option<&Path>| {
             let mut full = Config::load_from(&main);
             full.set_socket_flag(flag.map(Path::to_path_buf));
-            (
+            let (full, only) = (
                 full.resolve_socket_path_with_source(),
                 Config::socket_only_from(&main, flag),
-            )
-        };
-        let check = |flag: Option<&Path>| {
-            let (full, only) = both(flag);
+            );
             assert_eq!(full, only);
             full.0
         };
         // Nothing configured: the environment or the default.
         check(None);
-        std::fs::write(&main, "[daemon]\nsocket_path = \"/a.sock\"\n").unwrap();
+        // `defaults/` is the first layer: an unmanaged file there names it.
+        std::fs::write(defaults.join("mine.toml"), socket("/d.sock")).unwrap();
+        assert_eq!(check(None), PathBuf::from("/d.sock"));
+        // `config.toml` beats it, a later conf.d file beats that.
+        std::fs::write(&main, socket("/a.sock")).unwrap();
         assert_eq!(check(None), PathBuf::from("/a.sock"));
-        // A later conf.d file overrides; a file that does not parse says nothing.
+        std::fs::write(conf_d.join("10.toml"), socket("/b.sock")).unwrap();
+        assert_eq!(check(None), PathBuf::from("/b.sock"));
+        // A file that does not parse is no layer in either: the rest decide.
+        std::fs::write(conf_d.join("20.toml"), "[daemon]\nsocket_path = \n").unwrap();
+        assert_eq!(check(None), PathBuf::from("/b.sock"));
+        // ... and so is one for a newer comb.
         std::fs::write(
-            conf_d.join("10.toml"),
-            "[daemon]\nsocket_path = \"/b.sock\"\n",
+            conf_d.join("30.toml"),
+            format!("schema.version = 99\n{}", socket("/c.sock")),
         )
         .unwrap();
-        std::fs::write(conf_d.join("20.toml"), "[daemon\n").unwrap();
-        assert_eq!(
-            Config::socket_only_from(&main, None).0,
-            PathBuf::from("/b.sock")
-        );
-        // The flag beats the file.
+        assert_eq!(check(None), PathBuf::from("/b.sock"));
+        // The flag beats the files.
         assert_eq!(check(Some(Path::new("/f.sock"))), PathBuf::from("/f.sock"));
     }
 

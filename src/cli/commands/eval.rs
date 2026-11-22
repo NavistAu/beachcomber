@@ -17,7 +17,6 @@
 
 use crate::cli::exit::Outcome;
 use crate::cli::output_format::Format;
-use crate::config::Config;
 use libbeachcomber::resolve::{Slot, eval};
 
 /// `path` is what `main.rs` already settled: `None` for `--global`, otherwise
@@ -25,14 +24,14 @@ use libbeachcomber::resolve::{Slot, eval};
 /// `_.exec()`, `_.lup()` and `read` run in the directory it addresses, `$HOME` for
 /// the global entry — the resolver's rule, the same for every surface.
 pub fn run_eval(
-    config: &Config,
+    daemon: &crate::cli::connect::Daemon<'_>,
     template: &str,
     path: Option<&str>,
     format: Format,
     style: crate::cli::style::Style,
 ) -> Outcome {
     // `comb` always requires the daemon (design §2, outcome 22).
-    let socket_path = match crate::cli::connect::connect(config) {
+    let socket_path = match crate::cli::connect::connect(daemon) {
         Ok(socket) => socket,
         Err(outcome) => return outcome,
     };

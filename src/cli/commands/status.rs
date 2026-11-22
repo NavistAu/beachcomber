@@ -8,7 +8,6 @@ use crate::cli::status_format::{
     render_template_format, render_tree, resolve_max_width, row_base, row_facet,
 };
 use crate::cli::style::Style;
-use crate::config::Config;
 use libbeachcomber::resolve::{MemoWrite, Slot, eval_with, resolve_traced, write_back};
 use std::collections::HashMap;
 use std::io::IsTerminal;
@@ -310,7 +309,7 @@ type Stacks = HashMap<RowId, Vec<crate::cache::LayerRecord>>;
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_status(
-    config: &Config,
+    daemon: &crate::cli::connect::Daemon<'_>,
     format: &Format,
     user_filters: &[String],
     all: bool,
@@ -322,7 +321,7 @@ pub fn run_status(
     tree: bool,
 ) -> Outcome {
     match status(
-        config,
+        daemon,
         format,
         user_filters,
         all,
@@ -340,7 +339,7 @@ pub fn run_status(
 
 #[allow(clippy::too_many_arguments)]
 fn status(
-    config: &Config,
+    daemon: &crate::cli::connect::Daemon<'_>,
     format: &Format,
     user_filters: &[String],
     all: bool,
@@ -362,7 +361,7 @@ fn status(
     let cols = terminal_size::terminal_size().map(|(w, _)| w.0 as usize);
     let max_width =
         resolve_max_width(max_width_arg, cols).map_err(|e| flag_error("--max-width", e))?;
-    let socket_path = crate::cli::connect::connect_as_is(config)?;
+    let socket_path = crate::cli::connect::connect_as_is(daemon)?;
     warn_if_daemon_older(&socket_path);
 
     let Style { color, ascii } = style;

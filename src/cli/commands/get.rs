@@ -11,7 +11,6 @@
 
 use crate::cli::exit::Outcome;
 use crate::cli::output_format::{Format, render_template};
-use crate::config::Config;
 use libbeachcomber::render::{render_value_in, render_values_in};
 use libbeachcomber::resolve::{Slot, resolve_logged_with, write_back};
 use serde_json::Value;
@@ -48,19 +47,12 @@ pub fn split_keys_and_path(
     (positionals, None)
 }
 
-/// Where a read finds the daemon and, when it has to, the configuration
-/// (loaded only then: starting a daemon checks it, `-vv` names its files).
-pub struct Daemon<'a> {
-    pub socket: (std::path::PathBuf, libbeachcomber::socket::SocketSource),
-    pub config: &'a dyn Fn() -> &'a Config,
-}
-
 /// `path` is what `main.rs` already settled: `None` for `--global`, otherwise
 /// `--path`, the trailing positional, or the current directory. `put_key` is
 /// `comb io`: stdin is put there first, and bound as `input` in the render.
 #[allow(clippy::too_many_arguments)]
 pub fn run_get(
-    daemon: &Daemon<'_>,
+    daemon: &crate::cli::connect::Daemon<'_>,
     put_key: Option<&str>,
     keys: &[String],
     path: Option<&str>,
@@ -90,8 +82,7 @@ pub fn run_get(
     }
     // `comb` always requires the daemon (design §2), a key whose answer needs
     // no request (`env.HOME`) included.
-    let socket_path = match crate::cli::connect::connect_lazy(daemon.socket.clone(), daemon.config)
-    {
+    let socket_path = match crate::cli::connect::connect(daemon) {
         Ok(socket) => socket,
         Err(outcome) => return outcome,
     };

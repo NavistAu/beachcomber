@@ -1,11 +1,12 @@
 use beachcomber::cli::commands::check::{CheckCommands, run_check};
 use beachcomber::cli::commands::daemon::run_daemon;
-use beachcomber::cli::commands::get::{Daemon, run_get, split_keys_and_path};
+use beachcomber::cli::commands::get::{run_get, split_keys_and_path};
 use beachcomber::cli::commands::init::run_init;
 use beachcomber::cli::commands::kill::run_kill;
 use beachcomber::cli::commands::put::run_put;
 use beachcomber::cli::commands::refresh::run_refresh;
 use beachcomber::cli::commands::watch::run_watch;
+use beachcomber::cli::connect::Daemon;
 use beachcomber::cli::exit::Outcome;
 use beachcomber::cli::output_format::{
     EVAL, Format, GET, STATUS, WATCH, eval_format, get_format, rewrite_suffix, status_format,
@@ -319,8 +320,8 @@ enum Commands {
         check_cmd: Option<CheckCommands>,
     },
     /// Migrate config files to this comb's schema, printing a diff of each.
-    /// Loading config migrates the files migration is on for; this migrates
-    /// the files named even where `schema.migrate = false`
+    /// The daemon migrates the files migration is on for when it loads config;
+    /// this migrates the files named even where `schema.migrate = false`
     Migrate {
         /// The files to migrate (default: config.toml and every conf.d/*.toml
         /// migration is on for)
@@ -437,29 +438,33 @@ fn run(cli: Cli) -> Outcome {
             return Outcome::Error;
         }
     }
-    // Loading config migrates it: `migrate` is the one command that must not.
+    // `migrate` reads no config: it is what migrates it.
     if let Commands::Migrate { files, dry_run } = &cli.command {
         return beachcomber::cli::commands::migrate::run_migrate(files, *dry_run);
     }
-    // What a read that finds a daemon serving needs from the configuration is
-    // its socket, so `io` loads the rest only when it must ([`Daemon`]).
-    let lazy_read = matches!(
-        &cli.command,
-        Commands::Io { .. } | Commands::Get { stdin: Some(_), .. }
-    );
+    // A command that only talks to a running daemon needs the socket from
+    // the configuration, and the rest only when it must start or restart one
+    // ([`Daemon`]); only `daemon` and `check` load it whole. Loading does not
+    // write: only the daemon migrates config files (and `comb migrate`).
     let mut loaded = std::cell::OnceCell::new();
     let socket_flag = cli.socket.clone();
     let (cli_verbose, cli_color, cli_ascii) = (cli.verbose, cli.color, cli.ascii);
+    let migrates = matches!(cli.command, Commands::Daemon { .. });
     let load = || {
         loaded.get_or_init(|| {
-            let mut config = Config::load();
+            let mut config = if migrates {
+                Config::load_for_daemon()
+            } else {
+                Config::load()
+            };
             config.set_socket_flag(socket_flag.clone());
             config
         })
     };
-    if !lazy_read {
-        load();
-    }
+    let daemon = || Daemon {
+        socket: Config::socket_only(socket_flag.as_deref()),
+        config: &load,
+    };
 
     match cli.command {
         Commands::Daemon {
@@ -479,28 +484,19 @@ fn run(cli: Cli) -> Outcome {
             force,
             wait,
             stdin,
-        } => {
-            let socket = match stdin {
-                Some(_) => Config::socket_only(socket_flag.as_deref()),
-                None => load().resolve_socket_path_with_source(),
-            };
-            read(
-                &Daemon {
-                    socket,
-                    config: &load,
-                },
-                stdin.as_deref(),
-                keys,
-                path,
-                format,
-                force,
-                wait,
-                style,
-                cli_verbose,
-                cli_color,
-                cli_ascii,
-            )
-        }
+        } => read(
+            &daemon(),
+            stdin.as_deref(),
+            keys,
+            path,
+            format,
+            force,
+            wait,
+            style,
+            cli_verbose,
+            cli_color,
+            cli_ascii,
+        ),
         Commands::Io {
             put_key,
             key,
@@ -509,10 +505,7 @@ fn run(cli: Cli) -> Outcome {
             force,
             wait,
         } => read(
-            &Daemon {
-                socket: Config::socket_only(socket_flag.as_deref()),
-                config: &load,
-            },
+            &daemon(),
             Some(&put_key),
             vec![key],
             path,
@@ -534,7 +527,7 @@ fn run(cli: Cli) -> Outcome {
             depth,
             tree,
         } => beachcomber::cli::commands::status::run_status(
-            load(),
+            &daemon(),
             &format,
             &filter,
             all,
@@ -557,7 +550,14 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_put(load(), &key, &data, ttl, persist, effective_path.as_deref())
+            run_put(
+                &daemon(),
+                &key,
+                &data,
+                ttl,
+                persist,
+                effective_path.as_deref(),
+            )
         }
         Commands::Refresh {
             key,
@@ -568,7 +568,7 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_refresh(load(), &key, effective_path.as_deref())
+            run_refresh(&daemon(), &key, effective_path.as_deref())
         }
         Commands::Watch {
             key,
@@ -580,7 +580,7 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_watch(load(), &key, effective_path.as_deref(), format, style)
+            run_watch(&daemon(), &key, effective_path.as_deref(), format, style)
         }
         Commands::Eval {
             template,
@@ -595,7 +595,7 @@ fn run(cli: Cli) -> Outcome {
                 Err(code) => return code,
             };
             beachcomber::cli::commands::eval::run_eval(
-                load(),
+                &daemon(),
                 &template,
                 path.as_deref(),
                 format,
@@ -607,7 +607,7 @@ fn run(cli: Cli) -> Outcome {
             connect_timeout,
             check_cmd,
         } => run_check(load(), check_cmd, connect_timeout, style),
-        Commands::Kill { timeout } => run_kill(&load().resolve_socket_path(), timeout),
+        Commands::Kill { timeout } => run_kill(&daemon().socket.0, timeout),
         Commands::Migrate { .. } => unreachable!("run before the config is loaded"),
     }
 }

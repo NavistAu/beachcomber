@@ -76,10 +76,12 @@ schema.migrate = false
 
 `schema` is about its file: it does not compose and is not a root.
 
-- When comb (the daemon or a client) loads a file whose `schema.version` is behind its own and migration is on for it,
+- When the daemon loads a file whose `schema.version` is behind its own and migration is on for it,
   it migrates it: under a lock in `$XDG_STATE_HOME/beachcomber/`, rewritten in place with comments and formatting kept,
   `schema.version` stamped, the original kept as `<file>.bak`, and a line in the daemon log. A symlink is written
-  through to its target.
+  through to its target. A client (`comb get`, `put`, `status`, ...) never writes config: it reads a file behind as if it
+  were migrated, and leaves it for the daemon (which migrates on start and when it reloads a changed file) or
+  `comb migrate`.
 - A file behind with migration off, or that cannot be written, is left as it is and is a load error naming its schema,
   comb's and `comb migrate`.
 - A file found behind again after comb migrated it (a dotfiles manager restored it) is migrated again with a warning:
