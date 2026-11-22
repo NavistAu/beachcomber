@@ -50,9 +50,10 @@ pub fn run_daemon(
     let log_path = Config::log_path();
     config.persist_puts();
 
-    // A configuration with errors is refused before anything is set up: the
-    // log level it names is not trusted to build the logger.
-    let errors = config.errors();
+    // A configuration it cannot run without is refused before anything is set
+    // up. Any other error has been excised (a bad `log_level` among them, so
+    // the logger is built on the default); the daemon logs each once it can.
+    let errors = config.refusals();
     if !errors.is_empty() {
         for line in crate::daemon::refusal(&errors) {
             eprintln!("{line}");

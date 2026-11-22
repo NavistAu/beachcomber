@@ -148,7 +148,7 @@ This traces the full path from CLI invocation to output on stdout.
 
 **Step 1: CLI entry point**
 
-The `comb get` subcommand resolves the socket path (`--socket` → `[daemon] socket_path` → `$BEACHCOMBER_SOCKET` → `/tmp/beachcomber-<uid>/sock`, `libbeachcomber::socket::resolve`). If no daemon serves it, `cli::connect` runs `comb check config`'s whole check (`check::config_failures`) — every error a daemon would refuse to start over is reported at once, before anything is spawned; warnings do not stop it — then `libbeachcomber::spawn::ensure` starts `comb daemon --socket <path>` as a detached child, its stderr appended to the daemon's log, and waits up to ~1.6s for the socket to appear. Every SDK spawns through the same function.
+The `comb get` subcommand resolves the socket path (`--socket` → `[daemon] socket_path` → `$BEACHCOMBER_SOCKET` → `/tmp/beachcomber-<uid>/sock`, `libbeachcomber::socket::resolve`). If no daemon serves it, `cli::connect` checks the configuration for an error a daemon would refuse to start over (`Config::refusals`: a `socket_path` it cannot use), reported before anything is spawned; every other error the daemon excises and starts without (`config::excise`) — then `libbeachcomber::spawn::ensure` starts `comb daemon --socket <path>` as a detached child, its stderr appended to the daemon's log, and waits up to ~1.6s for the socket to appear. Every SDK spawns through the same function.
 
 **Step 2: Socket connection**
 

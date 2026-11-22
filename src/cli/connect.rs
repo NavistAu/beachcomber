@@ -15,9 +15,9 @@ pub struct Daemon<'a> {
 }
 
 /// The daemon's socket, with a daemon serving it. When none is running, the
-/// configuration is checked first — a configuration the daemon would refuse
-/// is reported here, rather than a daemon spawned only to time out waiting
-/// for it — and one is started: this binary, its stderr in the daemon's log
+/// configuration is checked first — one the daemon would refuse
+/// ([`Config::refusals`]) is reported here, rather than a daemon spawned only
+/// to time out waiting for it — and one is started: this binary, its stderr in the daemon's log
 /// ([`libbeachcomber::spawn::ensure`], the spawn every SDK makes too). A
 /// running daemon is used as it is: a configuration edited to be invalid
 /// leaves it on the last one it loaded — unless it is an older release than
@@ -45,9 +45,10 @@ fn connect_inner<'c>(
     if libbeachcomber::spawn::is_serving(&socket) {
         return Ok(socket);
     }
-    // `comb check config`'s whole check: it builds every provider, so it runs
-    // only here, where a daemon is about to be started, never on a read.
-    let errors = crate::cli::commands::check::config_failures(config());
+    // A daemon starts on a configuration with errors, without what they name
+    // (its log, `comb check config` and `comb status` say what): only one it
+    // cannot run without is refused here, before anything is spawned.
+    let errors = config().refusals();
     if !errors.is_empty() {
         for line in crate::daemon::refusal(&errors) {
             eprintln!("{line}");
@@ -85,16 +86,14 @@ fn connect_inner<'c>(
 /// `comb` (a package upgrade left it running), returning the version it had.
 /// Only an older one: a newer daemon serves an old pinned `comb` as it is, or
 /// two installed versions would knock each other over in turn. Not under a
-/// configuration the new daemon would refuse: the old one still serves the
-/// last configuration it loaded.
+/// configuration the new daemon would refuse ([`Config::refusals`]): the old
+/// one still serves the last configuration it loaded.
 fn restart_if_older<'c>(
     socket: &std::path::Path,
     config: &dyn Fn() -> &'c Config,
 ) -> Option<String> {
     let theirs = daemon_version(socket)?;
-    if !older(&theirs, libbeachcomber::VERSION)
-        || !crate::cli::commands::check::config_failures(config()).is_empty()
-    {
+    if !older(&theirs, libbeachcomber::VERSION) || !config().refusals().is_empty() {
         return None;
     }
     let timeout = std::time::Duration::from_secs(5);

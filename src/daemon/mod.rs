@@ -63,7 +63,7 @@ async fn replay_persisted_puts(
 // ---------------------------------------------------------------------------
 
 /// Resolves once the daemon's socket is bound and connectable. If the daemon
-/// refuses to start (config validation, bind failure) the sender is dropped and
+/// refuses to start (a configuration it cannot run on, a bind failure) the sender is dropped and
 /// awaiting this yields `Err`, so a caller never waits on a daemon that is not
 /// coming.
 pub type DaemonReady = tokio::sync::oneshot::Receiver<()>;
@@ -187,14 +187,20 @@ async fn run_daemon_with_cancel(
     // before its runtime started (an embedder does the same, or goes without).
     let vars: std::collections::HashMap<String, String> = std::env::vars().collect();
     let load = ProviderRegistry::load(&config, &vars);
-    // Every error the configuration has, at once.
-    if !load.errors.is_empty() {
-        refuse_to_start(&load.errors);
+    let refused = load.config.refusals();
+    if !refused.is_empty() {
+        refuse_to_start(&refused);
         return;
+    }
+    // Every error the configuration has, at once, and what each took out.
+    for line in excision_report(load.config.excised()) {
+        tracing::error!("{line}");
     }
     for w in &load.warnings {
         warn!("{w}");
     }
+    // What runs is the configuration less what its errors excised.
+    let config = load.config.clone();
     let registry = load.registry.share(&cache);
 
     let (handle, mut scheduler) = Scheduler::new(
@@ -341,15 +347,36 @@ pub fn spawn_signal_thread(
     Ok(())
 }
 
-/// What a daemon refusing its configuration says: one line per error, then
-/// the verdict. The same lines whether it refuses before its logger is built
-/// (`comb daemon`, on stderr) or after it (in the log).
+/// What a daemon refusing its configuration says: one line per error it
+/// cannot start over ([`Config::refusals`]), then the verdict. The same lines
+/// whether it refuses before its logger is built (`comb daemon`, on stderr)
+/// or after it (in the log).
 pub fn refusal(errors: &[String]) -> Vec<String> {
     let mut lines: Vec<String> = errors.iter().map(|e| format!("error: {e}")).collect();
     lines.push(format!(
-        "error: daemon: refusing to start: the configuration has {} error(s)",
+        "error: daemon: refusing to start: the configuration has {} error(s) it cannot run without",
         errors.len()
     ));
+    lines
+}
+
+/// What a daemon starting or reloading on a configuration with errors says:
+/// one line per error and what it took out, then the count. Nothing when
+/// there is no error.
+pub fn excision_report(excised: &[crate::config::excise::Excision]) -> Vec<String> {
+    if excised.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = excised.iter().map(|x| x.line()).collect();
+    let kept = excised.iter().filter(|x| x.kept).count();
+    let mut verdict = format!(
+        "config: {} error(s): running without what they name, the rest in force",
+        excised.len()
+    );
+    if kept > 0 {
+        verdict.push_str(&format!(" ({kept} kept at their last good definition)"));
+    }
+    lines.push(verdict);
     lines
 }
 

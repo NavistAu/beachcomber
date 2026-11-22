@@ -54,7 +54,8 @@ type Writes = Vec<(Origin, Value)>;
 #[derive(Default)]
 pub struct Seed {
     pub(crate) writes: HashMap<String, Writes>,
-    /// What stops the seed: a startup refusal, an abandoned reload.
+    /// The leaves the plan found broken and left out (a leaf a provider's
+    /// `template` line makes, which no file holds to excise).
     pub(crate) errors: Vec<String>,
     /// What is likely a mistake but is seeded all the same.
     pub(crate) warnings: Vec<String>,
@@ -163,12 +164,11 @@ pub fn spawn_config_seeding(
 }
 
 /// Apply a change under `[daemon.providers]` or `[client.providers]` in place.
-/// `loaded` is what the gate loaded from the changed configuration: its
-/// registry is made the one to serve from ([`ProviderRegistry::adopt`]) and
-/// its seed, planned by that load, is written, and only when the seed is sound
-/// does anything change: on any error the whole reload is abandoned, the
-/// errors logged, the running registry and seed kept.
-/// Then the template and `cache` facets are reseeded and the scheduler is told
+/// `loaded` is what the gate loaded from the changed configuration, every
+/// unit its errors name excised or kept at its last good definition (the gate
+/// logged them): its registry is made the one to serve from
+/// ([`ProviderRegistry::adopt`]) and its seed, planned by that load, is
+/// written. Then the template and `cache` facets are reseeded and the scheduler is told
 /// to put the registry in force and bring its lifecycle entries to match.
 /// Requests and scheduler runs that took the previous registry finish on it.
 /// `last` is the registry the previous reload sent, or the one in force before
@@ -184,23 +184,8 @@ pub fn reload_providers(
     loaded: ConfigLoad,
 ) {
     let next = loaded.registry.adopt(last, cache);
-    // The warnings were the gate's to log, from the same load.
-    let Seed {
-        writes: planned,
-        errors,
-        ..
-    } = loaded.seed;
-    if !errors.is_empty() {
-        for e in &errors {
-            tracing::error!("{e}");
-        }
-        tracing::error!(
-            "configuration changed but cannot be seeded ({} error(s)); keeping the current \
-             providers and seed",
-            errors.len()
-        );
-        return;
-    }
+    // The errors and warnings were the gate's to log, from the same load.
+    let planned = loaded.seed.writes;
     apply_reseed(cache, &next, planned);
     scheduler.send_blocking(SchedulerMessage::Reload {
         next: Arc::clone(&next),
@@ -211,20 +196,11 @@ pub fn reload_providers(
 
 /// Write `seed`, every seeded table of every layer, into the cache, one
 /// `write_static` per (layer, namespace), registering its namespaces in
-/// `registry`, the registry loaded with it. Used at daemon start, where startup
-/// validation has already refused any file with an error; what a file with an
-/// error would have seeded is not written, only what validated. Refusals are
-/// logged.
+/// `registry`, the registry loaded with it. Used at daemon start: what an
+/// error excised is not in the seed, only what validated.
 pub fn seed_facets(cache: &Cache, registry: &ProviderRegistry, seed: Seed) {
-    // The warnings are the startup load's to log.
-    let Seed {
-        writes: planned,
-        errors,
-        ..
-    } = seed;
-    for e in &errors {
-        tracing::error!("{e}");
-    }
+    // The errors and warnings are the startup load's to log.
+    let planned = seed.writes;
     for (namespace, writes) in planned {
         registry.register_static(&namespace);
         for (label, value) in writes {
@@ -277,7 +253,7 @@ pub(crate) fn plan(config: &Config, registry: &ProviderRegistry) -> Seed {
     }
     let world = ClientWorld::new(config, registry, &layers);
     plan_macros(&layers, &world, &mut plan);
-    plan_templates(&layers, registry.lines(), &world, &mut plan);
+    plan_templates(config, &layers, registry.lines(), &world, &mut plan);
     plan
 }
 
@@ -413,6 +389,7 @@ fn plan_macros(layers: &[Layer<'_>], world: &ClientWorld, plan: &mut Seed) {
 /// is linted as a client template; a tree with a leaf that does not compile
 /// is not written.
 fn plan_templates(
+    config: &Config,
     layers: &[Layer<'_>],
     lines: &crate::shape::provider::ProviderLines,
     world: &ClientWorld,
@@ -450,8 +427,15 @@ fn plan_templates(
                 .clone();
             let tree = match tree {
                 Ok(tree) => tree,
+                // Named by the file that set the provider's table, which
+                // holds the line, not the layer it rendered over.
                 Err(e) => {
-                    plan.errors.push(format!("{shown}: {e}"));
+                    let located = config.locate(e.clone());
+                    plan.errors.push(if located.starts_with("config(") {
+                        located
+                    } else {
+                        format!("{shown}: {e}")
+                    });
                     continue;
                 }
             };
@@ -467,9 +451,8 @@ fn plan_templates(
                 providers: &providers,
                 ..world.known()
             };
-            let mut compiles = true;
             let mut findings = lint_template_tree(&world.engine, &tree, "template", &known);
-            let layer_vars = serde_json::Value::Object(layer_vars);
+            let mut layer_vars = serde_json::Value::Object(layer_vars);
             findings.extend(lint_template_tree(
                 &world.engine,
                 &layer_vars,
@@ -479,15 +462,20 @@ fn plan_templates(
             for (leaf, finding) in findings {
                 let message = format!("{shown}: [client.providers.{name}] {leaf}: {finding}");
                 match finding {
+                    // The leaf is excised, its siblings written.
                     libbeachcomber::eval::Finding::Compile(_) => {
-                        compiles = false;
+                        let at = libbeachcomber::key::parse_address(&leaf).unwrap_or_default();
+                        match at.split_first() {
+                            Some((head, rest)) if head == "var" => {
+                                remove_leaf(&mut layer_vars, rest)
+                            }
+                            Some((_, rest)) => remove_leaf(&mut tree, rest),
+                            None => {}
+                        }
                         plan.errors.push(message);
                     }
                     libbeachcomber::eval::Finding::Unknown(_) => plan.warnings.push(message),
                 }
-            }
-            if !compiles {
-                continue;
             }
             if let (serde_json::Value::Object(tree), serde_json::Value::Object(layer_vars)) =
                 (&mut tree, layer_vars)
@@ -507,6 +495,19 @@ fn plan_templates(
                 .or_default()
                 .push((label.clone(), value));
         }
+    }
+}
+
+/// Take the leaf at `path` out of `tree`.
+fn remove_leaf(tree: &mut serde_json::Value, path: &[String]) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let node = parents
+        .iter()
+        .try_fold(tree, |node, key| node.get_mut(key.as_str()));
+    if let Some(serde_json::Value::Object(map)) = node {
+        map.remove(last);
     }
 }
 
@@ -902,10 +903,10 @@ mod tests {
                 "[client.providers.bad]\ntemplate.n = 1\n\n[client.providers.ok]\ntemplate.n = \"{{ 1 }}\"\n",
             ),
         ];
+        // The file check finds it, and the leaf is excised before the plan.
+        let errors = Config::from_layers(layers.to_vec()).errors();
         let Seed {
-            writes: planned,
-            errors,
-            ..
+            writes: planned, ..
         } = plan_of(&layers);
         assert_eq!(errors.len(), 1, "the bad one is reported once: {errors:?}");
         assert!(
@@ -1021,22 +1022,21 @@ mod tests {
     }
 
     #[test]
-    fn a_template_line_that_gives_a_non_table_is_reported_and_seeds_nothing() {
+    fn a_template_line_that_gives_a_non_table_is_reported_and_excised() {
         let layers = [layer(
             "[daemon.providers.git]\ntemplate = \"{{ 1 }}\"\n\n[client.providers.git]\ntemplate.a = \"x\"\n",
         )];
-        let Seed {
-            writes: planned,
-            errors,
-            ..
-        } = plan_of(&layers);
-        assert!(!planned.contains_key("git:template"), "{planned:?}");
+        let load = ProviderRegistry::load(&Config::from_layers(layers.to_vec()), &HashMap::new());
         assert!(
-            errors
+            load.errors
                 .iter()
-                .any(|e| e.starts_with("config(/f.toml): git template: ")),
-            "{errors:?}"
+                .any(|e| e.starts_with("config(/f.toml): [daemon.providers.git] template: ")),
+            "named by the provider's table, in the file that holds the line: {:?}",
+            load.errors
         );
+        // The line is excised, and with no `template` line left (no shipped
+        // `_` here) the provider's tree has nothing to seed it.
+        assert!(!load.seed.writes.contains_key("git:template"));
     }
 
     #[test]
@@ -1056,11 +1056,10 @@ mod tests {
         );
     }
 
-    /// A reload whose providers load but whose seed cannot be planned is
-    /// abandoned whole: the registry in force, the cache and the scheduler are
-    /// all as they were. The next sound one goes through.
+    /// A reload with a broken provider line excises the line and applies the
+    /// rest: the Source beside it is in force, the scheduler told.
     #[test]
-    fn a_reload_whose_seed_cannot_be_planned_changes_nothing() {
+    fn a_reload_with_a_broken_line_applies_the_rest() {
         let config_of = |text: &str| {
             Config::from_layers(vec![crate::daemon::defaults::comb_layer(), layer(text)])
         };
@@ -1080,14 +1079,19 @@ mod tests {
         );
         let loaded = ProviderRegistry::load(&broken, &std::env::vars().collect());
         assert!(
-            loaded.errors.iter().any(|e| e.contains("etest template")),
-            "the load that gates startup and the watch refuses it too: {:?}",
+            loaded
+                .errors
+                .iter()
+                .any(|e| e.contains("[daemon.providers.etest] template")),
+            "the load reports it: {:?}",
             loaded.errors
         );
+        assert!(
+            loaded.registry.source("etest", "u").is_some(),
+            "the Source is in force"
+        );
         reload_providers(&cache, &registry, &scheduler, &mut last, loaded);
-        assert!(Arc::ptr_eq(&before, &registry.current()));
-        assert!(rx.try_recv().is_err(), "the scheduler is told nothing");
-        assert!(cache.is_empty(), "and nothing is seeded");
+        assert!(matches!(rx.try_recv(), Ok(SchedulerMessage::Reload { .. })));
 
         let sound = config_of(
             "[daemon.providers.etest.sources.u]\ndata = \"{{ 5 }}\"\nresult.u1 = \"{{ data }}\"\n",

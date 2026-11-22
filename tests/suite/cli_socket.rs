@@ -49,9 +49,9 @@ fn kill_takes_the_global_flag() {
     );
 }
 
-/// With no daemon running, a configuration the daemon would refuse is
-/// reported by the command itself, in the daemon's words, before anything is
-/// spawned — not as a daemon that times out starting.
+/// With no daemon running, a configuration the daemon cannot run on (a
+/// `socket_path` that is wrong: its clients look where it names) is reported
+/// by the command itself, in the daemon's words, before anything is spawned.
 #[test]
 fn a_refused_config_is_reported_before_spawning() {
     let tmp = tempfile::tempdir().unwrap();
@@ -61,7 +61,7 @@ fn a_refused_config_is_reported_before_spawning() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(
         xdg.join("beachcomber").join("config.toml"),
-        "[daemon]\nlog_level = \"loud\"\n",
+        "[daemon]\nsocket_path = \"\"\nlog_level = \"loud\"\n",
     )
     .unwrap();
     let sock = tmp.path().join("sock");
@@ -72,20 +72,27 @@ fn a_refused_config_is_reported_before_spawning() {
     let out = cmd.args(["get", "x.v"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("log_level"), "{stderr}");
+    assert!(stderr.contains("socket_path"), "{stderr}");
     assert!(
-        stderr.contains("error: daemon: refusing to start: the configuration has 1 error(s)"),
+        !stderr.contains("log_level"),
+        "only what it refuses over: {stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "error: daemon: refusing to start: the configuration has 1 error(s) it cannot run \
+             without"
+        ),
         "{stderr}"
     );
     assert!(!sock.exists(), "nothing was spawned");
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
 
-/// The pre-spawn check is `comb check config`'s whole check, not only the
-/// per-file rules: an error only the provider load finds is reported with the
-/// rest, all at once, rather than as a daemon that exited before serving.
+/// Any other error is excised: a read starts the daemon and stays quiet (the
+/// key's absence is a miss), `comb check config` fails naming each error and
+/// what it cost, and `comb status` counts them.
 #[test]
-fn a_config_error_only_the_load_finds_is_reported_before_spawning() {
+fn a_config_with_errors_starts_a_daemon_on_the_rest() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let xdg = tmp.path().join("xdg");
@@ -93,25 +100,41 @@ fn a_config_error_only_the_load_finds_is_reported_before_spawning() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(
         xdg.join("beachcomber").join("config.toml"),
-        "[daemon]\nlog_level = \"loud\"\n[daemon.providers.nosuchthing]\nenabled = false\n",
+        "[daemon]\nlog_level = \"loud\"\n[daemon.providers.nosuchthing]\nenabled = false\n\
+         [client.providers.t]\ntemplate.ok = \"{{ 'fine' }}\"\n",
     )
     .unwrap();
     let sock = tmp.path().join("sock");
+    let comb = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_comb"));
+        crate::common::daemon::isolate(&mut cmd, &home, &xdg, &sock);
+        cmd.args(args).output().unwrap()
+    };
 
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_comb"));
-    crate::common::daemon::isolate(&mut cmd, &home, &xdg, &sock);
-    let out = cmd.args(["get", "x.v"]).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("log_level"), "{stderr}");
+    let out = comb(&["get", "t.ok"]);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let stop = || comb(&["kill"]);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "fine");
+    assert_eq!(stderr, "", "a read says nothing of the errors");
+
+    let check = comb(&["check", "config"]);
+    let report = String::from_utf8_lossy(&check.stdout).to_string();
+    let status = comb(&["status"]);
+    stop();
+    assert_eq!(check.status.code(), Some(2), "{report}");
     assert!(
-        stderr.contains("no provider is named 'nosuchthing'"),
-        "{stderr}"
+        report.contains("log_level must be one of")
+            && report.contains("(excised: [daemon] log_level (its default applies))"),
+        "{report}"
     );
     assert!(
-        stderr.contains("error: daemon: refusing to start: the configuration has 2 error(s)"),
-        "{stderr}"
+        report.contains("no provider is named 'nosuchthing'"),
+        "{report}"
     );
-    assert!(!stderr.contains("could not start"), "{stderr}");
-    assert!(!sock.exists(), "nothing was spawned");
+    let warned = String::from_utf8_lossy(&status.stderr);
+    assert!(
+        warned.contains("config: the running configuration has 2 error(s): 2 unit(s) excised"),
+        "{warned}"
+    );
 }

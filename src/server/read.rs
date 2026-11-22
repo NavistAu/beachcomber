@@ -742,18 +742,49 @@ pub(super) async fn handle_get(
         let base = provider_name
             .split_once(':')
             .map_or(provider_name, |(b, _)| b);
+        // What the configuration's errors took out of this read: a leaf, a
+        // Source, a line of the provider; else, for a read that found
+        // nothing, each file that did not load, which may have held it.
+        let field: Vec<String> = libbeachcomber::key::split_key(key)
+            .map(|(_, address)| {
+                libbeachcomber::key::segments(&address)
+                    .into_iter()
+                    .map(|s| s.into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let found_nothing = response.data.is_none() && response.template.is_none();
+        let mut excised: Vec<&crate::config::excise::Excision> = registry
+            .excised
+            .iter()
+            .filter(|x| x.covers(base, &field))
+            .collect();
+        let covered = !excised.is_empty();
+        if !covered && found_nothing {
+            excised.extend(
+                registry
+                    .excised
+                    .iter()
+                    .filter(|x| !x.kept && matches!(x.unit, crate::config::excise::Unit::File(_))),
+            );
+        }
         let said = if let Some(why) = registry.disabled_reason(base) {
             Some(format!("{base} is {why}: no Source of it runs"))
-        } else if response.data.is_none()
-            && response.template.is_none()
-            && !registry.is_registered(base)
-        {
+        } else if found_nothing && !registry.is_registered(base) && !covered {
             Some(format!("no provider is named '{base}' (a typo?)"))
         } else {
             None
         };
         if let Some(msg) = said.filter(|_| level <= Level::Warn) {
             response.log.push(LogLine::new(Level::Warn, "read", msg));
+        }
+        // A unit kept at its last good definition answers, from a file that
+        // no longer says it: a warning.
+        for x in excised {
+            let at = if x.kept { Level::Warn } else { Level::Error };
+            if level <= at {
+                response.log.push(LogLine::new(at, "config", x.line()));
+            }
         }
         // A stored run from before this ask kept none of its debug lines.
         let debugged = response

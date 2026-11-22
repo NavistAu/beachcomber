@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod excise;
 pub mod migrate;
 
 /// Deep-merge `overlay` onto `base`: matching table keys recurse; everything
@@ -149,6 +150,12 @@ pub struct Config {
     puts_file: Option<PathBuf>,
     /// The files this load migrated ([`migrate`]).
     migrated: Vec<migrate::Change>,
+    /// What each of `errors` took out of `layers` ([`excise`]): `layers` are
+    /// what is in force, every unit an error names already gone from them.
+    excised: Vec<excise::Excision>,
+    /// The layers of the configuration in force before this one, when this is
+    /// a reload's: where a unit that broke keeps its last good definition.
+    last: Option<std::sync::Arc<excise::Layers>>,
 }
 
 /// What the composed layers deserialize to: the two roots. Private, so the
@@ -181,6 +188,8 @@ pub struct ReadLayers {
     pub errors: Vec<String>,
     /// The files migrated as they were read ([`migrate::Migrator::load`]).
     pub migrated: Vec<migrate::Change>,
+    /// One per error: the file it took out, or kept as it was last loaded.
+    pub excised: Vec<excise::Excision>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -249,6 +258,8 @@ impl Default for Config {
             socket_flag: None,
             puts_file: None,
             migrated: Vec::new(),
+            excised: Vec::new(),
+            last: None,
         }
     }
 }
@@ -385,10 +396,9 @@ impl Config {
     ///
     /// Always returns a `Config`, and every problem with the files (one that
     /// cannot be read or parsed, a rule it breaks, a value the composition
-    /// cannot hold) is in [`Self::errors`]: the daemon refuses to
-    /// start on it, `comb check config` fails and the config self-watch does
-    /// not restart into it. The settings of a composition that does not load
-    /// are the defaults.
+    /// cannot hold) is in [`Self::errors`], what each took out of the layers
+    /// in [`Self::excised`]: the daemon runs on the rest, and `comb check
+    /// config` fails. Only [`Self::refusals`] stop a start.
     pub fn load_from(config_path: &Path) -> Self {
         Self::load_with(config_path, &migrate::Migrator::default())
     }
@@ -403,8 +413,25 @@ impl Config {
             &Self::conf_d_dir_for(config_path),
             migrator,
             None,
+            None,
         );
-        Self::compose(read, Some(config_path.to_path_buf()))
+        Self::compose(read, Some(config_path.to_path_buf()), None)
+    }
+
+    /// [`Self::load_from`] for a reload of `running`, the configuration in
+    /// force: a unit that breaks keeps its definition in `running`'s layer of
+    /// the same file, where it has one ([`excise`]).
+    pub fn load_after(config_path: &Path, running: &Config) -> Self {
+        let last = std::sync::Arc::new(running.layers.clone());
+        let read = Self::read_layers_with(
+            Some(&Self::defaults_dir_for(config_path)),
+            Some(config_path),
+            &Self::conf_d_dir_for(config_path),
+            &migrate::Migrator::default(),
+            None,
+            Some(&last),
+        );
+        Self::compose(read, Some(config_path.to_path_buf()), Some(last))
     }
 
     /// The configuration `layers` compose to, in order, with no file behind
@@ -417,14 +444,20 @@ impl Config {
                 ..ReadLayers::default()
             },
             None,
+            None,
         )
     }
 
-    fn compose(read: ReadLayers, config_path: Option<PathBuf>) -> Self {
+    fn compose(
+        read: ReadLayers,
+        config_path: Option<PathBuf>,
+        last: Option<std::sync::Arc<excise::Layers>>,
+    ) -> Self {
         let ReadLayers {
             mut layers,
-            mut errors,
+            errors,
             migrated,
+            excised,
         } = read;
         // A file's `schema` is about the file: it does not compose.
         for (_, layer) in &mut layers {
@@ -432,7 +465,71 @@ impl Config {
                 table.remove("schema");
             }
         }
-        errors.extend(Self::validate_layers(&layers));
+        let mut config = Self::composed_from(layers, config_path, migrated);
+        let own = std::mem::replace(&mut config.errors, errors);
+        config.excised = excised;
+        config.last = last;
+        config.excise(&own);
+        config
+    }
+
+    /// Take out of the layers the unit each of `errors` names ([`excise`]),
+    /// composing again and taking out what that composition's own checks then
+    /// find, until nothing more is taken out. Every error is kept in
+    /// [`Self::errors`], each with what it cost in [`Self::excised`]. Whether
+    /// the layers changed: a caller that checks more than the composition
+    /// (the provider load) checks them again.
+    pub fn excise(&mut self, errors: &[String]) -> bool {
+        let handled =
+            |excised: &[excise::Excision], e: &String| excised.iter().any(|x| x.error == *e);
+        let mut pending: Vec<String> = errors
+            .iter()
+            .filter(|e| !handled(&self.excised, e))
+            .cloned()
+            .collect();
+        let mut changed_any = false;
+        // Each round takes something out of finite layers, or grafts a unit
+        // once: it ends. The bound is a backstop.
+        for _ in 0..64 {
+            if pending.is_empty() {
+                break;
+            }
+            let changed = excise::apply(
+                &mut self.layers,
+                &pending,
+                self.last.as_deref(),
+                &mut self.excised,
+            );
+            for e in pending.drain(..) {
+                if !self.errors.contains(&e) {
+                    self.errors.push(e);
+                }
+            }
+            if !changed {
+                break;
+            }
+            changed_any = true;
+            let next = Self::composed_from(self.layers.clone(), None, Vec::new());
+            self.daemon = next.daemon;
+            self.client = next.client;
+            self.composed = next.composed;
+            pending = next
+                .errors
+                .into_iter()
+                .filter(|e| !handled(&self.excised, e))
+                .collect();
+        }
+        changed_any
+    }
+
+    /// One composition of `layers`, its errors its own checks': the rules
+    /// each file breaks, a value the composition cannot hold, the watchdog.
+    fn composed_from(
+        layers: Vec<(PathBuf, toml::Value)>,
+        config_path: Option<PathBuf>,
+        migrated: Vec<migrate::Change>,
+    ) -> Self {
+        let mut errors = Self::validate_layers(&layers);
         let mut merged = empty_table();
         for (_, layer) in &layers {
             deep_merge_toml(&mut merged, layer.clone());
@@ -474,10 +571,39 @@ impl Config {
             socket_flag: None,
             puts_file: None,
             migrated,
+            excised: Vec::new(),
+            last: None,
         };
         errors.extend(config.watchdog_errors());
         config.errors = errors;
         config
+    }
+
+    /// What each error took out of the configuration in force, or kept.
+    pub fn excised(&self) -> &[excise::Excision] {
+        &self.excised
+    }
+
+    /// The errors a daemon cannot start over: one that names no file, which
+    /// cannot be excised ([`excise::Unit::Unnamed`]), and an excised `[daemon]
+    /// socket_path`. Clients read it from the files themselves
+    /// ([`Self::socket_only`]), so a daemon on the default socket in its place
+    /// would serve where they do not look, or take another daemon's socket.
+    pub fn refusals(&self) -> Vec<String> {
+        self.excised
+            .iter()
+            .filter(|x| {
+                !x.kept
+                    && match &x.unit {
+                        excise::Unit::At { path, .. } => {
+                            path.len() == 2 && path[0] == "daemon" && path[1] == "socket_path"
+                        }
+                        excise::Unit::Unnamed => true,
+                        _ => false,
+                    }
+            })
+            .map(|x| x.error.clone())
+            .collect()
     }
 
     /// A configuration from the text of one layer that has no file, labelled
@@ -487,13 +613,22 @@ impl Config {
         let path = PathBuf::from("<in memory>");
         match toml::from_str::<toml::Value>(text) {
             Ok(layer) => Self::from_layers(vec![(path, layer)]),
-            Err(e) => Self::compose(
-                ReadLayers {
-                    errors: vec![Self::parse_error(&path, &e, text)],
-                    ..ReadLayers::default()
-                },
-                None,
-            ),
+            Err(e) => {
+                let error = Self::parse_error(&path, &e, text);
+                Self::compose(
+                    ReadLayers {
+                        excised: vec![excise::Excision {
+                            error: error.clone(),
+                            unit: excise::Unit::File(Self::error_label(&path)),
+                            kept: false,
+                        }],
+                        errors: vec![error],
+                        ..ReadLayers::default()
+                    },
+                    None,
+                    None,
+                )
+            }
         }
     }
 
@@ -628,15 +763,20 @@ impl Config {
             conf_d,
             &migrate::Migrator::default(),
             None,
+            None,
         )
     }
 
+    /// A file that cannot be read, parsed or migrated is one error and is
+    /// excised whole, or, given `last` (a reload's configuration in force),
+    /// keeps the layer it had there.
     fn read_layers_with(
         defaults: Option<&Path>,
         config_path: Option<&Path>,
         conf_d: &Path,
         migrator: &migrate::Migrator,
         only: Option<&str>,
+        last: Option<&excise::Layers>,
     ) -> ReadLayers {
         let mut files: Vec<(PathBuf, Option<&str>)> = Vec::new();
         let plan =
@@ -654,6 +794,20 @@ impl Config {
                 .map(|file| (file, None)),
         );
         let mut out = ReadLayers::default();
+        let excise_file = |out: &mut ReadLayers, file: PathBuf, error: String| {
+            let kept = last
+                .and_then(|last| last.iter().find(|(f, _)| *f == file))
+                .map(|(_, layer)| layer.clone());
+            out.excised.push(excise::Excision {
+                error: error.clone(),
+                unit: excise::Unit::File(Self::error_label(&file)),
+                kept: kept.is_some(),
+            });
+            out.errors.push(error);
+            if let Some(layer) = kept {
+                out.layers.push((file, layer));
+            }
+        };
         let mut inherited = true;
         for (i, (file, text)) in files.into_iter().enumerate() {
             let content = match text {
@@ -662,8 +816,8 @@ impl Config {
                     Ok(c) => c,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(e) => {
-                        out.errors
-                            .push(format!("{}: could not read: {e}", Self::error_label(&file)));
+                        let error = format!("{}: could not read: {e}", Self::error_label(&file));
+                        excise_file(&mut out, file, error);
                         continue;
                     }
                 },
@@ -686,7 +840,8 @@ impl Config {
             let layer = match parsed {
                 Ok(layer) => layer,
                 Err(e) => {
-                    out.errors.push(Self::parse_error(&file, &e, &content));
+                    let error = Self::parse_error(&file, &e, &content);
+                    excise_file(&mut out, file, error);
                     continue;
                 }
             };
@@ -706,7 +861,7 @@ impl Config {
                     out.layers.push((file, layer));
                     out.migrated.extend(change);
                 }
-                Err(e) => out.errors.push(e),
+                Err(e) => excise_file(&mut out, file, e),
             }
         }
         out
@@ -1095,6 +1250,7 @@ impl Config {
             &Self::conf_d_dir_for(config_path),
             &migrate::Migrator::in_memory(),
             Some("socket_path"),
+            None,
         );
         libbeachcomber::socket::resolve(flag, socket_in(&read.layers).as_deref())
     }

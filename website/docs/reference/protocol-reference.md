@@ -403,7 +403,7 @@ Watches exist only while an instance is Active, so a daemon with no Active insta
 
 `source` is `static` (a namespace with no Sources), `source` or `unknown`. A provider carries no `scope`: whether a Source has a root is a question asked of a directory. `disabled` is true for a provider switched off with `[daemon.providers.<p>] enabled = false`; its `invalidation`, and each Source's, then reads `disabled`. `failing` is `null`, or `{sources, consecutive_failures}`: the Sources whose last runs failed and the longest streak, each also a `WARN` verdict. `data.verdicts` leads with the provider count.
 
-**`config`:** `data` is `{path, parsed, errors, config_source_count, verdicts}`. `path` is the `config.toml` that was loaded, or null when the file does not exist. `config_source_count` is the number of `[daemon.providers.<p>.sources.<s>]` tables that declare a config Source (prototypes are not counted).
+**`config`:** `data` is `{path, parsed, errors, config_source_count, verdicts}`. `path` is the `config.toml` that was loaded, or null when the file does not exist. `errors` is one line per error of the configuration the daemon runs, each ending with what it cost: `(excised: <unit>)`, or `(kept: <unit>, its last good definition)` after a reload. `config_source_count` is the number of `[daemon.providers.<p>.sources.<s>]` tables that declare a config Source (prototypes are not counted).
 
 **`demand`, `lifecycle`, `timers`:** the scheduler's entries (Active ones, decaying ones, and those with a poll) by `provider`, `path` and `source`, the Source's name or `put` or `memo` for a static address, which also has its `node`: `{"provider":"kubecontext","path":"/project","source":"memo","node":"context",...}`.
 

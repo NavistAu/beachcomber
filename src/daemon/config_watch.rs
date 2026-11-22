@@ -41,8 +41,8 @@
 //! §3.3): the composed set is every `defaults/*.toml` + the main config file +
 //! every `conf.d/*.toml`. A change to any file in that set — the main file OR
 //! a drop-in in either directory modified, added, or removed — runs through
-//! the same debounce and parse-gate, validating the WHOLE composed set
-//! (`Config::load_from`) before restarting. Because the two directories
+//! the same debounce and gate, loading the WHOLE composed set
+//! (`Config::load_after`) before reloading or restarting. Because the two directories
 //! are subdirectories, not siblings of the config file, each needs its own
 //! fs-event registration (the parent-dir watch is `NonRecursive` and doesn't
 //! see inside them) — registered separately, best-effort, when the directory
@@ -123,12 +123,12 @@ fn composed_snapshot(config_path: &Path, defaults_dir: &Path, conf_d_dir: &Path)
 /// Spawn a thread watching the files `running` was loaded from: its
 /// `config.toml`, `defaults/` and `conf.d`. `running` is the configuration
 /// the daemon runs on, and what the first change is judged against. Each time
-/// the composed set changes and parses as valid config, calls `on_change` with
-/// the kind of change and what the change loaded (after a 200ms debounce on the
-/// fs-event path) and **keeps watching** — a providers change is handled in place, so there is no process
-/// exit to end the watch. A change that fails to parse logs a warning naming the
-/// error and changes nothing: the daemon never restarts into a config that would
-/// fail startup.
+/// the composed set changes, calls `on_change` with the kind of change and what
+/// the change loaded (after a 200ms debounce on the fs-event path), every
+/// error's unit kept at its last good definition or excised ([`try_fire`]),
+/// and **keeps watching** — a providers change is handled in place, so there
+/// is no process exit to end the watch. A change to a configuration the
+/// daemon could not start on logs its errors and changes nothing.
 ///
 /// `poll_interval` and `fs_events` are the two knobs the caller picks:
 /// production takes [`CONFIG_WATCH_POLL_INTERVAL`] with the fs-event fast path
@@ -157,7 +157,7 @@ pub fn spawn_config_self_watch_with<F: FnMut(ChangeKind, ConfigLoad) + Send + 's
     let defaults_dir = Config::defaults_dir_for(&config_path);
     let conf_d_dir = Config::conf_d_dir_for(&config_path);
     let mut snapshot = composed_snapshot(&config_path, &defaults_dir, &conf_d_dir);
-    let mut settings = running.settings();
+    let mut running = running.clone();
 
     Some(std::thread::spawn(move || {
         let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
@@ -208,7 +208,7 @@ pub fn spawn_config_self_watch_with<F: FnMut(ChangeKind, ConfigLoad) + Send + 's
                 poll_interval,
                 &stop,
                 &mut snapshot,
-                &mut settings,
+                &mut running,
                 &mut on_change,
             );
             return;
@@ -279,7 +279,7 @@ pub fn spawn_config_self_watch_with<F: FnMut(ChangeKind, ConfigLoad) + Send + 's
                     {
                         last_event = None;
                         snapshot = composed_snapshot(&config_path, &defaults_dir, &conf_d_dir);
-                        try_fire(&config_path, &mut settings, &mut on_change);
+                        try_fire(&config_path, &mut running, &mut on_change);
                     }
                     if Instant::now() >= next_poll {
                         next_poll = Instant::now() + poll_interval;
@@ -288,7 +288,7 @@ pub fn spawn_config_self_watch_with<F: FnMut(ChangeKind, ConfigLoad) + Send + 's
                             &defaults_dir,
                             &conf_d_dir,
                             &mut snapshot,
-                            &mut settings,
+                            &mut running,
                             &mut on_change,
                         );
                     }
@@ -302,7 +302,7 @@ pub fn spawn_config_self_watch_with<F: FnMut(ChangeKind, ConfigLoad) + Send + 's
                         poll_interval,
                         &stop,
                         &mut snapshot,
-                        &mut settings,
+                        &mut running,
                         &mut on_change,
                     );
                     return;
@@ -352,7 +352,7 @@ fn poll_loop<F: FnMut(ChangeKind, ConfigLoad)>(
     poll_interval: Duration,
     stop: &CancellationToken,
     snapshot: &mut Snapshot,
-    settings: &mut toml::Value,
+    running: &mut Config,
     on_change: &mut F,
 ) {
     loop {
@@ -366,7 +366,7 @@ fn poll_loop<F: FnMut(ChangeKind, ConfigLoad)>(
             defaults_dir,
             conf_d_dir,
             snapshot,
-            settings,
+            running,
             on_change,
         );
     }
@@ -384,7 +384,7 @@ fn check_snapshot<F: FnMut(ChangeKind, ConfigLoad)>(
     defaults_dir: &Path,
     conf_d_dir: &Path,
     snapshot: &mut Snapshot,
-    settings: &mut toml::Value,
+    running: &mut Config,
     on_change: &mut F,
 ) {
     let observed = composed_snapshot(config_path, defaults_dir, conf_d_dir);
@@ -392,47 +392,57 @@ fn check_snapshot<F: FnMut(ChangeKind, ConfigLoad)>(
         return;
     }
     *snapshot = observed;
-    try_fire(config_path, settings, on_change);
+    try_fire(config_path, running, on_change);
 }
 
 /// Load the composed config at `config_path` (its defaults and conf.d dirs
-/// included) through the one loader startup uses and, if it loads without an
-/// error, classify the change against `settings` and fire `on_change`,
-/// leaving `settings` holding the new snapshot. A missing main config file is
-/// nothing, not a failure. If any composed file cannot be read or parsed, or
-/// breaks a rule, logs the errors and fires nothing.
+/// included) through the one loader startup uses, as a reload of `running`,
+/// the configuration in force: a unit that broke keeps its last good
+/// definition there, one with none is excised ([`crate::config::excise`]),
+/// each error and its cost logged. Then classify the change against
+/// `running`'s settings, fire `on_change` and make the load `running`. A
+/// configuration the daemon could not start on ([`Config::refusals`]) is
+/// logged and changes nothing: the daemon never restarts into one.
 fn try_fire<F: FnMut(ChangeKind, ConfigLoad)>(
     config_path: &Path,
-    settings: &mut toml::Value,
+    running: &mut Config,
     on_change: &mut F,
 ) {
-    // The checks startup runs, so a config the daemon would refuse to start on
-    // is never restarted into. The running daemon keeps its configuration.
-    let config = Config::load_from(config_path);
+    let config = Config::load_after(config_path, running);
     let vars = std::env::vars().collect();
     let loaded = ProviderRegistry::load(&config, &vars);
-    for w in &loaded.warnings {
-        tracing::warn!("{w}");
-    }
-    if !loaded.errors.is_empty() {
-        for e in &loaded.errors {
+    let refused = loaded.config.refusals();
+    if !refused.is_empty() {
+        for e in &refused {
             tracing::error!("{e}");
         }
         tracing::warn!(
-            "config file changed but does not load ({} error(s)); keeping current config, \
-             not restarting",
-            loaded.errors.len()
+            "config file changed to one the daemon cannot run on ({} error(s)); keeping the \
+             current config",
+            refused.len()
         );
         return;
     }
-    let next = config.settings();
-    let kind = if next == *settings {
+    for w in &loaded.warnings {
+        tracing::warn!("{w}");
+    }
+    for line in crate::daemon::excision_report(loaded.config.excised()) {
+        tracing::error!("{line}");
+    }
+    // An edit that changes nothing in force, nor what is excised from it (a
+    // file that broke kept whole, and still broken), is no change.
+    if loaded.config.composed_layers() == running.composed_layers()
+        && loaded.config.excised() == running.excised()
+    {
+        return;
+    }
+    let kind = if loaded.config.settings() == running.settings() {
         ChangeKind::Providers
     } else {
         ChangeKind::Settings
     };
-    *settings = next;
-    tracing::info!("config file changed and parses cleanly ({kind:?})");
+    *running = loaded.config.clone();
+    tracing::info!("config file changed and reloads ({kind:?})");
     on_change(kind, loaded);
 }
 
@@ -447,7 +457,7 @@ mod tests {
     struct Dir {
         _tmp: tempfile::TempDir,
         config: PathBuf,
-        settings: toml::Value,
+        running: Config,
     }
 
     impl Dir {
@@ -456,13 +466,12 @@ mod tests {
             let config = tmp.path().join("config.toml");
             std::fs::write(&config, main).unwrap();
             std::fs::create_dir(tmp.path().join("conf.d")).unwrap();
-            let mut dir = Dir {
+            let running = Config::load_from(&config);
+            Dir {
                 _tmp: tmp,
                 config,
-                settings: toml::Value::Table(Default::default()),
-            };
-            dir.settings = Config::load_from(&dir.config).settings();
-            dir
+                running,
+            }
         }
 
         fn write(&self, rel: &str, body: &str) {
@@ -471,9 +480,18 @@ mod tests {
 
         /// What `try_fire` reports for the files as they are now.
         fn fire(&mut self) -> Vec<ChangeKind> {
+            self.fire_excising()
+                .into_iter()
+                .map(|(kind, _)| kind)
+                .collect()
+        }
+
+        /// [`Self::fire`], with what each load excised or kept, as its lines.
+        fn fire_excising(&mut self) -> Vec<(ChangeKind, Vec<String>)> {
             let mut got = Vec::new();
-            try_fire(&self.config, &mut self.settings, &mut |kind, _| {
-                got.push(kind)
+            try_fire(&self.config, &mut self.running, &mut |kind, loaded| {
+                let lines = loaded.config.excised().iter().map(|x| x.line()).collect();
+                got.push((kind, lines))
             });
             got
         }
@@ -499,17 +517,26 @@ mod tests {
         );
     }
 
+    /// A broken override is excised from its file: the Source runs on the
+    /// definition beneath it, and fixing it reloads.
     #[test]
-    fn a_bad_return_in_conf_d_reports_nothing_and_fixing_it_reports_a_reload() {
+    fn a_bad_return_in_conf_d_is_excised_and_fixing_it_reloads() {
         let mut dir = Dir::new(SOURCE);
         dir.write(
             "conf.d/10-mine.toml",
             "[daemon.providers.demo.sources.s]\nreturn = \"{{ result | poll('banana') }}\"\n",
         );
-        assert_eq!(
-            dir.fire(),
-            vec![],
-            "a return that does not load is not a restart"
+        let fired = dir.fire_excising();
+        assert!(
+            matches!(fired.as_slice(), [(ChangeKind::Providers, lines)]
+                if lines.len() == 1 && lines[0].contains("10-mine.toml")
+                    && lines[0].ends_with("(excised: the Source demo.s)")),
+            "a return that does not load is not a restart: {fired:?}"
+        );
+        assert!(
+            dir.running.composed()["daemon"]["providers"]["demo"]["sources"]["s"]["return"]
+                .as_str()
+                .is_some_and(|r| r.contains("5s"))
         );
 
         dir.write(
@@ -520,14 +547,16 @@ mod tests {
     }
 
     #[test]
-    fn a_toml_syntax_error_reports_nothing_and_fixing_it_reports_a_restart() {
+    fn a_new_file_that_does_not_parse_is_excised_and_fixing_it_reports_a_restart() {
         let mut dir = Dir::new(SOURCE);
         dir.write("conf.d/10-mine.toml", "[daemon]\nsocket_path = \n");
-        assert_eq!(
-            dir.fire(),
-            vec![],
-            "a file that does not parse is not a restart"
+        let fired = dir.fire_excising();
+        assert!(
+            matches!(fired.as_slice(), [(ChangeKind::Providers, lines)]
+                if lines.len() == 1 && lines[0].contains("(excised: the file config(")),
+            "a file that does not parse is not a restart: {fired:?}"
         );
+        assert_eq!(dir.fire(), vec![], "and the same file again is no change");
         dir.write("conf.d/10-mine.toml", "[daemon]\nlog_level = \"debug\"\n");
         assert_eq!(dir.fire(), vec![ChangeKind::Settings]);
     }
@@ -542,7 +571,7 @@ mod tests {
             "[client.providers.x]\ntemplate.a = \"1\"\n",
         );
         let mut seen = Vec::new();
-        try_fire(&dir.config, &mut dir.settings, &mut |kind, loaded| {
+        try_fire(&dir.config, &mut dir.running, &mut |kind, loaded| {
             let labels: Vec<String> = loaded.seed.writes["x:template"]
                 .iter()
                 .map(|(label, _)| label.to_string())
@@ -592,22 +621,46 @@ mod tests {
         assert_eq!(dir.fire(), vec![ChangeKind::Settings]);
     }
 
+    /// A Source that breaks on a reload keeps its last good definition; the
+    /// same broken file again is no change, and an edit that fixes it reloads.
     #[test]
-    fn a_per_file_error_in_a_source_table_reports_nothing() {
+    fn a_source_that_breaks_keeps_its_last_good_definition() {
         let mut dir = Dir::new(SOURCE);
+        let before = dir.running.composed().clone();
         dir.write("config.toml", &format!("{SOURCE}command = \"echo\"\n"));
-        assert_eq!(dir.fire(), vec![]);
+        let fired = dir.fire_excising();
+        assert!(
+            matches!(fired.as_slice(), [(ChangeKind::Providers, lines)]
+                if lines.len() == 1
+                    && lines[0].ends_with("(kept: the Source demo.s, its last good definition)")),
+            "{fired:?}"
+        );
+        assert_eq!(dir.running.composed(), &before, "the Source as it was");
+        assert_eq!(dir.fire(), vec![], "still broken, still kept: no change");
+        dir.write("config.toml", &SOURCE.replace("5s", "7s"));
+        assert_eq!(dir.fire(), vec![ChangeKind::Providers]);
+        assert!(dir.running.excised().is_empty());
     }
 
     #[test]
-    fn a_name_collision_with_a_loaded_provider_reports_nothing() {
+    fn a_name_collision_with_a_loaded_provider_is_excised() {
         let mut dir = Dir::new(SOURCE);
         dir.write(
             "conf.d/10-mine.toml",
             "[daemon.providers.git.sources.mine]\ndata = \"{{ 1 }}\"\n\
              result.branch = \"{{ data }}\"\n",
         );
-        assert_eq!(dir.fire(), vec![], "git declares `branch` already");
+        let fired = dir.fire_excising();
+        assert!(
+            matches!(fired.as_slice(), [(ChangeKind::Providers, lines)]
+                if lines.len() == 1 && lines[0].ends_with("(excised: the Source git.mine)")),
+            "git declares `branch` already: {fired:?}"
+        );
+        let load = ProviderRegistry::load(&dir.running, &std::env::vars().collect());
+        assert!(
+            load.registry.source("git", "head").is_some(),
+            "git's own Sources stand"
+        );
     }
 
     #[test]
@@ -642,14 +695,14 @@ mod tests {
             .unwrap()
             .set_modified(mtime)
             .unwrap();
-        let mut settings = dir.settings.clone();
+        let mut running = dir.running.clone();
         let mut got = Vec::new();
         check_snapshot(
             &dir.config,
             &defaults,
             &conf_d,
             &mut snapshot,
-            &mut settings,
+            &mut running,
             &mut |kind, _| got.push(kind),
         );
         assert_eq!(got, vec![ChangeKind::Providers]);

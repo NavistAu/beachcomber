@@ -333,11 +333,14 @@ pub(super) fn handle_introspect_config(config: &Config, registry: &ProviderRegis
         serde_json::json!({"level": "PASS", "message": "config parsed"}),
         serde_json::json!({"level": "PASS", "message": format!("{source_count} config Sources loaded")}),
     ];
+    // Every error of the running configuration, with what it took out of it
+    // or kept: each a FAIL in `comb check config`'s daemon view.
+    let errors: Vec<String> = registry.excised.iter().map(|x| x.line()).collect();
     Response::ok(
         serde_json::json!({
             "path": path_json,
             "parsed": true,
-            "errors": [],
+            "errors": errors,
             "config_source_count": source_count,
             "verdicts": verdicts,
         }),

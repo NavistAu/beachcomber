@@ -399,6 +399,7 @@ fn status(
     // Human preset only, and on stderr so machine formats stay parseable.
     if format == &Format::Preset(Preset::Human) {
         warn_if_daemon_degraded(&client);
+        warn_if_config_excised(&client);
         for warning in source_warnings(&rows) {
             crate::cli::report::warning(warning);
         }
@@ -571,6 +572,37 @@ fn render_rows(
         }
         _ => Ok(render_preset(format, rows, opts)),
     }
+}
+
+/// A running configuration with errors runs without what they name: say how
+/// many, and where they are listed.
+fn warn_if_config_excised(client: &crate::client::Client) {
+    let Ok(resp) = client.introspect("config", None) else {
+        return;
+    };
+    let errors: Vec<&str> = resp
+        .data
+        .as_ref()
+        .filter(|_| resp.ok)
+        .and_then(|d| d.get("errors")?.as_array())
+        .map(|a| a.iter().filter_map(|e| e.as_str()).collect())
+        .unwrap_or_default();
+    if errors.is_empty() {
+        return;
+    }
+    // Each line ends with what it cost (`Excision::line`).
+    let count = |cost: &str| errors.iter().filter(|e| e.contains(cost)).count();
+    let (excised, kept) = (count(" (excised: "), count(" (kept: "));
+    let kept = if kept > 0 {
+        format!(", {kept} kept at their last good definition")
+    } else {
+        String::new()
+    };
+    crate::cli::report::warning(format_args!(
+        "config: the running configuration has {} error(s): {excised} unit(s) excised{kept} \
+         (comb check config lists them)",
+        errors.len()
+    ));
 }
 
 /// Canon provider_source.md invariant 16 and singleton.md invariant 12:

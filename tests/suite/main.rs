@@ -115,6 +115,7 @@ mod defaults;
 mod demand;
 mod e2e;
 mod e2e_providers;
+mod excise;
 mod exec_cache;
 mod facets;
 mod get_force;

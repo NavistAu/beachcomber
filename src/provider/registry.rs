@@ -19,9 +19,14 @@ use std::sync::{Arc, OnceLock, Weak};
 
 /// What [`ProviderRegistry::load`] made of a configuration.
 pub struct ConfigLoad {
-    /// The providers that did load; trustworthy only when `errors` is empty.
+    /// The providers that loaded, every unit an error names excised.
     pub registry: ProviderRegistry,
+    /// Every error the configuration has, each in [`Self::config`]'s
+    /// `excised()` with what it took out.
     pub errors: Vec<String>,
+    /// The configuration in force: the one loaded, less what its errors
+    /// excised. What the daemon serves, seeds and watches from.
+    pub config: Config,
     /// What is likely a mistake but may not be, and does not stop the load:
     /// a client template reading a name no provider has, which a `put` may
     /// yet make.
@@ -365,6 +370,9 @@ pub struct ProviderRegistry {
     gate_errors: Arc<DashMap<String, String>>,
     /// The variables the registry was loaded with: what a check reads as `env`.
     vars: Arc<HashMap<String, String>>,
+    /// What the configuration's errors took out of it ([`crate::config::excise`]):
+    /// a read at `-v` says so, and `comb check config` and `comb status` count it.
+    pub(crate) excised: Arc<Vec<crate::config::excise::Excision>>,
 }
 
 /// The Sources a reload removed or changed, by the reload epoch that did it.
@@ -422,6 +430,7 @@ impl ProviderRegistry {
             gates: HashMap::new(),
             gate_errors: Arc::default(),
             vars: Arc::default(),
+            excised: Arc::default(),
         }
     }
 
@@ -1169,7 +1178,38 @@ impl ProviderRegistry {
     /// check a config has: the per-file ones and the Sources against the set built.
     /// The shipped providers are layers of `config`, as any other file's are: a
     /// config with no layers has no providers.
+    ///
+    /// The unit each error names is excised from `config`'s layers (or keeps
+    /// its last good definition, on a reload) and the load runs again, until
+    /// an error-free remainder loads ([`Config::excise`]): every error is
+    /// returned, the providers are what the rest makes.
     pub fn load(config: &Config, vars: &HashMap<String, String>) -> ConfigLoad {
+        let mut config = config.clone();
+        let mut load = Self::load_once(&config, vars);
+        let mut errors = load.errors.clone();
+        while config.excise(&load.errors) {
+            load = Self::load_once(&config, vars);
+            for e in &load.errors {
+                if !errors.contains(e) {
+                    errors.push(e.clone());
+                }
+            }
+        }
+        // What the composition's own rounds found on the way.
+        for e in config.errors() {
+            if !errors.contains(&e) {
+                errors.push(e);
+            }
+        }
+        load.registry.excised = Arc::new(config.excised().to_vec());
+        ConfigLoad {
+            errors,
+            config,
+            ..load
+        }
+    }
+
+    fn load_once(config: &Config, vars: &HashMap<String, String>) -> ConfigLoad {
         let mut registry = Self::new();
         if let Some(home) = vars.get("HOME") {
             registry.home = crate::query::Home::of(Some(home));
@@ -1252,6 +1292,7 @@ impl ProviderRegistry {
                 && name != "_"
                 && !registry.is_registered(name)
                 && !config.client_names(name)
+                && !config.excised().iter().any(|x| x.is_under_provider(name))
             {
                 errors.push(format!(
                     "[daemon.providers.{name}] enabled: no provider is named '{name}' (no \
@@ -1265,7 +1306,7 @@ impl ProviderRegistry {
 
         // A Source that did not build is not registered; a call to it is not
         // a second error for the same fault (`check_calls` knows the tables).
-        errors.extend(registry.check_calls(providers));
+        errors.extend(registry.check_calls(providers, config.excised()));
         errors.extend(config.errors());
         // The seed, planned here once for whoever puts this load in force.
         // What it could not plan (a `template` line that renders no table, a
@@ -1306,6 +1347,8 @@ impl ProviderRegistry {
         ConfigLoad {
             registry,
             errors: located,
+            // `load` puts the configuration in force here.
+            config: Config::default(),
             warnings,
             seed,
         }
@@ -1436,6 +1479,7 @@ impl ProviderRegistry {
             gates: self.gates.clone(),
             gate_errors: Arc::clone(&self.gate_errors),
             vars: Arc::clone(&self.vars),
+            excised: Arc::clone(&self.excised),
         };
         Some(next.share(cache))
     }
@@ -1540,14 +1584,20 @@ impl ProviderRegistry {
     /// `result` and `return`. Naming one that does not is a load error, naming
     /// what is missing. So is a ring of Sources that call each other: every
     /// call is named in a line, so the ring is known before anything runs.
-    fn check_calls(&self, providers: &toml::Table) -> Vec<String> {
-        // A Source whose table is there but did not build has its own error.
+    fn check_calls(
+        &self,
+        providers: &toml::Table,
+        excised: &[crate::config::excise::Excision],
+    ) -> Vec<String> {
+        // A Source whose table is there but did not build has its own error,
+        // and so has one excised: a call to it fails where it is made.
         let declared = |provider: &str, source: &str| {
             providers
                 .get(provider)
                 .and_then(|p| p.get("sources"))
                 .and_then(|s| s.get(source))
                 .is_some()
+                || excised.iter().any(|x| x.is_source(provider, source))
         };
         let missing = |provider: &str, source: &str| -> Option<String> {
             if declared(provider, source) {

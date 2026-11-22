@@ -188,8 +188,9 @@ fn a_daemon_that_finds_its_socket_served_says_so_and_exits() {
     assert!(status.success(), "{status}");
 }
 
-/// A daemon that refuses its configuration says why on its stderr and closes
-/// its readiness pipe unwritten; the launch reports the refusal from the log.
+/// A daemon that refuses its configuration (a `socket_path` it cannot run
+/// on; any other error it excises) says why on its stderr and closes its
+/// readiness pipe unwritten; the launch reports the refusal from the log.
 #[test]
 fn a_daemon_that_refuses_its_configuration_is_reported_with_its_first_error() {
     let socket = IsolatedSocket::new();
@@ -198,7 +199,7 @@ fn a_daemon_that_refuses_its_configuration_is_reported_with_its_first_error() {
     std::fs::create_dir_all(xdg.join("beachcomber")).unwrap();
     std::fs::write(
         xdg.join("beachcomber/config.toml"),
-        "[providers.conda]\nenv = \"x\"\n",
+        "[providers.conda]\nenv = \"x\"\n[daemon]\nsocket_path = 5\n",
     )
     .unwrap();
     std::fs::create_dir_all(&home).unwrap();
@@ -214,8 +215,8 @@ fn a_daemon_that_refuses_its_configuration_is_reported_with_its_first_error() {
             assert_eq!(status.code(), Some(2), "{err}");
             let said = said.as_deref().unwrap_or_default();
             assert!(
-                said.starts_with("error: ") && said.contains("unknown table [providers]"),
-                "the first error, not the verdict after it: {err}"
+                said.starts_with("error: ") && said.contains("socket_path must be a string"),
+                "the first error it refuses over, not the verdict after it: {err}"
             );
         }
         other => panic!("expected Exited, got {other:?}"),

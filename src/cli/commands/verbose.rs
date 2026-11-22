@@ -892,7 +892,7 @@ mod tests {
         Defs::of(&Config::from_layers(vec![
             layer(
                 "/d/git.toml",
-                "[daemon.providers.git.sources._]\nroot = \"r\"\nbudget = \"1s\"\n\
+                "[daemon.providers.git.sources._]\nroot = \"r\"\nenabled.poll = \"1m\"\n\
                  [daemon.providers.git.sources.head]\ndata = \"d\"\nresult.branch = \"b\"\n\
                  return = \"x\"\n[daemon.providers.git.sources.refs]\ndata = \"r\"\n",
             ),
@@ -923,7 +923,7 @@ mod tests {
                 (
                     "/d/git.toml".into(),
                     // `_.root` is not inherited: the Source sets its own.
-                    s(&["data", "result.branch", "return", "_.budget"]),
+                    s(&["data", "result.branch", "return", "_.enabled.poll"]),
                     false
                 ),
             ]
@@ -932,7 +932,7 @@ mod tests {
             defs()
                 .of_source("git", "nope")
                 .iter()
-                .all(|d| d.sets == ["_.budget", "_.root"])
+                .all(|d| d.sets == ["_.enabled.poll", "_.root"])
         );
     }
 
@@ -969,12 +969,12 @@ mod tests {
         );
         assert_eq!(
             text,
-            "FIELD                    SOURCE                     VALUE                                  PATH  AGE\n\
-             git.branch               put                        > main                                 ~       -\n\
-             `- shadowed              source(head)               feature/x                              ~      2s\n\
-             \x20    |- origin           config(/c/conf.d/10.toml)  return, root                           -       -\n\
-             \x20    |- origin shadowed  config(/c/config.toml)     return                                 -       -\n\
-             \x20    `- origin           config(/d/git.toml)        data, result.branch, return, _.budget  -       -\n"
+            "FIELD                    SOURCE                     VALUE                                        PATH  AGE\n\
+             git.branch               put                        > main                                       ~       -\n\
+             `- shadowed              source(head)               feature/x                                    ~      2s\n\
+             \x20    |- origin           config(/c/conf.d/10.toml)  return, root                                 -       -\n\
+             \x20    |- origin shadowed  config(/c/config.toml)     return                                       -       -\n\
+             \x20    `- origin           config(/d/git.toml)        data, result.branch, return, _.enabled.poll  -       -\n"
         );
     }
 

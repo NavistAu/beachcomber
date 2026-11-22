@@ -25,12 +25,13 @@ Every duration below takes the one grammar in [CLI Commands: Durations](./cli-co
 
 - Each file is deep-merged onto the ones before it: tables merge key by key, and a scalar or array from a later file
   replaces the earlier one whole.
-- A file that is not valid TOML is an error, never skipped: the daemon refuses to start on it and `comb check config`
-  fails.
+- A file that is not valid TOML is an error, never skipped silently: the daemon runs without that file
+  ([Errors](#errors)) and `comb check config` fails.
 - The daemon rewrites a `defaults/` file when its version changes; set the key in your own file rather than editing it.
   A file in `defaults/` that comb did not write is a warning in `comb check config`. A `defaults/` directory the daemon
   cannot write is a refusal to start.
-- `comb check config --origins [KEY]` shows each key, the file that set it, and each file it overrode (`shadowed`).
+- `comb check config --origins [KEY]` shows each key in force, the file that set it, and each file it overrode
+  (`shadowed`).
 
 ```
 ~/.config/beachcomber/
@@ -43,10 +44,44 @@ Every duration below takes the one grammar in [CLI Commands: Durations](./cli-co
 └── env
 ```
 
+### Errors
+
+A configuration error costs what it breaks. Each error names a unit, and the daemon starts, or reloads, without that
+unit and with the rest:
+
+| An error in | Takes out |
+|---|---|
+| a file that cannot be read, is not TOML, or cannot be migrated | that file |
+| a Source, `[daemon.providers.<p>.sources.<s>]`, anything in it | that Source (its `_` prototype is a Source too: the Sources that inherit from it lose what it gave them) |
+| a client template leaf, `[client.providers.<p>] template.<leaf>` | that leaf; its siblings are seeded |
+| a macro library, a var, a provider's `template`, `result` or `return` line, its `enabled` or `cache` | that one |
+| a bare `[daemon]` key | that key: its default applies (`watchdog_interval` and `watchdog_threshold` go together: the watchdog is off) |
+| any other key or table an error names | that key or table, in the file the error names |
+| a file, naming nothing smaller in it | that file (on a reload, the file keeps its last content) |
+
+What reads an excised unit is not excised with it: a template reading `comb.<p>` of an excised Source reads it absent, a
+`sources.<s>()` call of one fails where it is made, and an import of an excised library fails at render, as each would
+for something never configured.
+
+- The daemon logs each error with what it cost, `… (excised: the template scanline.cache_hit)`.
+- `comb check config` fails (exit 2), naming every error and what it costs.
+- `comb get -v` of a key an error took out says so beside the read (`[error] config: … (excised: …)`), and of one a
+  reload kept, that its file no longer says it (`[warn] config: … (kept: …)`); a plain `get` is the miss it would be
+  anyway.
+- `comb status` warns when the running configuration has errors, and how many units it runs without.
+- A `put` of a template or library is checked as configuration is and refused: a put is one command, answered.
+- Two errors stop the daemon starting: one that names no file, which cannot be excised, and a `[daemon] socket_path`
+  it cannot use. Clients read the socket from the files
+  themselves, so a daemon on the default socket in its place would serve where they do not look, or take another
+  daemon's socket.
+
 ### Reloading
 
-The daemon watches every file above except `env`. An edit takes effect once the whole composed set loads; one that does not is
-ignored, logged, and shown by `comb check config`, and the previous configuration keeps serving.
+The daemon watches every file above except `env`. An edit takes effect at once, less what its errors name: a unit that
+breaks keeps the definition it had (from the same file, at the same place), a file that stops parsing keeps the content
+it had, and a unit with none to keep (new, or already broken) is excised. A fixed unit comes back on the edit that fixes
+it. An edit to a `socket_path` the daemon could not use is ignored, logged, and the previous configuration keeps
+serving.
 
 | An edit to | Takes effect by |
 |---|---|

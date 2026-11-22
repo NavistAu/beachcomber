@@ -101,11 +101,16 @@ fn poll_ignores_invalid_config_change_and_keeps_running() {
     // Not valid TOML.
     write_ahead(&cfg, "this is not [ valid toml");
 
-    // Give the poll eight intervals to notice and (wrongly) fire; it must not.
-    let result = rx.recv_timeout(SILENCE);
+    // Give the poll eight intervals to notice. The file keeps its last good
+    // layer, so the settings are as they were: a reload in place at most
+    // (what is excised changed), never a restart.
+    let mut fired = Vec::new();
+    while let Ok(kind) = rx.recv_timeout(SILENCE) {
+        fired.push(kind);
+    }
     assert!(
-        result.is_err(),
-        "daemon must not restart into a config that fails to parse"
+        fired.iter().all(|k| *k == ChangeKind::Providers) && fired.len() <= 1,
+        "daemon must not restart into a config that fails to parse: {fired:?}"
     );
 }
 

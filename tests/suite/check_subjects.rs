@@ -1347,7 +1347,8 @@ fn check_config_fails_a_providers_root_naming_where_it_went() {
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::write(
         cfg_dir.join("config.toml"),
-        "[providers.conda]\nvirtual.env = \"{{ env.CONDA_DEFAULT_ENV }}\"\n",
+        "[providers.conda]\nvirtual.env = \"{{ env.CONDA_DEFAULT_ENV }}\"\n\
+         [daemon]\nsocket_path = \"\"\n",
     )
     .unwrap();
 
@@ -1370,8 +1371,9 @@ fn check_config_fails_a_providers_root_naming_where_it_went() {
     );
 }
 
-/// The same config refuses the daemon, and the refusal is an exit 2 — not the
-/// 0 of a clean stop, which a supervisor could not tell apart. It never binds.
+/// The same config with a `socket_path` it cannot run on refuses the daemon
+/// (the rest it would excise), and the refusal is an exit 2 — not the 0 of a
+/// clean stop, which a supervisor could not tell apart. It never binds.
 #[test]
 fn comb_daemon_refused_by_config_validation_exits_two_and_binds_nothing() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -1379,7 +1381,8 @@ fn comb_daemon_refused_by_config_validation_exits_two_and_binds_nothing() {
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::write(
         cfg_dir.join("config.toml"),
-        "[providers.conda]\nvirtual.env = \"{{ env.CONDA_DEFAULT_ENV }}\"\n",
+        "[providers.conda]\nvirtual.env = \"{{ env.CONDA_DEFAULT_ENV }}\"\n\
+         [daemon]\nsocket_path = \"\"\n",
     )
     .unwrap();
     let sock = tmp.path().join("sock");

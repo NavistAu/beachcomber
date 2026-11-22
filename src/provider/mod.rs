@@ -563,9 +563,13 @@ impl ProviderMetadata {
                     continue;
                 }
                 if let Some(prev) = field_owners.insert(f.name.clone(), s.name.clone()) {
+                    // Named by the later Source's table: that one is excised.
                     return Err(format!(
-                        "provider '{}' field '{}' declared by both source '{}' and source '{}'",
-                        self.name, f.name, prev, s.name
+                        "[daemon.providers.{p}.sources.{s}] result: provider '{p}' field '{f}' \
+                         declared by both source '{prev}' and source '{s}'",
+                        p = self.name,
+                        f = f.name,
+                        s = s.name,
                     ));
                 }
             }
@@ -581,8 +585,9 @@ impl ProviderMetadata {
 fn validate_source(provider: &str, s: &SourceMetadata) -> Result<(), String> {
     if s.fields.is_empty() {
         return Err(format!(
-            "provider '{}' source '{}' declares no fields",
-            provider, s.name
+            "[daemon.providers.{provider}.sources.{}] result: provider '{provider}' source '{}' \
+             declares no fields",
+            s.name, s.name
         ));
     }
     Ok(())

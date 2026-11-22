@@ -470,13 +470,9 @@ template.branch = "{{ git.branch }}"
     )
     .settings();
     assert!(
-        settings["client"].get("providers").is_none(),
-        "[client.providers] is not a setting"
-    );
-    assert_eq!(
-        settings["client"]["bogus"].as_integer(),
-        Some(1),
-        "any other [client] key is, so a change to it restarts"
+        settings.get("client").is_none(),
+        "[client.providers] is not a setting, and any other [client] key is an error, \
+         excised"
     );
     assert!(
         settings.get("providers").is_none(),
@@ -1722,11 +1718,15 @@ fn a_wrong_type_in_a_prototype_is_the_file_checks_alone() {
         file[0].contains("[daemon.providers.demo.sources._]"),
         "{file:?}"
     );
+    // The build does not report it a second time. The prototype is excised,
+    // and with it the data line the Source inherits: the Source is excised
+    // for that, after it.
     assert_eq!(
         source_errors(user),
-        vec![format!("config(/user.toml): {}", file[0])],
-        "reported once, by the file check: the build does not report it a second time, \
-         naming the Source's table"
+        vec![
+            "config(/user.toml): [daemon.providers.demo.sources.s] has no data line".into(),
+            format!("config(/user.toml): {}", file[0]),
+        ],
     );
 }
 

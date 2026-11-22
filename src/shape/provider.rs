@@ -712,6 +712,8 @@ impl ProviderLines {
         provider: &str,
         client: &MjValue,
     ) -> Result<Option<serde_json::Value>, String> {
+        // Named by its table, as every configuration error is.
+        let at = format!("[daemon.providers.{provider}] template");
         // Every load reads every provider's line over every layer: the
         // shipped one is looked up, not rendered, giving what it would.
         let value = if self.chains_for(provider).lines[Key::Template.index()]
@@ -731,7 +733,11 @@ impl ProviderLines {
             value
         } else {
             let vars = vec![("client", client.clone())];
-            let Some(value) = self.eval(provider, Key::Template, vars)?.value else {
+            let evaluated = self.eval(provider, Key::Template, vars).map_err(|e| {
+                let named = format!("{provider} template: ");
+                format!("{at}: {}", e.strip_prefix(&named).unwrap_or(&e))
+            })?;
+            let Some(value) = evaluated.value else {
                 return Ok(None);
             };
             value
@@ -739,9 +745,9 @@ impl ProviderLines {
         let tree = serde_json::to_value(&value).map_err(|e| e.to_string())?;
         match check_tree(&tree, "") {
             Ok(()) if tree.is_object() => Ok(Some(tree)),
-            Ok(()) => Err(format!("{provider} template: gave a value, not a table")),
-            Err(at) => Err(format!(
-                "{provider} template: '{at}' is not a value expression or a group"
+            Ok(()) => Err(format!("{at}: gave a value, not a table")),
+            Err(leaf) => Err(format!(
+                "{at}: '{leaf}' is not a value expression or a group"
             )),
         }
     }
@@ -1403,7 +1409,10 @@ mod tests {
         let err = lines
             .template_tree("git", &MjValue::from(Serde(json!({}))))
             .unwrap_err();
-        assert!(err.starts_with("git template: "), "{err}");
+        assert!(
+            err.starts_with("[daemon.providers.git] template: "),
+            "{err}"
+        );
         let lines = self::lines("[git]\ntemplate = \"{{ {'a': 1} }}\"");
         let err = lines
             .template_tree("git", &MjValue::from(Serde(json!({}))))

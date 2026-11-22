@@ -379,13 +379,12 @@ async fn a_leaf_named_path_in_a_template_is_data() {
     assert_eq!(data(&mut s, "git:template.path").await, json!("x"));
 }
 
-/// `Config::load` falls back to the default configuration when the composed
-/// file does not deserialize; `client` must not be able to reach that, nor let
-/// the seeding write what was never checked. This is the one test of the wiring
-/// from a refusal to the daemon not starting; the refusals themselves are
-/// `every_refusal_says_what_it_refuses` in `config_tests.rs`.
+/// A `[client]` that is no table is excised, and a decay out of range with
+/// it: the daemon starts on the rest, seeding nothing that was not checked.
+/// The errors themselves are `every_refusal_says_what_it_refuses` in
+/// `config_tests.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_that_is_not_a_table_stops_the_daemon_starting() {
+async fn a_client_that_is_not_a_table_is_excised_and_the_daemon_starts() {
     let e = Env::new(
         "client = \"oops\"\n\n[daemon.providers.git.cache._]\ndecay = 0\n",
         &[],
@@ -407,8 +406,19 @@ async fn a_client_that_is_not_a_table_stops_the_daemon_starting() {
             ),
         ]
     );
-    let (_h, ready) = e.start();
-    assert!(ready.await.is_err());
+    let _h = e.serve().await;
+    let mut s = e.connect().await;
+    assert_eq!(
+        data(&mut s, "git:cache._.decay").await,
+        serde_json::Value::Null,
+        "the decay is not seeded"
+    );
+    assert!(
+        data(&mut s, "git:template.last_commit_age_secs")
+            .await
+            .is_string(),
+        "the shipped files' templates stand: only config.toml's `client` is excised"
+    );
 }
 
 /// Decay is capped at 16, a conservative bound: 2^16 times the base lifespan is
@@ -802,11 +812,12 @@ fn reload(
     beachcomber::daemon::seed::reload_providers(cache, handle, sink, last, loaded);
 }
 
-/// An invalid edit changes nothing: a reload refuses the layers when called
-/// directly, which is settled once the call returns. (The watch's gate
-/// reports no such edit at all; `config_watch.rs` tests that.)
+/// An edit with an error costs what the error names: the unknown key is
+/// excised, the edit's fine leaves applied, settled once the call returns.
+/// (A reload through the watch keeps a broken unit's last good definition;
+/// `config_watch.rs` tests that.)
 #[test]
-fn an_invalid_edit_is_rejected_and_the_next_valid_one_applied() {
+fn an_edit_with_an_error_applies_all_but_what_the_error_names() {
     let tmp = TempDir::new().unwrap();
     let cfg = tmp.path().join("config.toml");
     std::fs::write(&cfg, "").unwrap();
@@ -873,13 +884,13 @@ fn an_invalid_edit_is_rejected_and_the_next_valid_one_applied() {
     reload(&cache, &handle, &sink, &mut last, layers());
     assert_eq!(
         leaf("title"),
-        Some(CacheValue::String("t1".into())),
-        "an invalid edit applies nothing — not even the leaves of it that are fine"
+        Some(CacheValue::String("t2".into())),
+        "the leaves of it that are fine apply"
     );
     assert_eq!(
         leaf("version"),
         Some(CacheValue::String("v1".into())),
-        "and leaves the rest of the previous seed alone"
+        "and the rest of the seed stands"
     );
 
     edit(RESEED_V2);

@@ -186,9 +186,9 @@ pub fn run_check_subjects(
             None
         };
 
-        // The config file is validated here as well as by the daemon: a config
-        // the daemon refuses to start on is exactly the one there is no daemon
-        // left to ask about. The two views join one verdict list, under one
+        // The config file is validated here as well as by the daemon: the
+        // files may have changed since it loaded them, and a config it refuses
+        // to start on is exactly the one there is no daemon left to ask about. The two views join one verdict list, under one
         // count, so a disagreement reads as information rather than as two
         // unrelated blocks.
         let local = if subject == "config" {
@@ -241,19 +241,8 @@ pub fn run_check_subjects(
     worst
 }
 
-/// What `comb check config` fails on, which a daemon started on `config`
-/// would refuse to start over: its FAIL verdicts' messages, all of them.
-/// Warnings are left out; they never stop a start.
-pub(crate) fn config_failures(config: &Config) -> Vec<String> {
-    local_config_verdicts(config)
-        .into_iter()
-        .filter(|v| v["level"] == "FAIL")
-        .filter_map(|v| v["message"].as_str().map(str::to_string))
-        .collect()
-}
-
-/// Validate the config file, as
-/// `run_daemon_with_cancel` does at startup.
+/// Validate the config file, as `run_daemon_with_cancel` does at startup:
+/// every error FAILs, saying what a daemon started on it runs without.
 ///
 /// The provider set is `ProviderRegistry::load`'s. A Source's `_.plugin()` calls
 /// are linted, not run, so nothing is `dlopen`ed in the checking process.
@@ -264,10 +253,18 @@ fn local_config_verdicts(config: &Config) -> Vec<serde_json::Value> {
     // directory as a daemon start would (`defaults::plan`): the files it would
     // write stand in for the ones on disk.
     let load = crate::provider::registry::ProviderRegistry::load(config, &config.vars());
+    // Each error with what a daemon started now runs without because of it.
+    let excised = load.config.excised();
     let mut out: Vec<serde_json::Value> = load
         .errors
         .into_iter()
-        .map(|e| serde_json::json!({"level": "FAIL", "message": e}))
+        .map(|e| {
+            let line = excised
+                .iter()
+                .find(|x| x.error == e)
+                .map_or(e, crate::config::excise::Excision::line);
+            serde_json::json!({"level": "FAIL", "message": line})
+        })
         .collect();
     // Silence would be ambiguous — a reader could not tell a clean config from
     // a check that never ran.
