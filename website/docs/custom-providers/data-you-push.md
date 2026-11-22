@@ -79,6 +79,10 @@ comb get job.state        # (nothing: the value has expired)
 
 The ttl is whole seconds, at least `1s`.
 
+A put that repeats the value already there, with the same ttl, only renews it: watchers are not woken, a template's
+cached result stays, and a `--persist` put is not written to disk again. A heartbeat or a statusline can put every
+second at no cost to what watches it.
+
 ## Over a Source's value
 
 A `put` may also write to a provider that has Sources. It is a layer over what the Source returned at that directory:

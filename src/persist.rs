@@ -142,6 +142,25 @@ impl PutStore {
     /// The keys of the entries that went, which `kept` does not replace.
     pub fn record(&self, key: &str, path: Option<&str>, kept: Option<Persisted>) -> Vec<String> {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        // An equal put renews: the one entry at the address says what `kept`
+        // says. Only an expiry that moved is written, since a restart
+        // replays the ttl left from it.
+        if let Some(k) = &kept {
+            let at: Vec<usize> = (0..entries.len())
+                .filter(|&i| entries[i].at_or_below(key, path))
+                .collect();
+            if let [i] = at[..]
+                && entries[i].key == k.key
+                && entries[i].data == k.data
+                && entries[i].schema == k.schema
+            {
+                if entries[i].expires != k.expires {
+                    entries[i].expires = k.expires;
+                    self.write(&entries);
+                }
+                return Vec::new();
+            }
+        }
         let before = entries.len();
         let mut dropped = Vec::new();
         entries.retain(|e| {
@@ -294,5 +313,29 @@ mod tests {
         assert!(entries.is_empty());
         store.record("ns", None, Some(entry("ns", None)));
         assert_eq!(read(&file), vec![entry("ns", None)]);
+    }
+    /// An equal persisted put does not rewrite the file; one whose expiry
+    /// moved does, so a restart replays the right ttl.
+    #[test]
+    fn an_equal_record_rewrites_only_a_moved_expiry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("puts.json");
+        let (store, _) = PutStore::open(file.clone());
+        store.record("ns.a", None, Some(entry("ns.a", None)));
+        std::fs::remove_file(&file).unwrap();
+        store.record("ns.a", None, Some(entry("ns.a", None)));
+        assert!(!file.exists(), "nothing changed, nothing written");
+        let moved = Persisted {
+            expires: Some(now_ms() + 5000),
+            ..entry("ns.a", None)
+        };
+        store.record("ns.a", None, Some(moved.clone()));
+        assert_eq!(read(&file), vec![moved]);
+        let other = Persisted {
+            data: serde_json::json!(2),
+            ..entry("ns.a", None)
+        };
+        store.record("ns.a", None, Some(other.clone()));
+        assert_eq!(read(&file), vec![other]);
     }
 }

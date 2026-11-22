@@ -286,7 +286,7 @@ pub(crate) async fn put(
         _ => crate::provider::Value::from_json(data).expect("null data handled above"),
     };
 
-    let persisted = (persist && store.is_some()).then(|| value.clone());
+    let persisted = store.is_some().then(|| value.clone());
     // What was put at or below the node here, and is not in the new value:
     // replaced with it, and said.
     let before = cache.put_value(namespace, effective_path.as_deref(), node);
@@ -336,7 +336,11 @@ pub(crate) async fn put(
         }
     }
     if let Some(value) = persisted {
-        cache.mark_persisted(namespace, effective_path.as_deref(), node, &value);
+        if persist {
+            cache.mark_persisted(namespace, effective_path.as_deref(), node, &value);
+        } else {
+            cache.unmark_persisted(namespace, effective_path.as_deref(), node, &value);
+        }
     }
     scheduler.send(put_written()).await;
 

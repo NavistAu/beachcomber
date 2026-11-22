@@ -469,6 +469,7 @@ impl Cache {
     ) {
         let now = Instant::now();
         let stored = schedule.stored_keys(validity.as_ref());
+        let mut schedule_same = true;
         if !stored.is_empty() {
             let facet_key = make_cache_key(&facet_of(provider, Facet::Cache), path);
             // A record rewritten with the schedule it already carries only has
@@ -488,6 +489,7 @@ impl Cache {
                     Some(same)
                 })
                 .unwrap_or(false);
+            schedule_same = unchanged;
             if !unchanged {
                 let per_field = fields
                     .keys()
@@ -528,6 +530,9 @@ impl Cache {
             self.changed
                 .insert((key.clone(), source_name.to_string()), now);
         }
+        // A result equal to the stored one, under the same schedule, only moves
+        // its clock: nothing to wake a watcher for or to drop a memo of.
+        let renewal = same && schedule_same;
         self.insert_source_map(
             key,
             source_name,
@@ -538,6 +543,9 @@ impl Cache {
                 validity,
             },
         );
+        if renewal {
+            return;
+        }
         if let Some(ref watchers) = self.watchers {
             watchers.notify(provider, path);
         }

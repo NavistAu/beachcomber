@@ -286,6 +286,9 @@ impl Cache {
         if node.is_empty() && !matches!(value, Value::Object(_)) {
             return Err(PutError::RootNotObject);
         }
+        if *origin == Origin::Put && self.renew_put(namespace, path, node, &value, interval_secs) {
+            return Ok(());
+        }
         if *origin == Origin::Put && !namespace.contains(':') {
             self.write_put_schedule(namespace, path, node, &value, interval_secs);
         }
@@ -319,6 +322,47 @@ impl Cache {
         }
         self.memos_follow_write(namespace, node);
         Ok(())
+    }
+
+    /// An equal put is a renewal: when the put map already holds exactly `value`
+    /// at `node`, stamped at that address alone (nothing deeper) with this
+    /// `interval_secs`, only the clock moves. Watchers are not woken, memos
+    /// stay, and the schedule in `:cache` (the same one) is left as it is.
+    /// Returns whether the write was one. `value` is already normalised, a
+    /// `null` leaf absent, as the store holds it; the comparison is with the
+    /// put map alone, never a merged read.
+    fn renew_put(
+        &self,
+        namespace: &str,
+        path: Option<&str>,
+        node: &str,
+        value: &Value,
+        interval_secs: Option<u64>,
+    ) -> bool {
+        let Some(mut entry) = self.entries.get_mut(&make_cache_key(namespace, path)) else {
+            return false;
+        };
+        let entry = &mut *entry;
+        let Some(src) = entry.put.as_mut() else {
+            return false;
+        };
+        let equal = match value {
+            Value::Object(map) if node.is_empty() => src.fields == *map,
+            _ => crate::provider::lookup_path(&src.fields, node) == Some(value),
+        };
+        let alone = entry
+            .puts
+            .keys()
+            .all(|a| a == node || !is_at_or_below(a, node));
+        let now = Instant::now();
+        match entry.puts.get_mut(node) {
+            Some(stamp) if equal && alone && stamp.interval_secs == interval_secs => {
+                stamp.written = now;
+                src.last_refreshed = now;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Remove the `put` subtree at `node` — the dotted tail below `namespace`,
@@ -395,6 +439,44 @@ impl Cache {
                 None,
             )
             .expect("a stored schedule is a well-formed put");
+        }
+    }
+
+    /// Take the `persist` mark off the put at `node`: a put that is not
+    /// `--persist` no longer is kept, and an equal one leaves the mark of the
+    /// put it renews.
+    pub fn unmark_persisted(&self, namespace: &str, path: Option<&str>, node: &str, value: &Value) {
+        if namespace.contains(':') {
+            return;
+        }
+        let facet = facet_of(namespace, Facet::Cache);
+        for address in schedule_addresses(node, value) {
+            let held = self
+                .entries
+                .get(&make_cache_key(&facet, path))
+                .and_then(|entry| {
+                    match crate::provider::lookup_path(&entry.put.as_ref()?.fields, &address)? {
+                        Value::Object(keys) if keys.contains_key("persist") => Some(keys.clone()),
+                        _ => None,
+                    }
+                });
+            let Some(mut keys) = held else {
+                continue;
+            };
+            keys.remove("persist");
+            if keys.is_empty() {
+                self.drop_put_schedule(namespace, path, &address, drop_put_subtree_all);
+            } else {
+                self.write_static(
+                    &facet,
+                    path,
+                    &Origin::Put,
+                    &address,
+                    Value::Object(keys),
+                    None,
+                )
+                .expect("a stored schedule is a well-formed put");
+            }
         }
     }
 
@@ -1148,5 +1230,130 @@ mod tests {
             .unwrap();
         tokio::time::advance(std::time::Duration::from_secs(5)).await;
         assert!(!cache.get_entry("git", Some("/repo")).unwrap().is_stale());
+    }
+    fn put_at(cache: &Cache, node: &str, value: Value, ttl: Option<u64>) {
+        cache
+            .write_static("k", None, &crate::cache::Origin::Put, node, value, ttl)
+            .unwrap();
+    }
+
+    fn obj(pairs: &[(&str, Value)]) -> Value {
+        Value::Object(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    }
+
+    /// A cache with a watcher on `k` and a memo of `k.x` whose hash is live.
+    fn watched_with_memo() -> (Cache, crate::watcher_registry::Subscription) {
+        let watchers = Arc::new(crate::watcher_registry::WatcherRegistry::new());
+        let cache = Cache::with_watchers(watchers.clone());
+        let woken = watchers.subscribe("k", None);
+        put_at(&cache, "x", Value::Int(1), None);
+        cache.write_memo(
+            "k",
+            None,
+            "x",
+            crate::cache::MemoWrite {
+                data: Some(Value::Int(1)),
+                hash: "0123456789abcdef".into(),
+                watch: Vec::new(),
+                ttl_secs: None,
+                log: Vec::new(),
+            },
+        );
+        let mut woken = woken;
+        while woken.try_recv().is_ok() {}
+        (cache, woken)
+    }
+
+    /// An equal put wakes no watcher and drops no memo; a different one does
+    /// both.
+    #[test]
+    fn an_equal_put_notifies_nobody_and_keeps_the_memo() {
+        let (cache, mut woken) = watched_with_memo();
+        put_at(&cache, "x", Value::Int(1), None);
+        assert!(woken.try_recv().is_err(), "an equal put wakes no watcher");
+        assert!(
+            cache.drop_memo_hash("k", None, "x"),
+            "the memo's hash stayed"
+        );
+
+        let (cache, mut woken) = watched_with_memo();
+        put_at(&cache, "x", Value::Int(2), None);
+        assert!(
+            woken.try_recv().is_ok(),
+            "a different put wakes the watcher"
+        );
+        assert!(!cache.drop_memo_hash("k", None, "x"), "its hash went");
+    }
+
+    /// The stamp moves forward on an equal put: a put near the end of its ttl
+    /// is live again.
+    #[tokio::test(start_paused = true)]
+    async fn an_equal_put_renews_its_ttl() {
+        let (cache, mut woken) = watched_with_memo();
+        put_at(&cache, "t", Value::Int(1), Some(10));
+        while woken.try_recv().is_ok() {}
+        tokio::time::advance(std::time::Duration::from_secs(8)).await;
+        let age = |c: &Cache| c.get_entry("k", None).unwrap().puts["t"].age_ms();
+        assert!(age(&cache) >= 8000);
+        put_at(&cache, "t", Value::Int(1), Some(10));
+        assert!(age(&cache) < 1000, "the expiry moved forward");
+        assert!(woken.try_recv().is_err(), "and nobody was told");
+        // Another ttl is a different put.
+        put_at(&cache, "t", Value::Int(1), Some(20));
+        assert!(woken.try_recv().is_ok());
+    }
+
+    /// `null` leaves are absent, so a repeated put holding them is equal; the
+    /// comparison is with the put layer at that address, not what a read of
+    /// it merges.
+    #[test]
+    fn nulls_normalise_and_only_the_put_at_the_address_counts() {
+        let (cache, mut woken) = watched_with_memo();
+        let stated = |v: &serde_json::Value| Value::from_json(v).unwrap();
+        let with_null = stated(&serde_json::json!({"a": 1, "b": null}));
+        put_at(&cache, "n", with_null.clone(), None);
+        while woken.try_recv().is_ok() {}
+        put_at(&cache, "n", with_null, None);
+        assert!(woken.try_recv().is_err(), "equal after normalisation");
+        // A deeper put makes the value at `n` differ from what a repeat states.
+        put_at(&cache, "n.a", Value::Int(5), None);
+        while woken.try_recv().is_ok() {}
+        put_at(&cache, "n", obj(&[("a", Value::Int(1))]), None);
+        assert!(woken.try_recv().is_ok(), "replaces the deeper put");
+        // Equal data, but the stamp is at a parent: not the same address.
+        put_at(&cache, "n.a", Value::Int(1), None);
+        while woken.try_recv().is_ok() {}
+        put_at(&cache, "n.a", Value::Int(1), None);
+        assert!(woken.try_recv().is_err());
+    }
+
+    /// A Source storing the result it holds, under the schedule it carries,
+    /// wakes no watcher; a changed result does.
+    #[test]
+    fn a_source_storing_an_equal_result_notifies_nobody() {
+        let watchers = Arc::new(crate::watcher_registry::WatcherRegistry::new());
+        let cache = Cache::with_watchers(watchers.clone());
+        let mut woken = watchers.subscribe("p", None);
+        let store = |v: &str| {
+            cache.put_source(
+                "p",
+                None,
+                "s",
+                make_fields(&[("f", v)]),
+                &crate::provider::Schedule::default(),
+                None,
+            )
+        };
+        store("a");
+        assert!(woken.try_recv().is_ok());
+        store("a");
+        assert!(woken.try_recv().is_err(), "equal result");
+        store("b");
+        assert!(woken.try_recv().is_ok(), "changed result");
     }
 }
