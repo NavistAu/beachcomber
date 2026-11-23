@@ -310,4 +310,33 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     assert_nil(stream)
     assert_eq(err.kind, "unsupported")
   end)
+
+  suite("Client:io")
+
+  test("io hands the backend the input as JSON text, the cwd and the options", function()
+    local seen
+    local backend = make_backend({
+      io = function(_, put_key, get_key, input, cwd, _, options)
+        seen = { put_key, get_key, input, cwd, options.ttl, options.persist }
+        return { ok = true, data = 5 }
+      end,
+    })
+    local v, err = Client.new(backend):io("sess.{id}", "view.n", { id = "a" }, { cwd = "/x", ttl = "1h", persist = true })
+    assert_nil(err)
+    assert_eq(v, 5)
+    assert_eq(seen[1], "sess.{id}")
+    assert_eq(seen[3], '{"id":"a"}')
+    assert_eq(seen[4], "/x")
+    assert_eq(seen[5], "1h")
+    assert_eq(seen[6], true)
+  end)
+
+  test("io takes JSON text as it is, and a session's io is the handle's", function()
+    local got
+    local handle = { io = function(_, _, _, input) got = input; return { ok = true } end, close = function() end }
+    local backend = make_backend({ session_open = function() return handle end })
+    local s = Client.new(backend):session()
+    assert_nil((s:io("p", "k", "nope")))
+    assert_eq(got, "nope")
+  end)
 end

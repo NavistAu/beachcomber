@@ -332,6 +332,36 @@ func Wait(d string) GetOption {
 	return func(opts map[string]interface{}) { opts["wait"] = d }
 }
 
+// IoOption is one of the options an Io takes: [Force] and [Wait] as Get's,
+// and the put's [Ttl] and [Persist]; each writes one key of bc_io's
+// options_json.
+type IoOption = GetOption
+
+// Ttl is the put's time-to-live, as comb put --ttl ("30s", "1h").
+func Ttl(d string) IoOption {
+	return func(opts map[string]interface{}) { opts["ttl"] = d }
+}
+
+// Persist keeps the put across a daemon restart, best effort, as comb put
+// --persist.
+var Persist IoOption = func(opts map[string]interface{}) { opts["persist"] = true }
+
+// ioInput is the input as the ABI takes it: a string or []byte is JSON
+// text as given, anything else is marshalled to JSON.
+func ioInput(input interface{}) ([]byte, error) {
+	switch v := input.(type) {
+	case string:
+		return cBytes(v), nil
+	case []byte:
+		return cBytes(string(v)), nil
+	}
+	b, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	return cBytes(string(b)), nil
+}
+
 // getOptionsBytes is the options_json options write, or nil (NULL) when
 // there are none.
 func getOptionsBytes(options []GetOption) []byte {
@@ -472,6 +502,37 @@ func (c *Client) Put(key string, data interface{}, ttl, path string, persist boo
 	runtime.KeepAlive(ttlBuf)
 	runtime.KeepAlive(pathBuf)
 	return err
+}
+
+// Io is comb io: put input, a JSON object, at putKey, then read getKey on a connection of its own
+// with the input bound as input in templates (comb io). input is a value
+// json.Marshal takes, or JSON text as a string or []byte. {field} in either
+// key is filled from the input's top-level string or number field; a missing
+// one fails with kind parse_error and stores nothing. Input that is not a JSON
+// object stores nothing and the read goes on. cwd addresses the put as well as
+// the read ("" is the global entry). It returns what Get returns. options are [Force], [Wait],
+// [Ttl] and [Persist].
+func (c *Client) Io(putKey, getKey string, input interface{}, cwd string, env map[string]string, options ...IoOption) (interface{}, error) {
+	if err := c.open(); err != nil {
+		return nil, err
+	}
+	inBuf, err := ioInput(input)
+	if err != nil {
+		return nil, c.lib.stamp(parseError("beachcomber: marshal io input: " + err.Error()))
+	}
+	pkBuf, gkBuf, cwdBuf, envBuf, optBuf := cBytes(putKey), cBytes(getKey), optBytes(cwd), jsonMapBytes(env), getOptionsBytes(options)
+	data, err := c.lib.call(c.lib.bcIo, c.handle, ptrOf(pkBuf), ptrOf(gkBuf), ptrOf(inBuf), ptrOf(cwdBuf), ptrOf(envBuf), ptrOf(optBuf))
+	runtime.KeepAlive(pkBuf)
+	runtime.KeepAlive(gkBuf)
+	runtime.KeepAlive(inBuf)
+	runtime.KeepAlive(cwdBuf)
+	runtime.KeepAlive(envBuf)
+	runtime.KeepAlive(optBuf)
+	if err != nil {
+		return nil, err
+	}
+	v, err := decodeValue(data)
+	return v, c.lib.stamp(err)
 }
 
 // Introspect runs a diagnostic query. A durationSecs, consulted by

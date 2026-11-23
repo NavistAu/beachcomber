@@ -9,7 +9,7 @@ import { selectTransport } from './transport_select.js';
 import { unwrap } from './envelope.js';
 import { IoError, TimeoutError } from './errors.js';
 import { parseCacheRows, parseHello, parseIntrospect, parseWatchEvent } from './parse.js';
-import type { ClientHandle, SessionHandle, Transport, WatchHandle } from './transport.js';
+import type { ClientHandle, IoCallOptions, SessionHandle, Transport, WatchHandle } from './transport.js';
 import type {
   HelloInfo,
   CacheRow,
@@ -162,6 +162,21 @@ export class Session {
   }
 
   /**
+   * `comb io`: put `input`, a JSON object (or JSON text), at `putKey`, then
+   * read `getKey` on this session's connection; an omitted `cwd` is the session's directory with the input bound as `input` in templates.
+   * `{field}` in either key is filled from the input's top-level string or
+   * number `field`; a missing one is a `ParseError` and stores nothing. Input
+   * that is not a JSON object stores nothing and the read goes on. `cwd`
+   * addresses the put as well as the read. Answers what `get` answers.
+   */
+  async io(putKey: string, getKey: string, input: unknown, opts: IoOptions = {}): Promise<unknown> {
+    return unwrap(
+      await this.tp.sessionIo(this.#open(), putKey, getKey, ioInputOf(input), opts.cwd, envJsonOf(opts.env), ioCallOptions(opts)),
+      this.tp.libraryVersion,
+    );
+  }
+
+  /**
    * Trigger recomputation of a provider at `path`, or at the session's
    * directory (`setContext`) when `path` is omitted.
    */
@@ -246,6 +261,26 @@ export interface GetOptions extends ReadOptions {
   wait?: string;
 }
 
+/** The inputs of an `io`: a `get`'s, and the put's `ttl` and `persist`. `cwd` addresses the put as well as the read. */
+export interface IoOptions extends GetOptions {
+  /** The put's time-to-live, as `comb put --ttl`. */
+  ttl?: string;
+  /** Keep the put across a daemon restart, best effort. */
+  persist?: boolean;
+}
+
+/** The input as the ABI takes it: JSON text as given, anything else as JSON. */
+function ioInputOf(input: unknown): string {
+  return typeof input === 'string' ? input : JSON.stringify(input);
+}
+
+const ioCallOptions = (o: IoOptions): IoCallOptions => ({
+  force: o.force === true,
+  wait: o.wait,
+  ttl: o.ttl,
+  persist: o.persist === true,
+});
+
 /**
  * Client for the beachcomber daemon, over the C ABI.
  *
@@ -291,6 +326,21 @@ export class Client {
   async get(key: string, opts: GetOptions = {}): Promise<unknown> {
     return unwrap(
       await this.tp.get(this.#open(), key, opts.cwd, envJsonOf(opts.env), opts.force === true, opts.wait),
+      this.tp.libraryVersion,
+    );
+  }
+
+  /**
+   * `comb io`: put `input`, a JSON object (or JSON text), at `putKey`, then
+   * read `getKey` on a connection of its own with the input bound as `input` in templates.
+   * `{field}` in either key is filled from the input's top-level string or
+   * number `field`; a missing one is a `ParseError` and stores nothing. Input
+   * that is not a JSON object stores nothing and the read goes on. `cwd`
+   * addresses the put as well as the read. Answers what `get` answers.
+   */
+  async io(putKey: string, getKey: string, input: unknown, opts: IoOptions = {}): Promise<unknown> {
+    return unwrap(
+      await this.tp.io(this.#open(), putKey, getKey, ioInputOf(input), opts.cwd, envJsonOf(opts.env), ioCallOptions(opts)),
       this.tp.libraryVersion,
     );
   }

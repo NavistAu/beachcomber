@@ -69,6 +69,41 @@ def _read_args(
     )
 
 
+def _io_args(
+    put_key: str,
+    get_key: str,
+    input: Any,
+    cwd: Optional[str],
+    env: Optional[dict],
+    force: bool,
+    wait: Optional[str],
+    ttl: Optional[str],
+    persist: bool,
+) -> tuple:
+    """The arguments after the handle of ``bc_io`` and ``bc_session_io``:
+    ``input`` is JSON text as given, else the object as JSON; ``ttl`` and
+    ``persist`` ride in ``options_json`` beside ``force`` and ``wait``."""
+    text = input if isinstance(input, str) else json.dumps(input)
+    options: dict = {}
+    if force:
+        options["force"] = True
+    if wait is not None:
+        options["wait"] = wait
+    if ttl is not None:
+        options["ttl"] = ttl
+    if persist:
+        options["persist"] = True
+    cwd_b, env_b, _ = _read_args(cwd, env, False, None)
+    return (
+        put_key.encode(),
+        get_key.encode(),
+        text.encode(),
+        cwd_b,
+        env_b,
+        json.dumps(options).encode() if options else None,
+    )
+
+
 def _parse_hello(data: Optional[dict]) -> HelloInfo:
     if not isinstance(data, dict):
         data = {}
@@ -384,6 +419,39 @@ class Client:
             persist,
         )
 
+    def io(
+        self,
+        put_key: str,
+        get_key: str,
+        input: Any,
+        cwd: Optional[str] = None,
+        env: Optional[dict] = None,
+        force: bool = False,
+        wait: Optional[str] = None,
+        ttl: Optional[str] = None,
+        persist: bool = False,
+    ) -> Any:
+        """``comb io``: put ``input``, a JSON object, at ``put_key``, then read
+        ``get_key`` on a connection of its own with the input bound as ``input`` in templates
+        (``comb io``). ``input`` is a dict or JSON text. ``{field}`` in either key is
+        filled from the input's top-level string or number ``field``; a missing one
+        raises :class:`~libbeachcomber.exceptions.ParseError` and stores nothing.
+        Input that is not a JSON object stores nothing and the read goes on.
+        ``cwd`` addresses the put as well as the read (``None``: the global entry).
+        ``ttl`` and ``persist`` are :meth:`put`'s; ``force`` and ``wait`` are :meth:`get`'s.
+
+        Returns:
+            What :meth:`get` returns.
+
+        Raises:
+            CombError: subclass matching the failure kind.
+        """
+        return self._lib.call(
+            "bc_io",
+            self._handle(),
+            *_io_args(put_key, get_key, input, cwd, env, force, wait, ttl, persist),
+        )
+
     def introspect(
         self,
         subject: IntrospectSubject,
@@ -589,6 +657,39 @@ class Session:
             ttl.encode() if ttl is not None else None,
             path.encode() if path is not None else None,
             persist,
+        )
+
+    def io(
+        self,
+        put_key: str,
+        get_key: str,
+        input: Any,
+        cwd: Optional[str] = None,
+        env: Optional[dict] = None,
+        force: bool = False,
+        wait: Optional[str] = None,
+        ttl: Optional[str] = None,
+        persist: bool = False,
+    ) -> Any:
+        """:meth:`Client.io`: put ``input``, a JSON object, at ``put_key``, then read
+        ``get_key`` on this session's persistent connection with the input bound as ``input`` in templates
+        (``comb io``). ``input`` is a dict or JSON text. ``{field}`` in either key is
+        filled from the input's top-level string or number ``field``; a missing one
+        raises :class:`~libbeachcomber.exceptions.ParseError` and stores nothing.
+        Input that is not a JSON object stores nothing and the read goes on.
+        ``cwd`` addresses the put as well as the read (``None``: this session's directory, else the global entry).
+        ``ttl`` and ``persist`` are :meth:`put`'s; ``force`` and ``wait`` are :meth:`get`'s.
+
+        Returns:
+            What :meth:`get` returns.
+
+        Raises:
+            CombError: subclass matching the failure kind.
+        """
+        return self._lib.call(
+            "bc_session_io",
+            self._handle(),
+            *_io_args(put_key, get_key, input, cwd, env, force, wait, ttl, persist),
         )
 
     def refresh(self, key: str, path: Optional[str] = None) -> None:

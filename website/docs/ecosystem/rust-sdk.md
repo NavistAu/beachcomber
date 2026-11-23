@@ -99,6 +99,10 @@ Handshake — returns a `HelloInfo` with daemon and protocol version strings.
 
 Write a JSON value into the cache as static data. `ttl` and `path` are `Option<&str>`. Pass `serde_json::Value::Null` as `data` to remove the node. `persist: true` keeps the put across a daemon restart, best effort.
 
+#### `io::io(&mut session, text, put_key, get_key, put, &inputs)`
+
+`comb io` for one key: puts `text` (a JSON object) at `put_key`, then reads `get_key` on the session's connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is `IoError::Prepare` and stores nothing, and text that is not a JSON object stores nothing and the read goes on. `put` is `io::Put { ttl, persist, path }`, `inputs` the `resolve::Inputs` of a read; returns `Option<serde_json::Value>`, what `resolve::resolve` returns. This is what the C ABI's `bc_io` and every SDK's `io` call.
+
 #### `client.introspect(subject, duration_secs)`
 
 Inspect a daemon subsystem. `subject` is an `IntrospectSubject` enum variant: `Daemon`, `Providers`, `Config`, `Cache`, `Lifecycle`, `Watches`, `Timers`, `Demand`, `Procs`. `duration_secs` is `Option<u64>` (only used by `Procs`).

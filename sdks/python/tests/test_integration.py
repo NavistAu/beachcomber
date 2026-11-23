@@ -288,3 +288,21 @@ def test_watch_yields_the_resolved_value_and_refires_on_a_template_edit(
         second = stream.next_event(timeout_ms=5000)
         assert second is not None
         assert second.data == "v1!"
+
+
+def test_io_puts_then_reads_with_the_input_bound(client: Client) -> None:
+    client.put("view:template.n", "{{ input.n }}")
+    client.put("view:template.stored", "{{ comb.sess.s1.n }}")
+    assert client.io("sess.{session_id}", "view.n", {"session_id": "s1", "n": 5}) == 5
+    # JSON text is taken as it is, and the put is visible to the read.
+    assert client.io("sess.{session_id}", "view.stored", '{"session_id":"s1","n":6}', ttl="1h") == 6
+    with pytest.raises(ParseError):
+        client.io("sess.{session_id}", "view.n", {"n": 1})
+
+
+def test_session_io_uses_the_session(client: Client) -> None:
+    client.put("view:template.n", "{{ input.n }}")
+    with client.session() as session:
+        assert session.io("sess.{session_id}", "view.n", {"session_id": "s2", "n": 7}) == 7
+        # Not a JSON object: nothing stored, the read goes on.
+        assert session.io("sess.x", "view.n", "nope") is None

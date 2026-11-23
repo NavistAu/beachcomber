@@ -145,6 +145,10 @@ Handshake — returns a `HelloInfo` with daemon and protocol version strings.
 
 Write a value into the cache as static data. `data=None` clears the entry. `persist`: keep the put across a daemon restart, best effort.
 
+#### `client.io(put_key, get_key, input, cwd=None, env=None, force=False, wait=None, ttl=None, persist=False)`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a dict or JSON text; `ttl` and `persist` are `put`'s, `force` and `wait` `get`'s. Returns what `get` returns. `session.io` is the same on the session's connection.
+
 #### `client.introspect(subject, duration_secs=None)`
 
 Inspect a daemon subsystem. `subject` is an `IntrospectSubject` enum value (`DAEMON`, `PROVIDERS`, `CONFIG`, `CACHE`, `LIFECYCLE`, `WATCHES`, `TIMERS`, `DEMAND`, `PROCS`). Returns an `IntrospectResponse`: for `DAEMON` its `daemon` is a typed `DaemonHealth` (with `watch_backend`, a `ReaperStatus` and `Verdict`s); for the rest its `other` is the JSON the daemon answered.
@@ -155,7 +159,7 @@ Subscribe to a key's value — the same value `get(key, cwd, env)` returns — a
 
 #### `client.session()`
 
-Returns a context manager that yields a `Session` for persistent connections: `set_context(path)`, `get`, `put`, `refresh` and `close`. `status`, `hello` and `introspect` are the client's alone.
+Returns a context manager that yields a `Session` for persistent connections: `set_context(path)`, `get`, `put`, `io`, `refresh` and `close`. `status`, `hello` and `introspect` are the client's alone.
 
 #### `client.close()`
 

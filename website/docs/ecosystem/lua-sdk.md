@@ -114,6 +114,10 @@ Handshake — returns a table with `daemon_version` and `protocol_version` field
 
 Write a value into the cache as static data. Pass `nil` (or `beachcomber.null`) for `data` to remove the node. `opts.ttl` (e.g. `"30s"`), `opts.path` (default: the global entry), `opts.persist` (keep the put across a daemon restart, best effort).
 
+### `Client:io(put_key, get_key, input [, opts])` → `value | nil [, error]`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a table or JSON text; `opts` are `cwd`, `env`, `force` and `wait` as `get`, and `ttl` and `persist` as `put`. Returns what `get` returns. Over the subprocess transport it runs `comb io`. `Session:io` is the same on the session's connection.
+
 ### `Client:introspect(subject [, opts])` → `table | nil, error`
 
 Inspect a daemon subsystem. `subject` is a string: `"daemon"`, `"providers"`, `"config"`, `"cache"`, `"lifecycle"`, `"watches"`, `"timers"`, `"demand"`, or `"procs"`; `opts.duration_secs` is the `procs` subject's only option. Answers `{subject, daemon}` for `"daemon"` and `{subject, other}` for the rest.

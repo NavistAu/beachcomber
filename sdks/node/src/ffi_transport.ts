@@ -13,7 +13,7 @@ import { createRequire } from 'module';
 import { libraryCandidates } from './discovery.js';
 import { errorFromEnvelope, LibraryNotFoundError, LibrarySymbolError } from './errors.js';
 import type { Envelope, WatchNextResult, WatchOutcome } from './envelope.js';
-import type { NewClientOptions, Transport } from './transport.js';
+import type { IoCallOptions, NewClientOptions, Transport } from './transport.js';
 
 const require = createRequire(import.meta.url);
 
@@ -54,6 +54,7 @@ const OP_SYMBOLS = [
   'bc_client_free',
   'bc_get',
   'bc_put',
+  'bc_io',
   'bc_refresh',
   'bc_status',
   'bc_introspect',
@@ -63,6 +64,7 @@ const OP_SYMBOLS = [
   'bc_session_close',
   'bc_session_get',
   'bc_session_put',
+  'bc_session_io',
   'bc_session_refresh',
   'bc_session_set_context',
   'bc_watch_open',
@@ -134,6 +136,7 @@ function bindSymbols(lib: import('koffi').LibraryHandle, koffi: typeof import('k
     bc_client_free: ['void', [BcClient]],
     bc_get: [BcString, [BcClient, 'str', 'str', 'str', 'str']],
     bc_put: [BcString, [BcClient, 'str', 'str', 'str', 'str', 'bool']],
+    bc_io: [BcString, [BcClient, 'str', 'str', 'str', 'str', 'str', 'str']],
     bc_refresh: [BcString, [BcClient, 'str', 'str']],
     bc_status: [BcString, [BcClient]],
     bc_introspect: [BcString, [BcClient, 'str', 'str']],
@@ -143,6 +146,7 @@ function bindSymbols(lib: import('koffi').LibraryHandle, koffi: typeof import('k
     bc_session_close: ['void', [BcSession]],
     bc_session_get: [BcString, [BcSession, 'str', 'str', 'str', 'str']],
     bc_session_put: [BcString, [BcSession, 'str', 'str', 'str', 'str', 'bool']],
+    bc_session_io: [BcString, [BcSession, 'str', 'str', 'str', 'str', 'str', 'str']],
     bc_session_refresh: [BcString, [BcSession, 'str', 'str']],
     bc_session_set_context: [BcString, [BcSession, 'str']],
     bc_watch_open: [BcWatch, [BcClient, 'str', 'str', 'str']],
@@ -215,6 +219,16 @@ export function createFfiTransport(): Transport {
     return Object.keys(options).length === 0 ? null : JSON.stringify(options);
   };
 
+  /** `bc_io`'s `options_json`: `get`'s, and the put's `ttl` and `persist`; none at all is NULL. */
+  const ioOptionsJson = (o: IoCallOptions): string | null => {
+    const options: { force?: true; wait?: string; ttl?: string; persist?: true } = {};
+    if (o.force) options.force = true;
+    if (o.wait !== undefined) options.wait = o.wait;
+    if (o.ttl !== undefined) options.ttl = o.ttl;
+    if (o.persist) options.persist = true;
+    return Object.keys(options).length === 0 ? null : JSON.stringify(options);
+  };
+
   const transport: Transport = {
     kind: 'ffi',
     libraryVersion: version,
@@ -241,6 +255,11 @@ export function createFfiTransport(): Transport {
     async put(handle, key, jsonData, ttl, path, persist) {
       return parseEnvelope(
         await callAsync(fns.bc_put, handle, key, jsonData, nullIfUndefined(ttl), nullIfUndefined(path), persist),
+      );
+    },
+    async io(handle, putKey, getKey, input, cwd, envJson, options) {
+      return parseEnvelope(
+        await callAsync(fns.bc_io, handle, putKey, getKey, input, nullIfUndefined(cwd), nullIfUndefined(envJson), ioOptionsJson(options)),
       );
     },
     async refresh(handle, key, path) {
@@ -290,6 +309,11 @@ export function createFfiTransport(): Transport {
           nullIfUndefined(path),
           persist,
         ),
+      );
+    },
+    async sessionIo(session, putKey, getKey, input, cwd, envJson, options) {
+      return parseEnvelope(
+        await callAsync(fns.bc_session_io, session, putKey, getKey, input, nullIfUndefined(cwd), nullIfUndefined(envJson), ioOptionsJson(options)),
       );
     },
     async sessionRefresh(session, key, path) {

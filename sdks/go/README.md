@@ -147,6 +147,7 @@ For latency-sensitive use, prefer `Session`.
 | `Introspect(subject IntrospectSubject, durationSecs ...uint64) (*IntrospectResponse, error)` | Inspect a daemon subsystem. A duration, which `SubjectProcs` reads, is sent as given, 0 included; left out, the daemon's default applies. |
 | `Eval(templateStr, cwd string, env map[string]string) (any, error)` | Render a template stored nowhere — the same value `comb eval` prints, `nil` when it renders nothing. |
 | `Watch(key, cwd string, env map[string]string) (*WatchStream, error)` | Subscribe to a key's value, what `Get` answers. |
+| `Io(putKey, getKey string, input any, cwd string, env map[string]string, options ...IoOption) (any, error)` | `comb io`: put `input` (JSON object or JSON text), then read `getKey` with it bound as `input`; options `Force`, `Wait`, `Ttl`, `Persist`. Returns what `Get` returns. |
 | `Session() (*Session, error)` | Open a persistent connection. |
 | `Close() error` | Free the client. Idempotent; a call after it fails with `ErrIo`. |
 
@@ -194,6 +195,7 @@ connection of their own, so they are the `Client`'s alone.
 | `Get(key, cwd string, env map[string]string, options ...GetOption) (any, error)` | `Client.Get` on this session's connection; `cwd == ""` is the session's directory when `SetContext` has set one, else the global entry. |
 | `SetContext(path string) error` | Set this session's directory: every later `Get` with `cwd == ""`, and `Put` and `Refresh` with `path == ""`, address it. |
 | `Put(key string, data interface{}, ttl, path string) error` | Write on this session's connection. |
+| `Io(putKey, getKey string, input any, cwd string, env map[string]string, options ...IoOption) (any, error)` | `Client.Io` on this session's connection; `cwd == ""` is the session's directory. |
 | `Refresh(key, path string) error` | Recompute on this session's connection, at `path` or the session's directory. |
 | `Close() error` | Close and free the session handle. Idempotent; a call after it fails with `ErrIo`. |
 

@@ -245,6 +245,8 @@ function Backend:name()
   return "subprocess"
 end
 
+local get_response
+
 --- One `comb get -f json <key>` (the header comment). Exit 0 is an answer:
 -- the value on stdout, or `null` for a miss. Exit 2 is an error, reported as
 -- `error: <who>: <why>`: an `error: <key>: ` line is the daemon's refusal of
@@ -263,8 +265,12 @@ function Backend:get(key, cwd, env, options)
   if options.force then cmd = cmd .. " --force" end
   -- `=` keeps a wait that starts with `-` the flag's value.
   if wait ~= nil then cmd = cmd .. " " .. shell_escape("--wait=" .. wait) end
-  local out, ok, err = run(cmd)
+  return get_response(key, run(cmd))
+end
 
+--- `bc_get`'s response from the outcome of one `comb get -f json` or
+-- `comb io -f json` of `key`.
+get_response = function(key, out, ok, err)
   if not ok then
     local mismatch = protocol_refusal(err)
     if mismatch then return mismatch end
@@ -297,6 +303,34 @@ function Backend:get(key, cwd, env, options)
   end
   if value == json.NULL then value = nil end -- a top-level null is absent, as the ffi backend collapses it
   return { ok = true, data = value }
+end
+
+--- One `comb io -f json <put key> <get key>`, `input` (JSON text) on its stdin
+-- through a temporary file. A placeholder the input cannot fill is the
+-- library's parse_error.
+function Backend:io(put_key, get_key, input, cwd, env, options)
+  options = options or {}
+  local cmd = command(self, " io -f json " .. shell_escape(put_key) .. " " .. shell_escape(get_key) .. path_arg(cwd), env, true)
+  if options.force then cmd = cmd .. " --force" end
+  if options.wait ~= nil then cmd = cmd .. " " .. shell_escape("--wait=" .. tostring(options.wait)) end
+  if options.ttl ~= nil then cmd = cmd .. " " .. shell_escape("--ttl=" .. tostring(options.ttl)) end
+  if options.persist then cmd = cmd .. " --persist" end
+  local infile = os.tmpname()
+  local f = io.open(infile, "w")
+  if not f then
+    return { ok = false, error = { kind = "io_error", message = "cannot write " .. infile } }
+  end
+  f:write(input)
+  f:close()
+  local out, ok, err = run(cmd .. " <" .. shell_escape(infile))
+  os.remove(infile)
+  if not ok then
+    local why = (err or ""):match("error: ([^\n]*input has no field[^\n]*)")
+      or (err or ""):match("error: ([^\n]*input field [^\n]* is not a string or number)")
+      or (err or ""):match("error: ([^\n]*needs input, and there is none)")
+    if why then return { ok = false, error = { kind = "parse_error", message = why } } end
+  end
+  return get_response(get_key, out, ok, err)
 end
 
 --- One `comb eval -f json` (the header comment).
@@ -386,6 +420,11 @@ end
 function Session:get(key, cwd, env, options)
   if cwd == nil then cwd = self._path end
   return self._backend:get(key, cwd, env, options)
+end
+
+function Session:io(put_key, get_key, input, cwd, env, options)
+  if cwd == nil then cwd = self._path end
+  return self._backend:io(put_key, get_key, input, cwd, env, options)
 end
 
 function Session:put(key, data, ttl, path, persist)

@@ -35,13 +35,13 @@ module Beachcomber
     # for the system loader, the bare file name) handed to dlopen.
     Candidate = Struct.new(:description, :path)
 
-    # The 22 bc_* symbols this binding calls, checked at load (not on first
+    # The 24 bc_* symbols this binding calls, checked at load (not on first
     # use) so a version-skewed or partial install fails loudly up front.
     REQUIRED_SYMBOLS = %w[
       bc_version bc_client_new bc_client_free bc_string_free
-      bc_get bc_put bc_refresh bc_status bc_introspect bc_hello
+      bc_get bc_put bc_io bc_refresh bc_status bc_introspect bc_hello
       bc_eval
-      bc_session_open bc_session_close bc_session_get bc_session_put bc_session_refresh
+      bc_session_open bc_session_close bc_session_get bc_session_put bc_session_io bc_session_refresh
       bc_session_set_context
       bc_watch_open bc_watch_next bc_watch_cancel bc_watch_free
     ].freeze
@@ -154,6 +154,7 @@ module Beachcomber
         bc_string_free: fnew('bc_string_free', [VOIDP], VOID),
         bc_get: fnew('bc_get', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
         bc_put: fnew('bc_put', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, INT], VOIDP),
+        bc_io: fnew('bc_io', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
         bc_refresh: fnew('bc_refresh', [VOIDP, VOIDP, VOIDP], VOIDP),
         bc_status: fnew('bc_status', [VOIDP], VOIDP),
         bc_introspect: fnew('bc_introspect', [VOIDP, VOIDP, VOIDP], VOIDP),
@@ -163,6 +164,7 @@ module Beachcomber
         bc_session_close: fnew('bc_session_close', [VOIDP], VOID),
         bc_session_get: fnew('bc_session_get', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
         bc_session_put: fnew('bc_session_put', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, INT], VOIDP),
+        bc_session_io: fnew('bc_session_io', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
         bc_session_refresh: fnew('bc_session_refresh', [VOIDP, VOIDP, VOIDP], VOIDP),
         bc_session_set_context: fnew('bc_session_set_context', [VOIDP, VOIDP], VOIDP),
         bc_watch_open: fnew('bc_watch_open', [VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),

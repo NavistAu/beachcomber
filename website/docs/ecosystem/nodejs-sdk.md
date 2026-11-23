@@ -96,6 +96,10 @@ Handshake — returns a `HelloInfo` with daemon and protocol version strings.
 
 Write a value into the cache as static data. Omit `data` or pass `null` to clear the entry. `opts` are `ttl`, `path` and `persist` (keep the put across a daemon restart, best effort).
 
+#### `client.io(putKey, getKey, input, opts?)`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is an object or JSON text; `opts` are `get`'s (`cwd`, `env`, `force`, `wait`) and `ttl` and `persist`. Resolves to what `get` resolves to. The subprocess transport runs `comb io`. `session.io` is the same on the session's connection.
+
 #### `client.introspect(subject, opts?)`
 
 Inspect a daemon subsystem (`"daemon"` | `"providers"` | `"config"` | `"cache"` | `"lifecycle"` | `"watches"` | `"timers"` | `"demand"` | `"procs"`). The response is `{ subject, daemon, other }`: `daemon` is the typed `DaemonHealth` (its `reaper` `null` when the daemon has none) for the `daemon` subject and `null` otherwise; `other` is any other subject's JSON, `null` for `daemon`.

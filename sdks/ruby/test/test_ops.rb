@@ -235,6 +235,33 @@ class TestOps < Minitest::Test
     refute req.key?('wait')
   end
 
+  # --- io ---
+
+  def test_io_puts_the_input_then_reads_with_it_bound
+    @server.enqueue('{"ok":true}')
+    @server.enqueue('{"ok":true,"template":"{{ input.n }}"}')
+    value = @client.io('sess.{session_id}', 'view.n', { 'session_id' => 's1', 'n' => 5 }, ttl: 60, persist: true)
+    assert_equal 5, value
+    put = @server.requests[-2]
+    assert_equal 'put',       put['op']
+    assert_equal 'sess.s1',   put['key']
+    assert_equal '60',        put['ttl']
+    assert_equal true,        put['persist']
+    assert_equal 'view.n',    @server.requests.last['key']
+  end
+
+  def test_io_with_a_missing_placeholder_is_a_parse_error
+    assert_raises(Beachcomber::ParseError) { @client.io('sess.{session_id}', 'view.n', { 'n' => 1 }) }
+  end
+
+  def test_session_io_takes_json_text_and_a_bad_one_stores_nothing
+    @server.enqueue('{"ok":true,"template":"{{ 1 }}"}')
+    @client.session do |s|
+      assert_equal 1, s.io('sess.x', 'view.n', 'nope')
+    end
+    assert_equal 'get', @server.requests.last['op']
+  end
+
   # --- watch ---
 
   # A watch is a *resolved* watch: it resolves the key once, subscribes to

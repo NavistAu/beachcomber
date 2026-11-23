@@ -33,6 +33,7 @@ export {
   WatchStream,
   type ClientOptions,
   type GetOptions,
+  type IoOptions,
   type ReadOptions,
   type HelloInfo,
   type CacheRow,

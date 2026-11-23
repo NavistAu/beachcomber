@@ -181,10 +181,12 @@ function runComb(
   handle: SubprocessClientHandle,
   args: string[],
   vars: NodeJS.ProcessEnv = process.env,
+  input?: string,
 ): { code: number | null; stdout: string; stderr: string } {
   const combBin = handle.combBin;
   const result = spawnSync(combBin, [...socketArgs(handle), ...args], {
     env: vars,
+    input,
     timeout: handle.timeoutMs,
     encoding: 'utf8',
   });
@@ -262,6 +264,11 @@ function cliGet(
   // `=` keeps a wait that starts with `-` the flag's value.
   if (wait !== undefined) args.push(`--wait=${wait}`);
   const { code, stdout, stderr } = runComb(handle, args, vars);
+  return getEnvelope(key, code, stdout, stderr);
+}
+
+/** `bc_get`'s envelope from the outcome of one `comb get -f json` or `comb io -f json` of `key`. */
+function getEnvelope(key: string, code: number | null, stdout: string, stderr: string): Envelope {
 
   if (code !== 0) {
     const mismatch = protocolRefusal(stderr);
@@ -291,6 +298,34 @@ function cliGet(
   }
   const trimmed = stdout.trim();
   return { ok: true, data: trimmed === '' ? null : JSON.parse(trimmed) };
+}
+
+/**
+ * `bc_io`'s envelope from one `comb io <put key> <get key> -f json`, the
+ * input on its stdin. A placeholder the input cannot fill is the library's
+ * parse_error, which `comb` prints as `error: <key>: <why>`.
+ */
+function cliIo(
+  handle: SubprocessClientHandle,
+  putKey: string,
+  getKey: string,
+  input: string,
+  path_: string | undefined,
+  envJson: string | undefined,
+  options: { force: boolean; wait: string | undefined; ttl: string | undefined; persist: boolean },
+): Envelope {
+  const vars = renderVars(envJson);
+  const args = [...colourArgs(vars), ...execArgs(handle), 'io', '-f', 'json', putKey, getKey, ...pathArgs(path_)];
+  if (options.force) args.push('--force');
+  if (options.wait !== undefined) args.push(`--wait=${options.wait}`);
+  if (options.ttl !== undefined) args.push(`--ttl=${options.ttl}`);
+  if (options.persist) args.push('--persist');
+  const { code, stdout, stderr } = runComb(handle, args, vars, input);
+  const placeholder = /^error: .*(input has no field|input field .* is not a string or number|needs input, and there is none)/m.exec(stderr);
+  if (code !== 0 && placeholder !== null) {
+    return { ok: false, error: { kind: 'parse_error', message: placeholder[0].slice('error: '.length) } };
+  }
+  return getEnvelope(getKey, code, stdout, stderr);
 }
 
 /**
@@ -542,6 +577,9 @@ export function createSubprocessTransport(): Transport {
     async put(handle, key, jsonData, ttl, path_, persist) {
       return cliPut(handle as SubprocessClientHandle, key, jsonData, ttl, path_, persist);
     },
+    async io(handle, putKey, getKey, input, cwd, envJson, options) {
+      return cliIo(handle as SubprocessClientHandle, putKey, getKey, input, cwd, envJson, options);
+    },
     async refresh(handle, key, path_) {
       return cliRefresh(handle as SubprocessClientHandle, key, path_);
     },
@@ -571,6 +609,10 @@ export function createSubprocessTransport(): Transport {
     async sessionPut(session, key, jsonData, ttl, path_, persist) {
       const s = session as SubprocessSessionHandle;
       return cliPut(s.client, key, jsonData, ttl, path_ ?? s.contextPath, persist);
+    },
+    async sessionIo(session, putKey, getKey, input, cwd, envJson, options) {
+      const s = session as SubprocessSessionHandle;
+      return cliIo(s.client, putKey, getKey, input, cwd ?? s.contextPath, envJson, options);
     },
     async sessionRefresh(session, key, path_) {
       const s = session as SubprocessSessionHandle;

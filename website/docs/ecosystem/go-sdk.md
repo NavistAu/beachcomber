@@ -112,6 +112,10 @@ Handshake — returns daemon version, protocol version, and build info.
 
 Write a value into the cache as static data. `persist`: keep the put across a daemon restart, best effort.
 
+#### `c.Io(putKey, getKey string, input interface{}, cwd string, env map[string]string, options ...IoOption) (interface{}, error)`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is any value `json.Marshal` takes, or JSON text as a `string` or `[]byte`. Options are `Force`, `Wait(d)`, `Ttl(d)` and `Persist`. Returns what `Get` returns. `Session.Io` is the same on the session's connection.
+
 #### `c.Introspect(subject IntrospectSubject, durationSecs ...uint64) (*IntrospectResponse, error)`
 
 Inspect a daemon subsystem (`"daemon"`, `"providers"`, `"config"`, `"cache"`, `"lifecycle"`, `"watches"`, `"timers"`, `"demand"`, `"procs"`). A duration, which `"procs"` reads, is sent as given, 0 included; left out, the daemon's own default applies.

@@ -19,6 +19,22 @@ module Beachcomber
       json_or_nil(options.empty? ? nil : options)
     end
 
+    # The +options_json+ +bc_io+ and +bc_session_io+ take: +get_options+'s,
+    # and the put's +ttl+ and +persist+.
+    def io_options(force, wait, ttl, persist)
+      options = {}
+      options['force'] = true if force
+      options['wait'] = wait unless wait.nil?
+      options['ttl'] = ttl.to_s unless ttl.nil?
+      options['persist'] = true if persist
+      json_or_nil(options.empty? ? nil : options)
+    end
+
+    # The input as the ABI takes it: JSON text as given, else the object as JSON.
+    def io_input(input)
+      input.is_a?(String) ? input : JSON.generate(input)
+    end
+
     def json_or_nil(value)
       value ? JSON.generate(value) : nil
     end
@@ -112,6 +128,21 @@ module Beachcomber
     def refresh(key, path: nil)
       Beachcomber::FFI.call!(:bc_session_refresh, handle!, key, path)
       nil
+    end
+
+    # {Client#io}: put +input+, a JSON object, at +put_key+, then read
+    # +get_key+ on this session's connection with the input bound as +input+ in templates
+    # (+comb io+). +input+ is a Hash or JSON text. <tt>{field}</tt> in either key
+    # is filled from the input's top-level string or number +field+; a missing
+    # one is a {ParseError} and stores nothing. Input that is not a JSON
+    # object stores nothing and the read goes on. +cwd+ addresses the put as
+    # well as the read (none: this session's directory); +ttl+ and +persist+ are {#put}'s, +force+
+    # and +wait+ {#get}'s.
+    #
+    # @return [Object, nil] what {#get} returns
+    def io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)
+      Beachcomber::FFI.call!(:bc_session_io, handle!, put_key, get_key, io_input(input), cwd, json_or_nil(env),
+                             io_options(force, wait, ttl, persist))
     end
 
     # {Client#put} on this session's connection; +path: nil+ is this
@@ -275,6 +306,21 @@ module Beachcomber
     def put(key, data, ttl: nil, path: nil, persist: false)
       Beachcomber::FFI.call!(:bc_put, handle!, key, JSON.generate(data), ttl&.to_s, path, persist ? 1 : 0)
       nil
+    end
+
+    # The operation +comb io+ is: put +input+, a JSON object, at +put_key+, then read
+    # +get_key+ on a connection of its own with the input bound as +input+ in templates
+    # (+comb io+). +input+ is a Hash or JSON text. <tt>{field}</tt> in either key
+    # is filled from the input's top-level string or number +field+; a missing
+    # one is a {ParseError} and stores nothing. Input that is not a JSON
+    # object stores nothing and the read goes on. +cwd+ addresses the put as
+    # well as the read (none: the global entry); +ttl+ and +persist+ are {#put}'s, +force+
+    # and +wait+ {#get}'s.
+    #
+    # @return [Object, nil] what {#get} returns
+    def io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)
+      Beachcomber::FFI.call!(:bc_io, handle!, put_key, get_key, io_input(input), cwd, json_or_nil(env),
+                             io_options(force, wait, ttl, persist))
     end
 
     # Forces the daemon to recompute a provider/key.

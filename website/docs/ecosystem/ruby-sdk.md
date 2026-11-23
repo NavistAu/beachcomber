@@ -90,6 +90,7 @@ Opens a fresh socket connection for each call. Simple and stateless.
 | `status` | Daemon cache status as typed rows. Returns `Array<CacheRow>`. |
 | `hello` | Handshake. Returns a `HelloInfo`. |
 | `introspect(subject, duration_secs: nil)` | Inspect a daemon subsystem. Returns an `IntrospectResponse`. |
+| `io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)` | `comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a Hash or JSON text. Returns what `get` returns. |
 | `session { \|s\| }` | Open a persistent connection (see below). |
 | `close` | Free the client's handle. Idempotent; an operation on a closed client raises `IOError`. |
 
@@ -130,6 +131,7 @@ end
 | `set_context(path)` | Set this session's directory: a `get` with no `cwd`, and a `put` or `refresh` with no `path`, address it. |
 | `get(key, cwd: nil, env: nil, force: false, wait: nil)` | `Client#get` on this connection; `cwd: nil` is the session's directory, else the global entry. |
 | `put(key, data, ttl: nil, path: nil, persist: false)` | `Client#put` on this connection; `path: nil` is the session's directory. |
+| `io(put_key, get_key, input, cwd: nil, ...)` | `Client#io` on this connection; `cwd: nil` is the session's directory. |
 | `refresh(key, path: nil)` | `Client#refresh` on this connection; `path: nil` is the session's directory. |
 | `close` | Close the connection (called automatically by `Client#session`). |
 

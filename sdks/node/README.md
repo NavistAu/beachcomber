@@ -118,6 +118,10 @@ both transports — see "Transports and their limits" below.
 
 Store data as static data. `data` is required; `put(key, null)` removes the node, and the entry itself is dropped once no records, static or provider-produced, remain at it. `opts` are `ttl`, `path` and `persist` (keep the put across a daemon restart, best effort).
 
+#### `client.io(putKey, getKey, input, opts?)`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is an object or JSON text; `opts` are `get`'s (`cwd`, `env`, `force`, `wait`) and `ttl` and `persist`. Resolves to what `get` resolves to; the subprocess transport runs `comb io`. `session.io` is the same on the session's connection.
+
 #### `client.status()`
 
 Return the cache rows: `CacheRow[]`, each with `provider`, `path`,

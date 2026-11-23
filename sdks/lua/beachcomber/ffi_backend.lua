@@ -121,6 +121,9 @@ local function options_json_of(options)
   local given = {}
   if options.force then given.force = true end
   if options.wait ~= nil then given.wait = options.wait end
+  -- bc_io only: the put's ttl and persist.
+  if options.ttl ~= nil then given.ttl = options.ttl end
+  if options.persist then given.persist = true end
   if next(given) == nil then return nil end
   return json.encode(given)
 end
@@ -134,6 +137,12 @@ end
 
 function Backend:get(key, cwd, env_vars, options)
   local ptr = self._C.bc_get(self._client, key, cwd, env_json_of(env_vars), options_json_of(options))
+  return unwrap_value(decode(self._C, ptr))
+end
+
+--- bc_io: `input` is JSON text; `options` are get's and the put's ttl and persist.
+function Backend:io(put_key, get_key, input, cwd, env_vars, options)
+  local ptr = self._C.bc_io(self._client, put_key, get_key, input, cwd, env_json_of(env_vars), options_json_of(options))
   return unwrap_value(decode(self._C, ptr))
 end
 
@@ -189,6 +198,11 @@ end
 -- global entry.
 function Session:get(key, cwd, env_vars, options)
   local ptr = self._C.bc_session_get(self._s, key, cwd, env_json_of(env_vars), options_json_of(options))
+  return unwrap_value(decode(self._C, ptr))
+end
+
+function Session:io(put_key, get_key, input, cwd, env_vars, options)
+  local ptr = self._C.bc_session_io(self._s, put_key, get_key, input, cwd, env_json_of(env_vars), options_json_of(options))
   return unwrap_value(decode(self._C, ptr))
 end
 

@@ -31,6 +31,7 @@ out is the ABI's default.
 | `eval(template, cwd?, env?)` | `bc_eval` | The value `comb eval` prints; absent when it renders nothing. |
 | `watch(key, cwd?, env?)` | `bc_watch_open` | A watch stream of `get`'s value. |
 | `put(key, data, ttl?, path?, persist?)` | `bc_put` | Nothing. `data` absent removes the node; `persist` keeps the put across a daemon restart, best effort. |
+| `io(put_key, get_key, input, cwd?, env?, force?, wait?, ttl?, persist?)` | `bc_io` | What `get` answers, after `comb io`'s put of `input` (see below). |
 | `refresh(key, path?)` | `bc_refresh` | Nothing. |
 | `status()` | `bc_status` | A list of cache rows. |
 | `hello()` | `bc_hello` | The protocol and daemon versions. |
@@ -58,6 +59,18 @@ has no deadline. A cold read with no `wait` waits for its run, so a slow
 Source can outlast the default 250 ms `timeout_ms` and report `timeout`; the
 run goes on, and the next read has its value.
 
+`io` is `comb io`: `input`, a JSON object (an SDK takes its language's object
+or JSON text, as `put` takes data), is put at `put_key`, and `get_key` is read
+on the same connection with the input bound as `input` in every template. A
+client's `io` opens a connection for the call; a session's uses its own, so
+only the session keeps the connection between calls. `{field}` in either key
+is filled from the input's top-level string or number `field`; a missing one
+is a `parse_error` and stores nothing. Input that is not a JSON object stores
+nothing and the read still goes on. `cwd` addresses the put as well as the
+read (none: the global entry). `ttl` and `persist` are `put`'s, `force` and
+`wait` `get`'s; they are `bc_io`'s `options_json` keys. An SDK with a
+subprocess tier runs `comb io`.
+
 A template leaf that caches its value (`| cache()`) is served from its memo
 when the daemon holds a live one, on every SDK as on `comb get`; `force`
 renders past it, and a `wait` of `"0"` takes one past its ttl rather than
@@ -77,6 +90,7 @@ A session holds one connection and a directory of its own.
 | `set_context(path)` | `bc_session_set_context` | Nothing. |
 | `get(key, cwd?, env?, force?, wait?)` | `bc_session_get` | As the client's `get`; no `cwd` is the session's directory, else the global entry. |
 | `put(key, data, ttl?, path?, persist?)` | `bc_session_put` | As the client's `put`; no `path` is the session's directory. |
+| `io(put_key, get_key, input, cwd?, env?, force?, wait?, ttl?, persist?)` | `bc_session_io` | As the client's `io`, on the session's connection; no `cwd` is the session's directory. |
 | `refresh(key, path?)` | `bc_session_refresh` | As the client's `refresh`; no `path` is the session's directory. |
 | `close()` | `bc_session_close` | Nothing. |
 

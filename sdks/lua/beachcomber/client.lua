@@ -2,8 +2,8 @@
 --
 -- They follow the SDK API table (docs/sdk-api.md; sdks/api.json, which
 -- test/test_api_surface.lua checks this surface against): Client has
--- get/eval/watch/put/refresh/status/hello/introspect/session/close, plus
--- `transport()`; a Session has set_context/get/put/refresh/close. Every
+-- get/eval/watch/put/io/refresh/status/hello/introspect/session/close, plus
+-- `transport()`; a Session has set_context/get/put/io/refresh/close. Every
 -- method returns its value or `nil, Error`; a miss is `nil` with no Error,
 -- and a method that answers nothing returns `true`. Optional arguments are
 -- an options table.
@@ -15,10 +15,10 @@
 -- 5ms-per-call transport in a profile.
 --
 -- A backend implements: name(), get(key,cwd,env,options),
--- put(key,data,ttl,path,persist), status(), close(), and optionally version(),
+-- put(key,data,ttl,path,persist), io(put_key,get_key,input_json,cwd,env,options), status(), close(), and optionally version(),
 -- refresh(key,path), introspect(subject,duration_secs), hello(),
 -- eval(template,cwd,env), watch_open(key,cwd,env) and session_open() (a
--- handle with get/put/refresh/set_context/close taking the same arguments)
+-- handle with get/put/io/refresh/set_context/close taking the same arguments)
 -- — each returning a response table `{ok, data, error={kind,message}}`,
 -- where `data` of a get or eval is the value itself (nil on a miss). A
 -- backend that omits an optional method signals the capability doesn't
@@ -51,6 +51,19 @@ end
 -- the caller gave it, for the library to read.
 local function options_of(opts)
   return { force = opts.force, wait = opts.wait }
+end
+
+--- The arguments of `io` after the keys: the input as JSON text (a string
+-- as given, else the table encoded), and the options bc_io's
+-- `options_json` takes. nil, Error when the input cannot be encoded.
+local function io_args(input, opts)
+  local text = input
+  if type(input) ~= "string" then
+    local enc, err = json.encode(input)
+    if not enc then return nil, "json encode error: " .. tostring(err) end
+    text = enc
+  end
+  return text, { force = opts.force, wait = opts.wait, ttl = opts.ttl, persist = opts.persist }
 end
 
 -- ── Session ──────────────────────────────────────────────────────────────
@@ -89,6 +102,17 @@ function Session:put(key, data, opts)
   if self._closed then return closed("session", self._version) end
   opts = opts or {}
   return done(self._handle:put(key, data, opts.ttl, opts.path, opts.persist), self._version)
+end
+
+--- Client:io on this session's connection; no `opts.cwd` is the session's
+-- directory, else the global entry.
+-- @return value, or nil on a miss (no Error), or nil, Error
+function Session:io(put_key, get_key, input, opts)
+  if self._closed then return closed("session", self._version) end
+  opts = opts or {}
+  local text, options = io_args(input, opts)
+  if not text then return nil, Error.new("parse_error", options, self._version) end
+  return answer(self._handle:io(put_key, get_key, text, opts.cwd, opts.env, options), self._version)
 end
 
 --- Client:refresh on this session; no `opts.path` is the session's directory.
@@ -201,6 +225,24 @@ function Client:put(key, data, opts)
   if self._closed then return closed("client", self._version) end
   opts = opts or {}
   return done(self._backend:put(key, data, opts.ttl, opts.path, opts.persist), self._version)
+end
+
+--- `comb io`: put `input`, a JSON object (a table, or JSON text), at
+-- `put_key`, then read `get_key` with the input bound as `input` in
+-- templates. `{field}` in either key is filled from the input's top-level
+-- string or number `field`; a missing one is a "parse_error" and stores
+-- nothing. Input that is not a JSON object stores nothing and the read goes
+-- on. Answers what Client:get answers.
+-- @param opts table?  opts.cwd (also where the put lands; nil: the global
+--                     entry), opts.env, opts.force and opts.wait as Client:get,
+--                     opts.ttl and opts.persist as Client:put.
+-- @return value, or nil on a miss (no Error), or nil, Error
+function Client:io(put_key, get_key, input, opts)
+  if self._closed then return closed("client", self._version) end
+  opts = opts or {}
+  local text, options = io_args(input, opts)
+  if not text then return nil, Error.new("parse_error", options, self._version) end
+  return answer(self._backend:io(put_key, get_key, text, opts.cwd, opts.env, options), self._version)
 end
 
 --- Re-execute the Sources a key demands.

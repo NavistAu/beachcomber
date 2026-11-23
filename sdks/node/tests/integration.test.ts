@@ -35,6 +35,21 @@ describe('Client against a real daemon (FFI transport)', { skip }, () => {
     assert.equal(await client.get('itest_persist.v'), 1);
   });
 
+  it('io puts the input then reads with it bound, on a client and on a session', async () => {
+    await client.put('iov:template', { n: '{{ input.n }}', stored: '{{ comb.sess.s1.n }}' });
+    assert.equal(await client.io('sess.{session_id}', 'iov.n', { session_id: 's1', n: 5 }), 5);
+    // JSON text as given; the put is visible to the read; ttl and persist ride along.
+    assert.equal(await client.io('sess.{session_id}', 'iov.stored', '{"session_id":"s1","n":6}', { ttl: '1h', persist: true }), 6);
+    await assert.rejects(client.io('sess.{session_id}', 'iov.n', { n: 1 }), ParseError);
+    const s = await client.session();
+    try {
+      assert.equal(await s.io('sess.{session_id}', 'iov.n', { session_id: 's2', n: 7 }), 7);
+      assert.equal(await s.io('sess.x', 'iov.n', 'nope'), null);
+    } finally {
+      s.close();
+    }
+  });
+
   it('get without a cwd reads the global entry', async () => {
     await client.put('itest_where', { v: 'global' });
     await client.put('itest_where', { v: 'tmp' }, { path: '/tmp' });

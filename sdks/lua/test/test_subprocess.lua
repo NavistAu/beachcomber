@@ -184,6 +184,18 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     assert_true(last_argv(guard):find(" --persist", 1, true) ~= nil, last_argv(guard))
   end)
 
+  test("io puts the input, reads with it bound, and refuses a missing placeholder field", function()
+    assert_true(c:put("iov:template", { n = "{{ input.n }}", stored = "{{ comb.sess.s1.n }}" }))
+    assert_eq(c:io("sess.{session_id}", "iov.n", { session_id = "s1", n = 5 }), 5)
+    assert_eq(c:io("sess.{session_id}", "iov.stored", '{"session_id":"s1","n":6}', { ttl = "1h", persist = true }), 6)
+    local v, err = c:io("sess.{session_id}", "iov.n", { n = 1 })
+    assert_nil(v)
+    assert_eq(err.kind, "parse_error")
+    local s = c:session()
+    assert_eq(s:io("sess.x", "iov.n", "nope"), nil)
+    s:close()
+  end)
+
   test(names[9], function()
     assert_true(c:put("chain", { a = 1 }))
     assert_eq(c:get("chain.a", { cwd = proj }), 1)

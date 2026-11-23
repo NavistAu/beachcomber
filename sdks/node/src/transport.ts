@@ -24,6 +24,14 @@ export interface NewClientOptions {
   exec?: boolean;
 }
 
+/** What `bc_io` takes beside the keys and the input. */
+export interface IoCallOptions {
+  force: boolean;
+  wait: string | undefined;
+  ttl: string | undefined;
+  persist: boolean;
+}
+
 export interface Transport {
   /** Which transport this is — surfaced to callers via `Client.transport()`. */
   readonly kind: 'ffi' | 'subprocess';
@@ -53,6 +61,16 @@ export interface Transport {
     path: string | undefined,
     persist: boolean,
   ): Promise<Envelope>;
+  /** `bc_io`: `ttl` and `persist` are its `options_json` keys beside `force` and `wait`. */
+  io(
+    handle: ClientHandle,
+    putKey: string,
+    getKey: string,
+    input: string,
+    cwd: string | undefined,
+    envJson: string | undefined,
+    options: IoCallOptions,
+  ): Promise<Envelope>;
   refresh(handle: ClientHandle, key: string, path: string | undefined): Promise<Envelope>;
   status(handle: ClientHandle): Promise<Envelope>;
   introspect(handle: ClientHandle, subject: string, optionsJson: string | undefined): Promise<Envelope>;
@@ -81,6 +99,15 @@ export interface Transport {
     ttl: string | undefined,
     path: string | undefined,
     persist: boolean,
+  ): Promise<Envelope>;
+  sessionIo(
+    session: SessionHandle,
+    putKey: string,
+    getKey: string,
+    input: string,
+    cwd: string | undefined,
+    envJson: string | undefined,
+    options: IoCallOptions,
   ): Promise<Envelope>;
   sessionRefresh(session: SessionHandle, key: string, path: string | undefined): Promise<Envelope>;
   sessionSetContext(session: SessionHandle, path: string): Promise<Envelope>;
