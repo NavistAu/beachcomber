@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex};
 
 use beachcomber::{
-    bc_client_free, bc_client_new, bc_get, bc_session_close, bc_session_get, bc_session_open,
-    bc_session_put, bc_session_refresh, bc_session_set_context,
+    bc_client_free, bc_client_new, bc_get, bc_io, bc_put, bc_session_close, bc_session_get,
+    bc_session_io, bc_session_open, bc_session_put, bc_session_refresh, bc_session_set_context,
 };
 
 /// Wraps a raw pointer so it can be shared across threads in these tests.
@@ -339,6 +339,93 @@ fn a_session_get_renders_at_the_sessions_directory() {
         )
     });
     assert_eq!(v["data"], serde_json::json!("me@tmp"), "{v}");
+
+    unsafe { bc_session_close(session) };
+    unsafe { bc_client_free(client) };
+}
+
+/// `bc_io` and `bc_session_io` put the input, then read with it bound as
+/// `input`; a missing placeholder stores nothing, bad JSON still renders.
+#[test]
+fn io_puts_then_reads_with_the_input_bound() {
+    let daemon = DaemonGuard::spawn();
+    let client = client_for(&daemon.path);
+    let put = |k: &str, v: &str| {
+        let (k, v) = (cs(k), cs(v));
+        let r = read(unsafe {
+            bc_put(
+                client,
+                k.as_ptr(),
+                v.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                false,
+            )
+        });
+        assert_eq!(r["ok"], serde_json::json!(true), "{r}");
+    };
+    put("view:template.via_put", "\"{{ comb.sess.s1.n }}\"");
+    put("view:template.via_input", "\"{{ input.n }}\"");
+    let (pk, gk) = (cs("sess.{session_id}"), cs("view.via_put"));
+    let input = cs(r#"{"session_id":"s1","n":5}"#);
+    let v = read(unsafe {
+        bc_io(
+            client,
+            pk.as_ptr(),
+            gk.as_ptr(),
+            input.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+        )
+    });
+    assert_eq!(v["data"], serde_json::json!(5), "{v}");
+
+    // The session spelling, with a put option, and the input bound.
+    let session = unsafe { bc_session_open(client) };
+    let gk = cs("view.via_input");
+    let opts = cs(r#"{"ttl":"1h","persist":false}"#);
+    let v = read(unsafe {
+        bc_session_io(
+            session,
+            pk.as_ptr(),
+            gk.as_ptr(),
+            input.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            opts.as_ptr(),
+        )
+    });
+    assert_eq!(v["data"], serde_json::json!(5), "{v}");
+
+    // A missing placeholder field is an error; bad JSON stores nothing but renders.
+    let bad = cs(r#"{"n":1}"#);
+    let v = read(unsafe {
+        bc_session_io(
+            session,
+            pk.as_ptr(),
+            gk.as_ptr(),
+            bad.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+        )
+    });
+    assert_eq!(v["ok"], serde_json::json!(false), "{v}");
+    let (pk2, gk2) = (cs("sess.x"), cs("view.via_input"));
+    let junk = cs("nope");
+    let v = read(unsafe {
+        bc_session_io(
+            session,
+            pk2.as_ptr(),
+            gk2.as_ptr(),
+            junk.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+        )
+    });
+    assert_eq!(v["ok"], serde_json::json!(true), "{v}");
 
     unsafe { bc_session_close(session) };
     unsafe { bc_client_free(client) };

@@ -277,6 +277,45 @@ char *bc_session_put(BcSession *session,
                      bool persist);
 
 /**
+ * `comb io`: put `json_input` (a JSON object) at `put_key`, then read
+ * `get_key` on the same connection with the input bound as `input` in every
+ * template. `{field}` in either key is filled from the input's top-level
+ * string or number `field`; a missing one is an error and stores nothing.
+ * Input that is not a JSON object stores nothing and the read goes on.
+ * `cwd` and `env_json` are as for [`bc_get`] and address the put as well
+ * (NULL: the global entry); `options_json` takes [`bc_get`]'s `force` and
+ * `wait` and the put's `ttl` and `persist`. Answers what `bc_get` answers.
+ *
+ * # Safety
+ * `client` must be a valid pointer from [`bc_client_new`]; `put_key`,
+ * `get_key` and `json_input` must be non-null and NUL-terminated; `cwd`,
+ * `env_json` and `options_json` must be NULL or NUL-terminated.
+ */
+char *bc_io(BcClient *client,
+            const char *put_key,
+            const char *get_key,
+            const char *json_input,
+            const char *cwd,
+            const char *env_json,
+            const char *options_json);
+
+/**
+ * [`bc_io`] on this session's persistent connection; a NULL `cwd` is the
+ * session's directory ([`bc_session_set_context`]), as for [`bc_session_get`].
+ *
+ * # Safety
+ * `session` must be a valid pointer from [`bc_session_open`]; the rest as
+ * for [`bc_io`].
+ */
+char *bc_session_io(BcSession *session,
+                    const char *put_key,
+                    const char *get_key,
+                    const char *json_input,
+                    const char *cwd,
+                    const char *env_json,
+                    const char *options_json);
+
+/**
  * Re-execute the Sources `key` demands, as [`bc_refresh`], at `path` — or,
  * when `path` is NULL, at this session's directory ([`bc_session_set_context`]).
  *

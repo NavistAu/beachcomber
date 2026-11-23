@@ -89,6 +89,41 @@ pub fn prepare(
     Ok(get_keys)
 }
 
+/// A failed [`io`]: the placeholders or the put (nothing is read), or the read.
+#[derive(Debug)]
+pub enum IoError {
+    Prepare(String),
+    Resolve(crate::resolve::ResolveError),
+}
+
+/// `comb io` for one key, in a library: put `text` at `put_key` and read
+/// `get_key` with the input bound as `input`, on `session`'s connection.
+/// `text` that is not a JSON object stores nothing and the read still goes on;
+/// a placeholder it lacks is an error. `None` is a miss.
+pub fn io(
+    session: &mut Session,
+    text: &str,
+    put_key: &str,
+    get_key: &str,
+    put: Put<'_>,
+    inputs: &crate::resolve::Inputs<'_>,
+) -> Result<Option<Value>, IoError> {
+    let input = parse(text).ok();
+    let keys = prepare(
+        session,
+        put_key,
+        &[get_key.to_string()],
+        input.as_ref(),
+        put,
+    )
+    .map_err(IoError::Prepare)?;
+    let traced =
+        crate::resolve::resolve_logged_with(&keys[0], inputs, session, None, input.as_ref())
+            .map_err(IoError::Resolve)?;
+    crate::resolve::write_back(&traced.memos, session);
+    Ok(traced.value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

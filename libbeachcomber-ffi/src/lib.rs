@@ -663,6 +663,130 @@ pub unsafe extern "C" fn bc_session_put(
     })
 }
 
+/// The keys of `bc_io`'s and `bc_session_io`'s `options_json` argument:
+/// `bc_get`'s `force` and `wait`, and the put's `ttl` and `persist`.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct IoOptions {
+    force: Option<bool>,
+    wait: Option<Wait>,
+    /// `comb put --ttl`.
+    ttl: Option<String>,
+    /// `comb put --persist`.
+    persist: Option<bool>,
+}
+
+/// `bc_io` and `bc_session_io`: `libbeachcomber::io::io` on `sess`.
+///
+/// # Safety
+/// The pointers must be NULL or NUL-terminated, `put_key`, `get_key` and
+/// `json_input` non-null.
+unsafe fn io_on(
+    sess: &mut libbeachcomber::Session,
+    allow_exec: bool,
+    dir: (String, Slot),
+    args: [*const c_char; 5],
+) -> Result<serde_json::Value, FfiError> {
+    let [put_key, get_key, json_input, env_json, options_json] = args;
+    let put_key = unsafe { required_str(put_key, "put_key") }?;
+    let get_key = unsafe { required_str(get_key, "get_key") }?;
+    let text = unsafe { required_str(json_input, "json_input") }?;
+    let o: IoOptions = parse_options(unsafe { optional_str(options_json) }?)?;
+    let path = match &dir.1 {
+        Slot::Path(p) => Some(p.clone()),
+        _ => None,
+    };
+    let put = libbeachcomber::io::Put {
+        ttl: o.ttl.as_deref(),
+        persist: o.persist.unwrap_or_default(),
+        path: path.as_deref(),
+    };
+    let get = GetOptions {
+        force: o.force,
+        wait: o.wait,
+    };
+    let read = unsafe { ReadInputs::new(dir, env_json, get) }?;
+    let value = libbeachcomber::io::io(sess, text, put_key, get_key, put, &read.inputs(allow_exec))
+        .map_err(|e| match e {
+            libbeachcomber::io::IoError::Prepare(m) => FfiError::new(kind::PARSE_ERROR, m),
+            libbeachcomber::io::IoError::Resolve(e) => e.into(),
+        })?;
+    Ok(value.unwrap_or(serde_json::Value::Null))
+}
+
+/// `comb io`: put `json_input` (a JSON object) at `put_key`, then read
+/// `get_key` on the same connection with the input bound as `input` in every
+/// template. `{field}` in either key is filled from the input's top-level
+/// string or number `field`; a missing one is an error and stores nothing.
+/// Input that is not a JSON object stores nothing and the read goes on.
+/// `cwd` and `env_json` are as for [`bc_get`] and address the put as well
+/// (NULL: the global entry); `options_json` takes [`bc_get`]'s `force` and
+/// `wait` and the put's `ttl` and `persist`. Answers what `bc_get` answers.
+///
+/// # Safety
+/// `client` must be a valid pointer from [`bc_client_new`]; `put_key`,
+/// `get_key` and `json_input` must be non-null and NUL-terminated; `cwd`,
+/// `env_json` and `options_json` must be NULL or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bc_io(
+    client: *mut BcClient,
+    put_key: *const c_char,
+    get_key: *const c_char,
+    json_input: *const c_char,
+    cwd: *const c_char,
+    env_json: *const c_char,
+    options_json: *const c_char,
+) -> *mut c_char {
+    call_ffi(move || {
+        let c = unsafe { client_ref(client) }?;
+        let mut sess = c.session()?;
+        let dir = unsafe { resolution_dir(cwd) }?;
+        unsafe {
+            io_on(
+                &mut sess,
+                c.allow_exec(),
+                dir,
+                [put_key, get_key, json_input, env_json, options_json],
+            )
+        }
+    })
+}
+
+/// [`bc_io`] on this session's persistent connection; a NULL `cwd` is the
+/// session's directory ([`bc_session_set_context`]), as for [`bc_session_get`].
+///
+/// # Safety
+/// `session` must be a valid pointer from [`bc_session_open`]; the rest as
+/// for [`bc_io`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bc_session_io(
+    session: *mut BcSession,
+    put_key: *const c_char,
+    get_key: *const c_char,
+    json_input: *const c_char,
+    cwd: *const c_char,
+    env_json: *const c_char,
+    options_json: *const c_char,
+) -> *mut c_char {
+    call_ffi(move || {
+        let allow_exec = unsafe { &*session }.allow_exec;
+        let mut guard = unsafe { session_lock(session) }?;
+        let sess = guard.as_mut().map_err(|e| e.clone())?;
+        let dir = match (cwd.is_null(), sess.context()) {
+            (true, Some(dir)) => (dir.to_string(), Slot::Path(dir.to_string())),
+            _ => unsafe { resolution_dir(cwd) }?,
+        };
+        unsafe {
+            io_on(
+                sess,
+                allow_exec,
+                dir,
+                [put_key, get_key, json_input, env_json, options_json],
+            )
+        }
+    })
+}
+
 /// Re-execute the Sources `key` demands, as [`bc_refresh`], at `path` — or,
 /// when `path` is NULL, at this session's directory ([`bc_session_set_context`]).
 ///
