@@ -354,7 +354,7 @@ fn a_client_template_is_linted_where_it_is_loaded() {
     assert!(
         load.warnings[0].starts_with(
             "config(/user.toml): [client.providers.p] template.typo: unknown name 'gti' (no \
-             provider has it, so it is absent unless a put makes it; this line sees env, comb, "
+             provider has it, so it is absent unless a put makes it; this line sees env, comb, input, "
         ),
         "{:#?}",
         load.warnings

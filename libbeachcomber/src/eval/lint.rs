@@ -59,7 +59,7 @@ impl Line {
     /// same name, which `comb.<name>` still reads.
     pub fn sees(self) -> &'static [&'static str] {
         match self {
-            Line::Template | Line::Macro => &["env", "comb"],
+            Line::Template | Line::Macro => &["env", "comb", "input"],
             Line::Root => &["env", "_"],
             Line::Data => &["env", "comb", "sources", "daemon", "_"],
             Line::Result => &["data", "_"],
@@ -448,7 +448,7 @@ mod tests {
                 shown,
                 [
                     "unknown name 'team' (no provider has it, so it is absent unless a put makes \
-                  it; this line sees env, comb)"
+                  it; this line sees env, comb, input)"
                 ],
                 "{line:?}"
             );
@@ -632,8 +632,8 @@ mod tests {
         assert_eq!(
             table,
             [
-                (Line::Template, &["env", "comb"][..]),
-                (Line::Macro, &["env", "comb"][..]),
+                (Line::Template, &["env", "comb", "input"][..]),
+                (Line::Macro, &["env", "comb", "input"][..]),
                 (Line::Root, &["env", "_"][..]),
                 (Line::Data, &["env", "comb", "sources", "daemon", "_"][..]),
                 (Line::Result, &["data", "_"][..]),
