@@ -56,6 +56,15 @@ pub fn fill(template: &str, input: Option<&Value>) -> Result<String, String> {
     Ok(out)
 }
 
+/// How the put half of `io` is made: `comb put`'s `--ttl` and `--persist`
+/// and the directory it addresses.
+#[derive(Clone, Copy, Default)]
+pub struct Put<'a> {
+    pub ttl: Option<&'a str>,
+    pub persist: bool,
+    pub path: Option<&'a str>,
+}
+
 /// Everything `io` does before the read: fill `put_key` and `get_keys` from
 /// the input, then put the input at `put_key`; returns the filled `get_keys`.
 /// Nothing is stored when any placeholder fails. `input` of `None` (it did
@@ -65,7 +74,7 @@ pub fn prepare(
     put_key: &str,
     get_keys: &[String],
     input: Option<&Value>,
-    path: Option<&str>,
+    put: Put<'_>,
 ) -> Result<Vec<String>, String> {
     let put_key = input.map(|i| fill(put_key, Some(i))).transpose()?;
     let get_keys = get_keys
@@ -74,7 +83,7 @@ pub fn prepare(
         .collect::<Result<Vec<_>, _>>()?;
     if let (Some(key), Some(input)) = (put_key, input) {
         session
-            .put(&key, input.clone(), None, path, false)
+            .put(&key, input.clone(), put.ttl, put.path, put.persist)
             .map_err(|e| format!("{key}: {e}"))?;
     }
     Ok(get_keys)

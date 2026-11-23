@@ -168,6 +168,8 @@ enum Commands {
         /// spelled as a get. Global unless --path names a directory
         #[arg(long, value_name = "PUT_KEY")]
         stdin: Option<String>,
+        #[command(flatten)]
+        opts: PutOpts,
     },
     /// Put stdin, then read a render of it, in one call: `comb io <put key> <get key>`
     ///
@@ -192,6 +194,8 @@ enum Commands {
         /// How long to wait for a run the read needs, as `comb get --wait`
         #[arg(long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
         wait: Option<beachcomber::protocol::Wait>,
+        #[command(flatten)]
+        opts: PutOpts,
     },
     /// Show daemon status
     #[command(visible_alias = "s", after_help = status_after_help())]
@@ -242,12 +246,8 @@ enum Commands {
             value_parser = trailing_dir
         )]
         at: Option<String>,
-        /// Expire the node: current for this long (e.g., "30s", "5m"), then kept as long again, then removed; reads do not renew it, the next put does. Whole seconds, at least 1s; not with null data
-        #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
-        ttl: Option<std::time::Duration>,
-        /// Keep the put across a daemon restart, best effort: in the cache directory, which may be cleared
-        #[arg(long)]
-        persist: bool,
+        #[command(flatten)]
+        opts: PutOpts,
         #[command(flatten)]
         path: PathArgs,
     },
@@ -387,6 +387,17 @@ fn trailing_dir(arg: &str) -> Result<String, String> {
 /// `-p/--path` / `--global`, shared by every command that addresses a
 /// directory — get, put, refresh, watch and eval — beside the trailing
 /// `[PATH]` each takes, so all five say the same thing in the same words.
+/// The options of a put, on `put` and on the put `io` and `get --stdin` make.
+#[derive(clap::Args)]
+struct PutOpts {
+    /// Expire the node: current for this long (e.g., "30s", "5m"), then kept as long again, then removed; reads do not renew it, the next put does. Whole seconds, at least 1s; not with null data
+    #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
+    ttl: Option<std::time::Duration>,
+    /// Keep the put across a daemon restart, best effort: in the cache directory, which may be cleared
+    #[arg(long)]
+    persist: bool,
+}
+
 #[derive(clap::Args)]
 struct PathArgs {
     /// Directory to address (default: the current directory)
@@ -484,9 +495,11 @@ fn run(cli: Cli) -> Outcome {
             force,
             wait,
             stdin,
+            opts,
         } => read(
             &daemon(),
             stdin.as_deref(),
+            opts,
             keys,
             path,
             format,
@@ -504,9 +517,11 @@ fn run(cli: Cli) -> Outcome {
             format,
             force,
             wait,
+            opts,
         } => read(
             &daemon(),
             Some(&put_key),
+            opts,
             vec![key],
             path,
             format,
@@ -542,8 +557,7 @@ fn run(cli: Cli) -> Outcome {
             key,
             data,
             at,
-            ttl,
-            persist,
+            opts: PutOpts { ttl, persist },
             path: PathArgs { path, global },
         } => {
             let effective_path = match cli_path(global, path.or(at)) {
@@ -618,6 +632,7 @@ fn run(cli: Cli) -> Outcome {
 fn read(
     daemon: &Daemon<'_>,
     put_key: Option<&str>,
+    PutOpts { ttl, persist }: PutOpts,
     keys: Vec<String>,
     PathArgs { path, global }: PathArgs,
     format: Format,
@@ -628,6 +643,11 @@ fn read(
     color: ColorChoice,
     ascii: bool,
 ) -> Outcome {
+    if put_key.is_none() && (ttl.is_some() || persist) {
+        let flag = if ttl.is_some() { "--ttl" } else { "--persist" };
+        beachcomber::cli::report::error(flag, "only the put of --stdin takes it");
+        return Outcome::Error;
+    }
     let (keys, resolved_path) = split_keys_and_path(keys, path);
     // `--global` addresses $HOME, which the daemon keys as the pathless
     // global entry, so it is sent as "no path" — and it cannot be
@@ -645,7 +665,7 @@ fn read(
     };
     run_get(
         daemon,
-        put_key,
+        put_key.map(|k| (k, ttl, persist)),
         &keys,
         effective_path.as_deref(),
         format,

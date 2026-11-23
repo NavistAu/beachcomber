@@ -161,3 +161,93 @@ fn io_is_global_unless_a_path_is_given() {
     let a = d.comb(&dir).args(["get", "scoped.s1.n"]).assert().success();
     assert_eq!(out(&a), "5");
 }
+
+/// The put's expiry as the daemon reports it: a ttl put is a lifecycle entry
+/// whose `poll.interval` is the ttl.
+fn ttl_of(d: &TestDaemon, key: &str) -> String {
+    out(&d
+        .comb(&d.home)
+        .args(["get", "--global", key])
+        .assert()
+        .success())
+}
+
+#[test]
+fn io_ttl_expires_the_put_and_without_it_the_put_is_static() {
+    let d = daemon();
+    io(
+        &d,
+        &["--ttl", "15s", "sess.{session_id}", "view.fixed"],
+        INPUT,
+    )
+    .success();
+    assert_eq!(ttl_of(&d, "sess:cache.s1.n.poll.interval"), "15s");
+    // A re-put without --ttl drops the expiry.
+    io(&d, &["sess.{session_id}", "view.fixed"], INPUT).success();
+    assert_eq!(ttl_of(&d, "sess:cache.s1.n.poll.interval"), "");
+}
+
+#[test]
+fn get_stdin_ttl_is_the_same_put() {
+    let d = daemon();
+    d.comb(&d.home)
+        .args([
+            "get",
+            "--stdin",
+            "sess.{session_id}",
+            "--ttl",
+            "15s",
+            "view.fixed",
+        ])
+        .write_stdin(INPUT)
+        .assert()
+        .success();
+    assert_eq!(ttl_of(&d, "sess:cache.s1.n.poll.interval"), "15s");
+}
+
+#[test]
+fn a_bad_ttl_is_refused_and_the_flags_need_a_put() {
+    let d = daemon();
+    let a = io(&d, &["--ttl", "500ms", "sess.x", "view.fixed"], INPUT).failure();
+    assert!(
+        err(&a).contains("--ttl: must be a whole number of seconds"),
+        "{}",
+        err(&a)
+    );
+    d.comb(&d.home)
+        .args(["get", "--global", "--ttl", "15s", "view.fixed"])
+        .assert()
+        .failure();
+    d.comb(&d.home)
+        .args(["get", "--global", "--persist", "view.fixed"])
+        .assert()
+        .failure();
+}
+
+#[test]
+fn io_persist_survives_a_daemon_restart() {
+    use crate::common::daemon::TestDaemon;
+    use crate::common::socket::IsolatedSocket;
+    let base = tempfile::TempDir::new().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let (home, xdg) = (root.join("home"), root.join("xdg"));
+    let serve = || TestDaemon::serve_in_process(IsolatedSocket::new(), home.clone(), xdg.clone());
+    {
+        let d = serve();
+        io(&d, &["--persist", "sess.{session_id}", "view.fixed"], INPUT).success();
+        io(&d, &["sess.other", "view.fixed"], INPUT).success();
+    }
+    let d = serve();
+    let a = d
+        .comb(&home)
+        .args(["get", "--global", "sess.s1.n"])
+        .assert()
+        .success();
+    assert_eq!(out(&a), "5");
+    let a = d
+        .comb(&home)
+        .args(["get", "--global", "sess:cache.s1.n.persist"])
+        .assert()
+        .success();
+    assert_eq!(out(&a), "true");
+}

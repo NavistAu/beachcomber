@@ -49,11 +49,11 @@ pub fn split_keys_and_path(
 
 /// `path` is what `main.rs` already settled: `None` for `--global`, otherwise
 /// `--path`, the trailing positional, or the current directory. `put_key` is
-/// `comb io`: stdin is put there first, and bound as `input` in the render.
+/// `comb io`, with the put's ttl and persist: stdin is put there first, and bound as `input` in the render.
 #[allow(clippy::too_many_arguments)]
 pub fn run_get(
     daemon: &crate::cli::connect::Daemon<'_>,
-    put_key: Option<&str>,
+    put: Option<(&str, Option<std::time::Duration>, bool)>,
     keys: &[String],
     path: Option<&str>,
     format: Format,
@@ -67,7 +67,12 @@ pub fn run_get(
     // Input that is not a JSON object stores nothing and the read goes on;
     // its reason is a hidden failure, shown at -v.
     let mut input = None;
-    if put_key.is_some() {
+    let mut ttl = None;
+    if let Some((_, t, _)) = put {
+        ttl = match super::put::ttl_arg(t) {
+            Ok(t) => t,
+            Err(outcome) => return outcome,
+        };
         match crate::cli::stdin::read() {
             Ok(text) => match libbeachcomber::io::parse(&text) {
                 Ok(value) => input = Some(value),
@@ -95,9 +100,14 @@ pub fn run_get(
     };
 
     let filled;
-    let keys = match put_key {
-        Some(put_key) => {
-            match libbeachcomber::io::prepare(&mut session, put_key, keys, input.as_ref(), path) {
+    let keys = match put {
+        Some((put_key, _, persist)) => {
+            let put = libbeachcomber::io::Put {
+                ttl: ttl.as_deref(),
+                persist,
+                path,
+            };
+            match libbeachcomber::io::prepare(&mut session, put_key, keys, input.as_ref(), put) {
                 Ok(keys) => {
                     filled = keys;
                     &filled[..]

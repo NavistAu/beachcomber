@@ -4,6 +4,20 @@
 
 use crate::cli::exit::Outcome;
 
+/// A ttl is whole seconds of at least one; refused before a daemon is
+/// started for a put that cannot happen. Shared by `put`, `io` and `get --stdin`.
+pub fn ttl_arg(ttl: Option<std::time::Duration>) -> Result<Option<String>, Outcome> {
+    ttl.map(|d| {
+        libbeachcomber::duration::whole_seconds(d)
+            .map(|secs| format!("{secs}s"))
+            .map_err(|e| {
+                crate::cli::report::error("--ttl", &e);
+                Outcome::Error
+            })
+    })
+    .transpose()
+}
+
 pub fn run_put(
     daemon: &crate::cli::connect::Daemon<'_>,
     key: &str,
@@ -12,17 +26,9 @@ pub fn run_put(
     persist: bool,
     path: Option<&str>,
 ) -> Outcome {
-    // A ttl is whole seconds of at least one; refused here, before a daemon
-    // is started for a put that cannot happen.
-    let ttl = match ttl {
-        Some(d) => match libbeachcomber::duration::whole_seconds(d) {
-            Ok(secs) => Some(format!("{secs}s")),
-            Err(e) => {
-                crate::cli::report::error("--ttl", &e);
-                return Outcome::Error;
-            }
-        },
-        None => None,
+    let ttl = match ttl_arg(ttl) {
+        Ok(ttl) => ttl,
+        Err(outcome) => return outcome,
     };
     // `-` is the data, from stdin; read before a daemon is started for it.
     let stdin;
