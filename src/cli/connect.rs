@@ -47,8 +47,9 @@ fn connect_inner<'c>(
     }
     // A daemon starts on a configuration with errors, without what they name
     // (its log, `comb check config` and `comb status` say what): only one it
-    // cannot run without is refused here, before anything is spawned.
-    let errors = config().refusals();
+    // cannot run without is refused here, before anything is spawned: the
+    // check the daemon makes, over the full provider load.
+    let errors = crate::daemon::refusals(config());
     if !errors.is_empty() {
         for line in crate::daemon::refusal(&errors) {
             eprintln!("{line}");
@@ -93,7 +94,7 @@ fn restart_if_older<'c>(
     config: &dyn Fn() -> &'c Config,
 ) -> Option<String> {
     let theirs = daemon_version(socket)?;
-    if !older(&theirs, libbeachcomber::VERSION) || !config().refusals().is_empty() {
+    if !older(&theirs, libbeachcomber::VERSION) || !crate::daemon::refusals(config()).is_empty() {
         return None;
     }
     let timeout = std::time::Duration::from_secs(5);

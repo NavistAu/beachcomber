@@ -347,6 +347,15 @@ pub fn spawn_signal_thread(
     Ok(())
 }
 
+/// The errors `config` cannot be started over: what the daemon finds once its
+/// providers are loaded ([`ProviderRegistry::load`]), which a file-level
+/// [`Config::refusals`] does not see. The daemon and a client about to spawn
+/// one both ask this, so they agree.
+pub fn refusals(config: &Config) -> Vec<String> {
+    let vars: std::collections::HashMap<String, String> = std::env::vars().collect();
+    ProviderRegistry::load(config, &vars).config.refusals()
+}
+
 /// What a daemon refusing its configuration says: one line per error it
 /// cannot start over ([`Config::refusals`]), then the verdict. The same lines
 /// whether it refuses before its logger is built (`comb daemon`, on stderr)
@@ -438,6 +447,21 @@ fn spawn_watchdog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a client asks before it spawns is what the daemon's own load
+    /// finds: an error that names no file, which only refuses, is in it
+    /// whether the file-level pass or the provider load found it.
+    #[test]
+    fn a_client_sees_the_refusal_the_daemons_load_makes() {
+        crate::config::excise::allow_fallback();
+        let mut config = Config::from_toml("[client.providers.t]\ntemplate.ok = \"{{ 'x' }}\"\n");
+        assert!(refusals(&config).is_empty());
+        config.excise(&["config: found only by the provider load".to_string()]);
+        assert_eq!(
+            refusals(&config),
+            ["config: found only by the provider load"]
+        );
+    }
 
     /// No runtime but the signal thread's own exists here, as none is left
     /// for it in a daemon whose workers are stuck. nextest gives each test its
