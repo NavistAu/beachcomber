@@ -81,6 +81,23 @@ struct Sink {
     held: Mutex<Option<Vec<PathBuf>>>,
 }
 
+fn send_batch(tx: &mpsc::Sender<Vec<PathBuf>>, batch: Vec<PathBuf>) {
+    match tx.try_send(batch) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(batch)) => {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let tx = tx.clone();
+                handle.spawn(async move {
+                    let _ = tx.send(batch).await;
+                });
+            } else {
+                let _ = tx.blocking_send(batch);
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {}
+    }
+}
+
 impl Sink {
     fn send(&self, batch: Vec<PathBuf>) {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
@@ -88,7 +105,7 @@ impl Sink {
             Some(waiting) => waiting.extend(batch),
             None => {
                 drop(held);
-                let _ = self.tx.blocking_send(batch);
+                send_batch(&self.tx, batch);
             }
         }
     }
@@ -101,7 +118,7 @@ extern "C" fn release(info: *mut c_void) {
     let sink = unsafe { &*(info as *const Sink) };
     let waiting = sink.held.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(batch) = waiting.filter(|b| !b.is_empty()) {
-        let _ = sink.tx.blocking_send(batch);
+        send_batch(&sink.tx, batch);
     }
 }
 
