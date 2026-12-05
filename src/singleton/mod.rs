@@ -75,25 +75,52 @@ impl SingletonLock {
             libbeachcomber::socket::ensure_private_dir(parent)?;
         }
 
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
-        }
-        let mut file = opts.open(pid_path)?;
-
-        let fd = file.as_raw_fd();
-        let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
-            let errno = std::io::Error::last_os_error();
-            if errno.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                let existing = Self::read_record(pid_path).ok();
-                return Err(SingletonLockError::AlreadyHeld { existing });
+        let mut file = loop {
+            let mut opts = OpenOptions::new();
+            opts.read(true).write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
             }
-            return Err(SingletonLockError::Io(errno));
-        }
+            let f = opts.open(pid_path)?;
+
+            let fd = f.as_raw_fd();
+            let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                let errno = std::io::Error::last_os_error();
+                if errno.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                    // The holder may be between `set_len(0)` and `write_all`; retry briefly.
+                    let mut existing = Self::read_record(pid_path).ok();
+                    for _ in 0..5 {
+                        if existing.is_some() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                        existing = Self::read_record(pid_path).ok();
+                    }
+                    return Err(SingletonLockError::AlreadyHeld { existing });
+                }
+                return Err(SingletonLockError::Io(errno));
+            }
+            // Guard against the flock+unlink race: verify the locked fd still
+            // points to the inode currently at `pid_path`.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let fd_meta = f.metadata()?;
+                match std::fs::symlink_metadata(pid_path) {
+                    Ok(path_meta)
+                        if path_meta.dev() == fd_meta.dev() && path_meta.ino() == fd_meta.ino() =>
+                    {
+                        break f;
+                    }
+                    _ => continue,
+                }
+            }
+            #[cfg(not(unix))]
+            break f;
+        };
 
         let record = PidFileRecord {
             pid: std::process::id(),

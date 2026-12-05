@@ -283,11 +283,18 @@ impl LifecycleRegistry {
         let Some(entry) = self.entries.get_mut(key) else {
             return false;
         };
+        let scale = match entry.state {
+            LifecycleState::Decay(step) => 1u32.checked_shl(step as u32).unwrap_or(u32::MAX),
+            _ => 1,
+        };
         entry.poll_timer = match (config.poll_interval(), entry.poll_timer.take()) {
-            (Some(interval), Some(timer)) => Some(PollTimer { interval, ..timer }),
-            (Some(interval), None) => Some(PollTimer {
+            (Some(base), Some(timer)) => Some(PollTimer {
+                interval: base.saturating_mul(scale),
+                ..timer
+            }),
+            (Some(base), None) => Some(PollTimer {
                 last_fired: entry.decay_timer.last_demand,
-                interval,
+                interval: base.saturating_mul(scale),
             }),
             (None, _) => None,
         };

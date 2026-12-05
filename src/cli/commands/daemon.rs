@@ -193,6 +193,13 @@ pub fn run_daemon(
             spawn_parent_death_watch(cancel.clone(), parent_pid);
         }
 
+        // Capture start timestamp BEFORE watch registration so a binary
+        // replaced between exec and watch registration is caught below.
+        let our_start_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
         let cancel_for_self_watch = cancel.clone();
         if let Err(e) = crate::singleton::spawn_binary_self_watch(move || {
             cancel_for_self_watch.cancel();
@@ -205,10 +212,6 @@ pub fn run_daemon(
         // The config self-watch is spawned by `run_daemon_with_cancel`, which
         // owns the cache and registry a providers change reloads in place.
 
-        let our_start_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
         if let Ok(exe) = std::env::current_exe() {
             match crate::singleton::binary_newer_than(&exe, our_start_ms) {
                 Ok(true) => {

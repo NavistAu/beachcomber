@@ -277,14 +277,19 @@ async fn run_daemon_with_cancel(
         let _ = ready.send(());
     }
 
+    let mut scheduler_task = scheduler_task;
+    let mut scheduler_done = false;
     tokio::select! {
         result = async { server.serve(bound?).await } => {
             if let Err(e) = result {
                 tracing::error!("Server error: {}", e);
             }
-            // Server returned (bind failure or accept-loop error): the
-            // scheduler goes too (the cancel token has no remaining observer
-            // once this select ends).
+            cancel.cancel();
+        }
+        _ = &mut scheduler_task => {
+            info!("Scheduler exited; shutting down daemon");
+            scheduler_done = true;
+            cancel.cancel();
         }
         _ = cancel.cancelled() => {
             info!("Shutdown signal received");
@@ -295,7 +300,7 @@ async fn run_daemon_with_cancel(
         task.abort();
     }
     gate_task.abort();
-    if stop_scheduler(&scheduler_handle, scheduler_task).await {
+    if scheduler_done || stop_scheduler(&scheduler_handle, scheduler_task).await {
         info!("Daemon shut down cleanly");
     } else {
         warn!("the scheduler did not stop within {SCHEDULER_STOP:?}; leaving it");

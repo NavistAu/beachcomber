@@ -719,6 +719,10 @@ impl Settling {
         }
         due
     }
+
+    fn drop_key(&mut self, key: &lifecycle::Key) {
+        self.keys.remove(key);
+    }
 }
 
 /// The scheduler core loop: executes providers on demand and manages subscriptions.
@@ -1541,6 +1545,7 @@ impl Scheduler {
                         // only when its last source evicts (lifecycle is keyed
                         // per (provider, path, source)).
                         on_evicted(&self.cache, &self.registry, key);
+                        settling.drop_key(key);
                         drop_watches_for_key(key, &mut watch_paths, registrar.as_ref());
                         self.cache.tree_forget(&key.provider, key.path.as_deref(), key.source.name());
                     }
@@ -1552,9 +1557,9 @@ impl Scheduler {
                     // Idle shutdown: the daemon's own config seeds do not
                     // count, anything a client or a run wrote does.
                     if let Some(idle) = idle_shutdown
-                        && self.cache.holds_only_config_seeds()
-                        && lifecycle.is_empty()
                         && last_activity.elapsed() >= idle
+                        && lifecycle.is_empty()
+                        && self.cache.holds_only_config_seeds()
                     {
                         info!(
                             "Idle shutdown: no entries, idle for {}",
