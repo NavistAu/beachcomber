@@ -860,6 +860,65 @@ impl<'a> Resolver<'a> {
             None => Map::new(),
         };
         let mut bound = self.bind(&refs)?;
+        let has_acting = has_acting_call(src) || libraries.iter().any(|l| has_acting_call(l));
+        let mut data_put_untrusted: Option<String> = None;
+        if has_acting {
+            for r in &refs {
+                let (p, rest) = match r {
+                    Ref::Resolved(p, rest) => (p.as_str(), Some(rest.as_str())),
+                    Ref::CombField(p, rest) => (p.as_str(), Some(rest.as_str())),
+                    Ref::Dynamic(p) if p != "comb" && p != "env" => (p.as_str(), None),
+                    Ref::CombProvider(p) => (p.as_str(), None),
+                    _ => continue,
+                };
+                if p.contains(':') {
+                    continue;
+                }
+                let put_key = match rest {
+                    Some(f) => format!("{p}:put.{f}"),
+                    None => format!("{p}:put"),
+                };
+                if self.fetch_ref(&put_key)?.and_then(|g| g.data).is_none() {
+                    continue;
+                }
+                let source_key = match rest {
+                    Some(f) => format!("{p}:source.{f}"),
+                    None => format!("{p}:source"),
+                };
+                let ref_label = match rest {
+                    Some(f) => crate::key::join(p, f),
+                    None => p.to_string(),
+                };
+                if let Some(trusted_val) = self.fetch_ref(&source_key)?.and_then(|g| g.data) {
+                    // Prior trusted value stands: replace the put value in `bound` and warn.
+                    match r {
+                        Ref::Resolved(p, rest) => {
+                            let mut entry = bound
+                                .remove(p)
+                                .and_then(|v| v.as_object().cloned())
+                                .unwrap_or_default();
+                            insert_nested(&mut entry, rest, trusted_val);
+                            bound.insert(p.clone(), JsonValue::Object(entry));
+                        }
+                        Ref::Dynamic(p) => {
+                            bound.insert(p.clone(), trusted_val);
+                        }
+                        _ => {}
+                    }
+                    let mut line = crate::protocol::LogLine::new(
+                        crate::protocol::Level::Warn,
+                        "trust",
+                        format!(
+                            "{key}: untrusted comb put at {ref_label} skipped for acting call; prior trusted value stands"
+                        ),
+                    );
+                    line.key = Some(key.to_string());
+                    self.log.push(line);
+                } else if data_put_untrusted.is_none() {
+                    data_put_untrusted = Some(format!("comb put ({ref_label})"));
+                }
+            }
+        }
         bound.extend(vars);
         for (name, value) in locals {
             bound.insert(name.clone(), value.clone());
@@ -869,7 +928,8 @@ impl<'a> Resolver<'a> {
         // while it is on top is this render.
         let leaf = matches!(frame, Frame::Leaf(_));
         self.frames.push(frame);
-        let prev_untrusted = macro_untrusted.and_then(|file| {
+        let effective_untrusted = macro_untrusted.or(data_put_untrusted);
+        let prev_untrusted = effective_untrusted.and_then(|file| {
             let prev = self.ctx().set_untrusted(Some(file));
             if prev.is_some() {
                 // Keep the caller's own untrusted attribution when already untrusted.
@@ -1593,4 +1653,48 @@ impl minijinja::value::Object for PartialEnv {
                 .collect(),
         )
     }
+}
+
+/// Fast check for whether a template text may invoke an acting call
+/// (`exec`, `execa`, `url`, `plugin`, or `listening`). Read-only templates
+/// return `false` immediately without extra fetches.
+fn has_acting_call(src: &str) -> bool {
+    const NAMES: &[&str] = &["exec", "execa", "url", "plugin", "listening"];
+    let bytes = src.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    NAMES.iter().any(|name| {
+        let mut from = 0;
+        while let Some(pos) = src[from..].find(name) {
+            let start = from + pos;
+            let end = start + name.len();
+            let left_ok = start == 0 || !ident(bytes[start - 1]);
+            let right_ok = end == bytes.len() || !ident(bytes[end]);
+            if left_ok && right_ok {
+                return true;
+            }
+            from = end;
+        }
+        false
+    })
+}
+
+fn insert_nested(map: &mut Map<String, JsonValue>, address: &str, value: JsonValue) {
+    let segs: Vec<String> = crate::key::segments(address)
+        .into_iter()
+        .map(|s| s.into_owned())
+        .collect();
+    if segs.is_empty() {
+        return;
+    }
+    let mut cur = map;
+    for seg in &segs[..segs.len() - 1] {
+        let entry = cur
+            .entry(seg.clone())
+            .or_insert_with(|| JsonValue::Object(Map::new()));
+        if !entry.is_object() {
+            *entry = JsonValue::Object(Map::new());
+        }
+        cur = entry.as_object_mut().unwrap();
+    }
+    cur.insert(segs[segs.len() - 1].clone(), value);
 }

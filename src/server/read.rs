@@ -747,7 +747,8 @@ pub(super) async fn handle_get(
         log.is_some(),
     );
     let untrusted = ctx.projects.untrusted(&plan.requested_path);
-    half.mark(cache, registry, provider_name, template_path, &untrusted);
+    let mut trust_warnings =
+        half.mark(cache, registry, provider_name, template_path, &untrusted);
     // `--force` computes the value afresh: a Source re-executes, and
     // a template renders past its memo on the client. A static
     // namespace has no Source, so only a template half gives a forced
@@ -759,7 +760,6 @@ pub(super) async fn handle_get(
     }
     let mut response = resolve_halves(&merged, &plan.target, half);
     if response.memo.is_none()
-        && !untrusted.0.is_empty()
         && matches!(
             libbeachcomber::key::split_facet(provider_name),
             Ok((_, Some(libbeachcomber::key::Facet::Macro)))
@@ -767,23 +767,71 @@ pub(super) async fn handle_get(
         && let Some(m) = &merged
     {
         let addr = libbeachcomber::key::format_address(&plan.target.path);
-        let file = if addr.is_empty() {
-            m.records
-                .values()
-                .find_map(|r| untrusted.0.get(&r.source.presented_label()))
+        let rec = if addr.is_empty() {
+            m.records.values().next()
         } else {
-            m.records
-                .get(&addr)
-                .and_then(|r| untrusted.0.get(&r.source.presented_label()))
+            m.records.get(&addr)
         };
-        if let Some(file) = file {
-            response.memo = Some(serde_json::json!({
-                "untrusted": file.display().to_string(),
-            }));
+        if rec.is_some_and(|r| r.source == crate::cache::Origin::Put)
+            && response
+                .data
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| !crate::project::acting_calls(s).is_empty())
+        {
+            let prior = cache
+                .read_merged(
+                    provider_name,
+                    template_path,
+                    &[],
+                    registry,
+                    crate::cache::Layers::Source,
+                )
+                .and_then(|pm| {
+                    crate::provider::lookup_segments(&pm.fields, &plan.target.path).cloned()
+                })
+                .and_then(|v| match v {
+                    crate::provider::Value::String(s) => Some(s),
+                    _ => None,
+                });
+            if let Some(trusted_macro) = prior {
+                response.data = Some(serde_json::Value::String(trusted_macro));
+                let mut line = LogLine::new(
+                    Level::Warn,
+                    "trust",
+                    format!(
+                        "{key}: untrusted comb put macro with acting call skipped; prior trusted macro stands (clear with: comb put {key} null)"
+                    ),
+                );
+                line.key = Some(key.to_string());
+                trust_warnings.push(line);
+            } else {
+                response.memo = Some(serde_json::json!({"untrusted": "comb put"}));
+            }
+        } else if !untrusted.0.is_empty() {
+            let file = if addr.is_empty() {
+                m.records
+                    .values()
+                    .find_map(|r| untrusted.0.get(&r.source.presented_label()))
+            } else {
+                m.records
+                    .get(&addr)
+                    .and_then(|r| untrusted.0.get(&r.source.presented_label()))
+            };
+            if let Some(file) = file {
+                response.memo = Some(serde_json::json!({
+                    "untrusted": file.display().to_string(),
+                }));
+            }
         }
     }
+    if !trust_warnings.is_empty() {
+        response.log.extend(trust_warnings);
+    }
     if let Some(level) = log {
-        response.log = read_log(registry, &logged, level);
+        let mut lines = read_log(registry, &logged, level);
+        lines.extend(response.log);
+        response.log = lines;
         // Probable mistakes in the key itself, said where a read asks.
         let base = provider_name
             .split_once(':')

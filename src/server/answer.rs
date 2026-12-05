@@ -163,8 +163,10 @@ pub(super) fn answer(
 }
 
 impl TemplateHalf {
-    /// Mark in the memo half each leaf an untrusted project file on the read's chain set
-    /// ([`mark_untrusted`]); nothing to do, and nothing read, when no such file is there.
+    /// Mark in the memo half each leaf set by an untrusted project file or a
+    /// runtime `comb put` with acting calls ([`mark_untrusted`]). When a `put`
+    /// acting template covers a prior trusted (non-put) template, the prior
+    /// trusted template stands and a `trust` warning is returned.
     pub(super) fn mark(
         &mut self,
         cache: &Cache,
@@ -172,50 +174,115 @@ impl TemplateHalf {
         provider: &str,
         path: &Dir,
         untrusted: &crate::project::Untrusted,
-    ) {
-        if (self.template.is_none() && self.var.is_none()) || untrusted.0.is_empty() {
-            return;
+    ) -> Vec<libbeachcomber::protocol::LogLine> {
+        let mut warnings = Vec::new();
+        if self.template.is_none() && self.var.is_none() {
+            return warnings;
         }
+        let facet_ns = crate::cache::facet_of(provider, libbeachcomber::key::Facet::Template);
         let records = cache
-            .read_merged(
-                &crate::cache::facet_of(provider, libbeachcomber::key::Facet::Template),
-                path,
-                &[],
-                registry,
-                crate::cache::Layers::All,
-            )
+            .read_merged(&facet_ns, path, &[], registry, crate::cache::Layers::All)
             .map(|read| read.records)
             .unwrap_or_default();
-        if let Some(template) = &self.template {
-            self.memo = mark_untrusted(self.memo.take(), template, &self.at, &records, untrusted);
+        let has_put = records
+            .values()
+            .any(|r| r.source == crate::cache::Origin::Put);
+        if untrusted.0.is_empty() && !has_put {
+            return warnings;
         }
-        if let Some(var) = &self.var {
+        let prior = has_put
+            .then(|| {
+                cache
+                    .read_merged(&facet_ns, path, &[], registry, crate::cache::Layers::Source)
+                    .map(|r| r.fields)
+            })
+            .flatten();
+        if let Some(template) = &mut self.template {
+            self.memo = mark_untrusted(
+                self.memo.take(),
+                template,
+                provider,
+                &self.at,
+                &records,
+                prior.as_ref(),
+                untrusted,
+                &mut warnings,
+            );
+        }
+        if let Some(var) = &mut self.var {
             self.var_memo = mark_untrusted(
                 self.var_memo.take(),
                 var,
+                provider,
                 crate::shape::seeded::VAR_NODE,
                 &records,
+                prior.as_ref(),
                 untrusted,
+                &mut warnings,
             );
         }
+        warnings
     }
 }
 
-/// The memo half with each leaf an untrusted project file set marked `untrusted: <file>`
-/// (made where it had no memo): the client renders that leaf with its acting calls off, naming
-/// the file. `template` stands at `at`; `records` are the template facet's, by address.
+/// The memo half with each leaf an untrusted project file or acting `comb put`
+/// set marked `untrusted: <source>` (made where it had no memo). For an acting
+/// `comb put` leaf that has a prior non-put template in `prior`, the prior
+/// trusted template is restored into `template` and a warning is pushed.
+#[allow(clippy::too_many_arguments)]
 fn mark_untrusted(
     memo: Option<serde_json::Value>,
-    template: &serde_json::Value,
+    template: &mut serde_json::Value,
+    provider: &str,
     at: &str,
     records: &HashMap<String, crate::cache::RecordFreshness>,
+    prior: Option<&HashMap<String, crate::provider::Value>>,
     untrusted: &crate::project::Untrusted,
+    warnings: &mut Vec<libbeachcomber::protocol::LogLine>,
 ) -> Option<serde_json::Value> {
     match template {
-        serde_json::Value::String(_) => {
-            let file = records
-                .get(at)
-                .and_then(|r| untrusted.0.get(&r.source.presented_label()));
+        serde_json::Value::String(src) => {
+            let rec = records.get(at);
+            if rec.is_some_and(|r| r.source == crate::cache::Origin::Put)
+                && !crate::project::acting_calls(src).is_empty()
+            {
+                let segs: Vec<String> = libbeachcomber::key::segments(at)
+                    .into_iter()
+                    .map(|s| s.into_owned())
+                    .collect();
+                let prior_str = prior
+                    .and_then(|fields| crate::provider::lookup_segments(fields, &segs))
+                    .and_then(|v| match v {
+                        crate::provider::Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    });
+                if let Some(trusted_src) = prior_str {
+                    *src = trusted_src;
+                    let key_label = libbeachcomber::key::join(provider, at);
+                    let clear_key = format!(
+                        "{}:template.{}",
+                        provider, at
+                    );
+                    let mut line = libbeachcomber::protocol::LogLine::new(
+                        libbeachcomber::protocol::Level::Warn,
+                        "trust",
+                        format!(
+                            "{key_label}: untrusted comb put with acting call skipped; prior trusted template stands (clear with: comb put {clear_key} null)"
+                        ),
+                    );
+                    line.key = Some(key_label);
+                    warnings.push(line);
+                    return memo;
+                }
+                return match memo {
+                    Some(serde_json::Value::Object(mut m)) => {
+                        m.insert("untrusted".into(), "comb put".into());
+                        Some(m.into())
+                    }
+                    _ => Some(serde_json::json!({"untrusted": "comb put"})),
+                };
+            }
+            let file = rec.and_then(|r| untrusted.0.get(&r.source.presented_label()));
             match (memo, file) {
                 (memo, None) => memo,
                 (Some(serde_json::Value::Object(mut m)), Some(file)) => {
@@ -234,8 +301,16 @@ fn mark_untrusted(
             };
             for (k, t) in group {
                 let below = libbeachcomber::key::push(at, k);
-                if let Some(marked) = mark_untrusted(tree.remove(k), t, &below, records, untrusted)
-                {
+                if let Some(marked) = mark_untrusted(
+                    tree.remove(k),
+                    t,
+                    provider,
+                    &below,
+                    records,
+                    prior,
+                    untrusted,
+                    warnings,
+                ) {
                     tree.insert(k.clone(), marked);
                 }
             }
@@ -383,7 +458,7 @@ pub(super) fn read_watch_value(
     let merged = cache.read_merged(provider, requested, reached, registry, layers);
     let Answered { merged, mut half } =
         answer_read(cache, registry, target, requested, layers, merged, false);
-    half.mark(cache, registry, provider, requested, untrusted);
+    let _ = half.mark(cache, registry, provider, requested, untrusted);
     resolve_halves(&merged, target, half)
 }
 
