@@ -168,7 +168,10 @@ impl Server {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&self.ctx.socket_path, std::fs::Permissions::from_mode(0o600))?;
+            std::fs::set_permissions(
+                &self.ctx.socket_path,
+                std::fs::Permissions::from_mode(0o600),
+            )?;
         }
         info!("Listening on {:?}", self.ctx.socket_path);
         Ok(listener)
@@ -190,7 +193,8 @@ impl Server {
                     }
                     {
                         use std::os::unix::io::AsRawFd;
-                        if let Err(e) = libbeachcomber::socket::verify_peer_uid(stream.as_raw_fd()) {
+                        if let Err(e) = libbeachcomber::socket::verify_peer_uid(stream.as_raw_fd())
+                        {
                             warn!("Rejecting socket connection: {e}");
                             continue;
                         }

@@ -93,7 +93,10 @@ pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
             if !meta.is_dir() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::AlreadyExists,
-                    format!("socket directory path is not a directory: {}", dir.display()),
+                    format!(
+                        "socket directory path is not a directory: {}",
+                        dir.display()
+                    ),
                 ));
             }
             let uid = unsafe { libc::getuid() };

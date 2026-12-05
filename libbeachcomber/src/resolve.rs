@@ -805,12 +805,7 @@ impl<'a> Resolver<'a> {
         {
             let msg = format!("{m}; its last value stands");
             if crate::library::log::wanted(crate::protocol::Level::Warn) {
-                crate::library::log::raise_at(
-                    crate::protocol::Level::Warn,
-                    None,
-                    Some(key),
-                    &msg,
-                );
+                crate::library::log::raise_at(crate::protocol::Level::Warn, None, Some(key), &msg);
             } else {
                 let mut line =
                     crate::protocol::LogLine::new(crate::protocol::Level::Warn, "trust", msg);
@@ -1000,7 +995,11 @@ impl<'a> Resolver<'a> {
     ///
     /// An import whose name is not a library's address written as a string
     /// is not read: the render refuses it ([`evaluate`]).
-    fn closure(&mut self, src: &str, key: &str) -> Result<(Vec<String>, Option<String>), ResolveError> {
+    fn closure(
+        &mut self,
+        src: &str,
+        key: &str,
+    ) -> Result<(Vec<String>, Option<String>), ResolveError> {
         let mut texts = Vec::new();
         let mut untrusted: Option<String> = None;
         let mut seen = BTreeSet::new();

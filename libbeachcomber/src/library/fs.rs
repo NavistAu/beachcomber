@@ -73,8 +73,8 @@ fn read(ctx: &EngineCtx, path: &MjValue) -> Result<MjValue, Error> {
             full.display()
         )));
     }
-    let text = String::from_utf8(buf)
-        .map_err(|e| op_error(format!("read(): {}: {e}", full.display())))?;
+    let text =
+        String::from_utf8(buf).map_err(|e| op_error(format!("read(): {}: {e}", full.display())))?;
     Ok(MjValue::from(text))
 }
 

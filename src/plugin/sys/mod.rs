@@ -244,7 +244,8 @@ fn scan_interfaces(preferred: &dyn Fn(&str) -> bool) -> Scan {
         let family = i32::from(unsafe { (*entry.ifa_addr).sa_family });
         if family == libc::AF_INET {
             // SAFETY: an AF_INET address is a `sockaddr_in`; read_unaligned avoids alignment UB.
-            let addr = unsafe { std::ptr::read_unaligned(entry.ifa_addr.cast::<libc::sockaddr_in>()) };
+            let addr =
+                unsafe { std::ptr::read_unaligned(entry.ifa_addr.cast::<libc::sockaddr_in>()) };
             let ip = Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
             if !ip.is_loopback()
                 && !ip.is_link_local()
@@ -255,7 +256,8 @@ fn scan_interfaces(preferred: &dyn Fn(&str) -> bool) -> Scan {
             }
         } else if family == libc::AF_INET6 && scan.ipv6.is_empty() {
             // SAFETY: an AF_INET6 address is a `sockaddr_in6`; read_unaligned avoids alignment UB.
-            let addr = unsafe { std::ptr::read_unaligned(entry.ifa_addr.cast::<libc::sockaddr_in6>()) };
+            let addr =
+                unsafe { std::ptr::read_unaligned(entry.ifa_addr.cast::<libc::sockaddr_in6>()) };
             let ipv6 = Ipv6Addr::from(addr.sin6_addr.s6_addr);
             // Not loopback and not link-local (fe80::/10).
             if !ipv6.is_loopback() && ipv6.segments()[0] & 0xffc0 != 0xfe80 {

@@ -219,9 +219,18 @@ pub fn template_fuel() -> u64 {
 
 /// Configure process-wide safety limits for template evaluation, `read`, and `glob`.
 pub fn set_limits(max_read_bytes: u64, max_glob_entries: usize, template_fuel: u64) {
-    MAX_READ_BYTES.store(max_read_bytes.max(1024), std::sync::atomic::Ordering::Relaxed);
-    MAX_GLOB_ENTRIES.store(max_glob_entries.max(16), std::sync::atomic::Ordering::Relaxed);
-    TEMPLATE_FUEL.store(template_fuel.max(1_000), std::sync::atomic::Ordering::Relaxed);
+    MAX_READ_BYTES.store(
+        max_read_bytes.max(1024),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    MAX_GLOB_ENTRIES.store(
+        max_glob_entries.max(16),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    TEMPLATE_FUEL.store(
+        template_fuel.max(1_000),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 static PURE: LazyLock<Environment<'static>> = LazyLock::new(|| {

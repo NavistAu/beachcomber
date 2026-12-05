@@ -81,10 +81,7 @@ fn connect_inner<'c>(
     if crate::cli::no_autostart() {
         crate::cli::report::error(
             "daemon",
-            format_args!(
-                "not running at {} (--no-autostart)",
-                socket.display()
-            ),
+            format_args!("not running at {} (--no-autostart)", socket.display()),
         );
         return Err(Outcome::Error);
     }
