@@ -86,9 +86,8 @@ fn parse_options<T: serde::de::DeserializeOwned + Default>(
 /// # Safety
 /// `options_json` must be NULL or a valid pointer to a NUL-terminated string.
 unsafe fn build_client(options_json: *const c_char) -> Result<libbeachcomber::Client, FfiError> {
-    let raw = (!options_json.is_null())
-        .then(|| unsafe { CStr::from_ptr(options_json) }.to_string_lossy());
-    let options: ClientOptions = parse_options(raw.as_deref())?;
+    let raw = unsafe { optional_str(options_json) }?;
+    let options: ClientOptions = parse_options(raw)?;
 
     if options.timeout_ms == Some(0) {
         return Err(FfiError::new(
@@ -138,7 +137,10 @@ unsafe fn build_client(options_json: *const c_char) -> Result<libbeachcomber::Cl
 /// `options_json` must be NULL or a valid pointer to a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bc_client_new(options_json: *const c_char) -> *mut BcClient {
-    let state = unsafe { build_client(options_json) }.map(Arc::new);
+    let state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        unsafe { build_client(options_json) }.map(Arc::new)
+    }))
+    .unwrap_or_else(|_| Err(FfiError::new(kind::PANIC, "panic in bc_client_new")));
     Box::into_raw(Box::new(BcClient { state }))
 }
 
@@ -176,6 +178,12 @@ struct GetOptions {
 /// `client` must be a valid, non-null pointer previously returned by
 /// [`bc_client_new`], not yet freed.
 unsafe fn client_ref<'a>(client: *mut BcClient) -> Result<&'a libbeachcomber::Client, FfiError> {
+    if client.is_null() {
+        return Err(FfiError::new(
+            kind::PARSE_ERROR,
+            "required argument 'client' is NULL",
+        ));
+    }
     let handle = unsafe { &*client };
     handle
         .state
@@ -191,6 +199,12 @@ unsafe fn client_ref<'a>(client: *mut BcClient) -> Result<&'a libbeachcomber::Cl
 /// `client` must be a valid, non-null pointer previously returned by
 /// [`bc_client_new`], not yet freed.
 unsafe fn client_arc(client: *mut BcClient) -> Result<Arc<libbeachcomber::Client>, FfiError> {
+    if client.is_null() {
+        return Err(FfiError::new(
+            kind::PARSE_ERROR,
+            "required argument 'client' is NULL",
+        ));
+    }
     let handle = unsafe { &*client };
     handle.state.as_ref().map(Arc::clone).map_err(|e| e.clone())
 }
@@ -229,6 +243,7 @@ unsafe fn optional_str<'a>(ptr: *const c_char) -> Result<Option<&'a str>, FfiErr
 
 /// Recognised keys of `bc_introspect`'s `options_json` argument.
 #[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct IntrospectOptions {
     duration_secs: Option<u64>,
 }
@@ -558,6 +573,12 @@ pub struct BcSession {
 unsafe fn session_lock<'a>(
     session: *mut BcSession,
 ) -> Result<std::sync::MutexGuard<'a, Result<libbeachcomber::Session, FfiError>>, FfiError> {
+    if session.is_null() {
+        return Err(FfiError::new(
+            kind::PARSE_ERROR,
+            "required argument 'session' is NULL",
+        ));
+    }
     let handle = unsafe { &*session };
     match handle.state.try_lock() {
         Ok(guard) => Ok(guard),
@@ -579,9 +600,18 @@ unsafe fn session_lock<'a>(
 /// [`bc_client_new`], not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bc_session_open(client: *mut BcClient) -> *mut BcSession {
-    let client = unsafe { client_ref(client) };
-    let allow_exec = client.as_ref().is_ok_and(|c| c.allow_exec());
-    let state = client.and_then(|c| c.session().map_err(FfiError::from));
+    let (state, allow_exec) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let client = unsafe { client_ref(client) };
+        let allow_exec = client.as_ref().is_ok_and(|c| c.allow_exec());
+        let state = client.and_then(|c| c.session().map_err(FfiError::from));
+        (state, allow_exec)
+    }))
+    .unwrap_or_else(|_| {
+        (
+            Err(FfiError::new(kind::PANIC, "panic in bc_session_open")),
+            false,
+        )
+    });
     Box::into_raw(Box::new(BcSession {
         state: Mutex::new(state),
         allow_exec,
@@ -620,8 +650,8 @@ pub unsafe extern "C" fn bc_session_get(
     call_ffi(move || {
         let key = unsafe { required_str(key, "key") }?;
         let options = parse_options(unsafe { optional_str(options_json) }?)?;
-        let allow_exec = unsafe { &*session }.allow_exec;
         let mut guard = unsafe { session_lock(session) }?;
+        let allow_exec = unsafe { &*session }.allow_exec;
         let sess = guard.as_mut().map_err(|e| e.clone())?;
         let dir = match (cwd.is_null(), sess.context()) {
             (true, Some(dir)) => (dir.to_string(), Slot::Path(dir.to_string())),
@@ -769,8 +799,8 @@ pub unsafe extern "C" fn bc_session_io(
     options_json: *const c_char,
 ) -> *mut c_char {
     call_ffi(move || {
-        let allow_exec = unsafe { &*session }.allow_exec;
         let mut guard = unsafe { session_lock(session) }?;
+        let allow_exec = unsafe { &*session }.allow_exec;
         let sess = guard.as_mut().map_err(|e| e.clone())?;
         let dir = match (cwd.is_null(), sess.context()) {
             (true, Some(dir)) => (dir.to_string(), Slot::Path(dir.to_string())),
@@ -887,7 +917,7 @@ pub unsafe extern "C" fn bc_watch_open(
     cwd: *const c_char,
     env_json: *const c_char,
 ) -> *mut BcWatch {
-    let state = (|| {
+    let state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let c = unsafe { client_arc(client) }?;
         let key = unsafe { required_str(key, "key") }?;
         let (cwd, slot) = unsafe { resolution_dir(cwd) }?;
@@ -904,7 +934,8 @@ pub unsafe extern "C" fn bc_watch_open(
             now: std::time::SystemTime::now(),
         };
         ResolvedWatch::open_owned(c, key, &inputs).map_err(FfiError::from)
-    })();
+    }))
+    .unwrap_or_else(|_| Err(FfiError::new(kind::PANIC, "panic in bc_watch_open")));
     // A watch that never opened has no wait to end, but a cancel still
     // changes what every later `bc_watch_next` answers, so it has a handle of
     // its own.
@@ -958,6 +989,12 @@ pub unsafe extern "C" fn bc_watch_open(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bc_watch_next(w: *mut BcWatch, timeout_ms: i32) -> *mut c_char {
     call_watch_next(move || {
+        if w.is_null() {
+            return Err(FfiError::new(
+                kind::PARSE_ERROR,
+                "required argument 'watch' is NULL",
+            ));
+        }
         let handle = unsafe { &*w };
         if handle.cancel.is_cancelled() {
             return Ok(WatchOutcome::Cancelled);
