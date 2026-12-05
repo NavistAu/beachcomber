@@ -285,12 +285,6 @@ impl CacheEntry {
             .map(|(origin, _)| origin)
     }
 
-    /// The stamp governing the record at `tail`: the put address at or above
-    /// it, nearest first.
-    pub(super) fn put_stamp_for(&self, tail: &str) -> Option<&PutStamp> {
-        self.puts.get(self.put_address_for(tail)?)
-    }
-
     /// The put address governing the record at `tail`: at or above it, nearest
     /// first.
     pub(super) fn put_address_for(&self, tail: &str) -> Option<&str> {

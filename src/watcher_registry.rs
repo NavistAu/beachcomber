@@ -1,5 +1,6 @@
 use dashmap::DashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::broadcast;
 
 type WatchKey = String;
@@ -17,6 +18,9 @@ fn make_watch_key(provider: &str, path: Option<&str>) -> WatchKey {
 
 pub struct WatcherRegistry {
     channels: DashMap<WatchKey, broadcast::Sender<()>>,
+    /// One more at every notification: two reads at one count saw no change
+    /// a watch is told of between them.
+    generation: AtomicU64,
 }
 
 /// A subscription guard that holds a broadcast receiver and a weak reference back to
@@ -62,6 +66,7 @@ impl WatcherRegistry {
     pub fn new() -> Self {
         Self {
             channels: DashMap::new(),
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -82,7 +87,15 @@ impl WatcherRegistry {
         }
     }
 
+    /// The notifications so far. Taken before a read, it names a state at
+    /// least as new as every notification a woken watch was woken by.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
     pub fn notify(&self, provider: &str, path: Option<&str>) {
+        // Before the send: a watch it wakes reads the new count.
+        self.generation.fetch_add(1, Ordering::SeqCst);
         let key = make_watch_key(provider, path);
         let had_err = self
             .channels

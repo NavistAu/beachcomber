@@ -5,6 +5,8 @@ pub mod client;
 pub mod config;
 pub mod daemon;
 pub mod engine;
+#[cfg(target_os = "macos")]
+mod fsevents;
 pub mod persist;
 pub mod plugin;
 pub mod proc_snapshot;

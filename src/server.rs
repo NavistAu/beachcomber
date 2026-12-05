@@ -46,6 +46,8 @@ struct Ctx {
     /// entry on its path's chain, so that would report a single watch at depth
     /// six as six.
     active_watches: Arc<AtomicUsize>,
+    /// What the open watches have read, shared by those reading the same.
+    shared_reads: Arc<watch::SharedReads>,
     config: Arc<Config>,
     /// Reaper health, present only in the daemon path. None for
     /// embedded/test servers: introspect then omits the field.
@@ -98,6 +100,7 @@ impl Server {
                 start_instant: Instant::now(),
                 requests_total: Arc::new(AtomicU64::new(0)),
                 active_watches: Arc::new(AtomicUsize::new(0)),
+                shared_reads: Arc::default(),
                 config: Arc::new(config),
                 reaper: None,
                 procs: Arc::new(RealProcessSnapshotter),

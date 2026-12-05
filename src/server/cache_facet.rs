@@ -298,6 +298,12 @@ pub(super) fn layers_response(
 
     // Tails are canonical addresses: `a['b.c']` lies under `a`.
     let under = |tail: &str, at: &str| tail != at && libbeachcomber::key::within(tail, at);
+    // Only the key's own tree and what stands above it bear on its leaves;
+    // the steps below compare every tail with every other.
+    let rest = plan.target.rest();
+    if !rest.is_empty() {
+        ordered.retain(|(t, _)| t == rest || under(t, rest) || under(rest, t));
+    }
     let mut tails: Vec<&str> = ordered.iter().map(|(t, _)| t.as_str()).collect();
     tails.sort();
     tails.dedup();
@@ -321,7 +327,6 @@ pub(super) fn layers_response(
         }
     };
 
-    let rest = plan.target.rest();
     let mut tree = serde_json::Map::new();
     let mut alone: Option<serde_json::Value> = None;
     for leaf in leaves {

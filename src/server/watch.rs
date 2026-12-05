@@ -39,9 +39,11 @@ pub(super) async fn handle_watch(
         }
     };
 
+    let mut slot = ctx.shared_reads.slot(&key, requested, &setup);
+
     // Send initial value
-    let initial = setup.read(cache);
-    if write_watch_line(writer, &initial).await.is_err() {
+    let initial = Frame::of(setup.read(cache));
+    if writer.write_all(initial.line.as_bytes()).await.is_err() {
         return;
     }
 
@@ -49,7 +51,7 @@ pub(super) async fn handle_watch(
     // changes what the client renders just as much as a value does, and so does
     // a memo whose hash an invalidation dropped, so a frame whose only change
     // is one of those is still a frame.
-    let mut last = frame_identity(&initial);
+    let mut last = Arc::new(initial);
 
     // Stream loop. A watch owns its connection for its whole lifetime — after
     // the initial request the client never writes again — so any completion
@@ -85,6 +87,7 @@ pub(super) async fn handle_watch(
                         break;
                     }
                 };
+                slot = ctx.shared_reads.slot(&key, requested, &setup);
             }
             r = reader.read(&mut probe) => {
                 match r {
@@ -96,18 +99,96 @@ pub(super) async fn handle_watch(
             }
         }
 
-        let response = setup.read(cache);
+        let frame = slot.read(watchers.generation(), || setup.read(cache));
 
         // Field-level filtering: skip if no half changed.
-        let current = frame_identity(&response);
-        if current == last {
+        if Arc::ptr_eq(&frame, &last) || frame.identity == last.identity {
             continue;
         }
-        last = current;
+        last = frame;
 
-        if write_watch_line(writer, &response).await.is_err() {
+        if writer.write_all(last.line.as_bytes()).await.is_err() {
             break; // Client disconnected
         }
+    }
+}
+
+/// The reads of every open watch, by what they read: each watch of one key
+/// at one directory, under one registry, makes the same read, so the first to
+/// wake after a change makes it and the rest take it.
+#[derive(Default)]
+pub(super) struct SharedReads {
+    slots: std::sync::Mutex<std::collections::HashMap<ReadOf, std::sync::Weak<SharedRead>>>,
+}
+
+/// What a watch reads: its key, the directory it named, the registry's
+/// address, and the instances its plan found (written out): two watches of
+/// one key set up either side of a `git init` read different ones.
+type ReadOf = (String, Option<String>, usize, String);
+
+impl SharedReads {
+    /// The read the watches of `key` at `requested` made as `setup` share.
+    /// The registry is in the key by address: a reload makes another, and the
+    /// watch takes another slot with it.
+    pub(super) fn slot(
+        &self,
+        key: &str,
+        requested: Option<&str>,
+        setup: &WatchSetup,
+    ) -> Arc<SharedRead> {
+        let id = (
+            key.to_string(),
+            requested.map(String::from),
+            Arc::as_ptr(&setup.registry) as usize,
+            format!("{:?} {:?}", setup.instances, setup.called),
+        );
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.retain(|_, slot| slot.strong_count() > 0);
+        if let Some(slot) = slots.get(&id).and_then(std::sync::Weak::upgrade) {
+            return slot;
+        }
+        let slot = Arc::new(SharedRead::default());
+        slots.insert(id, Arc::downgrade(&slot));
+        slot
+    }
+}
+
+/// A frame as every watch sharing it sends it: what decides whether it is new,
+/// and its line, made once.
+pub(super) struct Frame {
+    identity: FrameIdentity,
+    line: String,
+}
+
+impl Frame {
+    fn of(response: Response) -> Self {
+        let mut line = serde_json::to_string(&response).unwrap();
+        line.push('\n');
+        Frame {
+            identity: frame_identity(&response),
+            line,
+        }
+    }
+}
+
+/// One read, and the notification count it was made at.
+#[derive(Default)]
+pub(super) struct SharedRead(std::sync::Mutex<Option<(u64, Arc<Frame>)>>);
+
+impl SharedRead {
+    /// The frame at `generation`, read by `read` unless a watch sharing it has
+    /// already made it at that count. Those that wake together wait for the
+    /// first, and take its frame.
+    fn read(&self, generation: u64, read: impl FnOnce() -> Response) -> Arc<Frame> {
+        let mut made = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, frame)) = made.as_ref()
+            && *at == generation
+        {
+            return Arc::clone(frame);
+        }
+        let frame = Arc::new(Frame::of(read()));
+        *made = Some((generation, Arc::clone(&frame)));
+        frame
     }
 }
 
