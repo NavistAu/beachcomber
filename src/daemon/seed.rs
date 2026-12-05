@@ -253,7 +253,7 @@ fn apply_reseed(cache: &Cache, registry: &ProviderRegistry, mut planned: HashMap
 /// `template` lines render from, compiled once by the load. Pure: registering
 /// the namespaces is the caller's, so the seed can be planned and inspected
 /// without touching the registry.
-pub(crate) fn plan(config: &Config, registry: &ProviderRegistry) -> Seed {
+pub fn plan(config: &Config, registry: &ProviderRegistry) -> Seed {
     let mut plan = Seed::default();
     let layers: Vec<Layer<'_>> = config
         .composed_layers()

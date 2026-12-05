@@ -9,7 +9,18 @@
 //! template exists.
 
 use crate::common::daemon::TestDaemon;
+use crate::common::socket::IsolatedSocket;
 use std::path::Path;
+
+fn serve_with_config(toml: &str) -> TestDaemon {
+    let socket = IsolatedSocket::new();
+    let home = socket.dir.path().join("home");
+    let xdg = socket.dir.path().join("xdg");
+    let cfg = xdg.join("beachcomber").join("config.toml");
+    std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cfg, toml).unwrap();
+    TestDaemon::serve_in(socket, home, xdg)
+}
 
 /// `comb eval '{{ _.exec("echo hi") }}'` runs the command and
 /// prints its output.
@@ -28,10 +39,33 @@ fn eval_of_exec_call_prints_command_output() {
 /// enabled — `comb` is the user's own shell surface.
 #[test]
 fn get_of_template_with_exec_prints_command_output() {
-    let d = TestDaemon::serve();
+    let d = serve_with_config(
+        "[client.providers.demo]\ntemplate.shout = \"{{ _.exec('echo ok') }}\"\n",
+    );
 
     d.comb(Path::new("/"))
-        .args(["put", "demo:template.shout", r#""{{ _.exec('echo ok') }}""#])
+        .args(["get", "demo.shout"])
+        .assert()
+        .success()
+        .stdout(predicates::str::diff("ok"));
+}
+
+/// A `comb put` of an acting template is untrusted: if a prior trusted
+/// template exists, the prior trusted template keeps running and stderr warns;
+/// if none exists, the acting call is refused.
+#[test]
+fn put_of_acting_template_is_untrusted_and_falls_back_to_prior_trusted_template() {
+    let d = serve_with_config(
+        "[client.providers.demo]\ntemplate.shout = \"{{ _.exec('echo trusted') }}\"\n",
+    );
+
+    // Put an untrusted acting template over the trusted one: prior trusted stands.
+    d.comb(Path::new("/"))
+        .args([
+            "put",
+            "demo:template.shout",
+            r#""{{ _.exec('echo pwned') }}""#,
+        ])
         .assert()
         .success();
 
@@ -39,7 +73,24 @@ fn get_of_template_with_exec_prints_command_output() {
         .args(["get", "demo.shout"])
         .assert()
         .success()
-        .stdout(predicates::str::diff("ok"));
+        .stdout(predicates::str::diff("trusted"))
+        .stderr(predicates::str::contains("untrusted comb put"));
+
+    // Put an acting template where no prior trusted template existed: refused.
+    d.comb(Path::new("/"))
+        .args([
+            "put",
+            "fresh:template.cmd",
+            r#""{{ _.exec('echo nope') }}""#,
+        ])
+        .assert()
+        .success();
+
+    d.comb(Path::new("/"))
+        .args(["get", "fresh.cmd"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("comb put is not trusted"));
 }
 
 /// An exec()-backed template runs its command exactly once per `comb get`,
@@ -52,8 +103,6 @@ fn get_of_template_with_exec_prints_command_output() {
 /// `comb get` pins the number of real spawns.
 #[test]
 fn get_of_exec_or_cache_cascade_spawns_command_exactly_once() {
-    let d = TestDaemon::serve();
-
     let dir = tempfile::TempDir::new().unwrap();
     let counter = dir.path().join("counter.txt");
     let script = crate::common::daemon::tool(
@@ -62,23 +111,11 @@ fn get_of_exec_or_cache_cascade_spawns_command_exactly_once() {
         "#!/bin/sh\necho x >> \"$(dirname \"$0\")/counter.txt\"\n",
     );
 
-    d.comb(Path::new("/"))
-        .args([
-            "put",
-            "demo:template.shout",
-            &format!(
-                "\"{{{{ _.exec(\\\"{}\\\") or comb.otherprov.otherfield }}}}\"",
-                script.display()
-            ),
-        ])
-        .assert()
-        .success();
-
-    // Seed the daemon-backed fallback the cascade falls through to.
-    d.comb(Path::new("/"))
-        .args(["put", "otherprov", r#"{"otherfield":"daemon-value"}"#])
-        .assert()
-        .success();
+    let d = serve_with_config(&format!(
+        "[client.providers.demo]\ntemplate.shout = \"{{{{ _.exec('{}') or comb.otherprov.otherfield }}}}\"\n\
+         [daemon.providers.otherprov.sources.s]\ndata = \"{{{{ 'daemon-value' }}}}\"\nresult.otherfield = \"{{{{ data }}}}\"\n",
+        script.display()
+    ));
 
     d.comb(Path::new("/"))
         .args(["get", "demo.shout"])
@@ -101,11 +138,9 @@ const DISABLED: &str = "exec() is disabled in this context";
 /// why, and nothing is spawned.
 #[test]
 fn no_exec_get_of_an_exec_template_fails() {
-    let d = TestDaemon::serve();
-    d.comb(Path::new("/"))
-        .args(["put", "demo:template.shout", r#""{{ _.exec('echo ok') }}""#])
-        .assert()
-        .success();
+    let d = serve_with_config(
+        "[client.providers.demo]\ntemplate.shout = \"{{ _.exec('echo ok') }}\"\n",
+    );
 
     d.comb(Path::new("/"))
         .args(["--no-exec", "get", "demo.shout"])
@@ -129,11 +164,9 @@ fn no_exec_eval_fails() {
 /// reports it and exits rather than streaming.
 #[test]
 fn no_exec_watch_fails() {
-    let d = TestDaemon::serve();
-    d.comb(Path::new("/"))
-        .args(["put", "demo:template.shout", r#""{{ _.exec('echo ok') }}""#])
-        .assert()
-        .success();
+    let d = serve_with_config(
+        "[client.providers.demo]\ntemplate.shout = \"{{ _.exec('echo ok') }}\"\n",
+    );
 
     d.comb(Path::new("/"))
         .args(["--no-exec", "watch", "demo.shout"])
@@ -147,11 +180,9 @@ fn no_exec_watch_fails() {
 /// failed, with the reason in its cell.
 #[test]
 fn no_exec_status_row_renders_as_failed() {
-    let d = TestDaemon::serve();
-    d.comb(Path::new("/"))
-        .args(["put", "demo:template.shout", r#""{{ _.exec('echo ok') }}""#])
-        .assert()
-        .success();
+    let d = serve_with_config(
+        "[client.providers.demo]\ntemplate.shout = \"{{ _.exec('echo ok') }}\"\n",
+    );
 
     let out = |extra: &[&str]| {
         let o = d

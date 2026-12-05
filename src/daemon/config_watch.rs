@@ -98,13 +98,15 @@ pub enum ChangeKind {
 /// is any path whose mtime or length moved (in either direction) plus any path added or
 /// removed, and after each one the snapshot becomes the state just observed,
 /// so an unchanged set compares equal whatever the timestamps say.
-type Snapshot = std::collections::BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
+type Snapshot = (
+    std::collections::BTreeMap<PathBuf, (Option<SystemTime>, u64)>,
+    Option<String>,
+);
 
-/// Read the composed set's current [`Snapshot`]. A file whose mtime cannot be
-/// read is recorded with none rather than left out, so it does not read as a
-/// deletion on every tick.
+/// Read the composed set's current [`Snapshot`], together with the trust
+/// registry's digest so running `comb trust <config>` triggers a reload.
 fn composed_snapshot(config_path: &Path, defaults_dir: &Path, conf_d_dir: &Path) -> Snapshot {
-    let mut out = Snapshot::new();
+    let mut out = std::collections::BTreeMap::new();
     let mut note = |p: PathBuf| {
         if let Ok(meta) = std::fs::metadata(&p) {
             out.insert(p, (meta.modified().ok(), meta.len()));
@@ -117,7 +119,8 @@ fn composed_snapshot(config_path: &Path, defaults_dir: &Path, conf_d_dir: &Path)
     for f in Config::conf_d_files(conf_d_dir) {
         note(f);
     }
-    out
+    let trust_digest = crate::trust::load().ok().map(|r| r.digest());
+    (out, trust_digest)
 }
 
 /// Spawn a thread watching the files `running` was loaded from: its
@@ -408,7 +411,8 @@ fn try_fire<F: FnMut(ChangeKind, ConfigLoad)>(
     running: &mut Config,
     on_change: &mut F,
 ) {
-    let config = Config::load_after(config_path, running);
+    let mut config = Config::load_after(config_path, running);
+    config.gate_acting_edits(config_path, running);
     let vars = std::env::vars().collect();
     let loaded = ProviderRegistry::load(&config, &vars);
     let refused = loaded.config.refusals();

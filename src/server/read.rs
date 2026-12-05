@@ -747,8 +747,7 @@ pub(super) async fn handle_get(
         log.is_some(),
     );
     let untrusted = ctx.projects.untrusted(&plan.requested_path);
-    let mut trust_warnings =
-        half.mark(cache, registry, provider_name, template_path, &untrusted);
+    let mut trust_warnings = half.mark(cache, registry, provider_name, template_path, &untrusted);
     // `--force` computes the value afresh: a Source re-executes, and
     // a template renders past its memo on the client. A static
     // namespace has no Source, so only a template half gives a forced
@@ -785,7 +784,7 @@ pub(super) async fn handle_get(
                     template_path,
                     &[],
                     registry,
-                    crate::cache::Layers::Source,
+                    crate::cache::Layers::NoPut,
                 )
                 .and_then(|pm| {
                     crate::provider::lookup_segments(&pm.fields, &plan.target.path).cloned()
@@ -827,6 +826,28 @@ pub(super) async fn handle_get(
     }
     if !trust_warnings.is_empty() {
         response.log.extend(trust_warnings);
+    }
+    if log.is_none() && !registry.excised.is_empty() {
+        let base = provider_name
+            .split_once(':')
+            .map_or(provider_name, |(b, _)| b);
+        let field: Vec<String> = libbeachcomber::key::split_key(key)
+            .map(|(_, address)| {
+                libbeachcomber::key::segments(&address)
+                    .into_iter()
+                    .map(|s| s.into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for x in registry
+            .excised
+            .iter()
+            .filter(|x| x.error.contains("is not trusted") && x.covers(base, &field))
+        {
+            response
+                .log
+                .push(LogLine::new(Level::Warn, "trust", x.line()));
+        }
     }
     if let Some(level) = log {
         let mut lines = read_log(registry, &logged, level);

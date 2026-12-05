@@ -279,15 +279,21 @@ fn the_lifecycle_filter_selects_only_the_rendered_rows() {
     assert!(fields.contains(&"widgets.foo"), "got {fields:?}");
 }
 
+fn serve_with_config(toml: &str) -> TestDaemon {
+    let socket = crate::common::socket::IsolatedSocket::new();
+    let home = socket.dir.path().join("home");
+    let xdg = socket.dir.path().join("xdg");
+    let cfg = xdg.join("beachcomber").join("config.toml");
+    std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cfg, toml).unwrap();
+    TestDaemon::serve_in(socket, home, xdg)
+}
+
 #[test]
 fn a_leaf_that_fails_shows_its_error_text_as_the_value() {
-    let d = TestDaemon::serve();
+    let d =
+        serve_with_config("[client.providers.boom]\ntemplate.leaf = \"{{ _.exec(['false']) }}\"\n");
     let cwd = project(&d);
-    put(
-        &d,
-        &cwd,
-        &["boom:template.leaf", r#""{{ _.exec(['false']) }}""#],
-    );
 
     let rows = json_rows(&d, &cwd, &["--filter", "provider=boom"]);
     let rendered: Vec<&serde_json::Value> =
@@ -304,13 +310,9 @@ fn a_leaf_that_fails_shows_its_error_text_as_the_value() {
 
 #[test]
 fn a_string_form_leaf_that_fails_names_the_script() {
-    let d = TestDaemon::serve();
+    let d =
+        serve_with_config("[client.providers.boom]\ntemplate.leaf = \"{{ _.exec('exit 3') }}\"\n");
     let cwd = project(&d);
-    put(
-        &d,
-        &cwd,
-        &["boom:template.leaf", r#""{{ _.exec('exit 3') }}""#],
-    );
 
     let rows = json_rows(&d, &cwd, &["--filter", "provider=boom"]);
     let rendered: Vec<&serde_json::Value> =
@@ -331,25 +333,27 @@ fn a_string_form_leaf_that_fails_names_the_script() {
 /// clock is read, so a loaded machine slows it but cannot fail it.
 #[test]
 fn providers_render_side_by_side() {
-    let d = TestDaemon::serve();
-    let cwd = project(&d);
-    let marks = d.home.join("marks");
+    let socket = crate::common::socket::IsolatedSocket::new();
+    let home = socket.dir.path().join("home");
+    let xdg = socket.dir.path().join("xdg");
+    let marks = home.join("marks");
     std::fs::create_dir_all(&marks).unwrap();
-    let marks = marks.display();
+    let marks_str = marks.display();
+    let mut cfg_toml = String::new();
     for (me, other) in [("ping", "pong"), ("pong", "ping")] {
         let script = format!(
-            "touch {marks}/{me}; i=0; while [ ! -e {marks}/{other} ] && [ $i -lt 100 ]; \
-             do sleep 0.02; i=$((i+1)); done; [ -e {marks}/{other} ] && echo met || echo alone"
+            "touch {marks_str}/{me}; i=0; while [ ! -e {marks_str}/{other} ] && [ $i -lt 100 ]; \
+             do sleep 0.02; i=$((i+1)); done; [ -e {marks_str}/{other} ] && echo met || echo alone"
         );
-        put(
-            &d,
-            &cwd,
-            &[
-                &format!("{me}:template.leaf"),
-                &format!(r#""{{{{ _.exec('{script}') }}}}""#),
-            ],
-        );
+        cfg_toml.push_str(&format!(
+            "[client.providers.{me}]\ntemplate.leaf = \"{{{{ _.exec('{script}') }}}}\"\n"
+        ));
     }
+    let cfg = xdg.join("beachcomber").join("config.toml");
+    std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cfg, cfg_toml).unwrap();
+    let d = TestDaemon::serve_in(socket, home, xdg);
+    let cwd = project(&d);
 
     let rows = json_rows(&d, &cwd, &["--filter", "source=rendered"]);
     for provider in ["ping", "pong"] {

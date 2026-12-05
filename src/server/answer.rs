@@ -193,7 +193,7 @@ impl TemplateHalf {
         let prior = has_put
             .then(|| {
                 cache
-                    .read_merged(&facet_ns, path, &[], registry, crate::cache::Layers::Source)
+                    .read_merged(&facet_ns, path, &[], registry, crate::cache::Layers::NoPut)
                     .map(|r| r.fields)
             })
             .flatten();
@@ -259,10 +259,7 @@ fn mark_untrusted(
                 if let Some(trusted_src) = prior_str {
                     *src = trusted_src;
                     let key_label = libbeachcomber::key::join(provider, at);
-                    let clear_key = format!(
-                        "{}:template.{}",
-                        provider, at
-                    );
+                    let clear_key = format!("{}:template.{}", provider, at);
                     let mut line = libbeachcomber::protocol::LogLine::new(
                         libbeachcomber::protocol::Level::Warn,
                         "trust",

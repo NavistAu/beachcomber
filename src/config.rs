@@ -625,6 +625,87 @@ impl Config {
         changed_any
     }
 
+    /// Gate live-reloaded acting-call edits (`exec`, `execa`, `url`, `plugin`,
+    /// remote `listening`) in user config files (`config.toml` and `conf.d/`).
+    ///
+    /// Non-acting edits reload immediately with zero prompt. Any added or
+    /// modified acting line in a file not yet approved at its current content
+    /// in the trust registry is excised via [`Self::excise`], which grafts
+    /// the prior trusted definition from `running` (`kept: true`) so the
+    /// daemon keeps serving without breaking, while surfacing a warning
+    /// pointing to `comb trust <file>`.
+    pub fn gate_acting_edits(&mut self, config_path: &Path, running: &Config) {
+        use crate::trust::{Standing, review};
+
+        let defaults_dir = Self::defaults_dir_for(config_path);
+        let prev_by_path: HashMap<&Path, &toml::Value> = running
+            .layers
+            .iter()
+            .map(|(p, v)| (p.as_path(), v))
+            .collect();
+        let trust_reg = crate::trust::load().ok();
+        let home = libbeachcomber::path::Home::from_env();
+
+        let mut errors = Vec::new();
+        for (file, layer) in self.layers.iter() {
+            if file.starts_with(&defaults_dir) {
+                continue;
+            }
+            let cur_acts: Vec<review::Item> = crate::project::items(layer, None)
+                .into_iter()
+                .filter(|it| it.class == review::Class::Acts)
+                .collect();
+            if cur_acts.is_empty() {
+                continue;
+            }
+            let prev_acts: Vec<review::Item> = prev_by_path
+                .get(file.as_path())
+                .map(|v| {
+                    crate::project::items(v, None)
+                        .into_iter()
+                        .filter(|it| it.class == review::Class::Acts)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let changed: Vec<review::Entry> = review::diff(&prev_acts, &cur_acts)
+                .into_iter()
+                .filter(|e| matches!(e.diff, review::Diff::Added | review::Diff::Changed { .. }))
+                .collect();
+            if changed.is_empty() {
+                continue;
+            }
+
+            let approved = trust_reg
+                .as_ref()
+                .and_then(|r| r.open(file).ok())
+                .is_some_and(|v| v.standing == Standing::Approved);
+            if approved {
+                continue;
+            }
+
+            let label = format!("config({})", file.display());
+            let shown = home.compact_path(file);
+            for entry in changed {
+                let Some((leaf, table)) = entry.item.key.split_last() else {
+                    continue;
+                };
+                if table.is_empty() {
+                    continue;
+                }
+                let table_name = table.join(".");
+                errors.push(format!(
+                    "{label}: [{table_name}] {leaf}: acting call changed and is not trusted \
+                     (run: comb trust {shown})"
+                ));
+            }
+        }
+
+        if !errors.is_empty() {
+            self.excise(&errors);
+        }
+    }
+
     /// One composition of `layers`, its errors its own checks': the rules
     /// each file breaks, a value the composition cannot hold, the watchdog.
     fn composed_from(

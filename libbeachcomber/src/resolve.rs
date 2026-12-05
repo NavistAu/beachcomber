@@ -874,22 +874,30 @@ impl<'a> Resolver<'a> {
                 if p.contains(':') {
                     continue;
                 }
+                let ref_label = match rest {
+                    Some(f) => crate::key::join(p, f),
+                    None => p.to_string(),
+                };
+                // A template-only ref has no data layer, so there is no data `put` to probe.
+                let coord = self.coord(&ref_label);
+                if matches!(
+                    self.memo.get(&coord),
+                    Some(Ok(Some(got))) if got.data.is_none()
+                ) {
+                    continue;
+                }
                 let put_key = match rest {
                     Some(f) => format!("{p}:put.{f}"),
                     None => format!("{p}:put"),
                 };
-                if self.fetch_ref(&put_key)?.and_then(|g| g.data).is_none() {
+                if self.peek_ref(&put_key)?.and_then(|g| g.data).is_none() {
                     continue;
                 }
                 let source_key = match rest {
                     Some(f) => format!("{p}:source.{f}"),
                     None => format!("{p}:source"),
                 };
-                let ref_label = match rest {
-                    Some(f) => crate::key::join(p, f),
-                    None => p.to_string(),
-                };
-                if let Some(trusted_val) = self.fetch_ref(&source_key)?.and_then(|g| g.data) {
+                if let Some(trusted_val) = self.peek_ref(&source_key)?.and_then(|g| g.data) {
                     // Prior trusted value stands: replace the put value in `bound` and warn.
                     match r {
                         Ref::Resolved(p, rest) => {
@@ -1055,6 +1063,20 @@ impl<'a> Resolver<'a> {
     ///
     /// An import whose name is not a library's address written as a string
     /// is not read: the render refuses it ([`evaluate`]).
+    /// Peek a daemon key without recording it in `self.order` (watch deps).
+    fn peek_ref(&mut self, key: &str) -> Result<Option<Got>, ResolveError> {
+        let path = match &self.inputs.slot {
+            Slot::Global => None,
+            Slot::Cwd => Some(self.inputs.cwd),
+            Slot::Path(p) => Some(p.as_str()),
+        };
+        match self.fetch.get(key, path, false, self.inputs.wait) {
+            Ok(Some(got)) => Ok(Some(got)),
+            Ok(None) | Err(FetchError::Rejected(_)) => Ok(None),
+            Err(e) => Err(ResolveError::Fetch(e)),
+        }
+    }
+
     fn closure(
         &mut self,
         src: &str,

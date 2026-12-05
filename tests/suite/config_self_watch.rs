@@ -683,7 +683,18 @@ data = "{{ 1 }}"
 result.n = "{{ data }}"
 "#;
     let lines = || std::fs::read_to_string(&counter).map_or(0, |text| text.lines().count());
-    rewrite(&live.env.drop_in("10-demo.toml"), source);
+    let drop_in = live.env.drop_in("10-demo.toml");
+    rewrite(&drop_in, source);
+    let mut reg = beachcomber::trust::load().unwrap();
+    let c = reg.closure(&drop_in).unwrap();
+    reg.approve(
+        &c,
+        beachcomber::trust::How::Api {
+            note: "test".into(),
+        },
+        true,
+    )
+    .unwrap();
     let at = proj.to_str().unwrap();
     live.until("demo.n", "demo.n", Some(at), json!(1)).await;
     // A slow machine can see the edit as two reloads, each forgetting the root
@@ -1285,7 +1296,18 @@ async fn an_evicted_sources_overtaken_run_is_not_run_again() {
     live.until_in_flight(1).await;
     let counted_body =
         gated("10m").replace("_.exec('while", "_.exec('echo run >> $HOME/runs; while");
-    rewrite(&live.env.drop_in("10-demo.toml"), &counted_body);
+    let drop_in = live.env.drop_in("10-demo.toml");
+    rewrite(&drop_in, &counted_body);
+    let mut reg = beachcomber::trust::load().unwrap();
+    let c = reg.closure(&drop_in).unwrap();
+    reg.approve(
+        &c,
+        beachcomber::trust::How::Api {
+            note: "test".into(),
+        },
+        true,
+    )
+    .unwrap();
     // The edit's reload is in force once the registry's template is.
     rewrite(
         &live.env.drop_in("20-z.toml"),

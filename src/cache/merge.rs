@@ -62,6 +62,8 @@ pub enum Layers {
     All,
     Put,
     Source,
+    /// Everything except runtime `comb put` records (config seeds, sources, memos).
+    NoPut,
     Cache,
 }
 
@@ -226,6 +228,15 @@ impl Cache {
         at: Option<&str>,
         out: &mut MergedRead,
     ) -> bool {
+        Self::merge_static_records_inner(entry, at, out, true)
+    }
+
+    fn merge_static_records_inner(
+        entry: &CacheEntry,
+        at: Option<&str>,
+        out: &mut MergedRead,
+        include_puts: bool,
+    ) -> bool {
         let mut seeds = false;
         for (file, src) in &entry.configs {
             if src.fields.is_empty() {
@@ -241,7 +252,7 @@ impl Cache {
             seeds = true;
         }
         let memos = Self::merge_memos(entry, at, out);
-        let puts = Self::merge_puts(entry, at, out);
+        let puts = include_puts && Self::merge_puts(entry, at, out);
         seeds | memos | puts
     }
 
@@ -495,7 +506,7 @@ impl Cache {
                 fields: HashMap::new(),
                 records: HashMap::new(),
             };
-            let cuts = layers != Layers::Source && !entry.puts.is_empty();
+            let cuts = !matches!(layers, Layers::Source | Layers::NoPut) && !entry.puts.is_empty();
             let target = if !cuts { &mut out } else { &mut local };
             let mut hit = false;
             if layers != Layers::Put && visited.iter().any(|i| i.root == *layer) {
@@ -510,7 +521,12 @@ impl Cache {
                 );
             }
             if layers != Layers::Source {
-                hit |= Self::merge_static_records(&entry, layer.address(), target);
+                hit |= Self::merge_static_records_inner(
+                    &entry,
+                    layer.address(),
+                    target,
+                    layers != Layers::NoPut,
+                );
             }
             if hit && cuts && out.fields.is_empty() && out.records.is_empty() {
                 // nothing farther to merge into: the layer's read is the read
