@@ -203,6 +203,7 @@ fn release_targets(old: &str) -> Vec<Target> {
             ]),
         },
         t("libbeachcomber/Cargo.toml", 1),
+        t("sdks/c/Makefile", 1),
         t("sdks/node/package.json", 1),
         t("sdks/node/package-lock.json", 2),
         t("sdks/python/pyproject.toml", 1),
@@ -210,12 +211,14 @@ fn release_targets(old: &str) -> Vec<Target> {
         t("packaging/aur/beachcomber/PKGBUILD", 1),
         t("packaging/aur/beachcomber-bin/PKGBUILD", 1),
         t("packaging/aur/libbeachcomber/PKGBUILD", 1),
+        t("packaging/deb-csdk/build.sh", 1),
+        t("packaging/rpm-csdk/build.sh", 1),
         t("packaging/nix/flake.nix", 1),
         t(".github/workflows/release.yml", 1),
-        t("README.md", 8),
+        t("README.md", 9),
         t("website/docs/ecosystem/c-sdk.md", 4),
         t("website/docs/getting-started/installation.md", 8),
-        t("website/docs/reference/protocol-reference.md", 1),
+        t("website/docs/reference/protocol-reference.md", 2),
         Target {
             path: format!("sdks/lua/rockspec/libbeachcomber-{old}-1.rockspec"),
             expected: 2,
@@ -534,6 +537,7 @@ mod tests {
             "Cargo.toml",
             "Cargo.lock",
             "libbeachcomber/Cargo.toml",
+            "sdks/c/Makefile",
             "sdks/node/package.json",
             "sdks/node/package-lock.json",
             "sdks/python/pyproject.toml",
@@ -541,6 +545,8 @@ mod tests {
             "packaging/aur/beachcomber/PKGBUILD",
             "packaging/aur/beachcomber-bin/PKGBUILD",
             "packaging/aur/libbeachcomber/PKGBUILD",
+            "packaging/deb-csdk/build.sh",
+            "packaging/rpm-csdk/build.sh",
             "packaging/nix/flake.nix",
             ".github/workflows/release.yml",
             "README.md",
@@ -551,7 +557,7 @@ mod tests {
         ] {
             assert!(paths.contains(&expected), "missing target: {expected}");
         }
-        assert_eq!(t.len(), 17, "manifest should be exactly 17 files");
+        assert_eq!(t.len(), 20, "manifest should be exactly 20 files");
     }
 
     #[test]
@@ -572,7 +578,7 @@ mod tests {
     fn release_targets_expected_counts_are_right() {
         let t = release_targets("0.6.1");
         let by_path = |p: &str| t.iter().find(|x| x.path == p).unwrap().expected;
-        assert_eq!(by_path("README.md"), 8);
+        assert_eq!(by_path("README.md"), 9);
         assert_eq!(by_path("Cargo.lock"), 3);
         assert_eq!(by_path("sdks/node/package-lock.json"), 2);
         assert_eq!(
@@ -582,6 +588,6 @@ mod tests {
         assert_eq!(by_path("Cargo.toml"), 3);
         // Total occurrences the tool will rewrite across the tree.
         let total: usize = t.iter().map(|x| x.expected).sum();
-        assert_eq!(total, 40);
+        assert_eq!(total, 45);
     }
 }
