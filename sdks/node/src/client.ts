@@ -133,20 +133,32 @@ export class WatchStream implements AsyncIterable<WatchEvent> {
  * `status`, `hello` and `introspect` address no directory and need no
  * connection of their own, so they are the client's alone.
  */
+const sessionFinalizer = new FinalizationRegistry<{ tp: Transport; handle: SessionHandle }>((held) => {
+  held.tp.closeSession(held.handle);
+});
+
+const clientFinalizer = new FinalizationRegistry<{ tp: Transport; handle: ClientHandle }>((held) => {
+  held.tp.freeClient(held.handle);
+});
+
 export class Session {
   private closed = false;
+  private freed = false;
+  private inflight = 0;
 
   constructor(
     private readonly tp: Transport,
     private readonly handle: SessionHandle,
-  ) {}
+  ) {
+    sessionFinalizer.register(this, { tp, handle }, this);
+  }
 
   /**
    * Set this session's directory: every later `get` that names no `cwd`, and
    * `put` and `refresh` that name no `path`, address it.
    */
   async setContext(repoPath: string): Promise<void> {
-    unwrap(await this.tp.sessionSetContext(this.#open(), repoPath), this.tp.libraryVersion);
+    unwrap(await this.#track((h) => this.tp.sessionSetContext(h, repoPath)), this.tp.libraryVersion);
   }
 
   /**
@@ -156,7 +168,7 @@ export class Session {
    */
   async get(key: string, opts: GetOptions = {}): Promise<unknown> {
     return unwrap(
-      await this.tp.sessionGet(this.#open(), key, opts.cwd, envJsonOf(opts.env), opts.force === true, opts.wait),
+      await this.#track((h) => this.tp.sessionGet(h, key, opts.cwd, envJsonOf(opts.env), opts.force === true, opts.wait)),
       this.tp.libraryVersion,
     );
   }
@@ -171,7 +183,7 @@ export class Session {
    */
   async io(putKey: string, getKey: string, input: unknown, opts: IoOptions = {}): Promise<unknown> {
     return unwrap(
-      await this.tp.sessionIo(this.#open(), putKey, getKey, ioInputOf(input), opts.cwd, envJsonOf(opts.env), ioCallOptions(opts)),
+      await this.#track((h) => this.tp.sessionIo(h, putKey, getKey, ioInputOf(input), opts.cwd, envJsonOf(opts.env), ioCallOptions(opts))),
       this.tp.libraryVersion,
     );
   }
@@ -181,20 +193,38 @@ export class Session {
    * directory (`setContext`) when `path` is omitted.
    */
   async refresh(key: string, path?: string): Promise<void> {
-    unwrap(await this.tp.sessionRefresh(this.#open(), key, path), this.tp.libraryVersion);
+    unwrap(await this.#track((h) => this.tp.sessionRefresh(h, key, path)), this.tp.libraryVersion);
   }
 
   /** Store data in the cache under the given key, at `path` or the session's directory. */
   async put(key: string, data: unknown, opts?: { ttl?: string; path?: string; persist?: boolean }): Promise<void> {
-    const jsonData = JSON.stringify(data);
-    unwrap(await this.tp.sessionPut(this.#open(), key, jsonData, opts?.ttl, opts?.path, opts?.persist ?? false), this.tp.libraryVersion);
+    const jsonData = JSON.stringify(data === undefined ? null : data);
+    unwrap(await this.#track((h) => this.tp.sessionPut(h, key, jsonData, opts?.ttl, opts?.path, opts?.persist ?? false)), this.tp.libraryVersion);
   }
 
-  /** Close the session handle. */
+  /** Close the session handle. Defers native free until any in-flight async call settles. */
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.tp.closeSession(this.handle);
+    sessionFinalizer.unregister(this);
+    if (this.inflight === 0 && !this.freed) {
+      this.freed = true;
+      this.tp.closeSession(this.handle);
+    }
+  }
+
+  async #track<T>(fn: (h: SessionHandle) => Promise<T>): Promise<T> {
+    const h = this.#open();
+    this.inflight++;
+    try {
+      return await fn(h);
+    } finally {
+      this.inflight--;
+      if (this.closed && this.inflight === 0 && !this.freed) {
+        this.freed = true;
+        this.tp.closeSession(this.handle);
+      }
+    }
   }
 
   /**
@@ -215,7 +245,7 @@ export interface ClientOptions {
   /**
    * How long one read or write on the daemon's socket may take, in
    * milliseconds (`bc_client_new`'s `timeout_ms`). Unset, the library's
-   * default applies (100); this SDK has none of its own. 0 is refused.
+   * default applies (250); this SDK has none of its own. 0 is refused.
    * Over the subprocess transport it bounds each spawned `comb`.
    */
   timeoutMs?: number;
@@ -291,6 +321,8 @@ export class Client {
   private readonly tp: Transport;
   private readonly handle: ClientHandle;
   private closed = false;
+  private freed = false;
+  private inflight = 0;
 
   constructor(opts: ClientOptions = {}) {
     this.tp = selectTransport();
@@ -301,6 +333,7 @@ export class Client {
       autostart: opts.autostart,
       exec: opts.exec,
     });
+    clientFinalizer.register(this, { tp: this.tp, handle: this.handle }, this);
   }
 
   /** Which transport this client is using: `"ffi"` (koffi) or `"subprocess"` (comb CLI). */
@@ -325,7 +358,7 @@ export class Client {
    */
   async get(key: string, opts: GetOptions = {}): Promise<unknown> {
     return unwrap(
-      await this.tp.get(this.#open(), key, opts.cwd, envJsonOf(opts.env), opts.force === true, opts.wait),
+      await this.#track((h) => this.tp.get(h, key, opts.cwd, envJsonOf(opts.env), opts.force === true, opts.wait)),
       this.tp.libraryVersion,
     );
   }
@@ -340,7 +373,7 @@ export class Client {
    */
   async io(putKey: string, getKey: string, input: unknown, opts: IoOptions = {}): Promise<unknown> {
     return unwrap(
-      await this.tp.io(this.#open(), putKey, getKey, ioInputOf(input), opts.cwd, envJsonOf(opts.env), ioCallOptions(opts)),
+      await this.#track((h) => this.tp.io(h, putKey, getKey, ioInputOf(input), opts.cwd, envJsonOf(opts.env), ioCallOptions(opts))),
       this.tp.libraryVersion,
     );
   }
@@ -352,7 +385,7 @@ export class Client {
    * @param path  Optional repository path.
    */
   async refresh(key: string, path?: string): Promise<void> {
-    unwrap(await this.tp.refresh(this.#open(), key, path), this.tp.libraryVersion);
+    unwrap(await this.#track((h) => this.tp.refresh(h, key, path)), this.tp.libraryVersion);
   }
 
   /**
@@ -363,13 +396,13 @@ export class Client {
    * @param opts  Optional ttl string and path.
    */
   async put(key: string, data: unknown, opts?: { ttl?: string; path?: string; persist?: boolean }): Promise<void> {
-    const jsonData = JSON.stringify(data);
-    unwrap(await this.tp.put(this.#open(), key, jsonData, opts?.ttl, opts?.path, opts?.persist ?? false), this.tp.libraryVersion);
+    const jsonData = JSON.stringify(data === undefined ? null : data);
+    unwrap(await this.#track((h) => this.tp.put(h, key, jsonData, opts?.ttl, opts?.path, opts?.persist ?? false)), this.tp.libraryVersion);
   }
 
   /** Query daemon protocol and version information. */
   async hello(): Promise<HelloInfo> {
-    return parseHello(unwrap(await this.tp.hello(this.#open()), this.tp.libraryVersion));
+    return parseHello(unwrap(await this.#track((h) => this.tp.hello(h)), this.tp.libraryVersion));
   }
 
   /**
@@ -384,13 +417,13 @@ export class Client {
   ): Promise<IntrospectResponse> {
     const optionsJson =
       opts?.durationSecs !== undefined ? JSON.stringify({ duration_secs: opts.durationSecs }) : undefined;
-    const data = unwrap(await this.tp.introspect(this.#open(), subject, optionsJson), this.tp.libraryVersion);
+    const data = unwrap(await this.#track((h) => this.tp.introspect(h, subject, optionsJson)), this.tp.libraryVersion);
     return parseIntrospect(subject, data);
   }
 
   /** Return cache rows from the daemon. */
   async status(): Promise<CacheRow[]> {
-    return parseCacheRows(unwrap(await this.tp.status(this.#open()), this.tp.libraryVersion), this.tp.libraryVersion);
+    return parseCacheRows(unwrap(await this.#track((h) => this.tp.status(h)), this.tp.libraryVersion), this.tp.libraryVersion);
   }
 
   /**
@@ -406,7 +439,7 @@ export class Client {
    */
   async eval(templateStr: string, opts: ReadOptions = {}): Promise<unknown> {
     return unwrap(
-      await this.tp.evaluate(this.#open(), templateStr, opts.cwd, envJsonOf(opts.env)),
+      await this.#track((h) => this.tp.evaluate(h, templateStr, opts.cwd, envJsonOf(opts.env))),
       this.tp.libraryVersion,
     );
   }
@@ -422,6 +455,9 @@ export class Client {
    */
   async watch(key: string, opts: ReadOptions = {}): Promise<WatchStream> {
     const handle = this.tp.openWatch(this.#open(), key, opts.cwd, envJsonOf(opts.env));
+    if (!handle) {
+      throw new IoError('bc_watch_open returned NULL (allocation failure)', this.tp.libraryVersion);
+    }
     return new WatchStream(this.tp, handle);
   }
 
@@ -432,11 +468,29 @@ export class Client {
     return new Session(this.tp, this.tp.openSession(this.#open()));
   }
 
-  /** Release the underlying client handle. Idempotent. */
+  /** Release the underlying client handle. Idempotent; defers native free until in-flight calls settle. */
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.tp.freeClient(this.handle);
+    clientFinalizer.unregister(this);
+    if (this.inflight === 0 && !this.freed) {
+      this.freed = true;
+      this.tp.freeClient(this.handle);
+    }
+  }
+
+  async #track<T>(fn: (h: ClientHandle) => Promise<T>): Promise<T> {
+    const h = this.#open();
+    this.inflight++;
+    try {
+      return await fn(h);
+    } finally {
+      this.inflight--;
+      if (this.closed && this.inflight === 0 && !this.freed) {
+        this.freed = true;
+        this.tp.freeClient(this.handle);
+      }
+    }
   }
 
   /**

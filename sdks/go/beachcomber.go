@@ -35,6 +35,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/ebitengine/purego"
 )
@@ -144,14 +145,16 @@ type WatchStream struct {
 // kind timeout (errors.Is(err, ErrTimeout)). It returns nil, nil once the
 // stream has ended — the daemon closed it, or Cancel or Close was called.
 func (w *WatchStream) NextEvent(timeoutMs ...int32) (*WatchEvent, error) {
-	if w.handle == 0 {
+	h := atomic.LoadUintptr(&w.handle)
+	if h == 0 {
 		return nil, nil
 	}
 	wait := int32(-1)
 	if len(timeoutMs) > 0 {
 		wait = timeoutMs[0]
 	}
-	env, err := w.lib.callWatch(w.lib.bcWatchNext, w.handle, i32arg(wait))
+	env, err := w.lib.callWatch(w.lib.bcWatchNext, h, i32arg(wait))
+	runtime.KeepAlive(w)
 	if err != nil {
 		return nil, err
 	}
@@ -179,8 +182,9 @@ func (w *WatchStream) NextEvent(timeoutMs ...int32) (*WatchEvent, error) {
 // nil, nil at once (see bc_watch_cancel's documentation), as does every
 // later one. The handle stays allocated until Close.
 func (w *WatchStream) Cancel() error {
-	if w.handle != 0 {
-		purego.SyscallN(w.lib.bcWatchCancel, w.handle)
+	if h := atomic.LoadUintptr(&w.handle); h != 0 {
+		purego.SyscallN(w.lib.bcWatchCancel, h)
+		runtime.KeepAlive(w)
 	}
 	return nil
 }
@@ -189,19 +193,18 @@ func (w *WatchStream) Cancel() error {
 // must not race a NextEvent call still in flight on the same handle; Cancel
 // first, from the other goroutine, to end one.
 func (w *WatchStream) Close() error {
-	if w.handle != 0 {
-		purego.SyscallN(w.lib.bcWatchCancel, w.handle)
-		purego.SyscallN(w.lib.bcWatchFree, w.handle)
-		w.handle = 0
+	if h := atomic.SwapUintptr(&w.handle, 0); h != 0 {
+		purego.SyscallN(w.lib.bcWatchCancel, h)
+		purego.SyscallN(w.lib.bcWatchFree, h)
 		runtime.SetFinalizer(w, nil)
 	}
 	return nil
 }
 
 func (w *WatchStream) finalize() {
-	if w.handle != 0 {
-		purego.SyscallN(w.lib.bcWatchCancel, w.handle)
-		purego.SyscallN(w.lib.bcWatchFree, w.handle)
+	if h := atomic.SwapUintptr(&w.handle, 0); h != 0 {
+		purego.SyscallN(w.lib.bcWatchCancel, h)
+		purego.SyscallN(w.lib.bcWatchFree, h)
 	}
 }
 
@@ -240,7 +243,7 @@ func WithAutostart(enabled bool) Option {
 
 // WithTimeoutMs sets how long one read or write on the daemon's socket may
 // take, in milliseconds (bc_client_new's timeout_ms). Left out, the
-// library's default applies (100ms); this SDK has none of its own. 0 is
+// library's default applies (250ms); this SDK has none of its own. 0 is
 // refused: the client's first operation fails with kind parse_error.
 func WithTimeoutMs(ms uint64) Option {
 	return func(opts map[string]interface{}) { opts["timeout_ms"] = ms }
@@ -294,20 +297,19 @@ func optionsJSON(options ...Option) string {
 // kind io_error; Close itself is idempotent.
 func (c *Client) Close() error {
 	c.finalize()
-	c.handle = 0
 	runtime.SetFinalizer(c, nil)
 	return nil
 }
 
 func (c *Client) finalize() {
-	if c.handle != 0 {
-		purego.SyscallN(c.lib.bcClientFree, c.handle)
+	if h := atomic.SwapUintptr(&c.handle, 0); h != 0 {
+		purego.SyscallN(c.lib.bcClientFree, h)
 	}
 }
 
 // open is the error every operation on a closed client returns.
 func (c *Client) open() error {
-	if c.handle == 0 {
+	if atomic.LoadUintptr(&c.handle) == 0 {
 		return &Error{Kind: "io_error", Message: "the client is closed", LibraryVersion: c.lib.version}
 	}
 	return nil
@@ -401,6 +403,7 @@ func (c *Client) Get(key, cwd string, env map[string]string, options ...GetOptio
 	runtime.KeepAlive(cwdBuf)
 	runtime.KeepAlive(envBuf)
 	runtime.KeepAlive(optBuf)
+	runtime.KeepAlive(c)
 	if err != nil {
 		return nil, err
 	}
@@ -426,6 +429,7 @@ func (c *Client) Eval(templateStr, cwd string, env map[string]string) (interface
 	runtime.KeepAlive(tplBuf)
 	runtime.KeepAlive(cwdBuf)
 	runtime.KeepAlive(envBuf)
+	runtime.KeepAlive(c)
 	if err != nil {
 		return nil, err
 	}
@@ -443,6 +447,7 @@ func (c *Client) Refresh(key string, path string) error {
 	_, err := c.lib.call(c.lib.bcRefresh, c.handle, ptrOf(keyBuf), ptrOf(pathBuf))
 	runtime.KeepAlive(keyBuf)
 	runtime.KeepAlive(pathBuf)
+	runtime.KeepAlive(c)
 	return err
 }
 
@@ -452,6 +457,7 @@ func (c *Client) Status() ([]CacheRow, error) {
 		return nil, err
 	}
 	data, err := c.lib.call(c.lib.bcStatus, c.handle)
+	runtime.KeepAlive(c)
 	if err != nil {
 		return nil, err
 	}
@@ -465,6 +471,7 @@ func (c *Client) Session() (*Session, error) {
 		return nil, err
 	}
 	r1, _, _ := purego.SyscallN(c.lib.bcSessionOpen, c.handle)
+	runtime.KeepAlive(c)
 	s := &Session{lib: c.lib, handle: r1}
 	runtime.SetFinalizer(s, func(s *Session) { s.finalize() })
 	return s, nil
@@ -476,6 +483,7 @@ func (c *Client) Hello() (*HelloInfo, error) {
 		return nil, err
 	}
 	data, err := c.lib.call(c.lib.bcHello, c.handle)
+	runtime.KeepAlive(c)
 	if err != nil {
 		return nil, err
 	}
@@ -501,6 +509,7 @@ func (c *Client) Put(key string, data interface{}, ttl, path string, persist boo
 	runtime.KeepAlive(dataBuf)
 	runtime.KeepAlive(ttlBuf)
 	runtime.KeepAlive(pathBuf)
+	runtime.KeepAlive(c)
 	return err
 }
 
@@ -528,6 +537,7 @@ func (c *Client) Io(putKey, getKey string, input interface{}, cwd string, env ma
 	runtime.KeepAlive(cwdBuf)
 	runtime.KeepAlive(envBuf)
 	runtime.KeepAlive(optBuf)
+	runtime.KeepAlive(c)
 	if err != nil {
 		return nil, err
 	}
@@ -551,6 +561,7 @@ func (c *Client) Introspect(subject IntrospectSubject, durationSecs ...uint64) (
 	data, err := c.lib.call(c.lib.bcIntrospect, c.handle, ptrOf(subjectBuf), ptrOf(optsBuf))
 	runtime.KeepAlive(subjectBuf)
 	runtime.KeepAlive(optsBuf)
+	runtime.KeepAlive(c)
 	if err != nil {
 		return nil, err
 	}
@@ -572,6 +583,7 @@ func (c *Client) Watch(key, cwd string, env map[string]string) (*WatchStream, er
 	runtime.KeepAlive(keyBuf)
 	runtime.KeepAlive(cwdBuf)
 	runtime.KeepAlive(envBuf)
+	runtime.KeepAlive(c)
 	if r1 == 0 {
 		return nil, &Error{Kind: "io_error", Message: "beachcomber: bc_watch_open: allocation failure", LibraryVersion: c.lib.version}
 	}

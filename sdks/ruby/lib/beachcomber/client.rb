@@ -94,6 +94,12 @@ module Beachcomber
     def initialize(handle)
       @handle = handle
       @closed = false
+      @mutex = Mutex.new
+      ObjectSpace.define_finalizer(self, self.class.finalizer(handle))
+    end
+
+    def self.finalizer(handle)
+      proc { Beachcomber::FFI.close_session(handle) }
     end
 
     # Sets this session's directory: every later {#get} that names no +cwd+,
@@ -159,13 +165,18 @@ module Beachcomber
       nil
     end
 
-    # Closes the underlying connection. Idempotent.
+    # Closes the underlying connection. Idempotent and thread-safe.
     def close
-      return if @closed
+      handle = @mutex.synchronize do
+        return if @closed
 
-      @closed = true
-      Beachcomber::FFI.close_session(@handle)
-      @handle = nil
+        @closed = true
+        h = @handle
+        @handle = nil
+        ObjectSpace.undefine_finalizer(self)
+        h
+      end
+      Beachcomber::FFI.close_session(handle) if handle
     end
 
     private
@@ -199,7 +210,7 @@ module Beachcomber
     #   library's discovery.
     # @param timeout_ms [Integer, nil] how long one read or write on the
     #   socket may take, in milliseconds; at least 1. nil is the library's
-    #   default (100).
+    #   default (250).
     # @param connect_timeout_ms [Integer, nil] how long connecting keeps
     #   retrying before it gives up, in milliseconds; 0 is one attempt. nil
     #   is the library's default (1500).
@@ -217,6 +228,7 @@ module Beachcomber
         autostart: autostart, exec: exec,
       )
       @handle = Beachcomber::FFI.new_client(options)
+      @mutex = Mutex.new
       ObjectSpace.define_finalizer(self, self.class.finalizer(@handle))
     end
 
@@ -373,11 +385,15 @@ module Beachcomber
     # Frees the client's handle. Idempotent; a later operation fails. The
     # finalizer frees it when a client is never closed.
     def close
-      return if @handle.nil?
+      handle = @mutex.synchronize do
+        return if @handle.nil?
 
-      ObjectSpace.undefine_finalizer(self)
-      Beachcomber::FFI.free_client(@handle)
-      @handle = nil
+        h = @handle
+        @handle = nil
+        ObjectSpace.undefine_finalizer(self)
+        h
+      end
+      Beachcomber::FFI.free_client(handle) if handle
     end
 
     private

@@ -140,8 +140,10 @@ class NativeLib:
     def _decode_envelope(self, ptr: Optional[int]) -> dict:
         if not ptr:
             raise ParseError("native call returned NULL", self.version)
-        raw = ctypes.cast(ptr, ctypes.c_char_p).value
-        self._cdll.bc_string_free(ptr)
+        try:
+            raw = ctypes.cast(ptr, ctypes.c_char_p).value
+        finally:
+            self._cdll.bc_string_free(ptr)
         if raw is None:
             raise ParseError("native call returned an empty envelope", self.version)
         try:

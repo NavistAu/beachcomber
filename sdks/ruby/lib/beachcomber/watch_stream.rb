@@ -16,6 +16,15 @@ module Beachcomber
     def initialize(handle)
       @handle = handle
       @closed = false
+      @mutex = Mutex.new
+      ObjectSpace.define_finalizer(self, self.class.finalizer(handle))
+    end
+
+    def self.finalizer(handle)
+      proc do
+        Beachcomber::FFI.cancel_watch(handle)
+        Beachcomber::FFI.free_watch(handle)
+      end
     end
 
     # Yields a WatchEvent per emitted change until the stream ends.
@@ -65,13 +74,21 @@ module Beachcomber
       nil
     end
 
-    # Cancels the stream and frees its handle. Idempotent.
+    # Cancels the stream and frees its handle. Idempotent and thread-safe.
     def close
-      return if @closed
+      handle = @mutex.synchronize do
+        return if @closed
 
-      @closed = true
-      Beachcomber::FFI.cancel_watch(@handle)
-      Beachcomber::FFI.free_watch(@handle)
+        @closed = true
+        h = @handle
+        @handle = nil
+        ObjectSpace.undefine_finalizer(self)
+        h
+      end
+      return unless handle
+
+      Beachcomber::FFI.cancel_watch(handle)
+      Beachcomber::FFI.free_watch(handle)
     end
   end
 end

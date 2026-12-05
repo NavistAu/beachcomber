@@ -102,6 +102,7 @@ interface SubprocessClientHandle {
   socketPath: string | undefined;
   timeoutMs: number | undefined;
   exec: boolean;
+  autostart: boolean | undefined;
 }
 
 interface SubprocessSessionHandle {
@@ -161,10 +162,13 @@ function renderVars(envJson: string | undefined): NodeJS.ProcessEnv {
   return envJson === undefined ? process.env : (JSON.parse(envJson) as Record<string, string>);
 }
 
-/** `--socket`: the client's option, else this process's `$BEACHCOMBER_SOCKET`. */
+/** `--socket` and `--no-autostart` global flags. */
 function socketArgs(handle: SubprocessClientHandle): string[] {
   const socket = handle.socketPath || process.env['BEACHCOMBER_SOCKET'];
-  return socket ? ['--socket', socket] : [];
+  const args: string[] = [];
+  if (socket) args.push('--socket', socket);
+  if (handle.autostart === false) args.push('--no-autostart');
+  return args;
 }
 
 /** `--no-exec` unless the client was made with `exec: true`. */
@@ -259,10 +263,11 @@ function cliGet(
     };
   }
   const vars = renderVars(envJson);
-  const args = [...colourArgs(vars), ...execArgs(handle), 'get', '-f', 'json', key, ...pathArgs(path_)];
+  const args = [...colourArgs(vars), ...execArgs(handle), 'get', '-f', 'json', ...pathArgs(path_)];
   if (force) args.push('--force');
   // `=` keeps a wait that starts with `-` the flag's value.
   if (wait !== undefined) args.push(`--wait=${wait}`);
+  args.push('--', key);
   const { code, stdout, stderr } = runComb(handle, args, vars);
   return getEnvelope(key, code, stdout, stderr);
 }
@@ -315,11 +320,12 @@ function cliIo(
   options: { force: boolean; wait: string | undefined; ttl: string | undefined; persist: boolean },
 ): Envelope {
   const vars = renderVars(envJson);
-  const args = [...colourArgs(vars), ...execArgs(handle), 'io', '-f', 'json', putKey, getKey, ...pathArgs(path_)];
+  const args = [...colourArgs(vars), ...execArgs(handle), 'io', '-f', 'json', ...pathArgs(path_)];
   if (options.force) args.push('--force');
   if (options.wait !== undefined) args.push(`--wait=${options.wait}`);
   if (options.ttl !== undefined) args.push(`--ttl=${options.ttl}`);
   if (options.persist) args.push('--persist');
+  args.push('--', putKey, getKey);
   const { code, stdout, stderr } = runComb(handle, args, vars, input);
   const placeholder = /^error: .*(input has no field|input field .* is not a string or number|needs input, and there is none)/m.exec(stderr);
   if (code !== 0 && placeholder !== null) {
@@ -364,10 +370,10 @@ function cliPut(
   path_: string | undefined,
   persist: boolean,
 ): Envelope {
-  const args = ['put', key, jsonData];
+  const args = ['put', ...pathArgs(path_)];
   if (ttl !== undefined) args.push('--ttl', ttl);
   if (persist) args.push('--persist');
-  args.push(...pathArgs(path_));
+  args.push('--', key, jsonData);
   const { code, stderr } = runComb(handle, args);
   if (code !== 0) return envelopeFromFailure(stderr);
   return { ok: true, data: null };
@@ -381,7 +387,7 @@ function cliPut(
  * daemon at all.
  */
 function cliRefresh(handle: SubprocessClientHandle, key: string, path_: string | undefined): Envelope {
-  const args = ['refresh', key, ...pathArgs(path_)];
+  const args = ['refresh', ...pathArgs(path_), '--', key];
   const { code, stderr } = runComb(handle, args);
   if (code !== 0) {
     const mismatch = protocolRefusal(stderr);
@@ -428,8 +434,9 @@ function cliOpenWatch(
     'watch',
     '-f',
     'json',
-    key,
     ...pathArgs(path_),
+    '--',
+    key,
   ];
   const child = spawn(handle.combBin, args, { env: vars, stdio: ['ignore', 'pipe', 'pipe'] });
   const w: SubprocessWatchHandle = {
@@ -454,7 +461,9 @@ function cliOpenWatch(
   });
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
-    w.stderr += chunk;
+    if (w.stderr.length < 65536) {
+      w.stderr += chunk.slice(0, 65536 - w.stderr.length);
+    }
   });
   child.on('error', (err: NodeJS.ErrnoException) => {
     w.spawnError = err;
@@ -565,6 +574,7 @@ export function createSubprocessTransport(): Transport {
         socketPath: options.socketPath,
         timeoutMs: options.timeoutMs,
         exec: options.exec === true,
+        autostart: options.autostart,
       };
     },
     freeClient() {

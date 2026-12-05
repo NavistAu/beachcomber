@@ -241,10 +241,11 @@ class WatchStream:
 
     def close(self) -> None:
         """End the stream and free the underlying native watch handle."""
-        if self._ptr is not None:
-            self._lib.call_void("bc_watch_cancel", self._ptr)
-            self._lib.call_void("bc_watch_free", self._ptr)
-            self._ptr = None
+        ptr = self._ptr
+        self._ptr = None
+        if ptr is not None:
+            self._lib.call_void("bc_watch_cancel", ptr)
+            self._lib.call_void("bc_watch_free", ptr)
 
     def __enter__(self) -> "WatchStream":
         return self
@@ -265,7 +266,7 @@ class Client:
             its per-user default).
         timeout_ms: How long one read or write on the socket may take, in
             milliseconds; at least 1. ``None`` is the library's default
-            (100).
+            (250).
         connect_timeout_ms: How long connecting keeps retrying before it
             gives up, in milliseconds; ``0`` is one attempt. ``None`` is the
             library's default (1500).
@@ -316,9 +317,10 @@ class Client:
 
     def close(self) -> None:
         """Free the underlying native client handle."""
-        if self._ptr is not None:
-            self._lib.call_void("bc_client_free", self._ptr)
-            self._ptr = None
+        ptr = self._ptr
+        self._ptr = None
+        if ptr is not None:
+            self._lib.call_void("bc_client_free", ptr)
 
     def __del__(self) -> None:
         self.close()
@@ -579,7 +581,7 @@ class Session:
         # Held so the client is not freed while its session is open.
         self._client = client
         self._lib = client._lib
-        ptr = self._lib.call_ptr("bc_session_open", client._ptr)
+        ptr = self._lib.call_ptr("bc_session_open", client._handle())
         if not ptr:
             raise IoError("bc_session_open returned NULL (allocation failure)", self._lib.version)
         self._ptr = ptr
@@ -594,9 +596,10 @@ class Session:
 
     def close(self) -> None:
         """Close and free the underlying native session handle."""
-        if self._ptr is not None:
-            self._lib.call_void("bc_session_close", self._ptr)
-            self._ptr = None
+        ptr = self._ptr
+        self._ptr = None
+        if ptr is not None:
+            self._lib.call_void("bc_session_close", ptr)
 
     def __del__(self) -> None:
         self.close()

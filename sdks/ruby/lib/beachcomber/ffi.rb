@@ -108,37 +108,38 @@ module Beachcomber
     end
 
     def self.finish_load!(handle, path)
+      check_symbols!(handle, path)
+      fn = bind_functions!(handle)
       @handle       = handle
       @library_path = path
-      check_symbols!
-      bind_functions!
+      @fn           = fn
       @handle
     end
     private_class_method :finish_load!
 
-    def self.symbol_present?(name)
-      @handle[name]
+    def self.symbol_present?(handle, name)
+      handle[name]
       true
     rescue Fiddle::DLError
       false
     end
     private_class_method :symbol_present?
 
-    def self.check_symbols!
-      missing = REQUIRED_SYMBOLS.reject { |sym| symbol_present?(sym) }
+    def self.check_symbols!(handle, path)
+      missing = REQUIRED_SYMBOLS.reject { |sym| symbol_present?(handle, sym) }
       return if missing.empty?
 
       raise Beachcomber::LibrarySymbolError.new(
-        "#{@library_path} is missing required symbol(s): #{missing.join(', ')}",
-        library_version: safe_version_for_error,
+        "#{path} is missing required symbol(s): #{missing.join(', ')}",
+        library_version: safe_version_for_error(handle),
       )
     end
     private_class_method :check_symbols!
 
-    def self.safe_version_for_error
-      return 'unknown' unless symbol_present?('bc_version')
+    def self.safe_version_for_error(handle)
+      return 'unknown' unless symbol_present?(handle, 'bc_version')
 
-      fn = Fiddle::Function.new(@handle['bc_version'], [], VOIDP)
+      fn = Fiddle::Function.new(handle['bc_version'], [], VOIDP)
       ptr = fn.call
       ptr.null? ? 'unknown' : ptr.to_s
     rescue StandardError
@@ -146,37 +147,37 @@ module Beachcomber
     end
     private_class_method :safe_version_for_error
 
-    def self.bind_functions!
-      @fn = {
-        bc_version: fnew('bc_version', [], VOIDP),
-        bc_client_new: fnew('bc_client_new', [VOIDP], VOIDP),
-        bc_client_free: fnew('bc_client_free', [VOIDP], VOID),
-        bc_string_free: fnew('bc_string_free', [VOIDP], VOID),
-        bc_get: fnew('bc_get', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
-        bc_put: fnew('bc_put', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, INT], VOIDP),
-        bc_io: fnew('bc_io', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
-        bc_refresh: fnew('bc_refresh', [VOIDP, VOIDP, VOIDP], VOIDP),
-        bc_status: fnew('bc_status', [VOIDP], VOIDP),
-        bc_introspect: fnew('bc_introspect', [VOIDP, VOIDP, VOIDP], VOIDP),
-        bc_hello: fnew('bc_hello', [VOIDP], VOIDP),
-        bc_eval: fnew('bc_eval', [VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
-        bc_session_open: fnew('bc_session_open', [VOIDP], VOIDP),
-        bc_session_close: fnew('bc_session_close', [VOIDP], VOID),
-        bc_session_get: fnew('bc_session_get', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
-        bc_session_put: fnew('bc_session_put', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, INT], VOIDP),
-        bc_session_io: fnew('bc_session_io', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
-        bc_session_refresh: fnew('bc_session_refresh', [VOIDP, VOIDP, VOIDP], VOIDP),
-        bc_session_set_context: fnew('bc_session_set_context', [VOIDP, VOIDP], VOIDP),
-        bc_watch_open: fnew('bc_watch_open', [VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
-        bc_watch_next: fnew('bc_watch_next', [VOIDP, INT], VOIDP),
-        bc_watch_cancel: fnew('bc_watch_cancel', [VOIDP], VOID),
-        bc_watch_free: fnew('bc_watch_free', [VOIDP], VOID),
+    def self.bind_functions!(handle)
+      {
+        bc_version: fnew(handle, 'bc_version', [], VOIDP),
+        bc_client_new: fnew(handle, 'bc_client_new', [VOIDP], VOIDP),
+        bc_client_free: fnew(handle, 'bc_client_free', [VOIDP], VOID),
+        bc_string_free: fnew(handle, 'bc_string_free', [VOIDP], VOID),
+        bc_get: fnew(handle, 'bc_get', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
+        bc_put: fnew(handle, 'bc_put', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, Fiddle::TYPE_UCHAR], VOIDP),
+        bc_io: fnew(handle, 'bc_io', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
+        bc_refresh: fnew(handle, 'bc_refresh', [VOIDP, VOIDP, VOIDP], VOIDP),
+        bc_status: fnew(handle, 'bc_status', [VOIDP], VOIDP),
+        bc_introspect: fnew(handle, 'bc_introspect', [VOIDP, VOIDP, VOIDP], VOIDP),
+        bc_hello: fnew(handle, 'bc_hello', [VOIDP], VOIDP),
+        bc_eval: fnew(handle, 'bc_eval', [VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
+        bc_session_open: fnew(handle, 'bc_session_open', [VOIDP], VOIDP),
+        bc_session_close: fnew(handle, 'bc_session_close', [VOIDP], VOID),
+        bc_session_get: fnew(handle, 'bc_session_get', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
+        bc_session_put: fnew(handle, 'bc_session_put', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, Fiddle::TYPE_UCHAR], VOIDP),
+        bc_session_io: fnew(handle, 'bc_session_io', [VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
+        bc_session_refresh: fnew(handle, 'bc_session_refresh', [VOIDP, VOIDP, VOIDP], VOIDP),
+        bc_session_set_context: fnew(handle, 'bc_session_set_context', [VOIDP, VOIDP], VOIDP),
+        bc_watch_open: fnew(handle, 'bc_watch_open', [VOIDP, VOIDP, VOIDP, VOIDP], VOIDP),
+        bc_watch_next: fnew(handle, 'bc_watch_next', [VOIDP, INT], VOIDP),
+        bc_watch_cancel: fnew(handle, 'bc_watch_cancel', [VOIDP], VOID),
+        bc_watch_free: fnew(handle, 'bc_watch_free', [VOIDP], VOID),
       }
     end
     private_class_method :bind_functions!
 
-    def self.fnew(name, args, ret)
-      Fiddle::Function.new(@handle[name], args, ret)
+    def self.fnew(handle, name, args, ret)
+      Fiddle::Function.new(handle[name], args, ret)
     end
     private_class_method :fnew
 
@@ -204,9 +205,11 @@ module Beachcomber
       ptr = fn.call(*args)
       raise Beachcomber::IoError, "NULL returned from #{sym}" if ptr.nil? || ptr.null?
 
-      json = ptr.to_s
-      @fn[:bc_string_free].call(ptr)
-      json
+      begin
+        ptr.to_s
+      ensure
+        @fn[:bc_string_free].call(ptr)
+      end
     end
 
     # Like raw_call, but decodes the {"ok":...} envelope and raises the
@@ -239,8 +242,8 @@ module Beachcomber
       @fn[:bc_watch_open].call(client_handle, key, cwd, env_json)
     end
 
-    # Void-returning teardown calls (null-safe on the C side; harmless if
-    # called more than once from a Ruby finalizer racing an explicit close).
+    # Void-returning teardown calls (null-safe on the C side; callers must
+    # ensure each non-null handle is freed at most once).
     def self.free_client(handle)
       load!
       @fn[:bc_client_free].call(handle)

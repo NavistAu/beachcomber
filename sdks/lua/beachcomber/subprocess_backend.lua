@@ -97,7 +97,7 @@ local function command(self, args, env, rendering)
     local names = {}
     for name in pairs(env) do names[#names + 1] = name end
     table.sort(names)
-    parts[#parts + 1] = "env -i"
+    parts[#parts + 1] = "env -i --"
     for _, name in ipairs(names) do
       parts[#parts + 1] = shell_escape(name .. "=" .. tostring(env[name]))
     end
@@ -105,6 +105,9 @@ local function command(self, args, env, rendering)
   parts[#parts + 1] = shell_escape(self._bin)
   if self._socket then
     parts[#parts + 1] = "--socket " .. shell_escape(self._socket)
+  end
+  if self._autostart == false then
+    parts[#parts + 1] = "--no-autostart"
   end
   if rendering then
     local no_colour
@@ -238,7 +241,12 @@ function M.new(opts)
   end
   local socket = opts.socket_path or os.getenv("BEACHCOMBER_SOCKET")
   if socket == "" then socket = nil end
-  return setmetatable({ _bin = comb_bin, _socket = socket, _exec = opts.exec == true }, Backend)
+  return setmetatable({
+    _bin = comb_bin,
+    _socket = socket,
+    _exec = opts.exec == true,
+    _autostart = opts.autostart,
+  }, Backend)
 end
 
 function Backend:name()
@@ -261,10 +269,11 @@ function Backend:get(key, cwd, env, options)
     return { ok = false, error = { kind = "parse_error",
       message = "malformed options_json: invalid type: " .. type(wait) .. ", expected a string" } }
   end
-  local cmd = command(self, " get -f json " .. shell_escape(key) .. path_arg(cwd), env, true)
-  if options.force then cmd = cmd .. " --force" end
+  local flags = " get -f json" .. path_arg(cwd)
+  if options.force then flags = flags .. " --force" end
   -- `=` keeps a wait that starts with `-` the flag's value.
-  if wait ~= nil then cmd = cmd .. " " .. shell_escape("--wait=" .. wait) end
+  if wait ~= nil then flags = flags .. " " .. shell_escape("--wait=" .. wait) end
+  local cmd = command(self, flags .. " -- " .. shell_escape(key), env, true)
   return get_response(key, run(cmd))
 end
 
@@ -310,14 +319,16 @@ end
 -- library's parse_error.
 function Backend:io(put_key, get_key, input, cwd, env, options)
   options = options or {}
-  local cmd = command(self, " io -f json " .. shell_escape(put_key) .. " " .. shell_escape(get_key) .. path_arg(cwd), env, true)
-  if options.force then cmd = cmd .. " --force" end
-  if options.wait ~= nil then cmd = cmd .. " " .. shell_escape("--wait=" .. tostring(options.wait)) end
-  if options.ttl ~= nil then cmd = cmd .. " " .. shell_escape("--ttl=" .. tostring(options.ttl)) end
-  if options.persist then cmd = cmd .. " --persist" end
+  local flags = " io -f json" .. path_arg(cwd)
+  if options.force then flags = flags .. " --force" end
+  if options.wait ~= nil then flags = flags .. " " .. shell_escape("--wait=" .. tostring(options.wait)) end
+  if options.ttl ~= nil then flags = flags .. " " .. shell_escape("--ttl=" .. tostring(options.ttl)) end
+  if options.persist then flags = flags .. " --persist" end
+  local cmd = command(self, flags .. " -- " .. shell_escape(put_key) .. " " .. shell_escape(get_key), env, true)
   local infile = os.tmpname()
   local f = io.open(infile, "w")
   if not f then
+    os.remove(infile)
     return { ok = false, error = { kind = "io_error", message = "cannot write " .. infile } }
   end
   f:write(input)
@@ -362,9 +373,10 @@ function Backend:put(key, data, ttl, path, persist)
   if not encoded then
     return { ok = false, error = { kind = "parse_error", message = "json encode error: " .. tostring(enc_err) } }
   end
-  local cmd = command(self, " put " .. shell_escape(key) .. " " .. shell_escape(encoded) .. path_arg(path))
-  if ttl then cmd = cmd .. " --ttl " .. shell_escape(ttl) end
-  if persist then cmd = cmd .. " --persist" end
+  local flags = " put" .. path_arg(path)
+  if ttl then flags = flags .. " --ttl " .. shell_escape(ttl) end
+  if persist then flags = flags .. " --persist" end
+  local cmd = command(self, flags .. " -- " .. shell_escape(key) .. " " .. shell_escape(encoded))
   local _, ok, err = run(cmd)
   if not ok then
     local mismatch = protocol_refusal(err)
@@ -381,7 +393,7 @@ end
 -- same Sources but then *reads*, so it answers a sourceless key with a
 -- different refusal and an unowned field with a plain miss.
 function Backend:refresh(key, path)
-  local cmd = command(self, " refresh " .. shell_escape(key) .. path_arg(path))
+  local cmd = command(self, " refresh" .. path_arg(path) .. " -- " .. shell_escape(key))
   local _, ok, err = run(cmd)
   if not ok then
     local mismatch = protocol_refusal(err)

@@ -207,7 +207,10 @@ function Session:io(put_key, get_key, input, cwd, env_vars, options)
 end
 
 function Session:put(key, data, ttl, path, persist)
-  local json_data = json.encode(data)
+  local json_data, enc_err = json.encode(data)
+  if not json_data then
+    return nil, Error.new("parse_error", "json encode error: " .. tostring(enc_err), self._version)
+  end
   local ptr = self._C.bc_session_put(self._s, key, json_data, ttl, path, persist and true or false)
   return plain(decode(self._C, ptr))
 end
@@ -283,6 +286,7 @@ function Backend:close()
   if not self._closed and self._client ~= nil then
     ffi.gc(self._client, nil)
     self._C.bc_client_free(self._client)
+    self._client = nil
     self._closed = true
   end
 end
