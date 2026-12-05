@@ -75,9 +75,11 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Whether a daemon accepts connections on `socket`.
+/// Whether a daemon owned by the current user accepts connections on `socket`.
 pub fn is_serving(socket: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(socket).is_ok()
+    use std::os::unix::io::AsRawFd;
+    std::os::unix::net::UnixStream::connect(socket)
+        .is_ok_and(|stream| crate::socket::verify_peer_uid(stream.as_raw_fd()).is_ok())
 }
 
 /// A daemon serving `socket`: the one already there, or one `spawn` starts
@@ -90,7 +92,7 @@ pub fn ensure(socket: &Path, spawn: &Spawn<'_>) -> Result<(), Error> {
         return Ok(());
     }
     if let Some(dir) = socket.parent() {
-        std::fs::create_dir_all(dir).map_err(Error::Io)?;
+        crate::socket::ensure_private_dir(dir).map_err(Error::Io)?;
     }
     let mut cmd = Command::new(spawn.binary);
     cmd.arg("daemon").arg("--socket").arg(socket.as_os_str());
@@ -239,16 +241,22 @@ fn what_it_said(text: &str) -> Option<String> {
 }
 
 /// The daemon's log: `$XDG_STATE_HOME/beachcomber/daemon.log`, with
-/// `$XDG_STATE_HOME` an absolute path, else `~/.local/state/beachcomber/daemon.log`.
+/// `$XDG_STATE_HOME` an absolute path, else `~/.local/state/beachcomber/daemon.log`,
+/// else `/tmp/beachcomber-<uid>/daemon.log`.
 pub fn log_path() -> PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME")
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
         })
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    state.join("beachcomber").join("daemon.log")
+    {
+        return state.join("beachcomber").join("daemon.log");
+    }
+    let uid = unsafe { libc::getuid() };
+    PathBuf::from("/tmp")
+        .join(format!("beachcomber-{uid}"))
+        .join("daemon.log")
 }
 
 /// The first executable `comb` on `PATH`, symlinks resolved.

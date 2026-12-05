@@ -144,7 +144,7 @@ impl Server {
     /// socket is live.
     pub fn bind(&self) -> std::io::Result<UnixListener> {
         if let Some(parent) = self.ctx.socket_path.parent() {
-            std::fs::create_dir_all(parent)?;
+            libbeachcomber::socket::ensure_private_dir(parent)?;
         }
 
         // Clean up stale socket file. If another daemon is actively listening,
@@ -165,6 +165,11 @@ impl Server {
         }
 
         let listener = UnixListener::bind(&self.ctx.socket_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.ctx.socket_path, std::fs::Permissions::from_mode(0o600))?;
+        }
         info!("Listening on {:?}", self.ctx.socket_path);
         Ok(listener)
     }
@@ -178,6 +183,13 @@ impl Server {
                 Ok((stream, _addr)) => {
                     if std::mem::take(&mut failing) {
                         info!("Accepting connections again");
+                    }
+                    {
+                        use std::os::unix::io::AsRawFd;
+                        if let Err(e) = libbeachcomber::socket::verify_peer_uid(stream.as_raw_fd()) {
+                            warn!("Rejecting socket connection: {e}");
+                            continue;
+                        }
                     }
                     let ctx = self.ctx.clone();
                     tokio::spawn(async move {

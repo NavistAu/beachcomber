@@ -72,22 +72,17 @@ impl SingletonLock {
         binary_id: &str,
     ) -> Result<Self, SingletonLockError> {
         if let Some(parent) = pid_path.parent() {
-            std::fs::create_dir_all(parent)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut perms = std::fs::metadata(parent)?.permissions();
-                perms.set_mode(0o700);
-                std::fs::set_permissions(parent, perms)?;
-            }
+            libbeachcomber::socket::ensure_private_dir(parent)?;
         }
 
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(pid_path)?;
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+        }
+        let mut file = opts.open(pid_path)?;
 
         let fd = file.as_raw_fd();
         let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };

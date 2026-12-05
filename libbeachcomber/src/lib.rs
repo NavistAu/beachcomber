@@ -82,7 +82,11 @@ pub fn connect_with_retry_for(path: &Path, budget: Duration) -> std::io::Result<
     let mut delay = Duration::from_millis(5);
     loop {
         match UnixStream::connect(path) {
-            Ok(s) => return Ok(s),
+            Ok(s) => {
+                use std::os::unix::io::AsRawFd;
+                crate::socket::verify_peer_uid(s.as_raw_fd())?;
+                return Ok(s);
+            }
             Err(e) => {
                 if !matches!(
                     e.kind(),
