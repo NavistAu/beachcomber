@@ -21,12 +21,63 @@ pub(super) async fn handle_connection(
 ) -> std::io::Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
-    let mut line = String::new();
+    let max_bytes = ctx.config.daemon().max_request_bytes();
+    let mut raw = Vec::new();
+    let mut out_buf = Vec::with_capacity(256);
 
-    while reader.read_line(&mut line).await? > 0 {
+    loop {
+        raw.clear();
+        let mut exceeded = false;
+        loop {
+            let chunk = reader.fill_buf().await?;
+            if chunk.is_empty() {
+                break;
+            }
+            if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                if raw.len() + take > max_bytes {
+                    exceeded = true;
+                } else {
+                    raw.extend_from_slice(&chunk[..take]);
+                }
+                reader.consume(take);
+                break;
+            }
+            let len = chunk.len();
+            if raw.len() + len > max_bytes {
+                exceeded = true;
+                reader.consume(len);
+                break;
+            }
+            raw.extend_from_slice(chunk);
+            reader.consume(len);
+        }
+        if exceeded {
+            let resp = Response::error(format!(
+                "request exceeds max_request_bytes ({max_bytes} bytes)"
+            ));
+            out_buf.clear();
+            serde_json::to_writer(&mut out_buf, &resp).unwrap();
+            out_buf.push(b'\n');
+            let _ = writer.write_all(&out_buf).await;
+            return Ok(());
+        }
+        if raw.is_empty() {
+            break;
+        }
+        let line = match std::str::from_utf8(&raw) {
+            Ok(s) => s,
+            Err(e) => {
+                let resp = Response::error(format!("invalid UTF-8 request: {e}"));
+                out_buf.clear();
+                serde_json::to_writer(&mut out_buf, &resp).unwrap();
+                out_buf.push(b'\n');
+                writer.write_all(&out_buf).await?;
+                continue;
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            line.clear();
             continue;
         }
 
@@ -41,18 +92,19 @@ pub(super) async fn handle_connection(
             Ok(request) => {
                 ctx.requests_total.fetch_add(1, Ordering::Relaxed);
                 let response = handle_request(&ctx, &request).await;
-                let mut response_bytes = serde_json::to_string(&response).unwrap();
-                response_bytes.push('\n');
-                writer.write_all(response_bytes.as_bytes()).await?;
+                out_buf.clear();
+                serde_json::to_writer(&mut out_buf, &response).unwrap();
+                out_buf.push(b'\n');
+                writer.write_all(&out_buf).await?;
             }
             Err(e) => {
                 let resp = Response::error(format!("invalid request: {e}"));
-                let mut out = serde_json::to_string(&resp).unwrap();
-                out.push('\n');
-                writer.write_all(out.as_bytes()).await?;
+                out_buf.clear();
+                serde_json::to_writer(&mut out_buf, &resp).unwrap();
+                out_buf.push(b'\n');
+                writer.write_all(&out_buf).await?;
             }
         };
-        line.clear();
     }
 
     Ok(())

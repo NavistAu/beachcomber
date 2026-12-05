@@ -46,11 +46,36 @@ fn read(ctx: &EngineCtx, path: &MjValue) -> Result<MjValue, Error> {
     };
     let full = resolve_path(ctx, p).map_err(|e| op_error(format!("read(): {e}")))?;
     ctx.touch(&full);
-    match std::fs::read_to_string(&full) {
-        Ok(text) => Ok(MjValue::from(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UNDEFINED),
-        Err(e) => Err(op_error(format!("read(): {}: {e}", full.display()))),
+    let mut file = match std::fs::File::open(&full) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(UNDEFINED),
+        Err(e) => return Err(op_error(format!("read(): {}: {e}", full.display()))),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| op_error(format!("read(): {}: {e}", full.display())))?;
+    if !meta.is_file() {
+        return Err(op_error(format!(
+            "read(): {}: not a regular file",
+            full.display()
+        )));
     }
+    let limit = crate::engine::max_read_bytes();
+    let mut buf = Vec::new();
+    use std::io::Read;
+    (&mut file)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| op_error(format!("read(): {}: {e}", full.display())))?;
+    if buf.len() as u64 > limit {
+        return Err(op_error(format!(
+            "read(): {}: exceeds max_read_bytes ({limit} bytes)",
+            full.display()
+        )));
+    }
+    let text = String::from_utf8(buf)
+        .map_err(|e| op_error(format!("read(): {}: {e}", full.display())))?;
+    Ok(MjValue::from(text))
 }
 
 /// `pattern | glob`: the paths a shell would expand `pattern` to, sorted.
@@ -170,6 +195,10 @@ fn walk(
     found: &mut Vec<PathBuf>,
     touched: Option<&Touched>,
 ) {
+    let limit = crate::engine::max_glob_entries();
+    if found.len() >= limit {
+        return;
+    }
     let Some((part, rest)) = parts.split_first() else {
         if !rel.as_os_str().is_empty() {
             found.push(rel.to_path_buf());
@@ -212,6 +241,9 @@ fn walk(
                     .into_iter()
                     .filter(|(n, _)| !n.starts_with('.'))
                 {
+                    if found.len() >= limit {
+                        return;
+                    }
                     found.push(rel.join(name));
                 }
             } else {

@@ -5,7 +5,7 @@ members = [".", "libbeachcomber", "libbeachcomber-ffi", "tests/fixtures/test_pro
 version = "0.10.1"
 
 [workspace.dependencies]
-minijinja = { version = "3.1", default-features = false, features = ["builtins", "json", "macros", "multi_template", "serde", "urlencode"] }
+minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "json", "macros", "multi_template", "serde", "urlencode"] }
 
 [package]
 name = "beachcomber"

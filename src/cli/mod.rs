@@ -136,6 +136,16 @@ use libbeachcomber::resolve::{Inputs, Slot};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static NO_EXEC: AtomicBool = AtomicBool::new(false);
+static NO_AUTOSTART: AtomicBool = AtomicBool::new(false);
+
+/// Record `--no-autostart` so `connect` refuses to spawn a daemon when absent.
+pub fn set_no_autostart(on: bool) {
+    NO_AUTOSTART.store(on, Ordering::Relaxed);
+}
+
+pub fn no_autostart() -> bool {
+    NO_AUTOSTART.load(Ordering::Relaxed)
+}
 
 /// Whether stdout and stderr are terminals, as the shell a resolver answers
 /// for has them ([`set_terminals`]): 0 unset (this process's own), else

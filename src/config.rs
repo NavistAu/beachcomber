@@ -245,6 +245,18 @@ pub struct DaemonConfig {
     /// `Config::client` is one.
     #[serde(default = "empty_table")]
     pub plugin: toml::Value,
+    /// Maximum bytes read by the `read` filter (default: 4 MiB).
+    pub max_read_bytes: Option<u64>,
+    /// Maximum NDJSON request line size in bytes (default: 16 MiB).
+    pub max_request_bytes: Option<usize>,
+    /// Maximum concurrent client socket connections (default: 256).
+    pub max_connections: Option<usize>,
+    /// Maximum entries returned by `glob` (default: 10,000).
+    pub max_glob_entries: Option<usize>,
+    /// MiniJinja execution fuel per template render (default: 500,000).
+    pub template_fuel: Option<u64>,
+    /// Maximum HTTP response body size in bytes for `_.url()` (default: 10 MiB).
+    pub max_http_bytes: Option<u64>,
 }
 
 impl Default for Config {
@@ -282,11 +294,61 @@ impl Default for DaemonConfig {
             budget: None,
             providers: empty_table(),
             plugin: empty_table(),
+            max_read_bytes: None,
+            max_request_bytes: None,
+            max_connections: None,
+            max_glob_entries: None,
+            template_fuel: None,
+            max_http_bytes: None,
         }
     }
 }
 
 impl DaemonConfig {
+    pub const DEFAULT_MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+    pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+
+    pub fn max_read_bytes(&self) -> u64 {
+        self.max_read_bytes
+            .unwrap_or(libbeachcomber::engine::DEFAULT_MAX_READ_BYTES)
+    }
+
+    pub fn max_request_bytes(&self) -> usize {
+        self.max_request_bytes
+            .unwrap_or(Self::DEFAULT_MAX_REQUEST_BYTES)
+            .max(1024)
+    }
+
+    pub fn max_connections(&self) -> usize {
+        self.max_connections
+            .unwrap_or(Self::DEFAULT_MAX_CONNECTIONS)
+            .max(1)
+    }
+
+    pub fn max_glob_entries(&self) -> usize {
+        self.max_glob_entries
+            .unwrap_or(libbeachcomber::engine::DEFAULT_MAX_GLOB_ENTRIES)
+    }
+
+    pub fn template_fuel(&self) -> u64 {
+        self.template_fuel
+            .unwrap_or(libbeachcomber::engine::DEFAULT_TEMPLATE_FUEL)
+    }
+
+    pub fn max_http_bytes(&self) -> u64 {
+        self.max_http_bytes
+            .unwrap_or(crate::boundaries::http::DEFAULT_MAX_HTTP_BYTES)
+    }
+
+    /// Apply configured safety limits to process-wide engine and HTTP boundaries.
+    pub fn apply_limits(&self) {
+        libbeachcomber::engine::set_limits(
+            self.max_read_bytes(),
+            self.max_glob_entries(),
+            self.template_fuel(),
+        );
+        crate::boundaries::http::set_max_http_bytes(self.max_http_bytes());
+    }
     /// Whole seconds, at least 1: a zero interval would panic the timer, so
     /// the accessor refuses it as well as the configuration check.
     pub fn watchdog_interval_duration(&self) -> Option<Duration> {

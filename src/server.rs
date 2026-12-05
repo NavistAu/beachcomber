@@ -177,6 +177,10 @@ impl Server {
     /// Accept loop over a listener from [`Server::bind`]. An accept that fails
     /// is tried again every [`ACCEPT_RETRY`]; a run of failures logs once.
     pub async fn serve(&self, listener: UnixListener) -> std::io::Result<()> {
+        self.ctx.config.daemon().apply_limits();
+        let conn_limit = Arc::new(tokio::sync::Semaphore::new(
+            self.ctx.config.daemon().max_connections(),
+        ));
         let mut failing = false;
         loop {
             match listener.accept().await {
@@ -191,8 +195,16 @@ impl Server {
                             continue;
                         }
                     }
+                    let Ok(permit) = Arc::clone(&conn_limit).try_acquire_owned() else {
+                        warn!(
+                            "Connection limit ({}) reached; dropping incoming connection",
+                            self.ctx.config.daemon().max_connections()
+                        );
+                        continue;
+                    };
                     let ctx = self.ctx.clone();
                     tokio::spawn(async move {
+                        let _permit = permit;
                         if let Err(e) = connection::handle_connection(stream, ctx).await {
                             debug!("Connection error: {}", e);
                         }

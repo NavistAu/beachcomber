@@ -102,6 +102,9 @@ struct Cli {
     /// naming why, and nothing is spawned
     #[arg(long, global = true)]
     no_exec: bool,
+    /// Do not auto-start the daemon if it is not already running
+    #[arg(long, global = true)]
+    no_autostart: bool,
     /// ASCII glyphs only (no Unicode box drawing, marks or ellipsis)
     #[arg(long, global = true)]
     ascii: bool,
@@ -466,6 +469,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse_from(args);
     cli.color.apply_to_env();
     beachcomber::cli::set_no_exec(cli.no_exec);
+    beachcomber::cli::set_no_autostart(cli.no_autostart);
     let strict = cli.strict;
     run(cli).code(strict)
 }
@@ -490,6 +494,7 @@ fn answer(args: Vec<std::ffi::OsString>) -> Option<u8> {
     }
     cli.color.apply_to_env();
     beachcomber::cli::set_no_exec(cli.no_exec);
+    beachcomber::cli::set_no_autostart(cli.no_autostart);
     let strict = cli.strict;
     beachcomber::cli::set_strict(strict);
     Some(run(cli).status(strict))

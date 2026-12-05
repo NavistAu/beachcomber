@@ -78,6 +78,16 @@ fn connect_inner<'c>(
         }
         return Err(Outcome::Error);
     }
+    if crate::cli::no_autostart() {
+        crate::cli::report::error(
+            "daemon",
+            format_args!(
+                "not running at {} (--no-autostart)",
+                socket.display()
+            ),
+        );
+        return Err(Outcome::Error);
+    }
     let start = || -> Result<(), libbeachcomber::spawn::Error> {
         let binary = std::env::current_exe().map_err(libbeachcomber::spawn::Error::Io)?;
         let log = Config::log_path();

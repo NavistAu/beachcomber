@@ -191,8 +191,42 @@ pub fn ctx() -> Arc<EngineCtx> {
         .unwrap_or_default()
 }
 
+/// Default upper bound on bytes read by the `read` filter (4 MiB).
+pub const DEFAULT_MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
+/// Default upper bound on entries returned by `glob` (10,000).
+pub const DEFAULT_MAX_GLOB_ENTRIES: usize = 10_000;
+/// Default MiniJinja execution fuel per template render (500,000 ops).
+pub const DEFAULT_TEMPLATE_FUEL: u64 = 500_000;
+
+static MAX_READ_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(DEFAULT_MAX_READ_BYTES);
+static MAX_GLOB_ENTRIES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_GLOB_ENTRIES);
+static TEMPLATE_FUEL: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(DEFAULT_TEMPLATE_FUEL);
+
+pub fn max_read_bytes() -> u64 {
+    MAX_READ_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn max_glob_entries() -> usize {
+    MAX_GLOB_ENTRIES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn template_fuel() -> u64 {
+    TEMPLATE_FUEL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Configure process-wide safety limits for template evaluation, `read`, and `glob`.
+pub fn set_limits(max_read_bytes: u64, max_glob_entries: usize, template_fuel: u64) {
+    MAX_READ_BYTES.store(max_read_bytes.max(1024), std::sync::atomic::Ordering::Relaxed);
+    MAX_GLOB_ENTRIES.store(max_glob_entries.max(16), std::sync::atomic::Ordering::Relaxed);
+    TEMPLATE_FUEL.store(template_fuel.max(1_000), std::sync::atomic::Ordering::Relaxed);
+}
+
 static PURE: LazyLock<Environment<'static>> = LazyLock::new(|| {
     let mut jinja = Environment::new();
+    jinja.set_fuel(Some(template_fuel()));
     jinja.set_undefined_behavior(UndefinedBehavior::Chainable);
     jinja.set_auto_escape_callback(|_| AutoEscape::None);
     jinja.set_formatter(|out, state, value| {
