@@ -124,7 +124,11 @@ fn bc_get_of_kubecontext_without_exec_is_the_disabled_error() {
         std::fs::set_permissions(&fake_kubectl, std::fs::Permissions::from_mode(0o755))
             .expect("chmod dummy kubectl");
     }
-    let env = serde_json::json!({ "PATH": cwd.path().to_str().unwrap() }).to_string();
+    let env = serde_json::json!({
+        "PATH": cwd.path().to_str().unwrap(),
+        "HOME": cwd.path().to_str().unwrap(),
+    })
+    .to_string();
 
     let v = resolve(
         client,
