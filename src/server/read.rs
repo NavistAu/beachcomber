@@ -742,13 +742,8 @@ pub(super) async fn handle_get(
         merged,
         log.is_some(),
     );
-    half.mark(
-        cache,
-        registry,
-        provider_name,
-        template_path,
-        &ctx.projects.untrusted(&plan.requested_path),
-    );
+    let untrusted = ctx.projects.untrusted(&plan.requested_path);
+    half.mark(cache, registry, provider_name, template_path, &untrusted);
     // `--force` computes the value afresh: a Source re-executes, and
     // a template renders past its memo on the client. A static
     // namespace has no Source, so only a template half gives a forced
@@ -759,6 +754,30 @@ pub(super) async fn handle_get(
         ));
     }
     let mut response = resolve_halves(&merged, &plan.target, half);
+    if response.memo.is_none()
+        && !untrusted.0.is_empty()
+        && matches!(
+            libbeachcomber::key::split_facet(provider_name),
+            Ok((_, Some(libbeachcomber::key::Facet::Macro)))
+        )
+        && let Some(m) = &merged
+    {
+        let addr = libbeachcomber::key::format_address(&plan.target.path);
+        let file = if addr.is_empty() {
+            m.records
+                .values()
+                .find_map(|r| untrusted.0.get(&r.source.presented_label()))
+        } else {
+            m.records
+                .get(&addr)
+                .and_then(|r| untrusted.0.get(&r.source.presented_label()))
+        };
+        if let Some(file) = file {
+            response.memo = Some(serde_json::json!({
+                "untrusted": file.display().to_string(),
+            }));
+        }
+    }
     if let Some(level) = log {
         response.log = read_log(registry, &logged, level);
         // Probable mistakes in the key itself, said where a read asks.

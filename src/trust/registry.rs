@@ -364,6 +364,38 @@ impl Registry {
         sha256_hex(&serde_json::to_vec(&self.data).unwrap_or_default())
     }
 
+    /// The standing of an already-read closure `(path, sha256, link)` against this registry,
+    /// checking root, worktree main checkout, merged worktree approvals, every included member,
+    /// and symlink targets identically to [`Closure::standing`].
+    pub fn standing_for(&self, members: &[(PathBuf, String, Option<PathBuf>)]) -> Standing {
+        let Some((root, sha, link)) = members.first() else {
+            return Standing::New;
+        };
+        let Some(b) = self.baseline(root, sha, link) else {
+            return Standing::New;
+        };
+        let mut changes = Vec::new();
+        for (p, s, l) in members {
+            if let Standing::Changed(mut c) = member_standing(Some(&b), p, s, l) {
+                changes.append(&mut c);
+            }
+        }
+        let present: BTreeSet<PathBuf> = members.iter().map(|(p, ..)| lookup(&b, p)).collect();
+        for p in b.approval.members.keys() {
+            if !present.contains(p) {
+                changes.push(Change {
+                    path: p.clone(),
+                    what: What::Removed,
+                });
+            }
+        }
+        if changes.is_empty() {
+            Standing::Approved
+        } else {
+            Standing::Changed(changes)
+        }
+    }
+
     /// The approval recorded at `root` (a key, or a path made into one), if any.
     pub fn approval(&self, root: impl AsRef<Path>) -> Option<&Approval> {
         key_path(root.as_ref())

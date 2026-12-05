@@ -787,32 +787,7 @@ fn standing_of(
     registry: &trust::Registry,
     members: &[(PathBuf, String, Option<PathBuf>)],
 ) -> Standing {
-    let Some((root, sha, link)) = members.first() else {
-        return Standing::New;
-    };
-    match registry.lookup(root, sha, link.as_deref()) {
-        Standing::Approved => {}
-        other => return other,
-    }
-    // Every member must be what the root's approval holds.
-    let approval = registry
-        .approval(root)
-        .or_else(|| trust::main_checkout(root).and_then(|m| registry.approval(m)));
-    let Some(approval) = approval else {
-        return Standing::Approved;
-    };
-    let ok = members.iter().skip(1).all(|(p, sha, _)| {
-        approval
-            .members
-            .get(p)
-            .or_else(|| trust::main_checkout(p).and_then(|m| approval.members.get(&m)))
-            .is_some_and(|m| m.sha256 == *sha)
-    }) && approval.members.len() == members.len();
-    if ok {
-        Standing::Approved
-    } else {
-        Standing::Changed(Vec::new())
-    }
+    registry.standing_for(members)
 }
 
 /// `path` as `comb status` writes it: from `~` under the daemon's `$HOME`, found once.

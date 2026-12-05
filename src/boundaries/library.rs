@@ -92,18 +92,28 @@ impl TrustedLoader {
         if std::fs::read(&copy).is_ok_and(|held| held == bytes) {
             return Ok(copy);
         }
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = self
             .copies
-            .join(format!(".{sha256}.{}", std::process::id()));
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o500)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, &copy)?;
+            .join(format!(".{sha256}.{}.{seq}", std::process::id()));
+        let write_result = (|| -> std::io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o500))?;
+            std::fs::rename(&tmp, &copy)?;
+            Ok(())
+        })();
+        if let Err(e) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
         Ok(copy)
     }
 }

@@ -438,6 +438,8 @@ struct Resolver<'a> {
     ctx: OnceCell<Arc<EngineCtx>>,
     /// The macro libraries read so far ([`Self::closure`]).
     libraries: Libraries,
+    /// Macro libraries sourced from an untrusted project file, keyed by library name.
+    library_untrusted: HashMap<String, String>,
     /// The caller's environment as a template reads it, `env`: built once,
     /// and shared by every render rather than copied into each — an engine
     /// value is reference-counted, so binding it is a pointer copy. Built on
@@ -481,6 +483,7 @@ impl<'a> Resolver<'a> {
             jinja: OnceCell::new(),
             ctx: OnceCell::new(),
             libraries: Libraries::default(),
+            library_untrusted: HashMap::new(),
             env: OnceCell::new(),
             fetch,
             input: None,
@@ -804,7 +807,7 @@ impl<'a> Resolver<'a> {
             }
             _ => locals,
         };
-        let libraries = self.closure(src, key)?;
+        let (libraries, macro_untrusted) = self.closure(src, key)?;
         let mut refs: Vec<Ref> = std::iter::once(src)
             .chain(libraries.iter().map(String::as_str))
             .flat_map(|text| discover_refs(self.jinja(), text))
@@ -829,6 +832,16 @@ impl<'a> Resolver<'a> {
         // while it is on top is this render.
         let leaf = matches!(frame, Frame::Leaf(_));
         self.frames.push(frame);
+        let prev_untrusted = macro_untrusted.and_then(|file| {
+            let prev = self.ctx().set_untrusted(Some(file));
+            if prev.is_some() {
+                // Keep the caller's own untrusted attribution when already untrusted.
+                self.ctx().set_untrusted(prev);
+                None
+            } else {
+                Some(None)
+            }
+        });
         // `comb[...]` reads what the render asks for, so `comb` is a lazy
         // node rather than a prefetched value.
         let render = || {
@@ -858,6 +871,9 @@ impl<'a> Resolver<'a> {
         } else {
             (render(), Vec::new())
         };
+        if let Some(prev) = prev_untrusted {
+            self.ctx().set_untrusted(prev);
+        }
         crate::library::log::extend(lines.clone());
         if let Some(started) = started {
             let read: Vec<String> = refs
@@ -942,26 +958,31 @@ impl<'a> Resolver<'a> {
     ///
     /// An import whose name is not a library's address written as a string
     /// is not read: the render refuses it ([`evaluate`]).
-    fn closure(&mut self, src: &str, key: &str) -> Result<Vec<String>, ResolveError> {
+    fn closure(&mut self, src: &str, key: &str) -> Result<(Vec<String>, Option<String>), ResolveError> {
         let mut texts = Vec::new();
+        let mut untrusted: Option<String> = None;
         let mut seen = BTreeSet::new();
         let mut pending: VecDeque<String> = library_imports(src).into();
         while let Some(name) = pending.pop_front() {
             if !seen.insert(name.clone()) {
                 continue;
             }
-            let text = self.library(&name, key)?;
+            let (text, file) = self.library(&name, key)?;
+            if untrusted.is_none() {
+                untrusted = file;
+            }
             pending.extend(library_imports(&text));
             texts.push(text);
         }
-        Ok(texts)
+        Ok((texts, untrusted))
     }
 
     /// The text of the library an import names `name`, read once per
-    /// resolution. Nothing there is the leaf's failure,
-    /// [`ResolveError::Runtime`], so a group omits it; something other than
-    /// a string is configuration someone has to fix.
-    fn library(&mut self, name: &str, key: &str) -> Result<String, ResolveError> {
+    /// resolution, together with its untrusted source file if any. Nothing
+    /// there is the leaf's failure, [`ResolveError::Runtime`], so a group
+    /// omits it; something other than a string is configuration someone has
+    /// to fix.
+    fn library(&mut self, name: &str, key: &str) -> Result<(String, Option<String>), ResolveError> {
         let read = |libraries: &Libraries| {
             libraries
                 .read()
@@ -970,10 +991,17 @@ impl<'a> Resolver<'a> {
                 .cloned()
         };
         if let Some(text) = read(&self.libraries) {
-            return Ok(text);
+            return Ok((text, self.library_untrusted.get(name).cloned()));
         }
         let address = library(name).unwrap_or_else(|| name.to_string());
-        let text = match self.fetch_ref(&address)?.and_then(|got| got.data) {
+        let fetched = self.fetch_ref(&address)?;
+        let untrusted = fetched
+            .as_ref()
+            .and_then(|got| got.memo.as_ref())
+            .and_then(|m| m.get("untrusted"))
+            .and_then(JsonValue::as_str)
+            .map(|file| crate::path::Home::from_env().compact(file));
+        let text = match fetched.and_then(|got| got.data) {
             Some(JsonValue::String(text)) => text,
             None => {
                 return Err(ResolveError::Runtime(format!(
@@ -991,7 +1019,11 @@ impl<'a> Resolver<'a> {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(name.to_string(), text.clone());
-        Ok(text)
+        if let Some(file) = &untrusted {
+            self.library_untrusted
+                .insert(name.to_string(), file.clone());
+        }
+        Ok((text, untrusted))
     }
 
     /// The context a render evaluates against: the caller's environment as

@@ -173,10 +173,7 @@ impl TemplateHalf {
         path: &Dir,
         untrusted: &crate::project::Untrusted,
     ) {
-        let Some(template) = &self.template else {
-            return;
-        };
-        if untrusted.0.is_empty() {
+        if (self.template.is_none() && self.var.is_none()) || untrusted.0.is_empty() {
             return;
         }
         let records = cache
@@ -189,7 +186,18 @@ impl TemplateHalf {
             )
             .map(|read| read.records)
             .unwrap_or_default();
-        self.memo = mark_untrusted(self.memo.take(), template, &self.at, &records, untrusted);
+        if let Some(template) = &self.template {
+            self.memo = mark_untrusted(self.memo.take(), template, &self.at, &records, untrusted);
+        }
+        if let Some(var) = &self.var {
+            self.var_memo = mark_untrusted(
+                self.var_memo.take(),
+                var,
+                crate::shape::seeded::VAR_NODE,
+                &records,
+                untrusted,
+            );
+        }
     }
 }
 

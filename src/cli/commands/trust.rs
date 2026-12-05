@@ -185,13 +185,22 @@ pub fn run_untrust(path: &Path) -> Outcome {
 
 /// Every approval: its file, whether it still holds, when and how it was given.
 fn run_list(registry: &Registry) -> Outcome {
+    let home = std::env::var("HOME").ok();
     let mut any = false;
     for (root, approval) in registry.approvals() {
         any = true;
-        let now = match registry.closure(root) {
-            Ok(c) if c.standing() == Standing::Approved => "trusted",
-            Ok(_) => "changed",
+        let now = match registry.open(root) {
             Err(_) => "missing",
+            Ok(head) if is_library(&head.bytes) => match registry.closure(root) {
+                Ok(c) if c.standing() == Standing::Approved => "trusted",
+                Ok(_) => "changed",
+                Err(_) => "missing",
+            },
+            Ok(_) => match crate::project::read(registry, root, home.as_deref()) {
+                Ok(r) if r.closure.standing() == Standing::Approved => "trusted",
+                Ok(_) => "changed",
+                Err(_) => "missing",
+            },
         };
         let how = match &approval.how {
             How::Terminal => "terminal".to_string(),
