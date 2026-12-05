@@ -162,7 +162,7 @@ pub fn run_get(
                 traced.value
             }
             Err(e) => {
-                crate::cli::report::resolve_error(key, &e);
+                crate::cli::report::get_error(key, &e, level.is_some());
                 outcome = Outcome::Error;
                 None
             }

@@ -209,7 +209,7 @@ pub(super) fn start_for_read(
     root: Option<&str>,
     read: Read,
 ) -> Option<Pending> {
-    let source = registry.source(provider, source_name)?;
+    let source = registry.source_at(provider, source_name, root)?;
     let want = if read.force {
         Want::Forced
     } else {
@@ -560,9 +560,25 @@ pub(super) async fn handle_get(
     // path, parsed target, and the warming demand. Get and Watch both
     // build this so they share identical key semantics.
     let requested = path;
-    let plan = match QueryPlan::build(key, requested, registry) {
+    let mut plan = match QueryPlan::build(key, requested, registry) {
         Ok(plan) => plan,
         Err(msg) => return Response::error(msg),
+    };
+    // The project files on the read's chain are in force before anything is read: when that
+    // put their Sources in force, the read is planned again under the registry that has them.
+    let swapped = ctx
+        .projects
+        .ensure(&plan.requested_path, plan.walked.as_ref(), cache, registry)
+        .await;
+    let registry = match &swapped {
+        Some(next) => {
+            plan = match QueryPlan::build(key, requested, next) {
+                Ok(plan) => plan,
+                Err(msg) => return Response::error(msg),
+            };
+            next
+        }
+        None => registry,
     };
     let provider_name = plan.provider.as_str();
 
@@ -717,7 +733,7 @@ pub(super) async fn handle_get(
     // object without a `foo` is a hit when a template answers there, a
     // miss otherwise. Both halves, assembled the one way `watch`
     // assembles them.
-    let Answered { merged, half } = answer_read(
+    let Answered { merged, mut half } = answer_read(
         cache,
         registry,
         &plan.target,
@@ -725,6 +741,13 @@ pub(super) async fn handle_get(
         plan.layers,
         merged,
         log.is_some(),
+    );
+    half.mark(
+        cache,
+        registry,
+        provider_name,
+        template_path,
+        &ctx.projects.untrusted(&plan.requested_path),
     );
     // `--force` computes the value afresh: a Source re-executes, and
     // a template renders past its memo on the client. A static
@@ -784,6 +807,12 @@ pub(super) async fn handle_get(
             let at = if x.kept { Level::Warn } else { Level::Error };
             if level <= at {
                 response.log.push(LogLine::new(at, "config", x.line()));
+            }
+        }
+        // What the project files on the read's chain ignore, and which are untrusted.
+        if level <= Level::Warn {
+            for msg in ctx.projects.notes(&plan.requested_path) {
+                response.log.push(LogLine::new(Level::Warn, "project", msg));
             }
         }
         // A stored run from before this ask kept none of its debug lines.

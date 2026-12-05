@@ -10,7 +10,7 @@ use crate::engine::{EngineCtx, ctx, op_error};
 use crate::fs::{Touch, Touched};
 use minijinja::value::{Kwargs, Serde, Value as MjValue};
 use minijinja::{Environment, Error};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 pub(super) fn add_read(env: &mut Environment<'_>) {
@@ -392,6 +392,27 @@ fn lup(ctx: &EngineCtx, name: &str, kwargs: Kwargs) -> Result<MjValue, Error> {
     } else {
         paths.next().unwrap_or(UNDEFINED)
     })
+}
+
+/// `_.lup(name, all=true, files=true)` from `start` for a caller outside a render: every file
+/// called `name` at or above `start` (a directory, resolved), nearest first, stopping at `home`
+/// when `start` is under it, else at `/`. How the daemon finds a read's project files
+/// (`.comb.toml`), by the walk a template's `lup` takes.
+pub fn lup_files(name: &str, start: &Path, home: Option<&str>) -> Vec<PathBuf> {
+    let mut query = liblup::Query::new(name.as_bytes());
+    query.all = true;
+    query.kind_filter = Some(liblup::KindFilter::Files);
+    let boundary = liblup::Boundary::Home(home.map(str::as_bytes));
+    match liblup::lookup(&query, start.as_os_str().as_bytes(), boundary) {
+        Ok(hits) => hits
+            .into_iter()
+            .filter_map(|hit| match hit {
+                liblup::Hit::Path(p) => Some(PathBuf::from(std::ffi::OsString::from_vec(p))),
+                liblup::Hit::Contents(_) => None,
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The paths a `lup` walk from `start` may probe, stamped before it probes

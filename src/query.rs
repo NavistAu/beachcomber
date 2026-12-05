@@ -93,6 +93,113 @@ pub enum Dir {
     At(String),
 }
 
+/// Each directory of a canonical path from `/` down, as `lstat` found it while the path was
+/// resolved: device, inode and modification time. A file made or removed in one moves its
+/// mtime; one replaced moves its inode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walked {
+    pub stamps: Vec<(u64, u64, i64, i64)>,
+    /// When the walk was taken, in nanoseconds since the Unix epoch.
+    pub at_ns: i128,
+}
+
+/// How far a walk must trail a directory's mtime to trust it: a filesystem's clock is coarser
+/// than its nanosecond field.
+const RACY_NS: i128 = 10_000_000;
+
+impl Walked {
+    /// Whether the directories from the `from`th down are as they were in `kept`, and were
+    /// not changed so near `kept`'s walk that a change in the same clock tick would not show.
+    pub fn same_below(&self, kept: &Walked, from: usize) -> bool {
+        let (Some(now), Some(was)) = (self.stamps.get(from..), kept.stamps.get(from..)) else {
+            return false;
+        };
+        now == was
+            && was.iter().all(|&(_, _, s, ns)| {
+                kept.at_ns - (s as i128 * 1_000_000_000 + ns as i128) >= RACY_NS
+            })
+    }
+}
+
+/// `/` as `lstat` finds it, through a descriptor held open: `/` cannot be replaced, so its
+/// `fstat` is the same answer, at a third of the cost of an `lstat("/")` (on macOS).
+fn root_metadata() -> std::io::Result<std::fs::Metadata> {
+    static ROOT: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    match ROOT.get_or_init(|| std::fs::File::open("/").ok()) {
+        Some(root) => root.metadata(),
+        None => std::fs::symlink_metadata("/"),
+    }
+}
+
+/// `realpath(3)` by hand: each component `lstat`ed once, a symlink read and followed (40 at
+/// most), `..` taken on the path resolved so far, as the kernel takes it. The stamps are those
+/// `lstat`s, so a caller that keeps something per directory checks it for free.
+fn walk_canonical(path: &Path) -> std::io::Result<(std::path::PathBuf, Walked)> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Component;
+    let at_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as i128);
+    let stamp = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.mtime(), m.mtime_nsec());
+    let mut out = std::path::PathBuf::with_capacity(path.as_os_str().len());
+    out.push("/");
+    let mut stamps = Vec::with_capacity(16);
+    stamps.push(stamp(&root_metadata()?));
+    // What is left to resolve: the path's own components, and once a symlink is met, its
+    // target's before the rest (owned only then).
+    let mut rest = path.components();
+    let mut pending: std::collections::VecDeque<std::ffi::OsString> = Default::default();
+    let mut links = 0;
+    loop {
+        let name: std::borrow::Cow<'_, std::ffi::OsStr> = match pending.pop_front() {
+            Some(n) => n.into(),
+            None => match rest.next() {
+                None => break,
+                Some(Component::Normal(n)) => n.into(),
+                Some(Component::ParentDir) => std::ffi::OsStr::new("..").into(),
+                Some(_) => continue,
+            },
+        };
+        if *name == *std::ffi::OsStr::new("..") {
+            if out.pop() {
+                stamps.pop();
+            }
+            continue;
+        }
+        out.push(&name);
+        let m = std::fs::symlink_metadata(&out)?;
+        if m.file_type().is_symlink() {
+            links += 1;
+            if links > 40 {
+                return Err(std::io::Error::other("too many levels of symbolic links"));
+            }
+            let target = std::fs::read_link(&out)?;
+            out.pop();
+            if target.is_absolute() {
+                out = std::path::PathBuf::from("/");
+                stamps.truncate(1);
+            }
+            let mut front: Vec<std::ffi::OsString> = target
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(n) => Some(n.to_os_string()),
+                    Component::ParentDir => Some("..".into()),
+                    _ => None,
+                })
+                .collect();
+            front.extend(pending.drain(..));
+            pending = front.into();
+            continue;
+        }
+        let more = !pending.is_empty() || rest.clone().next().is_some();
+        if more && !m.is_dir() {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotADirectory));
+        }
+        stamps.push(stamp(&m));
+    }
+    Ok((out, Walked { stamps, at_ns }))
+}
+
 impl Dir {
     /// The entry `dir` names as written: `$HOME` is the global one.
     pub fn of(dir: &str, home: &Home) -> Dir {
@@ -119,11 +226,17 @@ impl Dir {
     /// becomes ([`Dir::requested`]), and what the daemon's own directories
     /// (rendered roots, instance directories) are keyed by.
     pub fn canonical(dir: &str, home: &Home) -> Dir {
-        let absolute = Path::new(dir)
-            .canonicalize()
-            .map(|abs| abs.to_string_lossy().to_string())
-            .unwrap_or_else(|_| dir.to_string());
-        Dir::of(&absolute, home)
+        Self::canonical_walked(dir, home).0
+    }
+
+    /// [`Dir::canonical`], and the stamp of each directory on the canonical path, from `/` down,
+    /// taken as the walk resolved it ([`Walked`]): what a read's project files are kept by,
+    /// with no `stat` more than the canonicalising takes. `None` for a path kept verbatim.
+    pub fn canonical_walked(dir: &str, home: &Home) -> (Dir, Option<Walked>) {
+        match walk_canonical(Path::new(dir)) {
+            Ok((abs, walked)) => (Dir::of(&abs.to_string_lossy(), home), Some(walked)),
+            Err(_) => (Dir::of(dir, home), None),
+        }
     }
 
     /// The entry a request's path names; no path is the global entry.
@@ -135,13 +248,21 @@ impl Dir {
     /// directory. A path that cannot be canonicalised is kept verbatim rather
     /// than dropped ([`Dir::canonical`]).
     pub fn requested(requested: Option<&str>, home: &Home) -> Result<Dir, String> {
+        Self::requested_walked(requested, home).map(|(dir, _)| dir)
+    }
+
+    /// [`Dir::requested`], with the walk's stamps ([`Dir::canonical_walked`]).
+    pub fn requested_walked(
+        requested: Option<&str>,
+        home: &Home,
+    ) -> Result<(Dir, Option<Walked>), String> {
         let Some(p) = requested else {
-            return Ok(Dir::Global);
+            return Ok((Dir::Global, None));
         };
         if !Path::new(p).is_absolute() {
             return Err(format!("path must be absolute: {p:?}"));
         }
-        Ok(Dir::canonical(p, home))
+        Ok(Dir::canonical_walked(p, home))
     }
 
     /// The address a cache entry is keyed by: `None` for the global entry.
@@ -586,6 +707,8 @@ pub struct QueryPlan {
     /// resolve up the chain from here, and it is where each demanded Source's
     /// instance chain starts ([`InstanceWalk`]).
     pub requested_path: Dir,
+    /// How `requested_path` was resolved, directory by directory ([`Walked`]).
+    pub walked: Option<Walked>,
     pub target: Key,
     pub demand: SourceDemand,
     /// Which layers the read sees: `p:put` and `p:source` name one, anything
@@ -602,7 +725,7 @@ impl QueryPlan {
         registry: &ProviderRegistry,
     ) -> Result<QueryPlan, String> {
         let (target, layers) = Key::parse(raw_key)?;
-        let requested_path = Dir::requested(path_hint, registry.home())?;
+        let (requested_path, walked) = Dir::requested_walked(path_hint, registry.home())?;
         let provider = target.provider.clone();
 
         // The Sources the key reads. The layer facets `:put` and `:cache` warm
@@ -629,6 +752,7 @@ impl QueryPlan {
         Ok(QueryPlan {
             provider,
             requested_path,
+            walked,
             target,
             demand,
             layers,
@@ -1171,6 +1295,35 @@ mod path_chain_tests {
         std::fs::remove_file(base.join("a")).unwrap();
         std::fs::create_dir_all(base.join("a/b")).unwrap();
         assert_eq!(ask(&requested), Some(s(&requested)));
+    }
+
+    /// The walk agrees with `realpath(3)` through symlinks (relative, absolute, chained) and
+    /// `..` taken after one, and stamps each directory of the answer.
+    #[test]
+    fn the_canonical_walk_is_realpath_with_a_stamp_per_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("r/s/t")).unwrap();
+        std::os::unix::fs::symlink("r/s", base.join("rel")).unwrap();
+        std::os::unix::fs::symlink(base.join("rel"), base.join("abs")).unwrap();
+        for p in [
+            tmp.path().join("r/s/t"),
+            base.join("rel/t"),
+            base.join("abs/t/.."),
+            base.join("abs/../../r/./s"),
+        ] {
+            let (got, walked) = walk_canonical(&p).unwrap();
+            assert_eq!(got, p.canonicalize().unwrap(), "{}", p.display());
+            assert_eq!(
+                walked.stamps.len(),
+                got.components().count(),
+                "{}",
+                p.display()
+            );
+        }
+        assert!(walk_canonical(&base.join("nope")).is_err());
+        std::fs::write(base.join("f"), "").unwrap();
+        assert!(walk_canonical(&base.join("f/x")).is_err());
     }
 
     #[test]

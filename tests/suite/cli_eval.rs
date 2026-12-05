@@ -125,7 +125,7 @@ fn eval_compile_error_exits_2_naming_it() {
         .args(["eval", "{{ 1 + }}"])
         .assert()
         .code(2)
-        .stderr(predicates::str::contains("compile error"));
+        .stderr(predicates::str::contains("does not compile"));
 }
 
 /// A macro defined in the text it is called from renders on the client, and

@@ -162,6 +162,81 @@ pub(super) fn answer(
     }
 }
 
+impl TemplateHalf {
+    /// Mark in the memo half each leaf an untrusted project file on the read's chain set
+    /// ([`mark_untrusted`]); nothing to do, and nothing read, when no such file is there.
+    pub(super) fn mark(
+        &mut self,
+        cache: &Cache,
+        registry: &ProviderRegistry,
+        provider: &str,
+        path: &Dir,
+        untrusted: &crate::project::Untrusted,
+    ) {
+        let Some(template) = &self.template else {
+            return;
+        };
+        if untrusted.0.is_empty() {
+            return;
+        }
+        let records = cache
+            .read_merged(
+                &crate::cache::facet_of(provider, libbeachcomber::key::Facet::Template),
+                path,
+                &[],
+                registry,
+                crate::cache::Layers::All,
+            )
+            .map(|read| read.records)
+            .unwrap_or_default();
+        self.memo = mark_untrusted(self.memo.take(), template, &self.at, &records, untrusted);
+    }
+}
+
+/// The memo half with each leaf an untrusted project file set marked `untrusted: <file>`
+/// (made where it had no memo): the client renders that leaf with its acting calls off, naming
+/// the file. `template` stands at `at`; `records` are the template facet's, by address.
+fn mark_untrusted(
+    memo: Option<serde_json::Value>,
+    template: &serde_json::Value,
+    at: &str,
+    records: &HashMap<String, crate::cache::RecordFreshness>,
+    untrusted: &crate::project::Untrusted,
+) -> Option<serde_json::Value> {
+    match template {
+        serde_json::Value::String(_) => {
+            let file = records
+                .get(at)
+                .and_then(|r| untrusted.0.get(&r.source.presented_label()));
+            match (memo, file) {
+                (memo, None) => memo,
+                (Some(serde_json::Value::Object(mut m)), Some(file)) => {
+                    m.insert("untrusted".into(), file.display().to_string().into());
+                    Some(m.into())
+                }
+                (_, Some(file)) => {
+                    Some(serde_json::json!({"untrusted": file.display().to_string()}))
+                }
+            }
+        }
+        serde_json::Value::Object(group) => {
+            let mut tree = match memo {
+                Some(serde_json::Value::Object(m)) => m,
+                _ => serde_json::Map::new(),
+            };
+            for (k, t) in group {
+                let below = libbeachcomber::key::push(at, k);
+                if let Some(marked) = mark_untrusted(tree.remove(k), t, &below, records, untrusted)
+                {
+                    tree.insert(k.clone(), marked);
+                }
+            }
+            (!tree.is_empty()).then(|| tree.into())
+        }
+        _ => memo,
+    }
+}
+
 /// The memo half for `template`, which stands at `at`: for a string, the
 /// memo of that leaf a read from `path` finds ([`Cache::memo_record`]); for a
 /// group, the tree of its leaves' memos, a leaf with none left out. `None`
@@ -290,6 +365,7 @@ pub(super) fn read_watch_value(
     requested: &Dir,
     reached: &[Instance],
     layers: crate::cache::Layers,
+    untrusted: &crate::project::Untrusted,
 ) -> Response {
     if layers == crate::cache::Layers::Cache {
         return cache_facet_response(cache, registry, target, requested, reached);
@@ -297,8 +373,9 @@ pub(super) fn read_watch_value(
     let provider = &target.provider;
     // A watch frame carries the same two halves a `get` does.
     let merged = cache.read_merged(provider, requested, reached, registry, layers);
-    let Answered { merged, half } =
+    let Answered { merged, mut half } =
         answer_read(cache, registry, target, requested, layers, merged, false);
+    half.mark(cache, registry, provider, requested, untrusted);
     resolve_halves(&merged, target, half)
 }
 
@@ -370,6 +447,7 @@ mod tests {
             &Dir::At("/repo".into()),
             &[Instance::new("refs", Some("/repo"))],
             crate::cache::Layers::All,
+            &Default::default(),
         );
         assert!(resp.ok);
         assert_eq!(

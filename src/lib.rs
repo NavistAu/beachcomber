@@ -10,6 +10,7 @@ mod fsevents;
 pub mod persist;
 pub mod plugin;
 pub mod proc_snapshot;
+pub mod project;
 pub mod protocol;
 pub mod provider;
 pub mod query;
@@ -18,6 +19,7 @@ pub mod scheduler;
 pub mod server;
 pub mod shape;
 pub mod singleton;
+pub mod trust;
 pub mod watcher;
 pub mod watcher_registry;
 

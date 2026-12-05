@@ -745,17 +745,30 @@ impl Cache {
     /// Remove `source`'s contribution at every path it is stored at, whether or
     /// not the scheduler keeps a lifecycle entry for the instance.
     pub fn remove_source_everywhere(&self, provider: &str, source: &str) {
-        let paths: Vec<Option<String>> = self
-            .entries
+        for path in self.source_paths(provider, source) {
+            self.remove_source(provider, path.as_deref(), source);
+        }
+    }
+
+    /// Every path `source` of `provider` has a record at.
+    pub fn source_paths(&self, provider: &str, source: &str) -> Vec<Option<String>> {
+        self.entries
             .iter()
             .filter(|entry| entry.value().sources.contains_key(source))
             .filter_map(|entry| {
                 let mut parts = entry.key().splitn(2, '\0');
                 (parts.next() == Some(provider)).then(|| parts.next().map(str::to_string))
             })
-            .collect();
-        for path in paths {
-            self.remove_source(provider, path.as_deref(), source);
+            .collect()
+    }
+
+    /// The record `source` wrote at `(provider, path)` is no longer what its Source would
+    /// make: the next read runs it again, and its value stands until a run replaces it.
+    pub fn invalidate_source(&self, provider: &str, path: Option<&str>, source: &str) {
+        if let Some(mut entry) = self.entries.get_mut(&make_cache_key(provider, path))
+            && let Some(record) = entry.sources.get_mut(source)
+        {
+            record.validity = Some(super::Validity::spent());
         }
     }
 

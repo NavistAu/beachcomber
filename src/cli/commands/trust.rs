@@ -1,0 +1,674 @@
+//! `comb trust PATH`, `comb trust --list`, `comb untrust PATH`: approval of a project file
+//! (`.comb.toml`, with what it includes) or a plugin library, by its exact content.
+//!
+//! The review is what the file would do, read through the trust registry, so what is approved
+//! is what was shown: a project file's leaves laid out as `comb status --tree` lays out layers
+//! (PROVIDER, FIELD, SOURCE, VALUE, PATH), acting lines marked `!` and named in SOURCE, and for
+//! a file changed since it was approved, `+` / `~` / `-` with the approved text under a changed
+//! leaf; a plugin's path, size, hash and exported functions, each with the config lines that
+//! call it, laid out the same way. It asks on a terminal (one keypress) and refuses without
+//! one: an approval is a person's.
+
+use crate::cache::CacheRow;
+use crate::cli::exit::Outcome;
+use crate::cli::status_format::ChildMark;
+use crate::cli::status_format::ansi;
+use crate::cli::status_format::{STATUS_REVIEW, draw, pad_cols};
+use crate::cli::style::Style;
+use crate::trust::review::{Class, Diff, Entry, Item};
+use crate::trust::{self, How, Registry, Standing};
+use std::path::{Path, PathBuf};
+
+/// Whether `path` is a plugin library (Mach-O or ELF), by its first bytes.
+fn is_library(bytes: &[u8]) -> bool {
+    matches!(
+        bytes.get(..4),
+        Some([0x7f, b'E', b'L', b'F'])
+            | Some([0xcf, 0xfa, 0xed, 0xfe])
+            | Some([0xce, 0xfa, 0xed, 0xfe])
+            | Some([0xca, 0xfe, 0xba, 0xbe])
+    )
+}
+
+/// `path` as `comb status` writes it: from `~` under `$HOME`.
+fn shown(path: &Path) -> String {
+    libbeachcomber::path::Home::from_env().compact_path(path)
+}
+
+/// What `root`'s standing is, in words; a change to the root itself is said without its path,
+/// which the line already names.
+fn standing_text(standing: &Standing, root: &Path) -> String {
+    match standing {
+        Standing::Approved => "trusted".into(),
+        Standing::New => "not trusted (never approved here)".into(),
+        Standing::Changed(changes) => {
+            let what: Vec<String> = changes
+                .iter()
+                .map(|c| {
+                    let how = match c.what {
+                        trust::What::Content => "edited",
+                        trust::What::Link => "now a different link",
+                        trust::What::Added => "added",
+                        trust::What::Removed => "removed",
+                    };
+                    if c.path == root {
+                        how.to_string()
+                    } else {
+                        format!("{} {how}", shown(&c.path))
+                    }
+                })
+                .collect();
+            format!("changed since it was trusted: {}", what.join(", "))
+        }
+    }
+}
+
+pub fn run_trust(
+    path: Option<PathBuf>,
+    list: bool,
+    no_trunc: bool,
+    config: &crate::config::Config,
+    style: Style,
+) -> Outcome {
+    let mut registry = match trust::load() {
+        Ok(r) => r,
+        Err(e) => {
+            crate::cli::report::error(
+                "trust",
+                format!("{}: {e}", trust::registry_path().display()),
+            );
+            return Outcome::Error;
+        }
+    };
+    if list {
+        return run_list(&registry);
+    }
+    let Some(path) = path else {
+        crate::cli::report::error("trust", "name a file to review, or --list");
+        return Outcome::Error;
+    };
+    let home = std::env::var("HOME").ok();
+    let head = match registry.open(&path) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::cli::report::error("trust", format!("{}: {e}", path.display()));
+            return Outcome::Error;
+        }
+    };
+    let (closure, keep) = if is_library(&head.bytes) {
+        let closure = match registry.closure(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                crate::cli::report::error("trust", format!("{}: {e}", path.display()));
+                return Outcome::Error;
+            }
+        };
+        print!(
+            "{}",
+            plugin_review(&registry, &closure, &path, config, no_trunc, style)
+        );
+        // Kept, so a changed library's review can say what changed.
+        (closure, true)
+    } else {
+        let read = match crate::project::read(&registry, &path, home.as_deref()) {
+            Ok(r) => r,
+            Err(e) => {
+                crate::cli::report::error("trust", format!("{}: {e}", path.display()));
+                return Outcome::Error;
+            }
+        };
+        print!("{}", project_review(&registry, &read, style));
+        (read.closure, true)
+    };
+    let standing = closure.standing();
+    println!();
+    println!(
+        "{}: {}",
+        shown(&closure.root().path),
+        standing_text(&standing, &closure.root().path)
+    );
+    if standing == Standing::Approved {
+        return Outcome::Done;
+    }
+    if !trust::is_terminal() {
+        crate::cli::report::error(
+            "trust",
+            "no terminal to ask on: run comb trust in a terminal to approve this",
+        );
+        return Outcome::Error;
+    }
+    match trust::confirm(&format!("Trust {}?", shown(&closure.root().path))) {
+        Ok(true) => match registry.approve(&closure, How::Terminal, keep) {
+            Ok(()) => {
+                println!("Trusted. The daemon applies it in full from its next read.");
+                Outcome::Done
+            }
+            Err(e) => {
+                crate::cli::report::error("trust", e);
+                Outcome::Error
+            }
+        },
+        Ok(false) => {
+            println!("Not trusted.");
+            Outcome::Done
+        }
+        Err(e) => {
+            crate::cli::report::error("trust", e);
+            Outcome::Error
+        }
+    }
+}
+
+pub fn run_untrust(path: &Path) -> Outcome {
+    let mut registry = match trust::load() {
+        Ok(r) => r,
+        Err(e) => {
+            crate::cli::report::error("untrust", e);
+            return Outcome::Error;
+        }
+    };
+    match registry.revoke(path) {
+        Ok(true) => {
+            println!("{}: no longer trusted.", path.display());
+            Outcome::Done
+        }
+        Ok(false) => {
+            println!("{}: was not trusted.", path.display());
+            Outcome::Done
+        }
+        Err(e) => {
+            crate::cli::report::error("untrust", format!("{}: {e}", path.display()));
+            Outcome::Error
+        }
+    }
+}
+
+/// Every approval: its file, whether it still holds, when and how it was given.
+fn run_list(registry: &Registry) -> Outcome {
+    let mut any = false;
+    for (root, approval) in registry.approvals() {
+        any = true;
+        let now = match registry.closure(root) {
+            Ok(c) if c.standing() == Standing::Approved => "trusted",
+            Ok(_) => "changed",
+            Err(_) => "missing",
+        };
+        let how = match &approval.how {
+            How::Terminal => "terminal".to_string(),
+            How::Grant { file, .. } => format!("grant {}", file.display()),
+            How::Api { note } => format!("api ({note})"),
+        };
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let at = format!(
+            "{} ago",
+            crate::cli::status_format::format_age(
+                u128::from(now_s.saturating_sub(approval.at)) * 1000
+            )
+        );
+        let extra = approval.members.len().saturating_sub(1);
+        let members = if extra > 0 {
+            format!(" (+{extra} included)")
+        } else {
+            String::new()
+        };
+        println!("{now:8} {}{members}  {at}  {how}", shown(root));
+    }
+    if !any {
+        println!("Nothing is trusted.");
+    }
+    Outcome::Done
+}
+
+/// A plugin's review, drawn as a project file's is: a header line (path, size, hash; a changed
+/// library marked `~` with what was approved on a `was` line), then each exported function
+/// with the config lines that call it, `!` for what runs inside the daemon, `+` / `-` for an
+/// export added or gone since approval, and a closing `!` line.
+fn plugin_review(
+    registry: &Registry,
+    closure: &trust::Closure,
+    asked: &Path,
+    config: &crate::config::Config,
+    no_trunc: bool,
+    style: Style,
+) -> String {
+    let lib = closure.root();
+    let hash = |sha: &str| match no_trunc {
+        true => sha.to_string(),
+        false => short_hash(sha, style.ascii),
+    };
+    let changed = matches!(closure.standing(), Standing::Changed(_));
+    let was_sha = closure
+        .approved(&lib.path)
+        .filter(|_| changed)
+        .map(|m| m.sha256.clone());
+    let was = was_sha
+        .as_deref()
+        .and_then(|sha| registry.snapshot(sha).ok().flatten());
+    let path = shown(&lib.path);
+    let mark = if changed { "~ " } else { "" };
+    let mut out = format!(
+        "plugin  {mark}{path}   {}   sha256 {}\n",
+        human_size(lib.bytes.len()),
+        hash(&lib.sha256)
+    );
+    if changed {
+        let indent = " ".repeat(mark.len() + term_width(&path));
+        let size = was
+            .as_ref()
+            .map_or_else(|| "size not kept".to_string(), |b| human_size(b.len()));
+        let sha = was_sha.as_deref().map_or_else(String::new, hash);
+        out.push_str(&format!("    was {indent}   {size}   sha256 {sha}\n"));
+    }
+    if let Some(target) = &lib.link {
+        out.push_str(&format!("link to {}\n", shown(target)));
+    }
+    out.push('\n');
+    let names = match exported_functions(&lib.bytes) {
+        Ok(names) => names,
+        Err(e) => {
+            out.push_str(&format!("Its exports could not be listed: {e}\n"));
+            return out;
+        }
+    };
+    let before = was
+        .as_deref()
+        .and_then(|b| exported_functions(b).ok())
+        .unwrap_or_else(|| names.clone());
+    let used = callers(registry, config, &[asked, &lib.path]);
+    let mut rows: Vec<(bool, String, String)> = Vec::new();
+    let mut all: Vec<&String> = names.iter().chain(&before).collect();
+    all.sort();
+    all.dedup();
+    for name in all {
+        let (now, then) = (names.contains(name), before.contains(name));
+        let change = match (now, then) {
+            (true, false) => "+ ",
+            (false, true) => "- ",
+            _ => "",
+        };
+        let by: Vec<&str> = used
+            .iter()
+            .filter(|(f, _)| f == name)
+            .map(|(_, w)| w.as_str())
+            .collect();
+        let by = if by.is_empty() {
+            "-".to_string()
+        } else {
+            by.join(", ")
+        };
+        rows.push((now, format!("{change}{name}"), by));
+    }
+    if rows.is_empty() {
+        out.push_str("It exports nothing.\n");
+        return out;
+    }
+    let width = rows
+        .iter()
+        .map(|(_, n, _)| term_width(n))
+        .max()
+        .unwrap_or(0)
+        .max("FUNCTION".len());
+    let header = format!("{}  USED BY", pad_cols("FUNCTION", width + 2));
+    out.push_str(&ansi::wrap(&header, ansi::Color::Bold, style.color));
+    out.push('\n');
+    for (acts, name, by) in &rows {
+        let lead = if *acts { "! " } else { "  " };
+        let line = format!("{lead}{}  {by}", pad_cols(name, width));
+        if *acts && style.color {
+            out.push_str(&format!("\x1b[1m{line}\x1b[22m\n"));
+        } else {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!(
+        "\n! {} function{} run{} inside the daemon as you. Trust only a library you built or whose \
+         source you trust.\n",
+        names.len(),
+        if names.len() == 1 { "" } else { "s" },
+        if names.len() == 1 { "s" } else { "" },
+    ));
+    out
+}
+
+/// Display columns of `s`.
+fn term_width(s: &str) -> usize {
+    libbeachcomber::term::width(s)
+}
+
+/// A size as a person reads it: bytes, KiB or MiB.
+fn human_size(n: usize) -> String {
+    match n {
+        n if n < 1024 => format!("{n} B"),
+        n if n < 1024 * 1024 => format!("{} KiB", (n + 512) / 1024),
+        n => format!("{:.1} MiB", n as f64 / (1024.0 * 1024.0)),
+    }
+}
+
+/// A sha256 cut to its first 8 and last 7 digits.
+fn short_hash(sha: &str, ascii: bool) -> String {
+    if sha.len() <= 16 {
+        return sha.to_string();
+    }
+    let ell = if ascii { "..." } else { "\u{2026}" };
+    format!("{}{ell}{}", &sha[..8], &sha[sha.len() - 7..])
+}
+
+/// The config lines that call a function of the library at `lib` (`_.plugin('<name>',
+/// '<function>', ...)`, the name its path, its file name or the name the search path finds it
+/// by), from the composed config and every project file approved: (function, where) with
+/// where as `provider.source  leaf` or `provider:template  leaf`.
+fn callers(
+    registry: &Registry,
+    config: &crate::config::Config,
+    lib: &[&Path],
+) -> Vec<(String, String)> {
+    let mut texts: Vec<Item> = crate::project::items(config.composed(), None);
+    let home = std::env::var("HOME").ok();
+    for (root, _) in registry.approvals() {
+        if let Ok(read) = crate::project::read(registry, root, home.as_deref()) {
+            texts.extend(crate::project::items(&read.layer, None));
+        }
+    }
+    let mut out = Vec::new();
+    for item in texts {
+        for (name, function) in plugin_calls(&item.text) {
+            if lib.iter().any(|l| names_library(&name, l, home.as_deref())) {
+                let (provider, field) = address(&item.key);
+                let at = match provider.strip_suffix(":source") {
+                    Some(p) => match field.split_once('.') {
+                        Some((s, leaf)) => format!("{p}.{s}  {leaf}"),
+                        None => format!("{p}.{field}"),
+                    },
+                    None => format!("{provider}  {field}"),
+                };
+                if !out.contains(&(function.clone(), at.clone())) {
+                    out.push((function, at));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The literal `(name, function)` of each `plugin('<name>', '<function>'` call in `text`.
+fn plugin_calls(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices("plugin(") {
+        let rest = &text[at + "plugin(".len()..];
+        let mut args = Vec::new();
+        let mut chars = rest.trim_start();
+        for _ in 0..2 {
+            let Some(q) = chars.chars().next().filter(|c| *c == '\'' || *c == '"') else {
+                break;
+            };
+            let Some(end) = chars[1..].find(q) else { break };
+            args.push(chars[1..1 + end].to_string());
+            chars = chars[end + 2..].trim_start();
+            chars = chars.strip_prefix(',').unwrap_or(chars).trim_start();
+        }
+        if let [name, function] = args.as_slice() {
+            out.push((name.clone(), function.clone()));
+        }
+    }
+    out
+}
+
+/// Whether a `plugin()` name means the library at `lib`: its path (`~` expanded), its file
+/// name, or the bare name the search path turns into `lib<name>.so` / `.dylib`.
+fn names_library(name: &str, lib: &Path, home: Option<&str>) -> bool {
+    if let Ok(p) = libbeachcomber::path::expand_tilde(name, home)
+        && p.is_absolute()
+    {
+        return p == lib || std::fs::canonicalize(&p).is_ok_and(|p| p == lib);
+    }
+    let file = lib.file_name().and_then(|f| f.to_str()).unwrap_or("");
+    file == name
+        || ["so", "dylib"]
+            .iter()
+            .any(|ext| file == format!("lib{name}.{ext}") || file == format!("{name}.{ext}"))
+}
+
+/// The global functions `bytes` (a library) defines, read with `nm` from a private copy of
+/// exactly those bytes, so what is listed is what is approved.
+fn exported_functions(bytes: &[u8]) -> Result<Vec<String>, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let copy = std::env::temp_dir().join(format!("comb-trust-{}.lib", std::process::id()));
+    let _ = std::fs::remove_file(&copy);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&copy)
+        .and_then(|mut f| f.write_all(bytes))
+        .map_err(|e| e.to_string())?;
+    struct Gone<'a>(&'a Path);
+    impl Drop for Gone<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
+    let _gone = Gone(&copy);
+    let args: &[&str] = if cfg!(target_os = "macos") {
+        &["-gU", "-j"]
+    } else {
+        &["-D", "--defined-only", "-j"]
+    };
+    let out = std::process::Command::new("nm")
+        .args(args)
+        .arg(&copy)
+        .output()
+        .map_err(|e| format!("nm: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            l.strip_prefix('_')
+                .filter(|_| cfg!(target_os = "macos"))
+                .unwrap_or(l)
+                .to_string()
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// A project file's review: its leaves as rows, changes against the approved version marked,
+/// acting lines marked `!`, then what it ignores.
+fn project_review(registry: &Registry, read: &crate::project::Read, style: Style) -> String {
+    let current = crate::project::items(&read.layer, Some(&read.closure));
+    let entries: Vec<Entry> = match read.closure.standing() {
+        Standing::Changed(_) => {
+            let approved = crate::project::approved_layer(registry, &read.closure)
+                .map(|layer| crate::project::items(&layer, None))
+                .unwrap_or_default();
+            // Includes compared by path, as items under `include`.
+            let mut approved = approved;
+            if let Some(a) = read.closure.approval() {
+                let root = &read.closure.root().path;
+                let main = trust::main_checkout(root);
+                for p in a.members.keys() {
+                    if p != root && Some(p) != main.as_ref() {
+                        approved.insert(
+                            0,
+                            Item::new(&["include"], p.display().to_string(), Class::Reads),
+                        );
+                    }
+                }
+            }
+            crate::trust::review::diff(&approved, &current)
+        }
+        _ => crate::trust::review::diff(&current, &current),
+    };
+    let dir = read
+        .closure
+        .root()
+        .path
+        .parent()
+        .map(|d| d.display().to_string());
+    let mut rows = Vec::new();
+    let mut marks = Vec::new();
+    let mut acting = Vec::new();
+    for entry in &entries {
+        let (provider, field) = address(&entry.item.key);
+        let change = match entry.diff {
+            Diff::Same => "  ",
+            Diff::Added => "+ ",
+            Diff::Removed => "- ",
+            Diff::Changed { .. } => "~ ",
+        };
+        let acts = entry.item.class == Class::Acts;
+        let source = match (&entry.item.label, acts) {
+            (Some(l), true) => format!("! {l}"),
+            _ => "  reads".to_string(),
+        };
+        acting.push(acts);
+        rows.push(CacheRow {
+            provider,
+            field: format!("{change}{field}"),
+            source,
+            value: entry.item.text.clone().into(),
+            path: dir.clone(),
+            ..CacheRow::default()
+        });
+        marks.push(None);
+        if let Diff::Changed { was } = &entry.diff {
+            acting.push(was.class == Class::Acts);
+            rows.push(CacheRow {
+                source: match (&was.label, was.class) {
+                    (Some(l), Class::Acts) => format!("! {l}"),
+                    _ => "  reads".to_string(),
+                },
+                value: was.text.clone().into(),
+                path: dir.clone(),
+                ..CacheRow::default()
+            });
+            marks.push(Some(ChildMark {
+                last: true,
+                answered: false,
+                template: false,
+                line: None,
+                under: None,
+                origin: false,
+                was: true,
+            }));
+        }
+    }
+    let mut out = String::new();
+    out.push_str(&format!(
+        "project file  {}\n",
+        shown(&read.closure.root().path)
+    ));
+    for member in read.closure.members().iter().skip(1) {
+        out.push_str(&format!("includes      {}\n", shown(&member.path)));
+    }
+    out.push('\n');
+    if rows.is_empty() {
+        out.push_str("It sets nothing.\n");
+    } else {
+        let table = draw(&rows, &marks, false, None, style.ascii, &STATUS_REVIEW);
+        // Header first, then one line per row: an acting row in bold, never a colour, so it
+        // keeps the terminal's own contrast.
+        for (i, line) in table.lines().enumerate() {
+            let bold = style.color && i > 0 && acting.get(i - 1).copied().unwrap_or(false);
+            if bold {
+                out.push_str(&format!("\x1b[1m{line}\x1b[22m\n"));
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        let n = entries
+            .iter()
+            .filter(|e| e.diff != Diff::Removed && e.item.class == Class::Acts)
+            .count();
+        if n > 0 {
+            out.push_str(&format!(
+                "\n! {n} line(s) act: run a program, reach the network or load code. Untrusted, \
+                 they are off and the rest applies.\n"
+            ));
+        }
+    }
+    for w in read.warnings.iter().chain(&read.errors) {
+        out.push_str(&format!("warn: {w}\n"));
+    }
+    out
+}
+
+/// A leaf's PROVIDER and FIELD, as `comb status` names them: `prompt:template` and `tools`
+/// for `[client.providers.prompt] template.tools`.
+fn address(key: &[String]) -> (String, String) {
+    let k: Vec<&str> = key.iter().map(String::as_str).collect();
+    match k.as_slice() {
+        [
+            "client" | "daemon",
+            "providers",
+            p,
+            facet @ ("template" | "macro"),
+            rest @ ..,
+        ] => (format!("{p}:{facet}"), rest.join(".")),
+        ["daemon", "providers", p, "sources", rest @ ..] => (format!("{p}:source"), rest.join(".")),
+        ["client" | "daemon", "providers", p, rest @ ..] => ((*p).to_string(), rest.join(".")),
+        [first, rest @ ..] => ((*first).to_string(), rest.join(".")),
+        [] => (String::new(), String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_leaf_is_named_as_status_names_it() {
+        let k = |s: &str| s.split('.').map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            address(&k("client.providers.prompt.template.tools")),
+            ("prompt:template".into(), "tools".into())
+        );
+        assert_eq!(
+            address(&k("daemon.providers.p.sources.s.data")),
+            ("p:source".into(), "s.data".into())
+        );
+        assert_eq!(address(&k("include")), ("include".into(), String::new()));
+    }
+
+    #[test]
+    fn a_plugin_call_names_its_library_and_function() {
+        assert_eq!(
+            plugin_calls("{{ _.plugin('demo', 'bc_sum', 1) ~ plugin(\"/x/libd.so\",\"f\") }}"),
+            [
+                ("demo".to_string(), "bc_sum".to_string()),
+                ("/x/libd.so".to_string(), "f".to_string())
+            ]
+        );
+        let lib = Path::new("/p/libdemo.dylib");
+        assert!(names_library("demo", lib, None));
+        assert!(names_library("libdemo.dylib", lib, None));
+        assert!(names_library("/p/libdemo.dylib", lib, None));
+        assert!(!names_library("other", lib, None));
+    }
+
+    #[test]
+    fn sizes_and_hashes_read_short() {
+        assert_eq!(human_size(523_264), "511 KiB");
+        assert_eq!(human_size(300), "300 B");
+        assert_eq!(human_size(3 * 1024 * 1024), "3.0 MiB");
+        let sha = "91c0572c00000000000000000000000000000000000000000000000000ae3819a";
+        assert_eq!(short_hash(sha, false), "91c0572c\u{2026}ae3819a");
+    }
+
+    #[test]
+    fn libraries_are_told_by_their_first_bytes() {
+        assert!(is_library(b"\x7fELF...."));
+        assert!(is_library(&[0xcf, 0xfa, 0xed, 0xfe, 0]));
+        assert!(!is_library(b"[client]\n"));
+    }
+}

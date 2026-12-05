@@ -2,6 +2,7 @@ pub mod config_source;
 pub mod gate;
 pub mod registry;
 mod schedule;
+pub mod scoped;
 pub mod source_call;
 
 #[cfg(test)]

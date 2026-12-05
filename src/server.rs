@@ -55,6 +55,9 @@ struct Ctx {
     /// What `introspect procs` samples process starts through: the system's
     /// tracer, or a test's stand-in ([`Server::with_process_snapshotter`]).
     procs: Arc<dyn ProcessSnapshotter>,
+    /// The project files reads have found ([`crate::project::Projects`]): none for a daemon
+    /// whose configuration is in memory.
+    projects: Arc<crate::project::Projects>,
 }
 
 pub struct Server {
@@ -90,6 +93,8 @@ impl Server {
         watchers: Arc<WatcherRegistry>,
         config: Config,
     ) -> Self {
+        // None until the daemon hands its own over ([`Self::with_projects`]).
+        let projects = Arc::new(crate::project::Projects::off());
         Self {
             ctx: Ctx {
                 socket_path,
@@ -104,8 +109,15 @@ impl Server {
                 config: Arc::new(config),
                 reaper: None,
                 procs: Arc::new(RealProcessSnapshotter),
+                projects,
             },
         }
+    }
+
+    /// Serve reads with `projects`, the daemon's own (wired to its scheduler and watched).
+    pub fn with_projects(mut self, projects: Arc<crate::project::Projects>) -> Self {
+        self.ctx.projects = projects;
+        self
     }
 
     /// Attach reaper health state for introspect surfacing (daemon path only).

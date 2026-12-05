@@ -191,6 +191,9 @@ pub fn daemon_engine_env(plugins: Arc<PluginSet>) -> Environment<'static> {
                 return Err(op_error("plugin(): the name and symbol must be strings"));
             };
             let ctx = ctx();
+            if let Some(refused) = ctx.untrusted_refusal("plugin") {
+                return Err(op_error(refused));
+            }
             let name = expand_tilde(name, ctx.env.get("HOME").map(String::as_str))
                 .map_err(|e| op_error(format!("plugin(): {e}")))?
                 .to_string_lossy()
@@ -513,6 +516,9 @@ fn redacted(address: &str) -> String {
 /// string) needs a method other than GET. A non-2xx status is an error naming
 /// it.
 fn url(address: MjValue, kwargs: Kwargs) -> Result<MjValue, Error> {
+    if let Some(refused) = ctx().untrusted_refusal("url") {
+        return Err(op_error(refused));
+    }
     let Some(address) = address.as_str() else {
         return Err(op_error("url(): the address must be a string"));
     };

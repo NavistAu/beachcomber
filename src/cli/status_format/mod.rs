@@ -27,7 +27,7 @@ pub use row::{
     row_facet, tree_branch, tree_display_rows,
 };
 pub use sort::apply_sort;
-pub use table::{Shape, draw, read_shape, render_human, render_tree};
+pub use table::{STATUS_REVIEW, Shape, draw, read_shape, render_human, render_tree};
 pub use text::pad_cols;
 
 use machine::render_json;

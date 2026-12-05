@@ -141,6 +141,7 @@ dependencies = [
  "criterion",
  "ctor",
  "dashmap",
+ "glob",
  "libbeachcomber",
  "libbeachcomber-ffi",
  "libc",

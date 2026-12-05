@@ -30,7 +30,16 @@ pub(super) async fn handle_watch(
     // the one before it, so it is made again. Subscribed before the first plan
     // is made, so a reload during it is not missed.
     let mut swapped = handle.subscribe();
-    let registry = swapped.borrow_and_update().clone();
+    let mut registry = swapped.borrow_and_update().clone();
+    if let Ok((dir, by)) = crate::query::Dir::requested_walked(requested, registry.home())
+        && let Some(next) = ctx
+            .projects
+            .ensure(&dir, by.as_ref(), cache, &registry)
+            .await
+    {
+        swapped.borrow_and_update();
+        registry = next;
+    }
     let mut setup = match watch_setup(&key, requested, registry, scheduler, watchers).await {
         Ok(setup) => setup,
         Err(msg) => {
@@ -42,7 +51,7 @@ pub(super) async fn handle_watch(
     let mut slot = ctx.shared_reads.slot(&key, requested, &setup);
 
     // Send initial value
-    let initial = Frame::of(setup.read(cache));
+    let initial = Frame::of(setup.read(cache, &ctx.projects));
     if writer.write_all(initial.line.as_bytes()).await.is_err() {
         return;
     }
@@ -99,7 +108,7 @@ pub(super) async fn handle_watch(
             }
         }
 
-        let frame = slot.read(watchers.generation(), || setup.read(cache));
+        let frame = slot.read(watchers.generation(), || setup.read(cache, &ctx.projects));
 
         // Field-level filtering: skip if no half changed.
         if Arc::ptr_eq(&frame, &last) || frame.identity == last.identity {
@@ -236,7 +245,7 @@ pub(super) struct WatchSetup {
 }
 
 impl WatchSetup {
-    fn read(&self, cache: &Cache) -> Response {
+    fn read(&self, cache: &Cache, projects: &crate::project::Projects) -> Response {
         read_watch_value(
             cache,
             &self.registry,
@@ -244,6 +253,7 @@ impl WatchSetup {
             &self.requested_path,
             &self.instances,
             self.plan.layers,
+            &projects.untrusted(&self.requested_path),
         )
     }
 }

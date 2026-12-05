@@ -148,3 +148,54 @@ fn sys_and_a_cdylib_share_one_call_path() {
         "{sys}"
     );
 }
+
+/// The daemon's loader opens a library only when the trust registry approves its exact content:
+/// a new one is refused naming `comb trust`, an approved one loads (from a private copy of what
+/// was checked), and the same file changed after approval is refused again.
+#[test]
+fn a_plugin_loads_only_when_its_content_is_trusted() {
+    use beachcomber::boundaries::library::TrustedLoader;
+    use beachcomber::trust::{How, Registry};
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("libfixture.lib");
+    std::fs::copy(ensure_fixture_built(), &lib).unwrap();
+    let loader = TrustedLoader {
+        registry: dir.path().join("state/trust.json"),
+        copies: dir.path().join("state/plugins"),
+    };
+    let path = lib.to_string_lossy().into_owned();
+    let refused = |what: &str| match loader.load(path.clone()) {
+        Err(e) => assert!(e.contains(what) && e.contains("comb trust"), "{e}"),
+        Ok(_) => panic!("loaded an untrusted library"),
+    };
+    refused("not trusted: comb trust ");
+
+    let mut reg = Registry::load(&loader.registry).unwrap();
+    let c = reg.closure(&lib).unwrap();
+    reg.approve(
+        &c,
+        How::Api {
+            note: "test".into(),
+        },
+        false,
+    )
+    .unwrap();
+    let loaded = loader
+        .load(path.clone())
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(
+        loaded.call_json("bc_sum".into(), "[1,2]".into()).unwrap(),
+        "3"
+    );
+    drop(loaded);
+
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&lib)
+        .unwrap()
+        .write_all(b"\0")
+        .unwrap();
+    refused("changed since it was trusted");
+}

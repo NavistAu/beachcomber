@@ -907,6 +907,17 @@ impl Scheduler {
     ) -> ReloadWatches {
         let previous = std::mem::replace(&mut self.registry, next);
         let plan = plan_reload(&self.cache, lifecycle, &previous, &self.registry);
+        // A project file's Sources changed beneath its directory: those instances run again
+        // against the new definition, keeping their values until they do.
+        let rescoped = previous.rescoped(&self.registry);
+        let home = self.registry.home().dir().map(str::to_string);
+        let beneath = |provider: &str, source: &str, path: Option<&str>| {
+            path.or(home.as_deref()).is_some_and(|at| {
+                rescoped.iter().any(|(p, s, dir)| {
+                    p == provider && s == source && std::path::Path::new(at).starts_with(dir)
+                })
+            })
+        };
         // Mark first: a request-path run that began under `previous` and has
         // not written yet is skipped from here on, and one that is writing
         // finishes before the marks are made, so the eviction below removes it.
@@ -927,9 +938,10 @@ impl Scheduler {
             failures.retain(|_, state| !state.is_stopped());
             failures.retain(|key, _| {
                 key.source.is_static()
-                    || !plan
+                    || !(plan
                         .affected
                         .contains(&(key.provider.clone(), key.source.name().to_string()))
+                        || beneath(&key.provider, key.source.name(), key.path.as_deref()))
             });
         }
 
@@ -949,6 +961,7 @@ impl Scheduler {
                     .source(&key.provider, key.source.name())
                     .is_none();
             let rescheduled = plan.retune.iter().any(|r| r.key == key)
+                || beneath(&key.provider, key.source.name(), key.path.as_deref())
                 || previous
                     .source_metadata(&key.provider, key.source.name())
                     .zip(
@@ -988,6 +1001,52 @@ impl Scheduler {
             self.cache.remove_source_everywhere(provider, source);
             self.registry.forget_callees_of(provider, source);
         }
+        if !rescoped.is_empty() {
+            let mut gone = Vec::new();
+            let mut again = Vec::new();
+            for (key, _) in lifecycle.iter() {
+                let (p, s, path) = (&key.provider, key.source.name(), key.path.as_deref());
+                if key.source.is_static() || !beneath(p, s, path) {
+                    continue;
+                }
+                match self.registry.source_at(p, s, path) {
+                    Some(_) => again.push(key.clone()),
+                    None => gone.push(key.clone()),
+                }
+            }
+            for key in &gone {
+                lifecycle.remove(key);
+                on_evicted(&self.cache, &self.registry, key);
+                watches.drop.push(key.clone());
+            }
+            let mut names: Vec<(&str, &str)> = rescoped
+                .iter()
+                .map(|(p, s, _)| (p.as_str(), s.as_str()))
+                .collect();
+            names.dedup();
+            for (p, s) in names {
+                for path in self.cache.source_paths(p, s) {
+                    if !beneath(p, s, path.as_deref()) {
+                        continue;
+                    }
+                    if self.registry.source_at(p, s, path.as_deref()).is_some() {
+                        self.cache.invalidate_source(p, path.as_deref(), s);
+                    } else {
+                        self.cache.remove_source(p, path.as_deref(), s);
+                    }
+                }
+            }
+            for key in again {
+                watches.drop.push(key.clone());
+                watches.rewatch.push(key.clone());
+                self.execute_source(
+                    &key.provider,
+                    key.source.name(),
+                    key.path.as_deref(),
+                    Want::Fresh,
+                );
+            }
+        }
         for retune in &plan.retune {
             debug!(
                 "Reload: retuning provider={} path={:?} source={}",
@@ -995,9 +1054,11 @@ impl Scheduler {
             );
             lifecycle.retune(&retune.key, retune.config.clone());
             if retune.stored_changed
-                && let Some(sm) = self
-                    .registry
-                    .source_metadata(&retune.key.provider, retune.key.source.name())
+                && let Some(sm) = self.registry.source_metadata_at(
+                    &retune.key.provider,
+                    retune.key.source.name(),
+                    retune.key.path.as_deref(),
+                )
             {
                 self.cache.restamp_schedule(
                     &retune.key.provider,
@@ -1030,12 +1091,14 @@ impl Scheduler {
                 .tree_unwatched(&key.provider, key.path.as_deref(), key.source.name());
         }
         for key in &watches.rewatch {
-            let Some(sm) = self
-                .registry
-                .source_metadata(&key.provider, key.source.name())
-            else {
+            let Some(sm) = self.registry.source_metadata_at(
+                &key.provider,
+                key.source.name(),
+                key.path.as_deref(),
+            ) else {
                 continue;
             };
+            let sm = &sm;
             watch_instance(
                 registrar,
                 watch_paths,
@@ -1259,10 +1322,11 @@ impl Scheduler {
                             // instances it calls.
                             let demanded = self.registry.with_callees(&provider, &instances);
                             for (provider, instance) in &demanded {
-                                let Some(sm) = self.registry.source_metadata(provider, &instance.source) else {
+                                let root = instance.root.clone().into_address();
+                                let Some(sm) = self.registry.source_metadata_at(provider, &instance.source, root.as_deref()) else {
                                     continue;
                                 };
-                                let root = instance.root.clone().into_address();
+                                let sm = &sm;
                                 let key = lifecycle::Key {
                                     provider: provider.clone(),
                                     path: root.clone(),
@@ -1874,13 +1938,16 @@ fn plan_reload(
             .affected
             .contains(&(key.provider.clone(), key.source.name().to_string()));
         let Some(now) = next
-            .source_metadata(&key.provider, key.source.name())
+            .source_metadata_at(&key.provider, key.source.name(), key.path.as_deref())
             .filter(|_| !affected)
         else {
             plan.evict.push(key.clone());
             continue;
         };
-        let before = previous.source_metadata(&key.provider, key.source.name());
+        let now = &now;
+        let before =
+            previous.source_metadata_at(&key.provider, key.source.name(), key.path.as_deref());
+        let before = before.as_ref();
         let config =
             source_lifecycle_config(cache, &key.provider, key.path.as_deref(), now, next.home());
         if before.is_some_and(|before| same_schedule(before, now))

@@ -860,14 +860,30 @@ return = "{{{{ result | poll('60s') }}}}"
 
 /// `<dir>/lib<name>.<ext>`: the fixture cdylib, linked under the name
 /// `plugin('<name>', ...)` searches for.
-fn link_plugin(dir: &Path, name: &str) {
-    use crate::common::fixture::{LIB_EXT, ensure_fixture_built};
-    std::fs::create_dir_all(dir).unwrap();
-    std::os::unix::fs::symlink(
-        ensure_fixture_built(),
-        dir.join(format!("lib{name}.{LIB_EXT}")),
+/// Link the fixture as `lib<name>` in `dir`, trusted in the registry the daemon over `home`
+/// keeps (its `XDG_STATE_HOME` is `<home>/.local/state`).
+fn link_plugin(home: &Path, dir: &Path, name: &str) {
+    let lib = link_untrusted_plugin(dir, name);
+    let mut reg =
+        beachcomber::trust::Registry::load(home.join(".local/state/beachcomber/trust.json"))
+            .unwrap();
+    let c = reg.closure(&lib).unwrap();
+    reg.approve(
+        &c,
+        beachcomber::trust::How::Api {
+            note: "test".into(),
+        },
+        false,
     )
     .unwrap();
+}
+
+fn link_untrusted_plugin(dir: &Path, name: &str) -> std::path::PathBuf {
+    use crate::common::fixture::{LIB_EXT, ensure_fixture_built};
+    std::fs::create_dir_all(dir).unwrap();
+    let lib = dir.join(format!("lib{name}.{LIB_EXT}"));
+    std::os::unix::fs::symlink(ensure_fixture_built(), &lib).unwrap();
+    lib
 }
 
 const PLUGIN_SOURCE: &str = r#"
@@ -884,7 +900,7 @@ fn a_plugin_source_serves_the_library_result() {
         "config.toml",
         &format!("[daemon.plugin]\npath = [\"~/libs\"]\n{PLUGIN_SOURCE}"),
     )]);
-    link_plugin(&setup.home.join("libs"), "demo");
+    link_plugin(&setup.home, &setup.home.join("libs"), "demo");
     let d = setup.daemon();
     assert_eq!(get(&d, "lib.first"), Some(json!("x")));
     assert_eq!(get(&d, "lib.second"), Some(json!(2)));
@@ -894,9 +910,39 @@ fn a_plugin_source_serves_the_library_result() {
 #[test]
 fn plugin_looks_in_the_config_directorys_plugins_by_default() {
     let setup = Setup::new(&[("config.toml", PLUGIN_SOURCE)]);
-    link_plugin(&setup.xdg.join("beachcomber").join("plugins"), "demo");
+    link_plugin(
+        &setup.home,
+        &setup.xdg.join("beachcomber").join("plugins"),
+        "demo",
+    );
     let d = setup.daemon();
     assert_eq!(get(&d, "lib.first"), Some(json!("x")));
+}
+
+/// A library in the config directory's own `plugins/` is code all the same: until its content
+/// is trusted it does not load, and the Source has nothing to serve.
+#[test]
+fn an_untrusted_plugin_does_not_load_even_from_the_config_directory() {
+    let setup = Setup::new(&[("config.toml", PLUGIN_SOURCE)]);
+    let lib = link_untrusted_plugin(&setup.xdg.join("beachcomber").join("plugins"), "demo");
+    let d = setup.daemon();
+    assert_eq!(get(&d, "lib.first"), None);
+
+    // Its review: each export, the lines that call it, what runs marked `!`.
+    let out = d.comb(&setup.home).arg("trust").arg(&lib).output().unwrap();
+    let review = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(2), "no terminal: refused");
+    assert!(review.contains("FUNCTION"), "{review}");
+    assert!(
+        review
+            .lines()
+            .any(|l| l.starts_with("! bc_sum") && l.contains("lib.s  result.sum")),
+        "{review}"
+    );
+    assert!(
+        review.contains("functions run inside the daemon"),
+        "{review}"
+    );
 }
 
 /// A Source whose whole node is the JSON in `vals.json` at its root, rooted at

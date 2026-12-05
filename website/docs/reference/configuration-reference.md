@@ -20,6 +20,7 @@ Every duration below takes the one grammar in [CLI Commands: Durations](./cli-co
 | `~/.config/beachcomber/config.toml` | you; optional | over `defaults/` |
 | `~/.config/beachcomber/conf.d/*.toml` | you | over `config.toml`, in lexical order |
 | `~/.config/beachcomber/env` | you | not TOML: the [env file](#daemon) |
+| `.comb.toml` in a directory, and what it includes | a project | over all of the above, for its directory and below: [project files](#project-files-comb-toml) |
 
 `~/.config/beachcomber` is `$XDG_CONFIG_HOME/beachcomber`; `$XDG_CONFIG_DIRS` is not read.
 
@@ -177,7 +178,37 @@ env_file = "~/.secrets/comb.env"
 path = ["~/.local/lib/beachcomber", "/opt/beachcomber/plugins"]
 ```
 
-See [Shared-library plugins](../custom-providers/plugins.md).
+See [Shared-library plugins](../custom-providers/plugins.md). A library loads only when its exact content is trusted
+(`comb trust <library>`), wherever it is found: see [Project files and trust](../concepts/trust.md#plugin-libraries).
+
+## Project files: `.comb.toml`
+
+A `.comb.toml` is configuration from a project, for its directory and below. The daemon finds every one from the
+directory a read asks about up to `$HOME` (`_.lup('.comb.toml', all=true)`, files only), outer first, each a layer at
+its own directory: a read takes a leaf from the nearest layer that sets it, then the user's files above. See [Project
+files and trust](../concepts/trust.md).
+
+| Key | Applies | |
+|---|---|---|
+| `include` | top level of `.comb.toml` only | a list of paths or globs, relative to its directory, `~` expanded; each match read after it in name order, a later one winning. Each is part of what `comb trust` approves |
+| `[client.providers.<p>]` | yes | templates, vars and macros, as in your own config |
+| `[daemon.providers.<p>] template` | yes | the provider's `template` line, rendered over the file's own `[client]` tree |
+| `[daemon.providers.<p>.sources.<s>]` | yes, at its directory and below | a Source, or a change to one of yours, as in your own config (a Source's `enabled` excepted). Rooted at the file's directory or below it: no `root` line is one instance there, a `root` above it is the file's directory |
+| any other key of `[daemon.providers.<p>]` (`result`, `return`, `enabled`, `cache`) | no, with a warning | they shape every read of the provider: set them in your own config |
+| any other `[daemon]` key, `[daemon.plugin]`, anything else | no, with a warning | what changes comb everywhere is yours to set |
+
+- **Trust.** A file and its includes are approved together, by SHA-256, with `comb trust`. Until then, and after any
+  edit, its read-only parts apply and its acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, a `listening` probe
+  of another host) fail with `exec() is off: <file> is not trusted`, in a template and in a
+  Source alike; a cached leaf, and a Source's last good value, stand.
+- **Kept current.** The directories of a file and its includes are watched: an edit reloads the layer and a removed
+  file drops it, so a `comb watch` stream sees either. Each read beneath a file also checks it (one `stat` per file it
+  is made of), because a watch's event can land after the read that follows an edit. A new file is found by the next
+  read beneath it, from the stamps the read's own path resolution takes. A Source the file changes runs again at its
+  instances beneath the file (keeping its value until it does); one only the file defined goes with it. A file no
+  read has reached for 30 minutes is let go, its records and its watch with it.
+- **Warnings** (an ignored key, an include matching nothing, a template that does not compile, the file untrusted)
+  are lines of `comb get -v` at any directory beneath it, and lines of the daemon's log.
 
 ## `[daemon.providers.<p>]`
 

@@ -1,10 +1,11 @@
-use crate::boundaries::library::LibloadingLoader;
+use crate::boundaries::library::TrustedLoader;
 use crate::cache::{Cache, Layers};
 use crate::config::Config;
 use crate::engine::PluginSet;
 use crate::provider::config_source::{
     ConfigSource, DaemonRead, data_warnings, lint_lines, load_probe,
 };
+use crate::provider::scoped::Overlay;
 use crate::provider::source_call::Called;
 use crate::provider::{
     FailbackConfig, ProviderMetadata, Source, SourceMetadata, Value, is_sentinel,
@@ -15,7 +16,7 @@ use crate::shape::decorators::EngineDefaults;
 use crate::shape::provider::ProviderLines;
 use dashmap::DashMap;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 /// What [`ProviderRegistry::load`] made of a configuration.
 pub struct ConfigLoad {
@@ -100,12 +101,21 @@ impl From<Arc<ProviderRegistry>> for RegistryHandle {
 /// Sources that hold it, so it is bound late and holds the registry weakly.
 #[derive(Default)]
 pub struct RegistryReader {
-    bound: OnceLock<(Weak<ProviderRegistry>, Arc<Cache>)>,
+    /// The registry last shared with this reader: a registry layered over another
+    /// ([`ProviderRegistry::with_projects`]) shares its Sources and their reader, and binds it
+    /// to itself.
+    bound: std::sync::RwLock<Option<(Weak<ProviderRegistry>, Arc<Cache>)>>,
+}
+
+impl RegistryReader {
+    fn bound(&self) -> Option<(Weak<ProviderRegistry>, Arc<Cache>)> {
+        self.bound.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 impl DaemonRead for RegistryReader {
     fn ran_calling(&self, provider: &str, source: &str, dir: Option<&str>, called: CalleeMap) {
-        if let Some((registry, _)) = self.bound.get()
+        if let Some((registry, _)) = self.bound()
             && let Some(registry) = registry.upgrade()
         {
             let root = crate::query::Dir::named(dir, registry.home());
@@ -121,14 +131,14 @@ impl DaemonRead for RegistryReader {
         source: &str,
         dir: Option<&str>,
     ) -> Result<Option<serde_json::Value>, String> {
-        let Some((registry, cache)) = self.bound.get() else {
+        let Some((registry, cache)) = self.bound() else {
             debug_assert!(false, "a config Source read from a registry never shared");
             return Ok(None);
         };
         let Some(registry) = registry.upgrade() else {
             return Ok(None);
         };
-        crate::provider::source_call::run_call(&registry, cache, provider, source, dir)
+        crate::provider::source_call::run_call(&registry, &cache, provider, source, dir)
             .map(|record| record.map(|r| r.value))
     }
 
@@ -143,13 +153,14 @@ impl DaemonRead for RegistryReader {
         provider: &str,
         dir: Option<&str>,
     ) -> Result<Option<HashMap<String, Value>>, String> {
-        let Some((registry, cache)) = self.bound.get() else {
+        let Some((registry, cache)) = self.bound() else {
             debug_assert!(false, "a config Source read from a registry never shared");
             return Ok(None);
         };
         let Some(registry) = registry.upgrade() else {
             return Ok(None);
         };
+        let cache = &cache;
         let Ok(plan) = crate::query::QueryPlan::build(provider, dir, &registry) else {
             return Ok(None);
         };
@@ -268,7 +279,7 @@ struct KeptRoot {
 
 /// The directories a `root` line's answer for `dir` can depend on, nearest
 /// first: `dir` and each above it, up to `$HOME` (or `/` outside it).
-fn walk_up(dir: &str, home: &crate::query::Home) -> Vec<std::path::PathBuf> {
+pub(crate) fn walk_up(dir: &str, home: &crate::query::Home) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut at = Some(std::path::Path::new(dir));
     while let Some(here) = at {
@@ -373,7 +384,22 @@ pub struct ProviderRegistry {
     /// What the configuration's errors took out of it ([`crate::config::excise`]):
     /// a read at `-v` says so, and `comb check config` and `comb status` count it.
     pub(crate) excised: Arc<Vec<crate::config::excise::Excision>>,
+    /// The Sources project files define, by (provider, source): each is also the Source
+    /// registered, which picks the definition by directory ([`Self::source_at`]).
+    scoped: HashMap<(String, String), Arc<crate::provider::scoped::Scoped>>,
+    /// The configuration [`Self::load`] built this from: what a project file's Sources are
+    /// layered over when the project files in force change.
+    config: Option<Arc<Config>>,
+    /// The registry this one layers project files' Sources over ([`Self::with_projects`]):
+    /// the user's own, loaded from `config`. `None` for that one.
+    base: Option<Arc<ProviderRegistry>>,
+    /// As a base: what each project file in force built over it, by file
+    /// ([`Self::overlay_built`]).
+    overlays_built: std::sync::Mutex<HashMap<std::path::PathBuf, (Overlay, Arc<OverlayBuilt>)>>,
 }
+
+/// What an overlay builds: each provider's Sources, and what did not build, said.
+type OverlayBuilt = (Vec<(String, Vec<Arc<ConfigSource>>)>, Vec<String>);
 
 /// The Sources a reload removed or changed, by the reload epoch that did it.
 /// A run that began under a registry older than that epoch holds a result
@@ -431,6 +457,10 @@ impl ProviderRegistry {
             gate_errors: Arc::default(),
             vars: Arc::default(),
             excised: Arc::default(),
+            scoped: HashMap::new(),
+            config: None,
+            base: None,
+            overlays_built: Default::default(),
         }
     }
 
@@ -523,7 +553,7 @@ impl ProviderRegistry {
                 self.is_disabled(p) != next.is_disabled(p)
                     || self.is_source_disabled(p, s) != next.is_source_disabled(p, s)
                     || next.source(p, s).is_none()
-                    || self.definition(p, s) != next.definition(p, s)
+                    || self.base_definition(p, s) != next.base_definition(p, s)
             })
             .cloned()
             .collect();
@@ -668,8 +698,8 @@ impl ProviderRegistry {
 
     /// Let config Sources read `comb.<p>` from `cache`: [`Self::share`]'s half.
     fn bind(self: &Arc<Self>, cache: &Arc<Cache>) {
-        let bound = self.reader.bound.set((Arc::downgrade(self), cache.clone()));
-        assert!(bound.is_ok(), "a registry is bound once");
+        *self.reader.bound.write().unwrap_or_else(|e| e.into_inner()) =
+            Some((Arc::downgrade(self), cache.clone()));
     }
 
     /// Whether `provider`'s Source `source` finds its root by rendering a
@@ -711,9 +741,15 @@ impl ProviderRegistry {
         source: &str,
         dir: &crate::query::Dir,
     ) -> crate::query::InstanceWalk {
-        let nearest = self
-            .source(provider, source)
-            .is_some_and(|s| s.has_root() && s.metadata().schedule.nearest);
+        let at = match dir {
+            crate::query::Dir::At(at) => Some(at.as_str()),
+            crate::query::Dir::Global => None,
+        };
+        // Only project files define it, and none at `dir`: no instance.
+        let nearest = match self.source_at(provider, source, at) {
+            Some(s) => s.has_root() && s.metadata().schedule.nearest,
+            None => self.source(provider, source).is_some(),
+        };
         crate::query::InstanceWalk::new(dir, nearest, &self.home)
     }
 
@@ -779,8 +815,10 @@ impl ProviderRegistry {
         };
         if let Some(mut walked) = walked {
             let now = tokio::time::Instant::now();
-            let unclaimed =
-                root == Found::Nothing && src.has_root() && src.metadata().schedule.nearest;
+            let nearest = self
+                .source_at(provider, source, Some(dir))
+                .is_none_or(|s| s.metadata().schedule.nearest);
+            let unclaimed = root == Found::Nothing && src.has_root() && nearest;
             // An old unclaimed answer goes as a new one comes in, so a
             // long-lived daemon does not hold one per directory ever asked
             // about.
@@ -976,10 +1014,32 @@ impl ProviderRegistry {
                 errors.push(e);
                 Vec::new()
             });
-        let plugins = Arc::new(PluginSet::new(search, Arc::new(LibloadingLoader)));
+        let plugins = Arc::new(PluginSet::new(search, Arc::new(TrustedLoader::new())));
         let env = Arc::new(env.clone());
+        let (out, build_errors) = self.build_sources(config, providers, &plugins, &env, None);
+        errors.extend(build_errors);
+        (
+            ConfigSources {
+                providers: out,
+                plugins: Some(plugins),
+            },
+            errors,
+        )
+    }
+
+    /// The Sources `providers` declares, built over `plugins` and linted; each a project
+    /// file's at `scope` when one is given.
+    fn build_sources(
+        &self,
+        config: &Config,
+        providers: &toml::Table,
+        plugins: &Arc<PluginSet>,
+        env: &Arc<HashMap<String, String>>,
+        scope: Option<&crate::provider::config_source::Scope>,
+    ) -> (Vec<(String, Vec<ConfigSource>)>, Vec<String>) {
+        let mut errors = Vec::new();
         // Every line below is read in the one engine.
-        let probe = load_probe(&plugins);
+        let probe = load_probe(plugins);
 
         // A `_` table's lines apply to Sources below it; they are compiled
         // here as a Source's own are, so a broken prototype does not load.
@@ -994,12 +1054,13 @@ impl ProviderRegistry {
         }
         // What builds is checked further whatever else does not: one broken
         // table hides no other.
-        let (decls, shape_errors) = crate::shape::build(providers, &engine_defaults(config), &env);
+        let (decls, shape_errors) = crate::shape::build(providers, &engine_defaults(config), env);
         errors.extend(shape_errors);
         let mut out = Vec::new();
         for decl in decls {
             let mut built = Vec::new();
-            for spec in decl.sources {
+            for mut spec in decl.sources {
+                spec.project = scope.cloned();
                 match ConfigSource::new(
                     spec,
                     env.clone(),
@@ -1017,13 +1078,7 @@ impl ProviderRegistry {
                 out.push((decl.name, built));
             }
         }
-        (
-            ConfigSources {
-                providers: out,
-                plugins: Some(plugins),
-            },
-            errors,
-        )
+        (out, errors)
     }
 
     /// Register a provider only configuration names: it has zero
@@ -1056,6 +1111,216 @@ impl ProviderRegistry {
         self.sources
             .get(&(provider.to_string(), source.to_string()))
             .cloned()
+    }
+
+    /// The Source as it is defined for the instance at `root` (`None` is the instance at
+    /// `~`): a project file's at or above it, else the user's ([`crate::provider::scoped`]).
+    /// What runs an instance, and what schedules it.
+    pub fn source_at(
+        &self,
+        provider: &str,
+        source: &str,
+        root: Option<&str>,
+    ) -> Option<Arc<dyn Source>> {
+        if !self.scoped.is_empty()
+            && let Some(scoped) = self.scoped.get(&(provider.to_string(), source.to_string()))
+        {
+            return scoped.at(root.or(self.home.dir())?);
+        }
+        self.source(provider, source)
+    }
+
+    /// [`Self::source_at`]'s metadata.
+    pub fn source_metadata_at(
+        &self,
+        provider: &str,
+        source: &str,
+        root: Option<&str>,
+    ) -> Option<SourceMetadata> {
+        if self.scoped.is_empty() {
+            return self.source_metadata(provider, source).cloned();
+        }
+        self.source_at(provider, source, root)
+            .map(|s| s.metadata().clone())
+    }
+
+    /// Put the Sources of `overlays`, the project files in force, beside the user's: each
+    /// that a project file defines differently from (or apart from) `config`, the
+    /// configuration this registry was loaded from, applies at its file's directory and
+    /// below. What does not build, or would clash with the provider's other Sources, is
+    /// left out with a warning naming the file.
+    fn add_projects(&mut self, overlays: &[Overlay]) -> Vec<String> {
+        use crate::provider::scoped::Scoped;
+        let mut warnings = Vec::new();
+        let (Some(config), Some(plugins)) = (self.config.clone(), self.plugins.clone()) else {
+            return warnings;
+        };
+        let mut found: HashMap<(String, String), crate::provider::scoped::Scopes> = HashMap::new();
+        for overlay in overlays {
+            let built = self.overlay_built(overlay, &config, &plugins);
+            warnings.extend(built.1.iter().cloned());
+            for (provider, sources) in &built.0 {
+                for source in sources {
+                    let key = (provider.clone(), source.metadata().name.clone());
+                    let inherited = self.definitions.get(&key) == Some(&source.body())
+                        && self.source_metadata(&key.0, &key.1).is_some_and(|m| {
+                            m.schedule == source.metadata().schedule
+                                && m.fields.len() == source.metadata().fields.len()
+                        });
+                    if !inherited {
+                        found
+                            .entry(key)
+                            .or_default()
+                            .push((overlay.scope.clone(), source.clone()));
+                    }
+                }
+            }
+        }
+        if let Some(base) = &self.base {
+            let mut built = base
+                .overlays_built
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            built.retain(|file, _| overlays.iter().any(|o| o.file == *file));
+        }
+        let mut keys: Vec<_> = found.keys().cloned().collect();
+        keys.sort();
+        for key in keys {
+            let scopes = found.remove(&key).unwrap_or_default();
+            let (provider, name) = (key.0.clone(), key.1.clone());
+            let (provider, name) = (&provider, &name);
+            let base = self.sources.get(&key).cloned();
+            let scoped = Arc::new(Scoped::new(
+                provider,
+                base.clone(),
+                self.definitions.get(&key).cloned(),
+                scopes,
+            ));
+            let mut meta =
+                self.providers
+                    .get(provider)
+                    .cloned()
+                    .unwrap_or_else(|| ProviderMetadata {
+                        name: provider.clone(),
+                        sources: Vec::new(),
+                    });
+            match meta.sources.iter_mut().find(|s| s.name == *name) {
+                Some(slot) => *slot = scoped.metadata().clone(),
+                None => meta.sources.push(scoped.metadata().clone()),
+            }
+            if let Err(e) = meta.validate(self.merges_by_default(provider)) {
+                warnings.push(format!(
+                    "[daemon.providers.{provider}.sources.{name}] from a project file is not \
+                     applied: {e}"
+                ));
+                continue;
+            }
+            self.index_fields(provider, scoped.metadata());
+            let definition = scoped.definition();
+            self.rendered_roots.insert(key.clone());
+            self.config_sources.insert(key.clone());
+            self.definitions.insert(key.clone(), definition);
+            self.sources.insert(key.clone(), scoped.clone());
+            self.scoped.insert(key, scoped);
+            self.providers.insert(provider.clone(), meta);
+        }
+        warnings
+    }
+
+    /// The Sources `overlay` builds over `config`, and what does not build, kept by the base
+    /// ([`Self::with_projects`]) while the overlay is as it was: a registry layered again
+    /// builds only the project files that changed.
+    fn overlay_built(
+        &self,
+        overlay: &Overlay,
+        config: &Config,
+        plugins: &Arc<PluginSet>,
+    ) -> Arc<OverlayBuilt> {
+        use crate::provider::config_source::Scope;
+        let kept = self.base.as_ref().map(|b| &b.overlays_built);
+        if let Some(kept) = kept
+            && let Some((was, built)) = kept
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&overlay.file)
+            && was == overlay
+        {
+            return built.clone();
+        }
+        // The providers it names (and the prototypes they take) are all it can change: the
+        // rest are the user's as they are, and are neither copied nor built again.
+        let every = overlay.providers.contains_key("_");
+        let user: toml::Table = config
+            .daemon()
+            .providers
+            .as_table()
+            .into_iter()
+            .flatten()
+            .filter(|(p, _)| every || *p == "_" || overlay.providers.contains_key(*p))
+            .map(|(p, v)| (p.clone(), v.clone()))
+            .collect();
+        let mut merged = toml::Value::Table(user);
+        crate::config::deep_merge_toml(&mut merged, toml::Value::Table(overlay.providers.clone()));
+        let toml::Value::Table(table) = merged else {
+            unreachable!("a table merged into a table is a table")
+        };
+        let scope = Scope {
+            dir: overlay.scope.clone(),
+            untrusted: overlay.untrusted.clone(),
+        };
+        let (built, errors) =
+            self.build_sources(config, &table, plugins, &self.vars.clone(), Some(&scope));
+        let built = Arc::new((
+            built
+                .into_iter()
+                .map(|(p, sources)| (p, sources.into_iter().map(Arc::new).collect()))
+                .collect(),
+            errors
+                .into_iter()
+                .map(|e| format!("{}: {e}", overlay.file.display()))
+                .collect(),
+        ));
+        if let Some(kept) = kept {
+            kept.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(overlay.file.clone(), (overlay.clone(), built.clone()));
+        }
+        built
+    }
+
+    /// The user's registry under this one with `overlays`, the project files in force, put
+    /// beside its Sources ([`Self::add_projects`]), and what that warned of: the user's Sources
+    /// and lines as they were built, not loaded again, so entering a project costs its own
+    /// Sources only. The switches (`enabled.template`) are this registry's, as they are now.
+    /// Unshared, its runtime state empty: [`Self::adopt`] it.
+    pub fn with_projects(self: &Arc<Self>, overlays: &[Overlay]) -> (Self, Vec<String>) {
+        let base = self.base.clone().unwrap_or_else(|| self.clone());
+        debug_assert!(base.scoped.is_empty(), "a base has no project Sources");
+        let mut next = Self {
+            sources: base.sources.clone(),
+            providers: base.providers.clone(),
+            declared_sources: base.declared_sources.clone(),
+            sentinel_sources: base.sentinel_sources.clone(),
+            // The Sources are the base's, and read through its reader: this registry's, once
+            // shared ([`Self::bind`]).
+            reader: base.reader.clone(),
+            lines: self.lines.clone(),
+            config_sources: base.config_sources.clone(),
+            rendered_roots: base.rendered_roots.clone(),
+            data_calls: base.data_calls.clone(),
+            plugins: base.plugins.clone(),
+            definitions: base.definitions.clone(),
+            home: base.home.clone(),
+            gates: self.gates.clone(),
+            gate_errors: Arc::clone(&self.gate_errors),
+            vars: Arc::clone(&base.vars),
+            excised: Arc::clone(&base.excised),
+            config: base.config.clone(),
+            ..Self::new()
+        };
+        next.base = Some(base);
+        let warnings = next.add_projects(overlays);
+        (next, warnings)
     }
 
     /// The Sources that answer `field` (a canonical address below the
@@ -1230,6 +1495,7 @@ impl ProviderRegistry {
             Err(e) => errors.extend(e),
         }
         registry.vars = Arc::new(vars.clone());
+        registry.config = Some(Arc::new(config.clone()));
         registry.load_gates(providers, &mut errors);
 
         // ── Config Sources ────────────────────────────────────────────────────
@@ -1480,6 +1746,10 @@ impl ProviderRegistry {
             gate_errors: Arc::clone(&self.gate_errors),
             vars: Arc::clone(&self.vars),
             excised: Arc::clone(&self.excised),
+            scoped: self.scoped.clone(),
+            config: self.config.clone(),
+            base: self.base.clone(),
+            overlays_built: Default::default(),
         };
         Some(next.share(cache))
     }
@@ -1539,7 +1809,9 @@ impl ProviderRegistry {
     /// registry renders them afresh. Its `comb.<p>` reader is its own, bound
     /// to it here.
     pub fn adopt(mut self, previous: &Self, cache: &Arc<Cache>) -> Arc<Self> {
-        if let (Some(mine), Some(theirs)) = (&self.plugins, &previous.plugins) {
+        if let (Some(mine), Some(theirs)) = (&self.plugins, &previous.plugins)
+            && !Arc::ptr_eq(mine, theirs)
+        {
             mine.adopt_loaded(theirs);
         }
         self.failures = Arc::clone(&previous.failures);
@@ -1570,6 +1842,47 @@ impl ProviderRegistry {
             }
         }
         self.share(cache)
+    }
+
+    /// [`Self::definition`] of the user's own Source, apart from what project files define:
+    /// a change to it is a change everywhere, where a project file's is a change beneath it
+    /// ([`Self::rescoped`]).
+    fn base_definition(&self, provider: &str, source: &str) -> Option<&str> {
+        let key = (provider.to_string(), source.to_string());
+        match self.scoped.get(&key) {
+            Some(scoped) => scoped.base_definition(),
+            None => self.definitions.get(&key).map(String::as_str),
+        }
+    }
+
+    /// The scopes whose definition of a Source `next` changes (adds, edits, trusts or
+    /// drops), as (provider, source, scope directory): the instances at and below each run
+    /// again, or go where nothing defines the Source any more.
+    pub fn rescoped(&self, next: &Self) -> Vec<(String, String, String)> {
+        let scopes = |r: &Self, key: &(String, String)| -> Vec<(String, String)> {
+            r.scoped
+                .get(key)
+                .map(|s| s.scopes().map(|(d, def)| (d.to_string(), def)).collect())
+                .unwrap_or_default()
+        };
+        let mut keys: HashSet<&(String, String)> = self.scoped.keys().collect();
+        keys.extend(next.scoped.keys());
+        let mut out = Vec::new();
+        for key in keys {
+            let (was, now) = (scopes(self, key), scopes(next, key));
+            for (dir, _) in was.iter().filter(|e| !now.contains(e)) {
+                out.push((key.0.clone(), key.1.clone(), dir.clone()));
+            }
+            for (dir, _) in now.iter().filter(|e| !was.contains(e)) {
+                if !out
+                    .iter()
+                    .any(|(p, s, d)| (p, s) == (&key.0, &key.1) && d == dir)
+                {
+                    out.push((key.0.clone(), key.1.clone(), dir.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// What a config Source is made of apart from its schedule (see the
@@ -2434,12 +2747,18 @@ result.y = "{{ data }}"
         );
     }
 
+    /// A registry layered over the user's shares its Sources, and so their reader: what they
+    /// read through is the registry last put in force, never one let go.
     #[test]
-    #[should_panic(expected = "bound once")]
-    fn a_second_bind_is_refused() {
+    fn a_layered_registry_binds_its_base_sources_reader() {
         let cache = Arc::new(Cache::new());
-        let registry = ProviderRegistry::shipped(&std::env::vars().collect()).share(&cache);
-        registry.bind(&cache);
+        let base = ProviderRegistry::shipped(&std::env::vars().collect()).share(&cache);
+        let (layered, warnings) = base.with_projects(&[]);
+        assert!(warnings.is_empty());
+        let layered = layered.share(&cache);
+        let (bound, _) = base.reader.bound().expect("bound");
+        assert!(Arc::ptr_eq(&bound.upgrade().unwrap(), &layered));
+        assert!(Arc::ptr_eq(layered.base.as_ref().unwrap(), &base));
     }
 
     #[test]

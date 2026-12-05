@@ -331,6 +331,26 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Review a project file (.comb.toml) or a plugin library and approve it by its content.
+    /// Untrusted, a project file applies its read-only parts with its acting calls off, and a
+    /// plugin does not load. Asks on a terminal; refuses without one
+    Trust {
+        /// The file to review
+        #[arg(value_name = "PATH", required_unless_present = "list")]
+        path: Option<PathBuf>,
+        /// List every approval and whether it still holds
+        #[arg(long, conflicts_with = "path")]
+        list: bool,
+        /// Show a plugin's sha256 whole
+        #[arg(long)]
+        no_trunc: bool,
+    },
+    /// Withdraw the approval of a project file or plugin library
+    Untrust {
+        /// The file
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
+    },
     /// Stop the running daemon (it will socket-activate on the next query)
     #[command(visible_alias = "k")]
     Kill {
@@ -622,6 +642,12 @@ fn run(cli: Cli) -> Outcome {
             check_cmd,
         } => run_check(load(), check_cmd, connect_timeout, style),
         Commands::Kill { timeout } => run_kill(&daemon().socket.0, timeout),
+        Commands::Trust {
+            path,
+            list,
+            no_trunc,
+        } => beachcomber::cli::commands::trust::run_trust(path, list, no_trunc, load(), style),
+        Commands::Untrust { path } => beachcomber::cli::commands::trust::run_untrust(&path),
         Commands::Migrate { .. } => unreachable!("run before the config is loaded"),
     }
 }

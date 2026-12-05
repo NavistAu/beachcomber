@@ -38,6 +38,18 @@ cc -shared -o ~/.config/beachcomber/plugins/libhello.dylib hello.c          # ma
 cc -shared -fPIC -o ~/.config/beachcomber/plugins/libhello.so hello.c       # Linux
 ```
 
+## Trust it
+
+A plugin is code the daemon runs inside itself, so it loads only once you have approved its exact content, wherever it
+is, this directory included. Review it and say yes, on a terminal:
+
+```sh
+comb trust ~/.config/beachcomber/plugins/libhello.dylib
+```
+
+It shows the library's path, size and SHA-256, and each function it exports with the config lines that call it. Rebuild it and it is a new library: it does
+not load until you trust it again. Until then a call fails with `plugin(): not trusted: comb trust <path>`. See [Project files and trust](../concepts/trust.md#plugin-libraries).
+
 ## Call it from a Source
 
 ```toml
