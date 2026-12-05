@@ -761,11 +761,40 @@ Option A, reads 1.2 s apart on a fresh clone: 38 ms for `git.dirty` and 49 for `
 
 **After decay.** A watch exists only while an instance is Active. Its records, and those decay polls make, are not valid until it is watched again, whatever their age: the first read back runs the Source, and is right, about 14 ms.
 
+### A read from a shell without a process
+
+**Problem:** a prompt reads through `comb`, and a `comb get` was 5.1 ms, of which the read is about 0.04 ms. Process
+start (`comb --version`, 3.4 ms) is most of it, and loading and composing the config was most of the rest.
+
+**Change:** a compiled config, reused while its files are unchanged, and `comb init <shell>`: a shell function that
+hands `get` and `eval` to one resolver per user, which answers with the binary's own code and output
+([Faster shell calls](../integrations/fast-shell.md)).
+
+`comb get git.branch` in this repository, the median per call of 20 runs of 500 calls in one shell, less an empty run of
+the same shell; 3 warm-up runs; `hyperfine -N`, load 4.5 to 6; the Apple M2 Max MacBook Pro of Round 5. Before is
+`develop` at `2f1fe242`.
+
+| | Before | After |
+|---|---|---|
+| `comb get`, a process | 5.12 ms (5.01–5.47) | 4.37 ms (4.26–4.43) |
+| `comb --version`, a process | 3.40 ms | 3.52 ms |
+| zsh, the function | | **0.193 ms** (0.18–0.22) |
+| zsh, `comb_into x get …` | | **0.181 ms** (0.18–0.21) |
+| zsh, `x=$(comb get …)` | 5.05 ms | 0.92 ms (the substitution's fork) |
+| bash 5.3, the function / `comb_into` | | 0.249 / 0.244 ms |
+| bash, `x=$(comb get …)` | | 1.17 ms |
+| fish 4, the function / `set x (comb get …)` | | 0.497 / 0.503 ms |
+
+The process's start is unchanged; the 0.75 ms it lost is the config. A read from a shell's function is 26 times
+faster than the process, and from fish 10 times. A capture by `$(…)` forks the shell, which costs more than the call:
+`comb_into` is for that.
+
 ### Real-World Impact
 
 | Scenario | Before beachcomber | With beachcomber |
 |---|---|---|
 | A prompt's 3 reads on one kept-open Session | a `git` process each | about 0.1 ms (3 × 36 µs, Round 5) |
+| A zsh prompt's 3 reads through `comb init zsh` and `comb_into` | a `git` process each | about 0.55 ms (3 × 0.18 ms) |
 | tmux status (100 panes, 10s refresh) | 2.5s CPU (500 shell forks) | 500 socket reads, about 17 ms (500 × 34 µs, Round 5) |
 | fseventsd load (N watchers) | N watchers × N dispatch | 1 watcher, shared cache |
 
@@ -787,7 +816,7 @@ Option A, reads 1.2 s apart on a fresh clone: 38 ms for `git.dirty` and 49 for `
 
 ### Low value / deferred
 
-6. **Connection pooling in CLI.** The `beachcomber get` CLI spawns a tokio runtime per invocation. A shell function holding a persistent connection would eliminate runtime + connection cost. This is a consumer-side optimization, not a daemon optimization.
+6. **Connection pooling in CLI.** Done for shells by `comb init` ([above](#a-read-from-a-shell-without-a-process)); callers that are not a shell still start a process.
 
 7. **mmap shared memory for cache reads.** Eliminate socket round-trip entirely by exposing cache via memory-mapped file. Consumers read directly from shared memory. This is the theoretical minimum latency (just a memory read) but adds significant complexity for lifecycle management.
 

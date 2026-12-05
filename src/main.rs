@@ -69,7 +69,7 @@ fn status_after_help() -> String {
     help
 }
 
-#[derive(Parser)]
+#[derive(Parser, Clone)]
 #[command(
     name = "comb",
     version = env!("BEACHCOMBER_VERSION"),
@@ -119,7 +119,7 @@ struct Cli {
     command: Commands,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Clone)]
 enum Commands {
     /// Run the daemon (usually auto-launched via socket activation)
     #[command(visible_alias = "d")]
@@ -300,9 +300,24 @@ enum Commands {
         #[arg(short, long, default_value = "text", value_parser = eval_format, help = EVAL.help())]
         format: Format,
     },
-    /// Detect installed tools and show integration snippets
+    /// Detect installed tools and show integration snippets; with a shell,
+    /// print the wrapper to `eval` in its rc file (`eval "$(comb init zsh)"`)
     #[command(visible_alias = "i")]
-    Init,
+    Init {
+        #[arg(value_parser = ["bash", "zsh", "fish"])]
+        shell: Option<String>,
+        /// Add the wrapper's init line to the shell's rc file (the shell named,
+        /// else `$SHELL`'s): ~/.zshrc, ~/.bashrc (~/.bash_profile on macOS),
+        /// or fish's config.fish. Once: a file that has it is left alone
+        #[arg(long)]
+        install: bool,
+    },
+    /// The shared resolver shells' `comb` wrapper talks to (internal)
+    #[command(hide = true)]
+    Resolver {
+        #[command(subcommand)]
+        command: ResolverCommand,
+    },
     /// Run health checks
     #[command(visible_alias = "c")]
     Check {
@@ -381,12 +396,16 @@ fn cli_path(global: bool, requested: Option<String>) -> Result<Option<String>, O
     }
     // A `~` the shell left alone (it was quoted) means what it would have
     // expanded to; a relative path is the caller's.
-    libbeachcomber::path::normalise_here(requested.as_deref())
-        .map(Some)
-        .map_err(|e| {
-            beachcomber::cli::report::error_named(e);
-            Outcome::Error
-        })
+    libbeachcomber::path::normalise(
+        requested.as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+        beachcomber::cli::current_dir,
+    )
+    .map(Some)
+    .map_err(|e| {
+        beachcomber::cli::report::error_named(e);
+        Outcome::Error
+    })
 }
 
 /// A trailing `[PATH]`: a directory only when it starts with `/`, `~` or
@@ -408,7 +427,7 @@ fn trailing_dir(arg: &str) -> Result<String, String> {
 /// directory — get, put, refresh, watch and eval — beside the trailing
 /// `[PATH]` each takes, so all five say the same thing in the same words.
 /// The options of a put, on `put` and on the put `io` and `get --stdin` make.
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 struct PutOpts {
     /// Expire the node: current for this long (e.g., "30s", "5m"), then kept as long again, then removed; reads do not renew it, the next put does. Whole seconds, at least 1s; not with null data
     #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
@@ -418,7 +437,7 @@ struct PutOpts {
     persist: bool,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 struct PathArgs {
     /// Directory to address (default: the current directory)
     #[arg(short = 'p', long, value_name = "PATH")]
@@ -449,6 +468,66 @@ fn main() -> ExitCode {
     beachcomber::cli::set_no_exec(cli.no_exec);
     let strict = cli.strict;
     run(cli).code(strict)
+}
+
+/// What the resolver runs for a shell's `comb <args>`: `main`, for `get` and
+/// `eval` only. `None` hands it back to the binary: another command, an
+/// argument that is not UTF-8 (`main` would refuse it), a usage error (the
+/// binary prints it exactly), or `-v`.
+fn answer(args: Vec<std::ffi::OsString>) -> Option<u8> {
+    let args: Vec<String> = std::iter::once(Some("comb".to_string()))
+        .chain(args.into_iter().map(|a| a.into_string().ok()))
+        .collect::<Option<_>>()?;
+    let cli = parsed(args)?;
+    // `-v` installs a process-wide tracing filter the first time, which a
+    // worker would keep for every later request.
+    if !matches!(
+        cli.command,
+        Commands::Get { stdin: None, .. } | Commands::Eval { .. }
+    ) || cli.verbose > 0
+    {
+        return None;
+    }
+    cli.color.apply_to_env();
+    beachcomber::cli::set_no_exec(cli.no_exec);
+    let strict = cli.strict;
+    beachcomber::cli::set_strict(strict);
+    Some(run(cli).status(strict))
+}
+
+/// `args` parsed, as `main` parses them, remembered: a prompt asks the same
+/// few things every time. Parsing reads no file and one variable,
+/// `BEACHCOMBER_STRICT` (`--strict`'s), so those are the key. `None`: a
+/// usage error, or a suffix `main` refuses.
+fn parsed(args: Vec<String>) -> Option<Cli> {
+    type Key = (Vec<String>, Option<std::ffi::OsString>);
+    static SEEN: std::sync::Mutex<Option<std::collections::HashMap<Key, Cli>>> =
+        std::sync::Mutex::new(None);
+    let key = (args, std::env::var_os("BEACHCOMBER_STRICT"));
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let seen = seen.get_or_insert_with(Default::default);
+    if let Some(cli) = seen.get(&key) {
+        return Some(cli.clone());
+    }
+    let cli = Cli::try_parse_from(rewrite_suffix(key.0.clone()).ok()?).ok()?;
+    if seen.len() >= 256 {
+        seen.clear();
+    }
+    seen.insert(key, cli.clone());
+    Some(cli)
+}
+
+#[derive(Subcommand, Clone)]
+enum ResolverCommand {
+    /// Serve shells (started by `attach`)
+    Serve,
+    /// Attach shell `--pid`: print its request, response and lock FIFOs
+    Attach {
+        #[arg(long)]
+        pid: i32,
+    },
 }
 
 /// Run the command `cli` names.
@@ -636,7 +715,33 @@ fn run(cli: Cli) -> Outcome {
                 style,
             )
         }
-        Commands::Init => run_init(),
+        Commands::Init {
+            shell,
+            install: true,
+        } => beachcomber::cli::commands::init::run_install(shell.as_deref()),
+        Commands::Init { shell: None, .. } => run_init(),
+        Commands::Init {
+            shell: Some(shell), ..
+        } => {
+            print!("{}", beachcomber::cli::commands::init::wrapper(&shell));
+            Outcome::Done
+        }
+        Commands::Resolver { command } => {
+            let socket = daemon().socket.0;
+            let done = match command {
+                ResolverCommand::Serve => beachcomber::cli::resolver::serve(&socket, answer),
+                ResolverCommand::Attach { pid } => {
+                    beachcomber::cli::resolver::attach(&socket, pid).map(|paths| print!("{paths}"))
+                }
+            };
+            match done {
+                Ok(()) => Outcome::Done,
+                Err(e) => {
+                    beachcomber::cli::report::error("resolver", e);
+                    Outcome::Error
+                }
+            }
+        }
         Commands::Check {
             connect_timeout,
             check_cmd,

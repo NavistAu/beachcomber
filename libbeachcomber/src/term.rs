@@ -23,7 +23,11 @@ pub enum Depth {
 impl Depth {
     /// The depth `env` (a render's whole environment) asks for.
     pub fn of(env: &HashMap<String, String>) -> Depth {
-        let get = |k: &str| env.get(k).map(String::as_str).unwrap_or("");
+        Self::read(|k| env.get(k).map(String::as_str).unwrap_or(""))
+    }
+
+    /// [`Self::of`], reading each variable through `get` ("" when unset).
+    pub fn read<'a>(get: impl Fn(&str) -> &'a str) -> Depth {
         if matches!(get("COLORTERM"), "truecolor" | "24bit") {
             Depth::TrueColor
         } else if get("TERM").contains("256color") {

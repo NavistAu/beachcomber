@@ -58,7 +58,7 @@ fn which(ctx: &EngineCtx, name: &MjValue) -> Result<MjValue, Error> {
             UNDEFINED
         });
     }
-    let path = ctx.env.get("PATH").map(String::as_str).unwrap_or_default();
+    let path = ctx.var("PATH").unwrap_or_default();
     // An empty entry, the current directory to a shell, is passed over.
     for dir in path.split(':').filter(|d| !d.is_empty()) {
         let Ok(dir) = resolve_path(ctx, dir) else {

@@ -776,6 +776,8 @@ fn source_ctx(
 ) -> Arc<EngineCtx> {
     let ctx = EngineCtx {
         env: env.clone(),
+        // The daemon's own environment, whole.
+        partial: None,
         cwd,
         allow_exec: true,
         // One clock for the run these lines are rendered in.

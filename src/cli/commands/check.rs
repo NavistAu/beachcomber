@@ -25,7 +25,7 @@ fn procs_duration(s: &str) -> Result<u64, String> {
 }
 
 /// Subcommands for `comb check`.
-#[derive(Subcommand)]
+#[derive(Subcommand, Clone)]
 pub enum CheckCommands {
     /// Run all health checks
     All,

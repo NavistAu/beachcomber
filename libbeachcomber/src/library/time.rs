@@ -229,7 +229,7 @@ fn zone(name: &str, ctx: &EngineCtx, tz: Option<&MjValue>) -> Result<TimeZone, E
                 .ok_or_else(|| op_error(format!("{name}(): tz must be a zone name")))?
                 .to_string(),
         ),
-        None => ctx.env.get("TZ").filter(|t| !t.is_empty()).cloned(),
+        None => ctx.var("TZ").filter(|t| !t.is_empty()).map(str::to_string),
     };
     match named {
         Some(zone) => {

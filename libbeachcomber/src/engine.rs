@@ -29,6 +29,11 @@ use std::sync::{Arc, LazyLock};
 pub struct EngineCtx {
     /// The render's `env` map. Also the whole environment of an `exec` child.
     pub env: HashMap<String, String>,
+    /// Set when the caller's env is watched ([`crate::env::Track`]): each
+    /// variable the engine reads itself ([`Self::var`]) is noted, and a
+    /// command marks the resolution (its child reads variables no one can
+    /// name), and, when `env` is only some of them, is not run.
+    pub partial: Option<Arc<crate::env::Track>>,
     /// The render's directory: an `exec` child's working directory.
     pub cwd: Option<PathBuf>,
     /// Whether `exec` may run. Off, a call fails with a message saying so.
@@ -68,6 +73,7 @@ impl Default for EngineCtx {
     fn default() -> Self {
         Self {
             env: HashMap::new(),
+            partial: None,
             cwd: None,
             allow_exec: false,
             now: std::time::SystemTime::now(),
@@ -132,7 +138,16 @@ impl EngineCtx {
     /// Whether the colour filters draw escapes: unless the render's `env`
     /// sets `NO_COLOR` to something.
     pub fn colour(&self) -> bool {
-        crate::term::colour_on(&self.env)
+        self.var("NO_COLOR").is_none_or(str::is_empty)
+    }
+
+    /// The caller's `$name`, as the render reads it for itself (`~`, `which`,
+    /// the clock's zone, colour): noted where the caller's env is watched.
+    pub fn var(&self, name: &str) -> Option<&str> {
+        if let Some(track) = &self.partial {
+            track.covers(name);
+        }
+        self.env.get(name).map(String::as_str)
     }
 
     /// The render's clock as milliseconds since the Unix epoch.
@@ -144,7 +159,7 @@ impl EngineCtx {
 
     /// How many colours the render's terminal shows, from its `env`.
     pub fn depth(&self) -> crate::term::Depth {
-        crate::term::Depth::of(&self.env)
+        crate::term::Depth::read(|k| self.var(k).unwrap_or(""))
     }
 }
 
@@ -303,6 +318,14 @@ pub fn timeout_kwarg(kwargs: &Kwargs, function: &str) -> Result<std::time::Durat
 fn exec(ctx: &EngineCtx, name: &str, command: &MjValue, kwargs: Kwargs) -> Result<MjValue, Error> {
     if let Some(refused) = ctx.refusal(name) {
         return Err(op_error(refused));
+    }
+    if let Some(track) = &ctx.partial {
+        track.miss();
+        if track.is_some_only() {
+            return Err(op_error(format!(
+                "{name}() needs the caller's whole environment"
+            )));
+        }
     }
     let timeout = timeout_kwarg(&kwargs, name)?;
     let ok = if name == "execa" {

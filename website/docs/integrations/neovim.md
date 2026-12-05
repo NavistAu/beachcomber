@@ -23,7 +23,7 @@ Or place the SDK's `beachcomber.lua` (or `beachcomber/` directory) somewhere on 
 
 ## Without the SDK
 
-If you do not want to install the Lua SDK, you can call the `comb` binary directly using `vim.fn.system()`. This forks a process on each call, but because `comb g` returns in under 1ms it is still fast enough for statusline use:
+If you do not want to install the Lua SDK, you can call the `comb` binary directly using `vim.fn.system()`. This starts a shell and a `comb` process on each call, about 5 ms or more, where the SDK takes about 0.3 ms: fine for a statusline that refreshes now and then, not for one redrawn on every keystroke. (`comb init` does not help here: `vim.fn.system()` runs a non-interactive shell, which never loads it.)
 
 ```lua
 -- lua/beachcomber-status.lua (no SDK required)

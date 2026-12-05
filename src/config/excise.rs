@@ -35,7 +35,7 @@ use std::path::PathBuf;
 pub type Layers = Vec<(PathBuf, toml::Value)>;
 
 /// One error, and what it took out of the configuration in force.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Excision {
     /// The error, as every surface shows it.
     pub error: String,
@@ -45,7 +45,7 @@ pub struct Excision {
 }
 
 /// What an error names.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Unit {
     /// A whole file, by its label (`config(<file>)`).
     File(String),

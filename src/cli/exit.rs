@@ -23,12 +23,17 @@ pub enum Outcome {
 impl Outcome {
     /// The exit code: a miss is `1` only when `strict`.
     pub fn code(self, strict: bool) -> ExitCode {
-        ExitCode::from(match self {
+        ExitCode::from(self.status(strict))
+    }
+
+    /// [`Self::code`] as a number, for a resolver to send a shell.
+    pub fn status(self, strict: bool) -> u8 {
+        match self {
             Outcome::Done => 0,
             Outcome::Miss => u8::from(strict),
             Outcome::Warning => 1,
             Outcome::Error => 2,
-        })
+        }
     }
 
     /// A `check` verdict's level: `FAIL` an error, `WARN` a warning, any

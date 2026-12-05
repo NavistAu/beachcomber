@@ -17,7 +17,7 @@
 
 use crate::cli::exit::Outcome;
 use crate::cli::output_format::Format;
-use libbeachcomber::resolve::{Slot, eval};
+use libbeachcomber::resolve::Slot;
 
 /// `path` is what `main.rs` already settled: `None` for `--global`, otherwise
 /// `--path`, the trailing positional, or the current directory. A render's
@@ -35,22 +35,30 @@ pub fn run_eval(
         Ok(socket) => socket,
         Err(outcome) => return outcome,
     };
-    let mut session = match crate::client::Client::new(socket_path).connect() {
+    let mut pooled = match crate::client::Client::new(socket_path).connect_pooled() {
         Ok(s) => s,
         Err(e) => {
             crate::cli::report::daemon_unreachable(e);
             return Outcome::Error;
         }
     };
+    let session: &mut libbeachcomber::Session = &mut pooled;
 
     let env = crate::cli::shell_env();
-    let cwd = std::env::current_dir()
+    let cwd = crate::cli::current_dir()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let slot = path.map_or(Slot::Global, |p| Slot::Path(p.to_string()));
     let inputs = crate::cli::inputs(&cwd, &env, slot, false, libbeachcomber::Wait::Budget);
 
-    match eval(template, &inputs, &mut session) {
+    let (value, memos) = libbeachcomber::resolve::eval_held(
+        template,
+        "<eval>",
+        &inputs,
+        session,
+        &serde_json::Map::new(),
+    );
+    let outcome = match value {
         // An absent value prints nothing, and is a miss, as for `comb get`.
         Ok(value) => {
             print!(
@@ -75,5 +83,10 @@ pub fn run_eval(
             crate::cli::report::resolve_error("<eval>", &e);
             Outcome::Error
         }
+    };
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    if crate::cli::deliver(outcome) {
+        libbeachcomber::resolve::write_back_for(&inputs, &memos, session);
     }
+    outcome
 }

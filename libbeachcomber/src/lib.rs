@@ -956,6 +956,9 @@ pub struct Session {
     allow_exec: bool,
     /// The least level of log line each `get` asks for ([`Session::set_log`]).
     log: Option<protocol::Level>,
+    /// An exchange failed (a timeout, a hang-up): whatever answer may still
+    /// come is not the next request's, so the session is not to be kept.
+    broken: bool,
 }
 
 impl Session {
@@ -968,6 +971,7 @@ impl Session {
             refused: None,
             context: None,
             log: None,
+            broken: false,
         }
     }
 
@@ -976,6 +980,31 @@ impl Session {
     /// default, asks for none.
     pub fn set_log(&mut self, level: Option<protocol::Level>) {
         self.log = level;
+    }
+
+    /// Whether the connection is still open and in step: nothing waiting to
+    /// be read (a daemon never writes unasked, so anything there is a hang-up
+    /// or an answer left over) and no hang-up. For a caller that keeps a
+    /// session between requests and must not send one down a dead socket.
+    pub fn is_open(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        if self.broken || !self.conn.reader.buffer().is_empty() {
+            return false;
+        }
+        // A peek that does not wait: nothing there (EAGAIN) is open and in
+        // step; a byte is an answer left over, and 0 a hang-up. Cheaper than a
+        // zero-timeout poll on macOS by an order of magnitude.
+        let mut byte = 0u8;
+        // SAFETY: a one-byte buffer, peeked, never blocking.
+        let n = unsafe {
+            libc::recv(
+                self.conn.reader.get_ref().as_raw_fd(),
+                (&raw mut byte).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
     }
 
     /// Version skew detected against the daemon on this session's
@@ -998,7 +1027,10 @@ impl Session {
         if let Some(theirs) = &self.refused {
             return Err(refusal(theirs));
         }
-        let line = self.conn.exchange(request)?;
+        let line = self
+            .conn
+            .exchange(request)
+            .inspect_err(|_| self.broken = true)?;
         envelope(&line, self.version_mismatch.as_ref())
     }
 

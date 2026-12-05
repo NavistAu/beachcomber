@@ -37,12 +37,34 @@ fn connect_inner<'c>(
     config: &dyn Fn() -> &'c Config,
     restart_older: bool,
 ) -> Result<PathBuf, Outcome> {
-    let restarted = if restart_older && libbeachcomber::spawn::is_serving(&socket) {
+    // A resolver worker: a session it kept open is a daemon serving it, one
+    // already asked its version. Without one, a daemon serving and no older
+    // than this comb is used; otherwise the binary answers, which starts or
+    // restarts it, with the caller's env rather than the worker's part of it.
+    if crate::client::pooling() {
+        if crate::client::pooled_is_open(&socket) {
+            return Ok(socket);
+        }
+        let usable = libbeachcomber::spawn::is_serving(&socket)
+            && daemon_version(&socket)
+                .is_some_and(|theirs| !older(&theirs, libbeachcomber::VERSION));
+        if usable {
+            return Ok(socket);
+        }
+        crate::cli::ask_fallback();
+        return Err(Outcome::Error);
+    }
+    let serving = libbeachcomber::spawn::is_serving(&socket);
+    let restarted = if restart_older && serving {
         restart_if_older(&socket, config)
     } else {
         None
     };
-    if libbeachcomber::spawn::is_serving(&socket) {
+    // A daemon left running is the one to use; one stopped for being older
+    // may have been replaced already by another client.
+    if serving && restarted.is_none()
+        || restarted.is_some() && libbeachcomber::spawn::is_serving(&socket)
+    {
         return Ok(socket);
     }
     // A daemon starts on a configuration with errors, without what they name
@@ -93,8 +115,21 @@ fn restart_if_older<'c>(
     socket: &std::path::Path,
     config: &dyn Fn() -> &'c Config,
 ) -> Option<String> {
+    // Asked once per process and socket: a resolver's worker answers many
+    // reads, and the daemon it found new enough stays so.
+    static CHECKED: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+    let mut checked = CHECKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if checked.as_deref() == Some(socket) {
+        return None;
+    }
     let theirs = daemon_version(socket)?;
-    if !older(&theirs, libbeachcomber::VERSION) || !crate::daemon::refusals(config()).is_empty() {
+    if !older(&theirs, libbeachcomber::VERSION) {
+        *checked = Some(socket.to_path_buf());
+        return None;
+    }
+    if !crate::daemon::refusals(config()).is_empty() {
         return None;
     }
     let timeout = std::time::Duration::from_secs(5);

@@ -2909,3 +2909,117 @@ fn a_var_hides_a_provider_and_a_ring_of_vars_is_a_cycle() {
         other => panic!("{other:?}"),
     }
 }
+
+// ── A partial environment ─────────────────────────────────────────────────────
+
+/// An env of `pairs`, covering those names and `unset`, which it holds unset.
+fn partial(pairs: &[(&str, &str)], unset: &[&str]) -> libbeachcomber::env::Partial {
+    libbeachcomber::env::Partial {
+        vars: env_of(pairs),
+        track: std::sync::Arc::new(libbeachcomber::env::Track::new(Some(
+            pairs
+                .iter()
+                .map(|(k, _)| k.to_string())
+                .chain(unset.iter().map(|k| k.to_string()))
+                .collect(),
+        ))),
+    }
+}
+
+/// Resolve `key`, whose template is `template`, under `env`, with `exec` on.
+fn resolve_partial(
+    template: &str,
+    key: &str,
+    env: &libbeachcomber::env::Partial,
+) -> Result<Option<Value>, ResolveError> {
+    let mut fetch = MapFetch::default();
+    fetch.seed(key, Some(CWD), tmpl(json!(template)));
+    let none = HashMap::new();
+    let mut inputs = Inputs {
+        env,
+        ..inputs(&none)
+    };
+    inputs.allow_exec = true;
+    resolve(key, &inputs, &mut fetch)
+}
+
+#[test]
+fn a_partial_env_answers_from_the_variables_it_covers() {
+    let env = partial(&[("A", "1")], &["UNSET"]);
+    let got = resolve_partial("{{ env.A ~ (env.UNSET or '-') }}", "p.x", &env).unwrap();
+    assert_eq!(got, Some(json!("1-")));
+    assert!(
+        !env.was_missed(),
+        "an unset variable it was told of is an answer"
+    );
+    assert_eq!(
+        env.track.used(),
+        ["A", "UNSET"],
+        "and both are what it used"
+    );
+}
+
+#[test]
+fn a_partial_env_marks_a_variable_it_does_not_cover() {
+    let env = partial(&[("A", "1")], &[]);
+    let _ = resolve_partial("{{ env.OTHER or env.A }}", "p.x", &env);
+    assert!(env.was_missed());
+
+    let env = partial(&[("A", "1")], &[]);
+    let _ = resolve_partial("{{ env['OT' ~ 'HER'] }}", "p.x", &env);
+    assert!(env.was_missed(), "a computed name is a name");
+
+    let env = partial(&[("A", "1")], &[]);
+    let _ = resolve_partial("{{ env | length }}", "p.x", &env);
+    assert!(env.was_missed(), "a listing needs every variable");
+}
+
+#[test]
+fn a_partial_env_reads_env_dot_a_key_by_its_cover() {
+    let env = partial(&[], &["SET_NOWHERE"]);
+    let mut fetch = MapFetch::default();
+    let none = HashMap::new();
+    let inputs = Inputs {
+        env: &env,
+        ..inputs(&none)
+    };
+    assert_eq!(
+        resolve("env.SET_NOWHERE", &inputs, &mut fetch).unwrap(),
+        None
+    );
+    assert!(!env.was_missed());
+    assert_eq!(resolve("env.ELSEWHERE", &inputs, &mut fetch).unwrap(), None);
+    assert!(env.was_missed());
+}
+
+#[test]
+fn a_whole_watched_env_runs_a_command_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let env = libbeachcomber::env::Partial {
+        vars: env_of(&[("PATH", "/usr/bin:/bin"), ("A", "1")]),
+        track: std::sync::Arc::new(libbeachcomber::env::Track::new(None)),
+    };
+    let template = format!(
+        "{{{{ env.A ~ ('touch {}' | exec()) ~ env.NOPE }}}}",
+        marker.display()
+    );
+    let _ = resolve_partial(&template, "p.x", &env);
+    assert!(marker.exists(), "the whole env: the command runs");
+    assert!(env.was_missed(), "and needed every variable");
+    assert_eq!(env.track.used(), ["A", "NOPE"]);
+}
+
+#[test]
+fn a_partial_env_runs_no_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let env = partial(&[("PATH", "/usr/bin:/bin")], &[]);
+    let template = format!("{{{{ 'touch {}' | exec() }}}}", marker.display());
+    let _ = resolve_partial(&template, "p.x", &env);
+    assert!(env.was_missed());
+    assert!(
+        !marker.exists(),
+        "the child would have seen only the partial env"
+    );
+}

@@ -79,7 +79,7 @@ fn glob(ctx: &EngineCtx, pattern: &MjValue) -> Result<MjValue, Error> {
     let Some(p) = pattern.as_str() else {
         return Err(op_error("glob(): the pattern must be a string"));
     };
-    let expanded = crate::path::expand_tilde(p, ctx.env.get("HOME").map(String::as_str))
+    let expanded = crate::path::expand_tilde(p, ctx.var("HOME"))
         .map_err(|e| op_error(format!("glob(): {e}")))?;
     let expanded = expanded.to_string_lossy().into_owned();
     let absolute = expanded.starts_with('/');
@@ -297,7 +297,7 @@ fn realpath(ctx: &EngineCtx, path: &MjValue) -> Result<MjValue, Error> {
 /// `p` as the render reads it: a leading `~` is `ctx.env["HOME"]`
 /// ([`crate::path::expand_tilde`]), and a relative path is against `ctx.cwd`.
 pub(super) fn resolve_path(ctx: &EngineCtx, p: &str) -> Result<PathBuf, crate::path::PathError> {
-    let expanded = crate::path::expand_tilde(p, ctx.env.get("HOME").map(String::as_str))?;
+    let expanded = crate::path::expand_tilde(p, ctx.var("HOME"))?;
     Ok(match &ctx.cwd {
         Some(cwd) => cwd.join(expanded),
         None => expanded,
@@ -357,7 +357,7 @@ fn lup(ctx: &EngineCtx, name: &str, kwargs: Kwargs) -> Result<MjValue, Error> {
     } else if root {
         liblup::Boundary::Root
     } else {
-        liblup::Boundary::Home(ctx.env.get("HOME").map(String::as_bytes))
+        liblup::Boundary::Home(ctx.var("HOME").map(str::as_bytes))
     };
     // Stamped before the walk probes them; what it did not reach is let go.
     let ahead = ctx
