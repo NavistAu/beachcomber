@@ -195,8 +195,7 @@ def test_exec_is_disabled_without_the_option(client: Client) -> None:
     assert "exec() is disabled in this context" in excinfo.value.message
 
 
-def test_exec_runs_on_a_client_with_the_option(client: Client, daemon) -> None:
-    client.put("execwidget2:template", {"out": "{{ _.exec(['printf', 'x']) }}"})
+def test_exec_runs_on_a_client_with_the_option(daemon) -> None:
     exec_client = Client(socket_path=daemon.socket_path, timeout_ms=5000, exec=True)
     try:
         assert exec_client.get("execwidget2.out", cwd="/tmp") == "x"

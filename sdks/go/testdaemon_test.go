@@ -81,9 +81,25 @@ const testIOTimeoutMs = 30000
 // socket path. The daemon is killed on test cleanup.
 func startDaemon(t *testing.T) string {
 	t.Helper()
+	return startDaemonWithConfig(t, "")
+}
+
+// startDaemonWithConfig starts a fresh comb daemon with an optional config.toml
+// written under its isolated $XDG_CONFIG_HOME/beachcomber/config.toml before start.
+func startDaemonWithConfig(t *testing.T, configToml string) string {
+	t.Helper()
 	requireBuiltArtifacts(t)
 
 	dir := t.TempDir()
+	if configToml != "" {
+		cfgDir := filepath.Join(dir, "beachcomber")
+		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(configToml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	sock := filepath.Join(dir, "sock")
 	cmd, err := testdaemon.Start(combBin(), sock, 30*time.Second)
 	if err != nil {

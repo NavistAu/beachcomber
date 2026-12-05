@@ -856,8 +856,17 @@ mod tests {
 
     #[test]
     fn build_an_undeclared_field_under_a_sentinel_source_demands_it() {
-        let reg = ProviderRegistry::shipped(&std::env::vars().collect());
-        let plan = QueryPlan::build("mise.node", None, &reg).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        crate::daemon::defaults::write_managed_defaults(
+            &dir.path().join("defaults"),
+            libbeachcomber::VERSION,
+        )
+        .unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(&cfg_path, "[daemon.providers.mise]\nenabled = true\n").unwrap();
+        let config = crate::config::Config::load_from(&cfg_path);
+        let loaded = ProviderRegistry::load(&config, &std::env::vars().collect());
+        let plan = QueryPlan::build("mise.node", None, &loaded.registry).unwrap();
         match plan.demand {
             SourceDemand::Sources(v) => assert_eq!(v, vec!["tools".to_string()]),
             other => panic!("expected Sources([tools]), got {other:?}"),

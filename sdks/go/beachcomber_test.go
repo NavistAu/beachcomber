@@ -686,13 +686,10 @@ func TestClient_Get_ExecIsDisabledWithoutTheOption(t *testing.T) {
 }
 
 func TestClient_Get_ExecRunsWithTheOption(t *testing.T) {
-	sock := startDaemon(t)
+	sock := startDaemonWithConfig(t, "[client.providers.execns2]\ntemplate.out = \"{{ _.exec(['printf', 'x']) }}\"\n")
 	c, err := beachcomber.NewClient(beachcomber.WithSocketPath(sock), beachcomber.WithExec(true), beachcomber.WithTimeoutMs(testIOTimeoutMs))
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
-	}
-	if err := c.Put("execns2:template", map[string]interface{}{"out": "{{ _.exec(['printf', 'x']) }}"}, "", "", false); err != nil {
-		t.Fatalf("Put: %v", err)
 	}
 	v, err := c.Get("execns2.out", "/", nil)
 	if err != nil {

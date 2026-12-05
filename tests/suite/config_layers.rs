@@ -1126,7 +1126,7 @@ return = "{{{{ result | failback('1h', 1) }}}}"
 
 #[test]
 fn the_home_instance_of_mise_watches_the_config_file_in_home() {
-    let setup = Setup::new(&[]);
+    let setup = Setup::new(&[("config.toml", "[daemon.providers.mise]\nenabled = true\n")]);
     std::fs::write(setup.home.join("mise.toml"), "").unwrap();
     let d = setup.daemon();
 

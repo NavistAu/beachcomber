@@ -111,6 +111,11 @@ fn bc_get_of_kubecontext_without_exec_is_the_disabled_error() {
         libbeachcomber::VERSION,
     )
     .expect("write managed defaults");
+    std::fs::write(
+        config_dir.path().join("config.toml"),
+        "[daemon.providers.kubecontext]\nenabled = true\n",
+    )
+    .expect("write config.toml");
     let daemon = DaemonGuard::spawn_with_config_dir(config_dir.path());
     let client = client_for(&daemon.path);
     let cwd = tempfile::tempdir().expect("tempdir");

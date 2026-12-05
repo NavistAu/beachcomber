@@ -1174,6 +1174,9 @@ fn a_re_seed_never_shows_a_gap_to_a_concurrent_read() {
                 vec![(label.clone(), template_tree("v1", &format!("t{i}")))],
             )
             .unwrap();
+        if i % 16 == 0 {
+            std::thread::yield_now();
+        }
     }
     stop.store(true, Ordering::Relaxed);
     let reads = reader.join().unwrap();

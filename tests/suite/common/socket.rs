@@ -22,7 +22,8 @@ impl IsolatedSocket {
     // Used by multiple integration test binaries via the shared common module.
     #[allow(dead_code)]
     pub fn new() -> Self {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir =
+            tempfile::tempdir_in("/tmp").unwrap_or_else(|_| tempfile::tempdir().expect("tempdir"));
         // The daemon's server creates parent dirs via `create_dir_all`, so we
         // don't need to pre-create the `beachcomber/` subdirectory here.
         let path = dir.path().join("beachcomber").join("sock");

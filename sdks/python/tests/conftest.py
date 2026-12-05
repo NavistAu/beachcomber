@@ -77,6 +77,10 @@ def comb_bin() -> str:
 @pytest.fixture(scope="session")
 def daemon(comb_bin: str):
     proc = DaemonProcess(comb_bin)
+    cfg_dir = os.path.join(proc._tmpdir, "beachcomber")
+    os.makedirs(cfg_dir, exist_ok=True)
+    with open(os.path.join(cfg_dir, "config.toml"), "w", encoding="utf-8") as f:
+        f.write('[client.providers.execwidget2]\ntemplate.out = "{{ _.exec([\'printf\', \'x\']) }}"\n')
     proc.start()
     yield proc
     proc.stop()

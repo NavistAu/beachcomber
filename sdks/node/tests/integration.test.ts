@@ -12,7 +12,9 @@ describe('Client against a real daemon (FFI transport)', { skip }, () => {
   let client: Client;
 
   before(async () => {
-    daemon = await spawnDaemon();
+    daemon = await spawnDaemon(
+      '[client.providers.itest_exec2]\ntemplate.out = "{{ _.exec([\'printf\', \'x\']) }}"\n',
+    );
     client = new Client({ socketPath: daemon.sockPath, timeoutMs: 5000 });
   });
 
@@ -239,7 +241,6 @@ describe('Client against a real daemon (FFI transport)', { skip }, () => {
   });
 
   it('exec() runs on a client with the option', async () => {
-    await client.put('itest_exec2:template', { out: "{{ _.exec(['printf', 'x']) }}" });
     const execClient = new Client({ socketPath: daemon.sockPath, timeoutMs: 5000, exec: true });
     try {
       assert.equal(await execClient.get('itest_exec2.out', { cwd: '/tmp' }), 'x');

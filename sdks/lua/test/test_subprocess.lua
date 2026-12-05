@@ -44,6 +44,10 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     local tmpdir = read_line("mktemp -d " .. (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/beachcomber-luasub-XXXXXX")
     if not tmpdir or tmpdir == "" then return nil end
     local env = "HOME=" .. tmpdir .. " XDG_CONFIG_HOME=" .. tmpdir .. " XDG_STATE_HOME=" .. tmpdir .. "/.local/state"
+    os.execute("mkdir -p '" .. tmpdir .. "/beachcomber'")
+    local cf = io.open(tmpdir .. "/beachcomber/config.toml", "w")
+    cf:write('[client.providers.mapexec]\ntemplate.v = """{{ _.exec(\'echo "$MARK"\') | trim }}"""\n[client.providers.badex]\ntemplate.ex = \'{{ _.exec("definitely-missing-cmd-4f2a") }}\'\n')
+    cf:close()
     local socket_path = tmpdir .. "/sock"
     local pid = testdaemon.start(comb_bin, tmpdir, socket_path)
     if not pid then
@@ -240,7 +244,6 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
   end)
 
   test(names[27], function()
-    assert_true(c:put("mapexec:template", { v = "{{ _.exec('echo \"$MARK\"') | trim }}" }, { path = "/tmp" }))
     local execc = Client.new(require("beachcomber.subprocess_backend").new({
       comb_bin = guard.comb, socket_path = guard.socket, exec = true }))
     local value, err = execc:get("mapexec.v", { cwd = "/tmp", env = { MARK = "from-map", PATH = "/usr/bin:/bin" } })
@@ -350,7 +353,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
   test(names[17], function()
     local execc = Client.new(require("beachcomber.subprocess_backend").new({
       comb_bin = guard.comb, socket_path = guard.socket, exec = true }))
-    local value, err = execc:get("bad.ex", { cwd = "/tmp" })
+    local value, err = execc:get("badex.ex", { cwd = "/tmp" })
     assert_nil(value)
     assert_eq(err.kind, "server_error")
     assert_true(err.message:find("definitely-missing-cmd-4f2a", 1, true) ~= nil, "expected the resolver's error, got: " .. tostring(err))

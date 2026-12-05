@@ -42,7 +42,12 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
   }
 
   before(async () => {
-    daemon = await spawnDaemon();
+    daemon = await spawnDaemon(
+      '[client.providers.mapexec]\n' +
+        'template.v = """{{ _.exec(\'echo "$MARK"\') | trim }}"""\n' +
+        '[client.providers.badex]\n' +
+        'template.ex = \'{{ _.exec("definitely-missing-cmd-4f2a") }}\'\n',
+    );
     // The `comb` children this transport spawns read the config under
     // $HOME/$XDG_CONFIG_HOME (a config-file `socket_path` beats
     // $BEACHCOMBER_SOCKET), so they get the daemon's dirs, not the
@@ -208,7 +213,6 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
   });
 
   it("an exec child sees the map's variables", async () => {
-    await put('mapexec:template', { v: '{{ _.exec(\'echo "$MARK"\') | trim }}' }, '/tmp');
     const execHandle = tp.newClient({ socketPath: daemon.sockPath, timeoutMs: 5000, exec: true });
     try {
       const map = JSON.stringify({ MARK: 'from-map', PATH: '/usr/bin:/bin' });
@@ -302,7 +306,7 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
     const execHandle = tp.newClient({ socketPath: daemon.sockPath, timeoutMs: 5000, exec: true });
     try {
       await assert.rejects(
-        async () => unwrap(await tp.get(execHandle, 'bad.ex', '/tmp', undefined, 0)),
+        async () => unwrap(await tp.get(execHandle, 'badex.ex', '/tmp', undefined, 0)),
         (err: unknown) => err instanceof ServerError && /definitely-missing-cmd-4f2a/.test(err.message),
       );
     } finally {
