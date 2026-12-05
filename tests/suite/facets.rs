@@ -6,7 +6,6 @@ use crate::common::git::GitRepoFixture;
 use beachcomber::cache::Cache;
 use beachcomber::protocol::Response;
 use beachcomber::provider::registry::ProviderRegistry;
-use beachcomber::server::Server;
 use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -49,7 +48,7 @@ async fn send_recv(stream: &mut UnixStream, request: &str) -> Response {
 #[tokio::test]
 async fn put_then_get_field_on_facet_key() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -75,7 +74,7 @@ async fn put_then_get_field_on_facet_key() {
 #[tokio::test]
 async fn get_whole_facet_key_returns_object() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -102,7 +101,7 @@ async fn get_whole_facet_key_returns_object() {
 #[tokio::test]
 async fn macro_is_a_facet() {
     let (tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
     let mut stream = UnixStream::connect(&sock).await.unwrap();
     let rate = "{% macro row() %}r{% endmacro %}";
@@ -158,7 +157,7 @@ async fn macro_is_a_facet() {
 #[tokio::test]
 async fn a_put_to_macro_is_linted() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
     let mut stream = UnixStream::connect(&sock).await.unwrap();
 
@@ -169,7 +168,7 @@ async fn a_put_to_macro_is_linted() {
         (
             "p:macro.text",
             serde_json::json!("hello"),
-            Some(format!("p:macro.text: {prints}")),
+            Some(prints.to_string()),
         ),
         (
             "p:macro",
@@ -179,12 +178,12 @@ async fn a_put_to_macro_is_linted() {
         (
             "p:macro.inc",
             serde_json::json!("{% include 'p:macro.x' %}"),
-            Some("p:macro.inc: {% include %} is refused: text is reused with a macro".into()),
+            Some("{% include %} is refused: text is reused with a macro".into()),
         ),
         (
             "p:macro.n",
             serde_json::json!(1),
-            Some("p:macro.n must be a string (a macro library)".into()),
+            Some("must be a string (a macro library)".into()),
         ),
         (
             "p:macro",
@@ -194,15 +193,12 @@ async fn a_put_to_macro_is_linted() {
         (
             "p:macro",
             serde_json::json!("x"),
-            Some(
-                "p:macro: a put writes a macro library at p:macro.<name>, or a table of them"
-                    .into(),
-            ),
+            Some("a put writes a macro library at p:macro.<name>, or a table of them".into()),
         ),
         (
             "p:macro.a.b",
             serde_json::json!("x"),
-            Some("p:macro.a.b: a macro library is p:macro.<name>".into()),
+            Some("a macro library is p:macro.<name>".into()),
         ),
     ] {
         let r = send_recv(
@@ -214,7 +210,7 @@ async fn a_put_to_macro_is_linted() {
         let got = r.error.unwrap_or_default();
         match error {
             Some(error) => assert_eq!(got, error, "{key} {data}"),
-            None => assert!(got.starts_with("p:macro.bad: "), "{got}"),
+            None => assert!(!got.starts_with("p:macro.bad"), "{got}"),
         }
     }
     let r = send_recv(&mut stream, r#"{"op":"get","key":"p:macro"}"#).await;
@@ -236,6 +232,90 @@ async fn a_put_to_macro_is_linted() {
     handle.abort();
 }
 
+/// A put to `<p>:template` takes strings (value expressions) and groups of
+/// them; any other leaf is refused, writing nothing, so `get p.a` and `get p`
+/// cannot disagree about it.
+#[tokio::test]
+async fn a_put_of_a_non_string_template_leaf_is_refused() {
+    let (_tmp, sock, cache, registry, watchers) = setup();
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
+    let handle = server.spawn().unwrap();
+    let mut stream = UnixStream::connect(&sock).await.unwrap();
+
+    for (key, data, leaf) in [
+        ("p:template.a", serde_json::json!(5), ""),
+        (
+            "p:template",
+            serde_json::json!({"ok": "x", "g": {"n": true}}),
+            "p:template.g.n ",
+        ),
+    ] {
+        let r = send_recv(
+            &mut stream,
+            &serde_json::json!({"op": "put", "key": key, "data": data}).to_string(),
+        )
+        .await;
+        assert!(!r.ok, "{key} {data} is refused");
+        assert_eq!(
+            r.error.unwrap_or_default(),
+            format!("{leaf}must be a string (a value expression)")
+        );
+    }
+    let r = send_recv(&mut stream, r#"{"op":"get","key":"p:template"}"#).await;
+    assert_eq!(r.data, None, "nothing was written");
+
+    handle.abort();
+}
+
+/// A var is configuration (`[client.providers.<p>] var.<name>`): a put at
+/// `<p>:template.var`, or of a tree holding `var`, is refused and writes
+/// nothing. A template half of a provider with no vars carries no var half.
+#[tokio::test]
+async fn a_put_of_a_var_is_refused_and_no_vars_send_no_var_half() {
+    let (_tmp, sock, cache, registry, watchers) = setup();
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
+    let handle = server.spawn().unwrap();
+    let mut stream = UnixStream::connect(&sock).await.unwrap();
+
+    for (key, data) in [
+        ("p:template.var.x", serde_json::json!("{{ 1 }}")),
+        ("p:template.var", serde_json::json!({"x": "{{ 1 }}"})),
+        (
+            "p:template",
+            serde_json::json!({"a": "{{ 1 }}", "var": {"x": "{{ 1 }}"}}),
+        ),
+    ] {
+        let r = send_recv(
+            &mut stream,
+            &serde_json::json!({"op": "put", "key": key, "data": data}).to_string(),
+        )
+        .await;
+        assert!(!r.ok, "{key} is refused");
+        assert!(
+            r.error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("a put does not write a var"),
+            "{:?}",
+            r.error
+        );
+    }
+    let r = send_recv(&mut stream, r#"{"op":"get","key":"p:template"}"#).await;
+    assert_eq!(r.data, None, "nothing was written");
+
+    let r = send_recv(
+        &mut stream,
+        r#"{"op":"put","key":"p:template.a","data":"{{ 1 }}"}"#,
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    let r = send_recv(&mut stream, r#"{"op":"get","key":"p.a"}"#).await;
+    assert_eq!(r.template, Some(serde_json::json!("{{ 1 }}")));
+    assert_eq!((r.var, r.var_memo), (None, None));
+
+    handle.abort();
+}
+
 // The facets are a closed set: `template`, `macro`, `memo`, `put`, `source`
 // and `cache`. Any other name after the colon is refused by every op that takes a
 // key, naming the head as the caller wrote it, and nothing is stored or read.
@@ -243,7 +323,7 @@ async fn a_put_to_macro_is_linted() {
 #[tokio::test]
 async fn an_unknown_facet_is_an_invalid_facet_key_on_every_op() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache.clone(), registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache.clone(), registry, watchers);
     let handle = server.spawn().unwrap();
 
     for (key, head) in [
@@ -290,7 +370,7 @@ async fn an_unknown_facet_is_an_invalid_facet_key_on_every_op() {
 #[tokio::test]
 async fn get_two_colons_is_invalid_facet() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -309,7 +389,7 @@ async fn get_two_colons_is_invalid_facet() {
 #[tokio::test]
 async fn get_empty_facet_name_is_invalid() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -328,7 +408,7 @@ async fn get_empty_facet_name_is_invalid() {
 #[tokio::test]
 async fn get_facet_name_with_bad_chars_is_invalid() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -353,7 +433,7 @@ async fn get_facet_name_with_bad_chars_is_invalid() {
 #[tokio::test]
 async fn watch_two_colons_is_invalid_facet_before_subscribing() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -385,7 +465,7 @@ async fn watch_two_colons_is_invalid_facet_before_subscribing() {
 #[tokio::test]
 async fn refresh_two_colons_is_invalid_facet() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -404,7 +484,7 @@ async fn refresh_two_colons_is_invalid_facet() {
 #[tokio::test]
 async fn refresh_on_a_facet_key_is_an_error() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -446,7 +526,7 @@ async fn refresh_on_a_facet_key_is_an_error() {
 #[tokio::test]
 async fn a_colon_below_the_head_is_part_of_a_segment() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -483,7 +563,7 @@ async fn a_colon_below_the_head_is_part_of_a_segment() {
 #[tokio::test]
 async fn a_key_the_grammar_refuses_is_invalid_in_every_op() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     for key in ["p..a", "p['a", "p.a]", "/tmp/x", "~/ws"] {
@@ -518,7 +598,7 @@ async fn a_key_the_grammar_refuses_is_invalid_in_every_op() {
 #[tokio::test]
 async fn status_row_for_facet_key_put_is_static() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -572,7 +652,7 @@ async fn warmed_repo_with_a_put_branch(stream: &mut UnixStream, repo: &GitRepoFi
 #[tokio::test]
 async fn the_put_facet_reads_only_the_put_layer() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
     let mut stream = UnixStream::connect(&sock).await.unwrap();
     let repo = GitRepoFixture::new();
@@ -613,7 +693,7 @@ async fn the_put_facet_reads_only_the_put_layer() {
 #[tokio::test]
 async fn the_source_facet_shows_a_value_a_put_hides() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
     let mut stream = UnixStream::connect(&sock).await.unwrap();
     let repo = GitRepoFixture::new();
@@ -642,7 +722,7 @@ async fn the_source_facet_shows_a_value_a_put_hides() {
 #[tokio::test]
 async fn the_source_facet_warms_like_the_plain_key() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
     let mut stream = UnixStream::connect(&sock).await.unwrap();
     let repo = GitRepoFixture::new();
@@ -662,7 +742,7 @@ async fn the_source_facet_warms_like_the_plain_key() {
 #[tokio::test]
 async fn a_put_to_the_put_or_source_facet_is_refused() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
     let mut stream = UnixStream::connect(&sock).await.unwrap();
 
@@ -696,7 +776,7 @@ async fn a_put_to_the_put_or_source_facet_is_refused() {
 #[tokio::test]
 async fn a_refresh_of_a_layer_facet_names_the_key_as_given() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
     let mut stream = UnixStream::connect(&sock).await.unwrap();
 
@@ -719,7 +799,7 @@ async fn a_refresh_of_a_layer_facet_names_the_key_as_given() {
 #[tokio::test]
 async fn a_second_colon_after_a_layer_facet_is_an_invalid_facet_key() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
     let mut stream = UnixStream::connect(&sock).await.unwrap();
 
@@ -739,7 +819,7 @@ async fn a_second_colon_after_a_layer_facet_is_an_invalid_facet_key() {
 #[tokio::test]
 async fn a_cold_watch_on_the_put_facet_warms_nothing() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache.clone(), registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache.clone(), registry, watchers);
     let handle = server.spawn().unwrap();
     let repo = GitRepoFixture::new();
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -760,7 +840,7 @@ async fn a_cold_watch_on_the_put_facet_warms_nothing() {
     assert!(first.ok, "{:?}", first.error);
     assert!(first.data.is_none(), "nothing in the put layer: {first:?}");
     assert!(
-        cache.list_rows().iter().all(|r| r.provider != "git"),
+        cache.list_rows().iter().all(|(_, r)| r.provider != "git"),
         "no Source ran for the watch"
     );
 

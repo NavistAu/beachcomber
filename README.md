@@ -1,16 +1,56 @@
-# beachcomber
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+  <img src="docs/assets/hero-light.svg" alt="beachcomber: faster prompts, less load. On the left, without comb, every prompt, status bar, editor and agent runs git, battery, network, kube and load commands itself, many copies at once. On the right, comb runs each command once and every tool reads the cached answer from it. Counters under each side tally answers, processes spawned and time spent waiting." width="100%">
+</picture>
 
-> One daemon. One cache. Every consumer reads from it.
+<!-- LuaRocks: the module is meant to live under navist; move this badge once it is published there -->
+<p align="center">
+  <a href="https://github.com/NavistAu/beachcomber/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/NavistAu/beachcomber/ci.yml?branch=develop&amp;label=CI"></a>
+  <a href="https://github.com/NavistAu/beachcomber/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/NavistAu/beachcomber"></a>
+  <a href="https://crates.io/crates/beachcomber"><img alt="crates.io" src="https://img.shields.io/crates/v/beachcomber"></a>
+  <a href="https://github.com/NavistAu/homebrew-tap"><img alt="Homebrew" src="https://img.shields.io/badge/homebrew-navistau%2Ftap-blue"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/NavistAu/beachcomber"></a>
+  <br>
+  <a href="https://www.npmjs.com/package/libbeachcomber"><img alt="npm" src="https://img.shields.io/npm/v/libbeachcomber?label=npm"></a>
+  <a href="https://pypi.org/project/libbeachcomber/"><img alt="PyPI" src="https://img.shields.io/pypi/v/libbeachcomber"></a>
+  <a href="https://rubygems.org/gems/libbeachcomber"><img alt="RubyGems" src="https://img.shields.io/gem/v/libbeachcomber"></a>
+  <a href="https://luarocks.org/modules/jhogendorn/libbeachcomber"><img alt="LuaRocks" src="https://img.shields.io/luarocks/v/jhogendorn/libbeachcomber"></a>
+  <a href="https://pkg.go.dev/github.com/NavistAu/beachcomber/sdks/go"><img alt="Go Reference" src="https://pkg.go.dev/badge/github.com/NavistAu/beachcomber/sdks/go.svg"></a>
+</p>
+
+beachcomber is a daemon, `comb`, that works out your shell's state (git status, battery, network, kube context,
+tool versions, and anything you define) and keeps it cached. It runs a command again when a file it depends on
+changes or its poll timer fires. Prompts, [tmux](https://github.com/tmux/tmux) status bars, editors and scripts read from that cache over
+a Unix socket instead of each running the same commands for themselves: one watcher and one run per change, however
+many shells are open. macOS and Linux.
+
+How you read it, and what a read costs:
+
+- **Rust client** (`libbeachcomber`) on a persistent session: about 36 µs.
+- **SDKs for C, Go, Lua, Node.js, Python and Ruby**, sessions over the same client through its C ABI: about 36 µs
+  from C, 39 µs from Python.
+- **`comb` CLI**, for shell scripts and prompts: about 4.4 ms, most of it starting the process.
+- **`comb` from your shell after `comb init zsh`** (or `bash`, `fish`): about 0.2 ms from zsh, 0.25 ms from bash and
+  0.5 ms from fish, with no process ([Faster shell calls](website/docs/integrations/fast-shell.md)).
+
+Measured on an Apple M2 Max MacBook Pro (12 cores, 32 GB, arm64): the median of three rounds of 5,000 reads of `git.branch` in a repository on one kept-open
+connection to a warm daemon, at a 1-minute load of 3.6–4.1
+([how](website/docs/internals/performance.md#round-5-the-warm-read)). The CLI and shell figures: 20 runs of 500 calls,
+at a load of 4.5–6 ([how](website/docs/internals/performance.md#a-read-from-a-shell-without-a-process)).
+
+<img src="docs/assets/demo.gif" alt="Terminal: comb g reads git.branch, then several git fields at once; comb e renders a prompt segment from git and battery; hyperfine times that segment against running git status and pmset, with comments on what the timings include." width="100%">
+
+<sub>Recorded with <a href="https://github.com/charmbracelet/vhs">vhs</a> from <a href="docs/assets/demo.tape"><code>docs/assets/demo.tape</code></a>.</sub>
 
 ---
 
 ## The Problem
 
-Picture your typical development machine. You have 30 terminal shells open — tmux, iTerm tabs, nested sessions. Each one is running powerlevel10k with gitstatus enabled.
+Picture your typical development machine. You have 30 terminal shells open — [tmux](https://github.com/tmux/tmux), [iTerm](https://iterm2.com) tabs, nested sessions. Each one is running [powerlevel10k](https://github.com/romkatv/powerlevel10k) with [gitstatus](https://github.com/romkatv/gitstatus) enabled.
 
 **That's 30 gitstatusd daemons.** Each one spawns a thread pool of up to `min(32, 2 × NUM_CPUS)` threads. On a 16-core machine, that's 960 threads — all independently watching overlapping filesystem trees, all independently computing the same answer to "what branch am I on?"
 
-Now look at your tmux status bar. If you're using a common config like gpakosz/.tmux, it forks a shell process for every pane to collect battery, hostname, and git data. Every 10 seconds. 50 panes × 10 data points = **500 shell forks every 10 seconds.** Your laptop is burning CPU to spawn processes that each run for 5ms and return the same answer they returned 10 seconds ago.
+Now look at your tmux status bar. If you're using a common config like [gpakosz/.tmux](https://github.com/gpakosz/.tmux), it forks a shell process for every pane to collect battery, hostname, and git data. Every 10 seconds. 50 panes × 10 data points = **500 shell forks every 10 seconds.** Your laptop is burning CPU to spawn processes that each run for 5ms and return the same answer they returned 10 seconds ago.
 
 Meanwhile, `fseventsd` is pegging a CPU core dispatching the same filesystem change event to 30 independent FSEvents registrations — one per gitstatusd instance — all watching the same `.git` directory.
 
@@ -25,17 +65,22 @@ Every shell, every editor plugin, every status bar, every prompt framework is in
 | Operation | Latency |
 |---|---|
 | Cache read (global key) | **157 ns** |
-| Socket query (warm, persistent connection) | **15 µs** |
-| Socket query (cold, new connection) | 34 µs |
+| Raw socket `get`, kept-open connection: global key / `git.branch` at a path | **12 µs** / 34 µs |
+| Rust `Session` read of `git.branch` at a path | **36 µs** |
+| The same read through the C ABI / the Python SDK | 36 µs / 39 µs |
+| `comb get git.branch` as a process (`comb --version` alone: 3.5 ms) | 4.4 ms |
+| `comb get git.branch` from zsh after `comb init zsh` | **0.19 ms** |
 | A full `git` refresh on this repository: 10 `git` processes, nothing else | **about 150 ms** |
 | Throughput (10 concurrent clients) | **45,000 req/sec** |
+
+The rows from the raw socket to `comb init` are measured on the Apple M2 Max MacBook Pro (12 cores, 32 GB, arm64) (method above). The cache read, the refresh and the throughput are older figures from `cargo bench` and have not been re-measured on it.
 
 **Real-world impact:**
 
 | Scenario | Without beachcomber | With beachcomber | Improvement |
 |---|---|---|---|
-| zsh prompt (3 queries) | ~5ms (gitstatus fork) | **45µs** (persistent session) | 111x faster |
-| tmux status (100 panes, 10s refresh) | ~2.5s CPU (500 shell forks) | **7.5ms** (socket queries) | 333x fewer forks |
+| [zsh](https://www.zsh.org) prompt (3 reads) | a `git` process each | **about 0.55 ms** (3 `comb_into` reads of 0.18 ms, after `comb init zsh`) | no processes |
+| [tmux](https://github.com/tmux/tmux) status (100 panes, 10s refresh) | ~2.5s CPU (500 shell forks) | **about 17 ms** (500 raw socket reads of 34 µs) | 333x fewer forks |
 | fseventsd dispatch load | N watchers × N events | 1 watcher, shared | Linear reduction |
 
 ---
@@ -65,17 +110,17 @@ detached='false'
 dirty='true'
 …                               # one line per field, sorted — 30 in all
 
-$ comb g git .                   # default: text — the same key=value lines, unquoted
-ahead=0
-behind=0
-branch=main
-branch_default=main
-branch_parent=main
-commit=36b2704
-commit_summary=init
-conflicted=0
-detached=false
-dirty=true
+$ comb g git .                   # default: text — an aligned tree, unquoted (nesting hangs under its key)
+ahead           0
+behind          0
+branch          main
+branch_default  main
+branch_parent   main
+commit          36b2704
+commit_summary  init
+conflicted      0
+detached        false
+dirty           true
 …
 
 $ comb g.j git .                 # .j = JSON: the bare value, no envelope (age is in git:cache.branch)
@@ -149,14 +194,14 @@ The npm and pip packages download the correct pre-built binary for your platform
 Download the `.deb` from the [latest release](https://github.com/NavistAu/beachcomber/releases/latest):
 
 ```sh
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber_0.10.1-1_amd64.deb
-sudo dpkg -i beachcomber_0.10.1-1_amd64.deb
+curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber_0.11.0-1_amd64.deb
+sudo dpkg -i beachcomber_0.11.0-1_amd64.deb
 ```
 
 ```sh
 # ARM64
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber_0.10.1-1_arm64.deb
-sudo dpkg -i beachcomber_0.10.1-1_arm64.deb
+curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber_0.11.0-1_arm64.deb
+sudo dpkg -i beachcomber_0.11.0-1_arm64.deb
 ```
 
 #### Fedora/RHEL
@@ -164,14 +209,14 @@ sudo dpkg -i beachcomber_0.10.1-1_arm64.deb
 Download the `.rpm` from the [latest release](https://github.com/NavistAu/beachcomber/releases/latest):
 
 ```sh
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber-0.10.1-1.x86_64.rpm
-sudo dnf install ./beachcomber-0.10.1-1.x86_64.rpm
+curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber-0.11.0-1.x86_64.rpm
+sudo dnf install ./beachcomber-0.11.0-1.x86_64.rpm
 ```
 
 ```sh
 # ARM64
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber-0.10.1-1.aarch64.rpm
-sudo dnf install ./beachcomber-0.10.1-1.aarch64.rpm
+curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber-0.11.0-1.aarch64.rpm
+sudo dnf install ./beachcomber-0.11.0-1.aarch64.rpm
 ```
 
 #### Arch Linux (AUR)
@@ -242,7 +287,7 @@ beachcomber is a single async daemon that:
 4. Caches results in a shared in-memory map (157ns reads)
 5. Returns cached data instantly to any number of concurrent readers
 
-The daemon is socket-activated: it starts automatically when any client connects, and shuts down after an idle period when all connections drop.
+The daemon is socket-activated: it starts automatically when any client connects, and stays resident unless `[daemon] idle_shutdown` is set; when it is, the daemon exits after that long with no demand.
 
 ```mermaid
 graph TB
@@ -259,11 +304,11 @@ graph TB
     USS --> Editors["neovim · lualine<br/>scripts · CI/automation"]
 ```
 
-**Providers are never re-executed on every query.** A git status is computed once when `.git` changes, then served from cache to every reader — whether that's one prompt or a hundred tmux panes. The filesystem watcher is registered once for all concurrent readers.
+**Providers are never re-executed on every query.** A git status is computed once when `.git` changes, then served from cache to every reader — whether that's one prompt or a hundred [tmux](https://github.com/tmux/tmux) panes. The filesystem watcher is registered once for all concurrent readers.
 
 **The directory you are standing in is the default.** `comb g git.branch` with no path addresses the current working directory; `comb g --global git.branch` addresses the global entry, which is `$HOME`. An SDK session can set its directory once (`set_context`) and leave the path off every request after that; the session sends it with each request.
 
-**Demand-driven lifecycle:** the daemon watches nothing until queried. Each `get` request signals demand, keeping the provider warm automatically. Resource usage scales with actual query patterns. Entries enter a decay sequence after queries stop — staying warm for a grace period (30s default) in case a new shell opens, then progressively slowing and eventually evicting.
+**Demand-driven lifecycle:** the daemon watches nothing until queried. Each `get` request signals demand, keeping the provider warm automatically. Resource usage scales with actual query patterns. Entries enter a decay sequence after queries stop — staying Active for the poll interval × count after the last read (`poll('60s', 12)` by default: 12 minutes) in case a new shell opens, then progressively slowing and eventually evicting.
 
 **Put and streaming:** external processes can also write data into the cache via `comb p`, exposing arbitrary state to prompt and statusline consumers without writing a Source. Long-lived connections can stream changes via `comb w`, receiving an NDJSON line each time a cache value is updated.
 
@@ -271,7 +316,7 @@ graph TB
 
 ## CLI Reference
 
-All commands are subcommands of `comb`. The daemon is socket-activated — you never need to start it manually. All commands have single-letter shorthands and format suffixes — see the Quick Look above for the pattern.
+All commands are subcommands of `comb`. The daemon is socket-activated — you never need to start it manually. If the running daemon is an older release than `comb` (a package upgrade left it running), a query command (`get`, `put`, `eval`, `refresh`, `watch`) stops it gracefully, as `comb kill` does, and starts the new one, printing `comb: restarted daemon <old> -> <new>` on stderr; a newer daemon is left alone. `comb status` only warns about an older daemon. All commands have single-letter shorthands and format suffixes — see the Quick Look above for the pattern.
 
 ### `comb g` (get) `<key> [path]`
 
@@ -307,7 +352,7 @@ comb g --wait 0 git.branch .
 comb g battery.percent
 comb g hostname.short
 
-# Template-backed keys render here, with this shell's environment (exec() enabled)
+# Template-backed keys render here, with this shell's environment (_.exec() enabled)
 comb g python.version .        # defaults/python.toml's cascade over $PYENV_VERSION, mise, asdf, the venv
 comb g kubecontext.context     # kubectl config current-context, through exec()
 comb g python:template.version # the raw template text, unrendered
@@ -328,7 +373,7 @@ comb g.j git:cache.branch .    # → {"age_ms": 1240, "source": "source(head)", 
 
 Show all warm cache entries as a table — one row per provider field, with SOURCE naming what produced each value: a Source of the provider (`source(head)`), `put`, `config(<file>)`, `computed(return)`, or `rendered` for a row rendered here. The `TTL` column shows each entry's lifecycle position (`★` active, `3`/`2`/`1`/`0` decay countdown), effective poll interval, Active-window poll count, and whether the entry watches its files while it is Active (`∙`).
 
-`watch -c comb status` is the recommended live view — it keeps colour and the human preset active even when stdout is a pipe, so you can watch entries pulse through their lifecycle in real time. Each refresh re-renders the caller's template leaves, `exec()` included, so a tight interval multiplies whatever the templates spawn.
+`watch -c comb status` is the recommended live view — it keeps colour and the human preset active even when stdout is a pipe, so you can watch entries pulse through their lifecycle in real time. Each refresh re-renders the caller's template leaves, `_.exec()` included, so a tight interval multiplies whatever the templates spawn.
 
 ```sh
 $ comb s
@@ -343,7 +388,7 @@ comb s --filter=lifecycle=active
 comb s --filter=lifecycle=decay1
 
 # Sort options
-comb s --sort age             # oldest first
+comb s --sort age             # youngest first (rows with no age first)
 comb s --sort lifecycle       # most-decayed first
 
 # Script-friendly formats (bypass the human preset)
@@ -351,9 +396,9 @@ comb s -f tsv
 comb s -f json
 ```
 
-**Flags:** `--format <preset>` (one of: `human`, `tsv`, `json`, `csv`, `table`, `sh`), `--filter <KEY=VALUE>`, `--filter=lifecycle=active|decay<N>|once|static|rendered`, `--sort <default|provider|path|field|value|age|lifecycle>`, `--no-trunc`, `--max-width=auto|N` (default 120), and the global `--color=auto|always|never` (wins over `NO_COLOR`) and `--ascii`.
+**Flags:** `--format <preset>` (one of: `human`, `tsv`, `json`, `csv`, `table`, `sh`), `--filter <KEY=VALUE>`, `--filter=lifecycle=active|decay<N>|once|static|rendered`, `--sort <default|provider|path|field|value|age|poll_interval|lifecycle>`, `--no-trunc`, `--max-width=auto|N` (default auto: the terminal width, 120 when not a terminal; a bad value is refused), and the global `--color=auto|always|never` (wins over `NO_COLOR`) and `--ascii`.
 
-A namespace holding a `[client.providers.<p>]` template renders one extra row per leaf visible from the caller's directory — resolved with this shell's environment and `exec()` enabled, exactly as `comb get` would render it — beside the raw template row and any cached value at that address; a field that's both cached and templated shows both rows. A rendered row's SOURCE is `rendered`, its VALUE is marked (cyan, or a `▸ `/`> ` lead-in without colour), and `--filter=lifecycle=rendered` selects just those rows.
+A namespace holding a `[client.providers.<p>]` template renders one extra row per leaf visible from the caller's directory — resolved with this shell's environment and `_.exec()` enabled, exactly as `comb get` would render it — beside the raw template row and any cached value at that address; a field that's both cached and templated shows both rows. A rendered row's SOURCE is `rendered`, its VALUE is marked (cyan, or a `▸ `/`> ` lead-in without colour), and `--filter=lifecycle=rendered` selects just those rows.
 
 Use `comb check daemon` for daemon health (pid, uptime, version, active watchers, request counts).
 
@@ -380,14 +425,14 @@ Write static data at any node of the tree. The key is `namespace` or `namespace.
 ```sh
 comb p myapp '{"status":"healthy","version":"1.2.3"}'
 comb p myapp.deploy.count 3                                # any node, any JSON below the root
-comb p myapp '{"status":"healthy"}' --ttl 30s             # kept 30s and one decay step more (60s), then gone
+comb p myapp '{"status":"healthy"}' --ttl 30s             # live 30s, stale 30s more, gone at about 60s
 comb p myapp '{"status":"building"}' --path ~/project     # a directory instead of the cwd
 comb p myapp '{"status":"ok"}' --global                    # the global entry ($HOME)
 comb p myapp null                                          # remove the node (null means absent)
 comb p myapp:template.greeting '"hello {{ env.USER }}"'    # a template — comb g myapp.greeting renders it
 ```
 
-A write **replaces** whatever a put left at that node: `comb p myapp '{"b":2}'` states all of `myapp`, and `comb p myapp.b 2` replaces only `myapp.b`. `comb p myapp null` removes the node and writes nothing; `data` is required, so a put without it is a usage error. A `put` never removes a record a provider's Source produces; it layers over it and hides it at that directory until the put is removed. `data` at a namespace root must be a JSON object; below the root, any JSON.
+A write **replaces** whatever a put left at that node: `comb p myapp '{"b":2}'` states all of `myapp`, and `comb p myapp.b 2` replaces only `myapp.b`. `comb p myapp null` removes the node and writes nothing; `data` is required, so a put without it is a usage error. A `put` never removes a record a provider's Source produces; it layers over it and hides it at that directory until the put is removed. `data` at a namespace root must be a JSON object; below the root, any JSON. A `:template` leaf must be a string: `comb p myapp:template.a 5` is refused.
 
 Like `comb g`, a `put` defaults to the current working directory; `--global` addresses `$HOME` instead and cannot be combined with `--path`.
 
@@ -400,7 +445,7 @@ comb g myapp                 # → full JSON
 
 A put sits above the Source in the layer order, so it hides Source and seed values at that directory — `comb p git '{"note":1}'` makes `comb g git` answer just `note` there, until the put is removed. The Source keeps refreshing its own layer beneath it (`comb g git:source`).
 
-`--ttl` (at least `1s`, not with `null`) makes the put a lifecycle entry of its own. Each put address has its own lifecycle, so `comb p --ttl 300 build.status '"passing"'` and `comb p --ttl 60 build.eta '"4m"'` expire independently, and a re-put without `--ttl` drops the expiry.
+`--ttl` (at least `1s`, not with `null`) makes the put a lifecycle entry of its own: live for that long, then stale (still served) for as long again, and evicted about twice the ttl after the put. Reads do not renew it; the next put does. Each put address has its own lifecycle, so `comb p --ttl 300 build.status '"passing"'` and `comb p --ttl 60 build.eta '"4m"'` expire independently, and a re-put without `--ttl` drops the expiry.
 
 ### `comb r` (refresh) `<key> [path] [--path <path>] [--global]`
 
@@ -446,7 +491,7 @@ comb e '{{ git.branch | truncate(20) }}' .
 
 ### `comb i` (init)
 
-Detect installed tools and print shell integration snippets tailored to your environment.
+Detect configured tools (by their config files or env vars) and print shell integration snippets tailored to your environment.
 
 ```sh
 comb i
@@ -566,7 +611,7 @@ A provider is a namespace made of **Sources**, and a Source is a jinja function:
 # socket_path = "/path/to/socket.sock"
 
 # Log level for daemon output.
-# Options: "error", "warn", "info", "debug", "trace"
+# Options: "off", "error", "warn", "info", "debug", "trace"
 # Default: "info"
 # Logs go to: $XDG_STATE_HOME/beachcomber/daemon.log
 log_level = "info"
@@ -580,7 +625,7 @@ timeout = "10s"
 # Path to an environment file loaded at daemon startup.
 # Each line is KEY=VALUE (or KEY="VALUE"). Blank lines and #comments are ignored.
 # These vars reach a Source's lines as `env.VAR` (an unset one renders empty) and
-# the commands its exec() runs.
+# the commands its _.exec() runs.
 # Default: ~/.config/beachcomber/env (loaded automatically if present)
 # env_file = "~/.config/beachcomber/env"
 
@@ -626,44 +671,44 @@ return = "{{ result | poll('15s', 8) | failback('2s', 5) | nearest }}"
 
 # Minimal: a provider with no root that polls every 30 seconds
 [daemon.providers.docker_context.sources.main]
-data = "{{ exec('docker context show') | trim }}"
+data = "{{ _.exec('docker context show') | trim }}"
 result.value = "{{ data }}"            # one field, `docker_context.value`
 return = "{{ result | poll('30s') }}"
 
 # A rooted provider that watches files and has a poll fallback
 [daemon.providers.node_version.sources.main]
-root = "{{ lup('package.json') | dirname }}"   # the directory an instance answers for
-data = "{{ exec('node --version') | trim }}"
+root = "{{ _.lup('package.json') | dirname }}"   # the directory an instance answers for
+data = "{{ _.exec('node --version') | trim }}"
 result.value = "{{ data }}"
 return = "{{ result | watch('.node-version', '.nvmrc', 'package.json') | poll('60s') }}"
 
 # A Source with structured JSON output: `result = "{{ data }}"` owns the whole node
 [daemon.providers.cargo_meta.sources.main]
-root = "{{ lup('Cargo.toml') | dirname }}"
-data = "{{ exec('cargo metadata --format-version=1 --no-deps --quiet') | fromjson }}"
+root = "{{ _.lup('Cargo.toml') | dirname }}"
+data = "{{ _.exec('cargo metadata --format-version=1 --no-deps --quiet') | fromjson }}"
 result = "{{ data }}"
 return = "{{ result | watch('Cargo.toml', 'Cargo.lock') | poll('120s') }}"
 
 
 # ─── HTTP ─────────────────────────────────────────────────────────────────────
-# Fetch data from REST APIs with url() in a Source's data line — no curl fork,
+# Fetch data from REST APIs with _.url() in a Source's data line — no curl fork,
 # no shell spawning. A non-2xx response fails the Source (its failback applies).
 
 # Basic: poll a status API
 [daemon.providers.service_status.sources.main]
-data = "{{ url('https://status.anthropic.com/api/v2/summary.json') | fromjson }}"
+data = "{{ _.url('https://status.anthropic.com/api/v2/summary.json') | fromjson }}"
 result.indicator = "{{ data.status.indicator }}"   # response.status.indicator → field "indicator"
 return = "{{ result | poll('60s') }}"
 
 # With auth headers (the daemon's environment is `env`)
 [daemon.providers.github_rate.sources.main]
-data = "{{ url('https://api.github.com/rate_limit', headers={'Authorization': 'Bearer ' ~ env.GITHUB_TOKEN}) | fromjson }}"
+data = "{{ _.url('https://api.github.com/rate_limit', headers={'Authorization': 'Bearer ' ~ env.GITHUB_TOKEN}) | fromjson }}"
 result = "{{ data.rate }}"                          # { "limit": 5000, "remaining": 4999, ... }
 return = "{{ result | poll('30s') }}"
 
 # Infrequent poll (daily)
 [daemon.providers.exchange_rate.sources.main]
-data = "{{ url('https://api.exchangerate-api.com/v4/latest/USD') | fromjson }}"
+data = "{{ _.url('https://api.exchangerate-api.com/v4/latest/USD') | fromjson }}"
 result.value = "{{ data.rates.AUD }}"               # a single nested value
 return = "{{ result | poll('86400s') }}"
 ```
@@ -693,9 +738,9 @@ return = "{{ result | poll('86400s') }}"
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | string | yes | The body: a jinja line that runs on the daemon, usually `exec('command')`. Sees `env` (the daemon's own), `comb.<provider>`, `sources.<source>()` (a sibling Source), `daemon.providers.<provider>.sources.<source>()` (any provider's Source) and `_`. |
+| `data` | string | yes | The body: a jinja line that runs on the daemon, usually `_.exec('command')`. Sees `env` (the daemon's own), `comb.<provider>`, `sources.<source>()` (a sibling Source), `daemon.providers.<provider>.sources.<source>()` (any provider's Source) and `_`. |
 | `result` | string, or table of strings | yes | `result = "{{ data }}"` owns the whole provider node; `result.<field> = "{{ … }}"` lines declare fields, each over `data`. |
-| `root` | string | no | The directory an instance answers for, e.g. `{{ lup('.git') \| dirname }}`. Empty (the default) is the one instance at `~`; on a `\| nearest` Source, a `root` that renders none means no instance. |
+| `root` | string | no | The directory an instance answers for, e.g. `{{ _.lup('.git') \| dirname }}`. Empty (the default) is the one instance at `~`; on a `\| nearest` Source, a `root` that renders none means no instance. |
 | `return` | string | no | What the Source hands out, decorated: `poll(interval, count)`, `watch(path, …)`, `ttl(interval)`, `failback(interval, count)`, `budget(interval)`, `nearest` (the nearest instance answers alone instead of cascading up to `~`; see Rooted Sources). Absent, it takes the nearest `_` Source's (`defaults/00-comb.toml` ships `poll('60s', 12) \| failback('1s', 3)`). `\| super` extends that line instead of replacing it. |
 
 A `data` line, and a provider's `result` and `return` lines, may call a Source (`daemon.providers.<provider>.sources.<source>()`; a Source also calls a sibling, `sources.<source>()`), as in `return = "{{ result | merge(daemon.providers.gitstats.sources.repo()) | facet('template', template) }}"`. A call gives the called Source's stored record as a read from the same directory would find it. A Source with nothing stored is run inline, once, by the read or refresh that needs it, and is kept warm while it is called; its own failure is the caller's miss. Sources that call each other in a ring are a load error; were one run anyway, it fails the read with `sources: <p>.<s> calls itself`.
@@ -708,7 +753,7 @@ A table named `_` (`[daemon.providers.<name>.sources._]`, `[daemon.providers._.s
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `path` | array of strings | `["<config dir>/plugins"]` | Directories `plugin(name, symbol, args...)` searches, in order, for `lib<name>.dylib` (macOS) or `lib<name>.so` (Linux). Each is absolute or starts `~/`. A later file's list replaces an earlier one's. |
+| `path` | array of strings | `["<config dir>/plugins"]` | Directories `_.plugin(name, symbol, args...)` searches, in order, for `lib<name>.dylib` (macOS) or `lib<name>.so` (Linux). Each is absolute or starts `~/`. A later file's list replaces an earlier one's. |
 
 ---
 
@@ -722,10 +767,10 @@ beachcomber ships 16 providers organized by category, plus template-backed names
 |---|---|---|---|---|
 | `hostname` | none | `name` (string), `short` (string) | poll 10m | 400 ns |
 | `user` | none | `name` (string), `uid` (int) | poll 10m | 395 ns |
-| `load` | none | `one` (float), `five` (float), `fifteen` (float) | poll 10s / floor 5s | 550 ns |
+| `load` | none | `one` (float), `five` (float), `fifteen` (float) | poll 10s | 550 ns |
 | `uptime` | none | `seconds` (int), `days` (int), `hours` (int), `minutes` (int) | poll 60s | 660 ns |
-| `battery` | none | `percent` (int), `charging` (bool), `time_remaining_secs` (int), `status` (string), `status_raw` (string, Linux) | poll 30s / floor 5s | 6 ms |
-| `network` | none | `interface` (string), `ip` (string), `ipv6` (string), `vpn_active` (bool), `vpn_name` (string), `ssid` (string), `online` (bool) | poll 10s / floor 5s | 2 ms |
+| `battery` | none | `percent` (int), `charging` (bool), `time_remaining_secs` (int), `status` (string), `status_raw` (string, Linux) | poll 30s | 6 ms |
+| `network` | none | `interface` (string), `ip` (string), `ipv6` (string), `vpn_active` (bool), `vpn_name` (string), `ssid` (string), `online` (bool) | poll 10s | 2 ms |
 | `sudo` | none | `active` (bool) | poll 30s | < 1 µs |
 | `uname` | none | `sysname` (string), `release` (string), `version` (string), `machine` (string) | poll 1h | < 1 µs |
 
@@ -766,7 +811,7 @@ beachcomber ships 16 providers organized by category, plus template-backed names
 
 | Provider | Root | Fields | Invalidation | Typical Latency |
 |---|---|---|---|---|
-| `git` | project | 30 fields (see table below) | watch `.git` and the working tree + fallback poll | `head` no process; the rest about 150 ms, 10 `git` processes, on this repository |
+| `git` | project | 31 fields (see table below) | watch `.git` and the working tree + fallback poll | `head` no process; the rest about 150 ms, 10 `git` processes, on this repository |
 
 **Fields:**
 
@@ -792,7 +837,8 @@ beachcomber ships 16 providers organized by category, plus template-backed names
 | `state` | string | Repo state: "clean", "merge", "rebase", "cherry-pick", "bisect", "revert" |
 | `state_step` | int | Current step of a rebase in progress; absent otherwise |
 | `state_total` | int | Total steps of a rebase in progress; absent otherwise |
-| `last_commit_age_secs` | int | Seconds since last commit |
+| `last_commit_timestamp` | int | Time of the last commit, Unix seconds |
+| `last_commit_age_secs` | int | Seconds since the last commit, worked out client-side from `last_commit_timestamp` at read time |
 | `commit_summary` | string | First line of HEAD commit message |
 | `push_ahead` | int | Commits ahead of the push remote |
 | `push_behind` | int | Commits behind the push remote |
@@ -808,27 +854,26 @@ beachcomber ships 16 providers organized by category, plus template-backed names
 ```json
 // comb g.j git .
 {
-  "branch": "feature/fast-cache",
-  "commit": "a1b2c3d",
-  "detached": false,
-  "upstream": "origin/main",
-  "tag": "v0.4.0",
-  "dirty": true,
-  "staged": 3,
-  "unstaged": 1,
-  "untracked": 0,
-  "conflicted": 0,
   "ahead": 2,
   "behind": 0,
-  "stash": 1,
+  "branch": "feature/fast-cache",
+  "commit": "a1b2c3d",
+  "conflicted": 0,
+  "detached": false,
+  "dirty": true,
+  "last_commit_age_secs": 3420,
+  "last_commit_timestamp": 1767225600,
   "lines_added": 47,
   "lines_removed": 12,
   "lines_staged_added": 23,
   "lines_staged_removed": 5,
+  "staged": 3,
+  "stash": 1,
   "state": "clean",
-  "state_step": 0,
-  "state_total": 0,
-  "last_commit_age_secs": 3420
+  "tag": "v0.4.0",
+  "unstaged": 1,
+  "untracked": 0,
+  "upstream": "origin/main"
 }
 
 // comb g git.branch .
@@ -839,7 +884,7 @@ feature/fast-cache
 
 | Provider | Root | Fields | Invalidation | Typical Latency |
 |---|---|---|---|---|
-| `gcloud_configs` | none | `active_config` (string), plus one object per gcloud configuration: `{ project, account }` | poll 60s | 1.08 µs |
+| `gcloud_configs` | none | `active_config` (string), plus one object per [gcloud](https://cloud.google.com/sdk/gcloud) configuration: `{ project, account }` | poll 60s | 1.08 µs |
 | `aws_profiles` | none | one object per profile in `~/.aws/config`: `{ region }` | watch `~/.aws/config` + poll 60s | < 1 µs |
 | `terraform` | project | `workspace` (string) | watch `.terraform/environment` | < 1 µs |
 
@@ -867,17 +912,17 @@ A `comb g` namespace need not have a Source behind it: a provider named only in 
 | `terraform` | `defaults/terraform.toml` | `workspace` | `$TF_WORKSPACE`, falling back to the cached `comb.terraform.workspace` — a template at a cached field's path wins on read |
 | `conda` | `defaults/conda.toml` | `env` | `$CONDA_DEFAULT_ENV` |
 | `op` | `defaults/op.toml` | `service_account` (bool) | whether `$OP_SERVICE_ACCOUNT_TOKEN` is set — never the token itself |
-| `kubecontext` | `defaults/kubecontext.toml` | `context`, `namespace` | `exec('kubectl config …')` |
-| `talos` | `defaults/talos.toml` | `context` | `exec(['talosctl', 'config', 'info', …])` |
+| `kubecontext` | `defaults/kubecontext.toml` | `context`, `namespace` | `_.exec('kubectl config …')` |
+| `talos` | `defaults/talos.toml` | `context` | `_.exec(['talosctl', 'config', 'info', …])` |
 
-Only `python` and `terraform` have a daemon provider of the same name, so only there does `comb g <namespace>` return cached fields deep-merged with rendered ones. `aws` and `gcloud` are templates only: their data lives in the differently named `aws_profiles` and `gcloud_configs` namespaces, which the templates reach through `comb.*` refs, and `comb g aws` is just the rendered template tree. `conda`, `op`, `kubecontext` and `talos` are templates only too, over the environment or a command. `kubecontext` and `talos` call the tool the shell would run — `kubectl config current-context`, `talosctl config info` — so they honour the shell's own `$KUBECONFIG`/`$TALOSCONFIG`, and the field names are unchanged: `comb g kubecontext.context` still prints the active context. Because they spawn a process, they render only where `exec()` is enabled — `comb get`/`eval`, or an SDK client constructed with `exec` on; anywhere else the field is the error `exec() is disabled in this context`.
+Only `python` and `terraform` have a daemon provider of the same name, so only there does `comb g <namespace>` return cached fields deep-merged with rendered ones. `aws` and `gcloud` are templates only: their data lives in the differently named `aws_profiles` and `gcloud_configs` namespaces, which the templates reach through `comb.*` refs, and `comb g aws` is just the rendered template tree. `conda`, `op`, `kubecontext` and `talos` are templates only too, over the environment or a command. `kubecontext` and `talos` call the tool the shell would run — `kubectl config current-context`, `talosctl config info` — so they honour the shell's own `$KUBECONFIG`/`$TALOSCONFIG`, and the field names are unchanged: `comb g kubecontext.context` still prints the active context. Because they spawn a process, they render only where `_.exec()` is enabled — `comb get`/`eval`, or an SDK client constructed with `exec` on; anywhere else the field is the error `exec() is disabled in this context`.
 
 ### Development Tools
 
 | Provider | Root | Fields | Invalidation | Typical Latency |
 |---|---|---|---|---|
 | `python` | project | `venv` (bool), `local_venv_name` (string), `venv_version` (string) — plus the `venv_name` and `version` templates above | watch `.venv/`, `pyproject.toml` | < 1 µs |
-| `mise` | project | one string field per tool name (e.g. `node`, `rust`) — one `tools` source (`defaults/mise.toml`): what mise resolves at the project, global tools included; outside a project, at `~` | watch `.mise.toml`, `mise.toml` | varies |
+| `mise` | project | one string field per tool name (e.g. `node`, `rust`) — one `tools` source (`defaults/mise.toml`): what [mise](https://mise.jdx.dev) resolves at the project, global tools included; outside a project, at `~` | watch `.mise.toml`, `mise.toml` | varies |
 | `asdf` | project | one string field per tool name (e.g. `nodejs`, `ruby`) — the project's `.tool-versions`, then the global one's at `~` | watch `.tool-versions` | < 1 µs |
 | `direnv` | project | `status` (string), `allowed` (bool) | watch `.envrc` | varies |
 
@@ -924,7 +969,7 @@ precmd() {
 
 ### tmux status bar (format string replacement)
 
-tmux evaluates `#(command)` format strings to populate the status bar. Each `#()` is a subprocess — beachcomber makes these essentially free because the daemon is already running.
+[tmux](https://github.com/tmux/tmux) evaluates `#(command)` format strings to populate the status bar. Each `#()` is a subprocess — beachcomber makes these essentially free because the daemon is already running.
 
 ```tmux
 # ~/.tmux.conf
@@ -939,13 +984,13 @@ set -g status-left '[#S] #(comb g kubecontext.context)'
 set -g status-interval 5
 ```
 
-**Why this is different from the problem described above:** each `#()` invocation still forks a shell, but `comb` reads a pre-cached value in ~34µs instead of spawning git (5ms+) or running a battery subprocess (6ms). The total time savings across a 50-pane tmux session is substantial.
+**Why this is different from the problem described above:** each `#()` invocation still forks a shell, but `comb` reads a pre-cached value instead of running git or a battery subprocess, whose own cost grows with the repository and the tool. The total time savings across a 50-pane tmux session is substantial.
 
 The simple `#()` approach shown above is already a major improvement over shelling out to git or battery commands directly. Each `comb g` also signals demand to the daemon, keeping the provider warm automatically.
 
 ### bash prompt (PROMPT_COMMAND)
 
-bash runs `PROMPT_COMMAND` before each prompt. `eval` the `key='value'` sh output from a whole-provider query into prefixed locals to minimize subprocess calls.
+[bash](https://www.gnu.org/software/bash/) runs `PROMPT_COMMAND` before each prompt. `eval` the `key='value'` sh output from a whole-provider query into prefixed locals to minimize subprocess calls.
 
 ```bash
 # ~/.bashrc
@@ -975,7 +1020,7 @@ PROMPT_COMMAND=__beachcomber_prompt
 
 ### fish prompt function
 
-fish's `fish_prompt` function is called before each prompt. fish has no subshell penalty for command substitutions, so this is already efficient.
+[fish](https://fishshell.com)'s `fish_prompt` function is called before each prompt. fish has no subshell penalty for command substitutions, so this is already efficient.
 
 ```fish
 # ~/.config/fish/functions/fish_prompt.fish
@@ -1001,7 +1046,7 @@ end
 
 ### neovim statusline (Lua SDK)
 
-The `beachcomber` Lua SDK auto-detects LuaJIT (which neovim always ships) and binds the shared `libbeachcomber` C ABI directly via `ffi` for zero-dependency, sub-millisecond access:
+The `beachcomber` Lua SDK auto-detects [LuaJIT](https://luajit.org) (which [neovim](https://neovim.io) always ships) and binds the shared `libbeachcomber` C ABI directly via `ffi` for zero-dependency, sub-millisecond access:
 
 ```lua
 -- In your statusline plugin or init.lua
@@ -1021,7 +1066,7 @@ Outside LuaJIT — on PUC Lua 5.1–5.4, which has no `ffi` — the SDK falls ba
 
 ### starship custom module
 
-starship's `[custom.*]` modules run a shell command and display its output. Using beachcomber as the backend replaces starship's per-prompt git computation with a cache read.
+[starship](https://starship.rs)'s `[custom.*]` modules run a shell command and display its output. Using beachcomber as the backend replaces starship's per-prompt git computation with a cache read.
 
 ```toml
 # ~/.config/starship.toml
@@ -1053,7 +1098,7 @@ symbol = "☸ "
 
 ### polybar / waybar / sketchybar custom module
 
-Status bars on Linux (polybar, waybar) and macOS (sketchybar) poll external commands for dynamic content. beachcomber makes the polling interval irrelevant — each query costs microseconds.
+Status bars on Linux ([polybar](https://github.com/polybar/polybar), [waybar](https://github.com/Alexays/Waybar)) and macOS ([sketchybar](https://github.com/FelixKratz/SketchyBar)) poll external commands for dynamic content. beachcomber makes the polling interval irrelevant — each query costs microseconds.
 
 **polybar:**
 ```ini
@@ -1147,7 +1192,7 @@ fi
 
 ### Rust SDK (`libbeachcomber`)
 
-For Rust consumers, the `libbeachcomber` crate provides a typed, synchronous API with no tokio dependency:
+For Rust consumers, the `libbeachcomber` crate provides a typed, synchronous API with no [tokio](https://tokio.rs) dependency:
 
 ```toml
 [dependencies]
@@ -1184,7 +1229,7 @@ Features:
 - **Synchronous** — no async runtime needed
 - **Socket activation** — starts the daemon automatically if not running
 - **The value `comb get` prints** — templates rendered, `serde_json::Value` out
-- **Persistent sessions** — reuse one connection for multiple queries (15µs/query vs 34µs)
+- **Persistent sessions** — reuse one connection for multiple queries (about 36 µs a read)
 - **Configurable timeouts** — default 250ms, adjustable via `ClientConfig`
 
 ---
@@ -1195,7 +1240,7 @@ Features:
 
 `scripts/polyfill.sh` defines a `comb()` shell function that stands in for the real binary. If comb is already installed, the script does nothing. If comb is not installed, the function handles `comb g <key>` calls by falling back to native tools for known keys (git, hostname, uptime, battery, and more).
 
-This lets integrations write `comb g git.branch .` and have it work everywhere — with or without beachcomber installed. Users with beachcomber get the ~34µs cached path. Users without get the native tool.
+This lets integrations write `comb g git.branch .` and have it work everywhere — with or without beachcomber installed. Users with beachcomber get the cached path. Users without get the native tool.
 
 ```sh
 # Install — add to your shell rc
@@ -1229,15 +1274,15 @@ branch=$(comb g git.branch . 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/d
 
 ## Client SDKs
 
-Every SDK provides typed APIs, socket discovery, timeouts, and error handling by binding the shared `libbeachcomber` C ABI (via `libbeachcomber-ffi`). Python, Ruby, and C are stdlib-only (`ctypes`, `fiddle`, and the generated header, respectively). Go vendors `purego` to call the ABI without cgo. Node.js binds it through `koffi`, an optional peer dependency, and falls back to a `comb` subprocess when `koffi` isn't installed. Lua uses LuaJIT's `ffi` when available (including inside Neovim) and falls back to a `comb` subprocess under PUC Lua 5.1–5.4, which has no `ffi`.
+Every SDK provides typed APIs, socket discovery, timeouts, and error handling by binding the shared `libbeachcomber` C ABI (via `libbeachcomber-ffi`). Python, Ruby, and C are stdlib-only (`ctypes`, `fiddle`, and the generated header, respectively). Go vendors `purego` to call the ABI without cgo. Node.js binds it through `koffi`, an optional peer dependency, and falls back to a `comb` subprocess when `koffi` isn't installed. Lua uses [LuaJIT](https://luajit.org)'s `ffi` when available (including inside [Neovim](https://neovim.io)) and falls back to a `comb` subprocess under PUC Lua 5.1–5.4, which has no `ffi`.
 
 | SDK | Location | Notes |
 |---|---|---|
-| **Rust** (`libbeachcomber`) | `libbeachcomber/` | Sync, no tokio dependency |
+| **Rust** (`libbeachcomber`) | `libbeachcomber/` | Sync, no [tokio](https://tokio.rs) dependency |
 | **C** (`libbeachcomber`) | `sdks/c/` | Shared + static lib, generated header, no embedded JSON parser |
 | **Python** (`libbeachcomber`) | `sdks/python/` | Dataclasses, sync client + session, ctypes over the C ABI |
-| **Node.js** (`libbeachcomber`) | `sdks/node/` | TypeScript, async API, koffi (optional peer dep) with subprocess fallback |
-| **Go** (`beachcomber`) | `sdks/go/` | Idiomatic error returns, vendored purego over the C ABI |
+| **Node.js** (`libbeachcomber`) | `sdks/node/` | TypeScript, async API, [koffi](https://koffi.dev) (optional peer dep) with subprocess fallback |
+| **Go** (`beachcomber`) | `sdks/go/` | Idiomatic error returns, vendored [purego](https://github.com/ebitengine/purego) over the C ABI |
 | **Lua** (`beachcomber`) | `sdks/lua/` | LuaJIT ffi, with PUC Lua subprocess fallback |
 | **Ruby** (`libbeachcomber`) | `sdks/ruby/` | Block-based sessions, fiddle over the C ABI |
 | **Shell** (POSIX function) | In README | Copy-paste fallback pattern |
@@ -1252,11 +1297,11 @@ A custom provider is a **Source**: a function with a body (`data`), the fields i
 
 ```toml
 [daemon.providers.demo.sources.s]
-data = "{{ exec('cat ' ~ env.HOME ~ '/demo.json') | fromjson }}"
+data = "{{ _.exec('cat ' ~ env.HOME ~ '/demo.json') | fromjson }}"
 result = "{{ data }}"
 ```
 
-`exec('…')` runs a string under `sh -c` with the daemon's environment; `exec(['cmd', 'arg'])` runs one argument per element, with no shell. `$BAR` inside the string is expanded by the shell, which the engine cannot see (a future `cache()` hash would miss it): prefer `exec('cmd ' ~ env.bar)`. Without a `return` line, the Source takes the abstract Source's schedule: polled every 60 seconds while queried, backed off after repeated failures.
+`_.exec('…')` runs a string under `sh -c` with the daemon's environment; `_.exec(['cmd', 'arg'])` runs one argument per element, with no shell. `$BAR` inside the string is expanded by the shell, which the engine cannot see (a future `cache()` hash would miss it): prefer `_.exec('cmd ' ~ env.bar)`. Without a `return` line, the Source takes the abstract Source's schedule: polled every 60 seconds while queried, backed off after repeated failures.
 
 ### Output Formats
 
@@ -1266,7 +1311,7 @@ The shape of the output is the filter after `exec`.
 
 ```toml
 [daemon.providers.docker_ctx.sources.main]
-data = "{{ exec('~/.config/beachcomber/providers/docker-context.sh') | fromjson }}"
+data = "{{ _.exec('~/.config/beachcomber/providers/docker-context.sh') | fromjson }}"
 result = "{{ data }}"
 ```
 
@@ -1274,7 +1319,7 @@ result = "{{ data }}"
 
 ```toml
 [daemon.providers.docker_ctx.sources.main]
-data = "{{ exec('~/.config/beachcomber/providers/docker-context.sh') | fromini }}"
+data = "{{ _.exec('~/.config/beachcomber/providers/docker-context.sh') | fromini }}"
 result.context = "{{ data[''].context }}"
 ```
 
@@ -1282,7 +1327,7 @@ result.context = "{{ data[''].context }}"
 
 ```toml
 [daemon.providers.node_version.sources.main]
-data = "{{ exec('node --version | tr -d v') | trim }}"
+data = "{{ _.exec('node --version | tr -d v') | trim }}"
 result.value = "{{ data }}"
 ```
 
@@ -1296,7 +1341,7 @@ The decorators on `return` say when `data` runs again.
 
 ```toml
 [daemon.providers.vpn_status.sources.main]
-data = "{{ exec('~/.config/beachcomber/providers/vpn-check.sh') | fromini }}"
+data = "{{ _.exec('~/.config/beachcomber/providers/vpn-check.sh') | fromini }}"
 result.active = "{{ data[''].active }}"
 return = "{{ result | poll('10s') }}"
 ```
@@ -1305,8 +1350,8 @@ return = "{{ result | poll('10s') }}"
 
 ```toml
 [daemon.providers.ruby_version.sources.main]
-root = "{{ lup('.ruby-version') | dirname }}"
-data = "{{ exec('rbenv version-name') | trim }}"
+root = "{{ _.lup('.ruby-version') | dirname }}"
+data = "{{ _.exec('rbenv version-name') | trim }}"
 result.value = "{{ data }}"
 return = "{{ result | watch('.ruby-version', 'Gemfile', '.tool-versions') }}"
 ```
@@ -1315,8 +1360,8 @@ return = "{{ result | watch('.ruby-version', 'Gemfile', '.tool-versions') }}"
 
 ```toml
 [daemon.providers.cargo_meta.sources.main]
-root = "{{ lup('Cargo.toml') | dirname }}"
-data = "{{ exec('cargo metadata --format-version=1 --no-deps --quiet') | fromjson }}"
+root = "{{ _.lup('Cargo.toml') | dirname }}"
+data = "{{ _.exec('cargo metadata --format-version=1 --no-deps --quiet') | fromjson }}"
 result = "{{ data }}"
 return = "{{ result | watch('Cargo.toml', 'Cargo.lock') | poll('120s') }}"
 ```
@@ -1342,7 +1387,7 @@ printf '{"context":"%s","remote":%s}\n' "$context" "$is_remote"
 
 ```toml
 [daemon.providers.docker_context.sources.main]
-data = "{{ exec('~/.config/beachcomber/providers/docker-context.sh') | fromjson }}"
+data = "{{ _.exec('~/.config/beachcomber/providers/docker-context.sh') | fromjson }}"
 result = "{{ data }}"
 return = "{{ result | poll('30s') }}"
 ```
@@ -1367,8 +1412,8 @@ echo "version=${version:-unknown}"
 
 ```toml
 [daemon.providers.node_version.sources.main]
-root = "{{ lup('package.json') | dirname }}"
-data = "{{ exec('~/.config/beachcomber/providers/node-version.sh') | fromini }}"
+root = "{{ _.lup('package.json') | dirname }}"
+data = "{{ _.exec('~/.config/beachcomber/providers/node-version.sh') | fromini }}"
 result.version = "{{ data[''].version }}"
 return = "{{ result | watch('.node-version', '.nvmrc', 'package.json', '.mise.toml') | poll('60s') }}"
 ```
@@ -1378,8 +1423,8 @@ return = "{{ result | watch('.node-version', '.nvmrc', 'package.json', '.mise.to
 **Ruby version via rbenv:**
 ```toml
 [daemon.providers.ruby_version.sources.main]
-root = "{{ lup('.ruby-version') | dirname }}"
-data = '''{{ exec("rbenv version-name 2>/dev/null || ruby --version | cut -d' ' -f2") | trim }}'''
+root = "{{ _.lup('.ruby-version') | dirname }}"
+data = '''{{ _.exec("rbenv version-name 2>/dev/null || ruby --version | cut -d' ' -f2") | trim }}'''
 result.value = "{{ data }}"
 return = "{{ result | watch('.ruby-version', 'Gemfile', '.tool-versions') | poll('120s') }}"
 ```
@@ -1410,7 +1455,7 @@ echo "name="
 
 ```toml
 [daemon.providers.vpn.sources.main]
-data = "{{ exec('~/.config/beachcomber/providers/vpn-status.sh') | fromini }}"
+data = "{{ _.exec('~/.config/beachcomber/providers/vpn-status.sh') | fromini }}"
 result.active = "{{ data[''].active }}"
 result.name = "{{ data[''].name }}"
 return = "{{ result | poll('10s') }}"
@@ -1420,15 +1465,15 @@ Query: `comb g vpn.active`
 
 ### HTTP
 
-A Source fetches over HTTP by calling `url()` in its `data` line. The request is made in the daemon process — no `curl` fork, no shell spawning, with proper timeout handling. `url(address, method='GET', headers={}, body=none, timeout='10s')` returns the response body as text; pipe it through `fromjson` to get a value `result` can read. `method` is `GET`, `POST`, `PUT` or `PATCH`. A non-2xx status fails the render, so the Source's execute fails and its `failback` applies.
+A Source fetches over HTTP by calling `_.url()` in its `data` line. The request is made in the daemon process — no `curl` fork, no shell spawning, with proper timeout handling. `_.url(address, method='GET', headers={}, body=none, timeout='10s')` returns the response body as text; pipe it through `fromjson` to get a value `result` can read. `method` is `GET`, `POST`, `PUT` or `PATCH`. A non-2xx status fails the render, so the Source's execute fails and its `failback` applies.
 
-> **Note:** `exec('curl …')` also works for a quick query, but for anything polling regularly `url()` avoids the 2-6ms process spawn per request.
+> **Note:** `_.exec('curl …')` also works for a quick query, but for anything polling regularly `_.url()` avoids the 2-6ms process spawn per request.
 
 **Basic API status check:**
 
 ```toml
 [daemon.providers.claude_status.sources.summary]
-data = "{{ url('https://status.anthropic.com/api/v2/summary.json') | fromjson }}"
+data = "{{ _.url('https://status.anthropic.com/api/v2/summary.json') | fromjson }}"
 result.indicator = "{{ data.status.indicator }}"
 return = "{{ result | poll('60s') }}"
 ```
@@ -1441,7 +1486,7 @@ Query: `comb g claude_status.indicator` returns `"none"`, `"minor"`, `"major"`, 
 
 ```toml
 [daemon.providers.github_rate.sources.main]
-data = "{{ url('https://api.github.com/rate_limit', headers={'Authorization': 'Bearer ' ~ env.GITHUB_TOKEN, 'Accept': 'application/json'}) | fromjson }}"
+data = "{{ _.url('https://api.github.com/rate_limit', headers={'Authorization': 'Bearer ' ~ env.GITHUB_TOKEN, 'Accept': 'application/json'}) | fromjson }}"
 result = "{{ data.rate }}"
 return = "{{ result | poll('30s') }}"
 ```
@@ -1454,7 +1499,7 @@ Secrets stay in the daemon's environment (`env.GITHUB_TOKEN`), not in config fil
 
 ```toml
 [daemon.providers.api_health.sources.main]
-data = "{{ url('https://internal.example.com/health') | fromjson }}"
+data = "{{ _.url('https://internal.example.com/health') | fromjson }}"
 result = "{{ data }}"
 return = "{{ result | poll('10s') }}"
 ```
@@ -1465,7 +1510,7 @@ If the endpoint returns JSON, its top-level keys become fields. For a non-JSON b
 
 ```toml
 [daemon.providers.exchange.sources.main]
-data = "{{ url('https://api.exchangerate-api.com/v4/latest/USD') | fromjson }}"
+data = "{{ _.url('https://api.exchangerate-api.com/v4/latest/USD') | fromjson }}"
 result.value = "{{ data.rates.AUD }}"
 return = "{{ result | poll('86400s') }}"
 ```
@@ -1474,9 +1519,9 @@ Query: `comb g exchange.value` — returns the AUD rate, refreshed daily.
 
 ### Failure handling and timeouts
 
-A Source that calls `url()` has the same lifecycle as any config Source:
+A Source that calls `_.url()` has the same lifecycle as any config Source:
 
-- **`timeout`** (default `"10s"`, set under `[daemon]`, or per Source with `| timeout('30s')` on its `return`) — the maximum time a single execute may take; `url()` also takes its own `timeout=` (default `'10s'`). A request that exceeds the limit fails and the last good cached value is retained.
+- **`timeout`** (default `"10s"`, set under `[daemon]`, or per Source with `| timeout('30s')` on its `return`) — the maximum time a single execute may take; `_.url()` also takes its own `timeout=` (default `'10s'`). A request that exceeds the limit fails and the last good cached value is retained.
 - **`failback(interval, count)`** on the `return` line (the shipped default is `failback('1s', 3)`) — after `count` consecutive failures the Source backs off exponentially, the first step being `interval` and the cap 8× `interval` (8 s with the shipped default). Attempts before the count are not delayed. The interval comes first, as in `poll`, and is a duration string: a number there (`failback(3, '1s')`, the count-first order) is a load error that says the order. A non-2xx response, a connection error and a timeout all count.
 
 A transient 5xx or network error will not remove the last cached value — consumers keep the last value, and `comb status` shows the failure on its row.
@@ -1508,7 +1553,7 @@ Then reference these in a Source's `data` line:
 
 ```toml
 [daemon.providers.github_rate.sources.main]
-data = "{{ url('https://api.github.com/rate_limit', headers={'Authorization': 'Bearer ' ~ env.GITHUB_TOKEN}) | fromjson }}"
+data = "{{ _.url('https://api.github.com/rate_limit', headers={'Authorization': 'Bearer ' ~ env.GITHUB_TOKEN}) | fromjson }}"
 result = "{{ data.rate }}"
 return = "{{ result | poll('30s') }}"
 ```
@@ -1544,10 +1589,10 @@ Then `chmod 600` and restart the daemon (`pkill -f 'comb daemon'` — it socket-
 
 - **Exit codes:** A non-zero exit from `exec` fails the refresh. The last cached value is retained. After repeated failures (the `failback(interval, count)` decorator; the abstract Source ships `failback('1s', 3)`), the Source enters exponential backoff from the interval (default 1s, 4 doubling levels).
 - **Stderr:** A command that succeeds has its stderr dropped. One that fails (a non-zero exit, a timeout) has the tail of its stderr in the error message the daemon logs for the refresh.
-- **Timeouts:** `exec` kills a command after `timeout` (default `'10s'`): `exec('slow-tool', timeout='30s')`. A timeout fails the refresh, and the next trigger retries it.
-- **Shell:** A string is executed via `sh -c`; a list (`exec(['cmd', 'arg'])`) is one argument per element with no shell. Use absolute paths for reliability, or ensure your PATH is set correctly in the daemon's environment.
-- **Rooted Sources:** `data` runs with the instance's `root` as its working directory. A Source with no `root` is the one instance at `~`. A read from a directory takes each value from the instance at its nearest root, then the next root up, ending at `~`: a **cascade**, the default, which suits layered settings (mise, asdf's `.tool-versions`) where a project sets some keys and `~` the rest. Add `| nearest` to `return` and the nearest instance answers alone: a key it lacks is absent, and a directory whose `root` renders none has no instance and no value (it does not fall back to `~`). That suits "the one you are in" (git, direnv, a Python venv, a terraform root): `return = "{{ result | watch('.git/HEAD') | nearest }}"`. Put `nearest` on a `_` prototype and reach it with `| super` to make a provider's Sources nearest together.
-- **Performance:** Every process spawn costs 2-6ms minimum. For Sources that poll frequently (< 30s), prefer `read` and `lup` over spawning CLI tools. See the design principles in `docs/performance.md`.
+- **Timeouts:** `exec` kills a command after `timeout` (default `'10s'`): `_.exec('slow-tool', timeout='30s')`. A timeout fails the refresh, and the next trigger retries it.
+- **Shell:** A string is executed via `sh -c`; a list (`_.exec(['cmd', 'arg'])`) is one argument per element with no shell. Use absolute paths for reliability, or ensure your PATH is set correctly in the daemon's environment.
+- **Rooted Sources:** `data` runs with the instance's `root` as its working directory. A Source with no `root` is the one instance at `~`. A read from a directory takes each value from the instance at its nearest root, then the next root up, ending at `~`: a **cascade**, the default, which suits layered settings ([mise](https://mise.jdx.dev), [asdf](https://asdf-vm.com)'s `.tool-versions`) where a project sets some keys and `~` the rest. Add `| nearest` to `return` and the nearest instance answers alone: a key it lacks is absent, and a directory whose `root` renders none has no instance and no value (it does not fall back to `~`). That suits "the one you are in" (git, [direnv](https://direnv.net), a Python venv, a [terraform](https://developer.hashicorp.com/terraform) root): `return = "{{ result | watch('.git/HEAD') | nearest }}"`. Put `nearest` on a `_` prototype and reach it with `| super` to make a provider's Sources nearest together.
+- **Performance:** Every process spawn costs 2-6ms minimum. For Sources that poll frequently (< 30s), prefer `read` and `lup` over spawning CLI tools. See the design principles in [Performance](https://beachcomber.sh/docs/internals/performance#design-principles).
 
 ---
 
@@ -1691,7 +1736,7 @@ Logs are appended indefinitely. Rotate manually or add a logrotate rule:
 
 ## Protocol Reference
 
-beachcomber uses a simple newline-delimited JSON protocol over a Unix socket. Any language that can open a Unix socket and read/write JSON can be a client — no client library required. The authoritative wire contract is in [docs/protocol-spec.md](docs/protocol-spec.md).
+beachcomber uses a simple newline-delimited JSON protocol over a Unix socket. Any language that can open a Unix socket and read/write JSON can be a client — no client library required. The full wire contract is the [Protocol Reference](https://beachcomber.sh/docs/reference/protocol-reference).
 
 ### Connection
 
@@ -1710,7 +1755,7 @@ Connect with `SOCK_STREAM`. Each message is a JSON object followed by `\n`. Each
 {"op": "get", "key": "git", "path": "/home/user/project"}
 {"op": "get", "key": "battery"}
 {"op": "get", "key": "git", "path": "/home/user/project", "force": true}
-{"op": "get", "key": "git.branch", "path": "/home/user/project", "wait": true}
+{"op": "get", "key": "git.branch", "path": "/home/user/project", "wait": "2s"}
 {"op": "refresh", "key": "git", "path": "/home/user/project"}
 {"op": "put", "key": "myapp", "data": {"status": "healthy"}}
 {"op": "put", "key": "myapp", "data": {"status": "ok"}, "ttl": "30s", "path": "/project"}
@@ -1758,13 +1803,13 @@ Connect with `SOCK_STREAM`. Each message is a JSON object followed by `\n`. Each
 
 ### Operations
 
-**`hello`:** Version negotiation. Clients should send this as the first op on any new connection. Returns `{"ok":true,"data":{"protocol_version":"1.0","daemon_version":"0.6.0"}}`. `protocol_version` follows semver (major.minor) and is independent of the daemon binary version.
+**`hello`:** Version negotiation. Clients should send this as the first op on any new connection. Returns `{"ok":true,"data":{"daemon_version":"0.11.0","protocol_version":"2.0"},"age_ms":0}` (JSON key order is not part of the contract). `protocol_version` follows semver (major.minor) and is independent of the daemon binary version.
 
-**`get`:** Read a cached value. If the key has never been computed, the daemon executes the provider synchronously before returning. Successive calls are served from cache until the value's refresh interval elapses. A null `data` with `ok: true` indicates the provider exists but returned no value (e.g., a git provider queried outside a repository).
+**`get`:** Read a cached value. If the key has never been computed, the daemon executes the provider synchronously before returning. Successive calls are served from cache until the value's refresh interval elapses. `ok: true` with no `data` key is a miss: the provider exists but returned no value (e.g., a git provider queried outside a repository).
 
 **`refresh`:** Re-execute Sources out-of-band; does not return the new value. The key selects which Sources run, exactly as it selects which a `get` warms: `refresh git` re-executes every Source of `git`, `refresh git.branch` only the Source that owns `branch`. Each runs at the instance that answers for the requested directory — the root its `root` names for it, or the one instance at `~` for a Source with no root — so `path` is optional and is only consulted by Sources that have a root. A key that names no Source has nothing to re-execute and is an error — a static namespace, an unknown name, or a field no Source owns (a layer facet or `:cache` key is `cannot refresh <key>: a layer facet is read-only`): `{"ok": false, "error": "nothing to refresh: <key> has no sources"}`. Reading configuration afresh is not a refresh; the config watcher does that.
 
-**`put`:** Write static data at any node. The `key` is `namespace` or `namespace.node…`, the same dotted address `get` takes, and the write replaces whatever a put left at that node; `"data": null` removes it. A put replaces the node at that directory, hiding Source and seed values; removing it shows them again. `data` at a namespace root must be a JSON object (`put data at the root must be an object`); below the root, any JSON. An optional `ttl` duration (e.g., `"30s"`, at least `1s`) makes the put its own lifecycle entry: kept for that long and one decay step more (twice as long), then evicted. An optional `path` scopes the entry to a directory. Returns `{"ok": true}` on success.
+**`put`:** Write static data at any node. The `key` is `namespace` or `namespace.node…`, the same dotted address `get` takes, and the write replaces whatever a put left at that node; `"data": null` removes it. A put replaces the node at that directory, hiding Source and seed values; removing it shows them again. `data` at a namespace root must be a JSON object (`put data at the root must be an object`); below the root, any JSON. An optional `ttl` duration (e.g., `"30s"`, at least `1s`) makes the put its own lifecycle entry: live for that long, then stale (still served) for as long again, then evicted at about twice the ttl. Reads do not renew it; the next put does. An optional `path` scopes the entry to a directory. Returns `{"ok": true}` on success.
 
 ```json
 {"op":"put","key":"myapp","data":{"status":"healthy"}}
@@ -1772,7 +1817,7 @@ Connect with `SOCK_STREAM`. Each message is a JSON object followed by `\n`. Each
 {"op":"put","key":"myapp","data":{"status":"ok"},"ttl":"30s","path":"/project"}
 ```
 
-**`memo`:** Store what a template leaf's `| cache()` computed — the client's resolver sends it after a render that missed, and no SDK binds it. `key` is the leaf (`provider.field`, never a facet), `path` the reader's directory, `hash` the client's sixteen lowercase hex digits over the leaf's inputs, `data` the leaf's value (absent for a leaf that rendered nothing), `watch` the absolute paths whose change invalidates it, `ttl` its lifetime. A `get` that attaches a template half then carries the memo beside it as `memo` (`{hash, stale, age_ms, data}`, a tree of them for a group), found up the chain from the requested directory; `<p>:cache.<field>` answers `source: memo` with its stored keys. A template or data write at the leaf, a `refresh` of the key, the `ttl` running out and a change to a `watch` path drop the memo's `hash`. The write starts the memo's lifecycle and nothing else renews it: its watch paths are watched while it is Active, and it is evicted one decay step after its `ttl` (twice the ttl), or with no `ttl` at the end of its provider's decay ladder. Returns `{"ok": true}`.
+**`memo`:** Store what a template leaf's `| cache()` computed — the client's resolver sends it after a render that missed, and no SDK binds it. `key` is the leaf (`provider.field`, never a facet), `path` the reader's directory, `hash` the client's sixteen lowercase hex digits over the leaf's inputs, `data` the leaf's value (absent for a leaf that rendered nothing), `watch` the absolute paths whose change invalidates it, `ttl` its lifetime. A `get` that attaches a template half then carries the memo beside it as `memo` (`{hash, stale, age_ms, data}`, a tree of them for a group), found up the chain from the requested directory; `<p>:cache.<field>` answers `source: memo` with its stored keys. A template or data write at the leaf, a `refresh` of the key, the `ttl` running out and a change to a `watch` path drop the memo's `hash`. The write starts the memo's lifecycle and nothing else renews it: its watch paths are watched while it is Active, and it is live for its `ttl`, stale for as long again, and evicted at about twice the ttl, or with no `ttl` at the end of its provider's decay ladder. Returns `{"ok": true}`.
 
 ```json
 {"op":"memo","key":"kubecontext.context","path":"/project","hash":"9c6001d328a94690","data":"prod","watch":["/home/me/.kube/config"],"ttl":"10m"}
@@ -1793,7 +1838,7 @@ Server streams responses:
 
 Field-level filtering applies: watching `git.branch` only emits when the branch value changes, not on every git provider update.
 
-**`status`:** Returns cache rows — one entry per warm cache key. Each row includes provider, field, value and age. For daemon health information (uptime, scheduler state, active watchers), use `{"op":"introspect","subject":"daemon"}` instead. See [docs/protocol-spec.md](docs/protocol-spec.md) for the full wire contract.
+**`status`:** Returns cache rows — one entry per warm cache key. Each row includes provider, field, value and age. For daemon health information (uptime, scheduler state, active watchers), use `{"op":"introspect","subject":"daemon"}` instead. See the [Protocol Reference](https://beachcomber.sh/docs/reference/protocol-reference) for the full wire contract.
 
 ### Wire Format
 
@@ -1803,7 +1848,7 @@ The wire protocol is JSON-only: every response is the JSON envelope with `ok`, `
 
 The `comb` CLI renders the JSON response into additional output formats on the client side (these are not part of the wire protocol):
 
-**`text`:** The bare value, no trailing newline, so it embeds in a prompt string verbatim. For a whole namespace or any object value: one `key=value` line per leaf at any depth (`a.b.c=value`, arrays by index), sorted alphabetically.
+**`text`:** The bare value, no trailing newline, so it embeds in a prompt string verbatim. For a whole namespace or any object value: an aligned tree — a level's leaves are rows of the key, two spaces and the value, a nested object or array hangs under its key with `├─`/`└─` (`|-`/`` `- `` under `--ascii`), absent values are not printed, keys sorted alphabetically. Scripts should read `-f sh` or `-f json`.
 
 **`sh`:** The same lines as `text` with every value POSIX-single-quoted (`branch='main'`), so the output is safe to `eval`; keys stay bare dotted names.
 
@@ -1811,7 +1856,7 @@ The `comb` CLI renders the JSON response into additional output formats on the c
 
 **`CSV` / `TSV`:** Same as `csv`/`tsv` but prefixed with a header row of field names.
 
-**`fmt`:** A minijinja template rendered over the value — `comb g.f '{{ branch }} ({{ dirty }})' git .` → `main (true)`.
+**`fmt`:** A [minijinja](https://github.com/mitsuhiko/minijinja) template rendered over the value — `comb g.f '{{ branch }} ({{ dirty }})' git .` → `main (true)`.
 
 Use format suffixes on the CLI (`.s` sh, `.c` csv, `.C` CSV, `.t` tsv, `.T` TSV, `.f` fmt) or the `-f` flag.
 
@@ -1823,7 +1868,7 @@ beachcomber did not emerge from a vacuum. Several excellent tools have explored 
 
 ### gitstatusd (romkatv/gitstatus)
 
-gitstatusd is the engine behind powerlevel10k and one of the fastest git status implementations in existence. On the Chromium repository (413k files), it returns results in 30ms — raw `git status` takes 295ms on the same repo.
+[gitstatusd](https://github.com/romkatv/gitstatus) is the engine behind [powerlevel10k](https://github.com/romkatv/powerlevel10k) and one of the fastest git status implementations in existence. On the [Chromium](https://www.chromium.org) repository (413k files), it returns results in 30ms — raw `git status` takes 295ms on the same repo.
 
 gitstatusd's key insight was correct: a persistent daemon that maintains an in-memory cache of directory mtimes amortizes the cost of repeated git status queries. That insight is the foundation beachcomber builds on.
 
@@ -1835,17 +1880,17 @@ See `docs/competitive-landscape.md` for detailed numbers.
 
 ### Watchman (Meta/Facebook)
 
-Watchman is a general-purpose filesystem watching daemon used by Jest, Buck, and Bazel. It is excellent at what it does: tracking file changes, maintaining an in-memory database of file metadata, and pushing events to subscribers via a rich expression language.
+[Watchman](https://facebook.github.io/watchman/) is a general-purpose filesystem watching daemon used by [Jest](https://jestjs.io), [Buck](https://buck.build), and [Bazel](https://bazel.build). It is excellent at what it does: tracking file changes, maintaining an in-memory database of file metadata, and pushing events to subscribers via a rich expression language.
 
 Watchman knows *that* files changed. It does not know *what a git branch is*, what battery percentage means, or how to assemble prompt data. It is plumbing, not porcelain.
 
-beachcomber operates at a higher abstraction layer. The daemon internally uses the `notify` crate (which uses FSEvents/inotify directly) rather than depending on Watchman, keeping the dependency footprint small. A 88MB C++ daemon is a steep dependency for a prompt tool.
+beachcomber operates at a higher abstraction layer. The daemon talks to FSEvents directly on macOS and inotify (via `notify`) on Linux rather than depending on Watchman, keeping the dependency footprint small. A 88MB C++ daemon is a steep dependency for a prompt tool.
 
 **beachcomber vs Watchman:** Complementary, not competitive. Watchman is infrastructure for build systems. beachcomber is a caching layer for shell state.
 
 ### powerline-daemon (powerline/powerline)
 
-powerline-daemon is the conceptual ancestor of beachcomber. It was the original "cache prompt data in a daemon" approach — one daemon per user, Unix socket, serving shell prompts, tmux, and vim.
+[powerline-daemon](https://github.com/powerline/powerline) is the conceptual ancestor of beachcomber. It was the original "cache prompt data in a daemon" approach — one daemon per user, Unix socket, serving shell prompts, [tmux](https://github.com/tmux/tmux), and [vim](https://www.vim.org).
 
 The architectural mistake: powerline-daemon cached the *rendering engine*, not the *data*. The daemon avoided re-parsing Python config files and re-importing modules on every prompt, but still invoked fresh subprocesses for git status, battery, and every other data source on every render. The 20-50ms per render that users experienced was entirely the subprocess overhead that the daemon failed to amortize.
 
@@ -1855,13 +1900,13 @@ powerline-daemon was also single-threaded, meaning one slow git segment on a mon
 
 ### Starship
 
-Starship is the most popular cross-shell prompt with 55k stars. It is fast for typical repositories, with parallel module computation via rayon. It has no daemon, no caching, and no persistent state — each prompt invocation is a fresh process that computes everything from scratch.
+[Starship](https://starship.rs) is the most popular cross-shell prompt with 55k stars. It is fast for typical repositories, with parallel module computation via [rayon](https://github.com/rayon-rs/rayon). It has no daemon, no caching, and no persistent state — each prompt invocation is a fresh process that computes everything from scratch.
 
 On typical repositories starship completes in 1-5ms. On large monorepos it degrades significantly. Async git status — where the prompt renders immediately and git data fills in when ready — has been the most-requested feature since 2019 and has not shipped. The design space for a daemon has been explored (a detailed proposal exists from 2020) but has not been implemented.
 
-beachcomber is the missing piece for starship. Using the `[custom.*]` module, starship can read pre-cached state from beachcomber instead of computing git/battery/hostname on every prompt. The latency drops from 5ms to 15µs for cache-warm queries.
+beachcomber is the missing piece for starship. Using the `[custom.*]` module, starship can read pre-cached state from beachcomber instead of computing git/battery/hostname on every prompt. A cache-warm read is one `comb` process with no `git` behind it.
 
-**beachcomber vs Starship:** Not competitors — beachcomber is infrastructure that starship (and oh-my-posh, and p10k, and any other prompt framework) can use as a backend. The integration is already possible today via `comb g` in custom modules.
+**beachcomber vs Starship:** Not competitors — beachcomber is infrastructure that starship (and [oh-my-posh](https://ohmyposh.dev), and p10k, and any other prompt framework) can use as a backend. The integration is already possible today via `comb g` in custom modules.
 
 ### Oh My Posh
 
@@ -1873,7 +1918,7 @@ The differences: disk-based (not memory), no daemon, no multi-consumer sharing, 
 
 ### direnv
 
-direnv hooks into the shell's pre-prompt to manage directory-scoped environment variables. It uses mtime-based change detection on `.envrc` files and re-evaluates them when they change.
+[direnv](https://direnv.net) hooks into the shell's pre-prompt to manage directory-scoped environment variables. It uses mtime-based change detection on `.envrc` files and re-evaluates them when they change.
 
 beachcomber's `direnv` provider (`defaults/direnv.toml`) reads direnv's allow database to say whether the nearest `.envrc` is allowed, and caches that; it does not evaluate the `.envrc`. Multiple consumers (different shell sessions, tmux panes) can see the direnv state through beachcomber without each asking direnv. This is the integration, not the replacement — direnv's evaluation semantics are its own.
 
@@ -1898,13 +1943,13 @@ No single tool does all of this together:
 
 No. beachcomber is infrastructure — a data cache that prompt frameworks can consume. It does not render prompts, apply themes, or manage shell hooks. Think of it as a fast, shared data source that your existing prompt setup can optionally use instead of computing everything from scratch.
 
-With beachcomber, starship reads git state from a cache instead of invoking gitoxide. With beachcomber, powerlevel10k (if it gains socket support) could share one gitstatusd-equivalent across all shells. The prompt frameworks stay; they just get faster.
+With beachcomber, [starship](https://starship.rs) reads git state from a cache instead of invoking [gitoxide](https://github.com/GitoxideLabs/gitoxide). With beachcomber, [powerlevel10k](https://github.com/romkatv/powerlevel10k) (if it gains socket support) could share one gitstatusd-equivalent across all shells. The prompt frameworks stay; they just get faster.
 
 ### Why not just use Watchman?
 
-Watchman tells you *which files changed*. beachcomber tells you *what the git status is*, *what the battery percentage is*, *which kubernetes context is active*. Watchman is a lower-level primitive — it produces events, not interpreted state.
+[Watchman](https://facebook.github.io/watchman/) tells you *which files changed*. beachcomber tells you *what the git status is*, *what the battery percentage is*, *which kubernetes context is active*. Watchman is a lower-level primitive — it produces events, not interpreted state.
 
-Building on Watchman would mean beachcomber is also responsible for maintaining a Watchman installation, handling its failure modes, and adding 88MB+ to your system. The `notify` crate beachcomber uses talks to FSEvents/inotify directly, achieving the same result without the dependency.
+Building on Watchman would mean beachcomber is also responsible for maintaining a Watchman installation, handling its failure modes, and adding 88MB+ to your system. Talking to FSEvents directly on macOS and inotify via `notify` on Linux achieves the same result without the dependency.
 
 ### How much memory does the daemon use?
 
@@ -1912,7 +1957,7 @@ Light. The cache holds one result object per `(provider, path)` combination. A t
 
 Unlike Watchman, beachcomber does not maintain an in-memory database of every file's metadata. It knows that `.git/HEAD` changed; it does not index every file in your repository.
 
-On a system with 20 shells and typical usage, expect the daemon to use 10-30MB of RSS. The tokio thread pool is fixed-size; provider executions happen on `spawn_blocking` threads that are bounded by tokio's defaults.
+On a system with 20 shells and typical usage, expect the daemon to use 10-30MB of RSS. The [tokio](https://tokio.rs) thread pool is fixed-size; provider executions happen on `spawn_blocking` threads that are bounded by tokio's defaults.
 
 ### What happens when the daemon crashes?
 
@@ -1922,7 +1967,7 @@ You can verify the daemon is responsive at any time with `comb s`. If the daemon
 
 ### Can I use this on Linux?
 
-Yes. macOS and Linux are both fully supported in 0.6.0. Pre-built packages ship for `.deb`, `.rpm`, `aarch64`, and `x86_64` targets. The filesystem watcher, battery reader, and network reader are all abstracted behind platform traits; Linux-specific paths (`/sys/class/power_supply/`, `/sys/class/net/`) are used on Linux just as IOKit/pmset are used on macOS.
+Yes. macOS and Linux are both fully supported. Pre-built packages ship for `.deb`, `.rpm`, `aarch64`, and `x86_64` targets. The filesystem watcher, battery reader, and network reader are all abstracted behind platform traits; Linux-specific paths (`/sys/class/power_supply/`, `/sys/class/net/`) are used on Linux just as IOKit/pmset are used on macOS.
 
 ### Can I run multiple daemons simultaneously?
 

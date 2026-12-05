@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.3.1}"
+VERSION="${1:-0.11.0}"
 
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
 
-make -C sdks/c clean all
 make -C sdks/c install DESTDIR="$STAGING" PREFIX=/usr VERSION="$VERSION"
 
 mkdir -p "$STAGING/DEBIAN"

@@ -238,7 +238,9 @@ fn toml_to_json(value: &toml::Value) -> serde_json::Value {
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
         toml::Value::Boolean(b) => serde_json::Value::Bool(*b),
-        toml::Value::Datetime(d) => serde_json::Value::String(d.to_string()),
+        toml::Value::Datetime(d) => {
+            serde_json::Value::String(libbeachcomber::toml_text::datetime(d))
+        }
         toml::Value::Array(a) => serde_json::Value::Array(a.iter().map(toml_to_json).collect()),
         toml::Value::Table(t) => serde_json::Value::Object(
             t.iter()
@@ -278,7 +280,7 @@ mod tests {
     fn a_wide_value_aligns() {
         let c = config(&[
             ("/日本語/a.toml", "[daemon]\nlog_level = \"warn\"\n"),
-            ("/b.toml", "[daemon]\nidle_shutdown_secs = 77\n"),
+            ("/b.toml", "[daemon]\nidle_shutdown = 77\n"),
         ]);
         let out = render_human(&origins(&c), false, false);
         let column = |token: &str| {
@@ -337,10 +339,10 @@ mod tests {
     #[test]
     fn a_scalar_that_replaced_a_table_shadows_it() {
         let c = config(&[
-            ("/d.toml", "[daemon.budget]\nexecute = \"1s\"\n"),
-            ("/c.toml", "[daemon]\nbudget = \"x\"\n"),
+            ("/d.toml", "[client.providers.p.template.g]\nx = \"1\"\n"),
+            ("/c.toml", "[client.providers.p.template]\ng = \"2\"\n"),
         ]);
-        let o = find(&origins(&c), "daemon.budget").clone();
+        let o = find(&origins(&c), "client.providers.p.template.g").clone();
         assert_eq!(o.file, Some(PathBuf::from("/c.toml")));
         assert_eq!(o.shadowed.len(), 1, "{o:#?}");
     }

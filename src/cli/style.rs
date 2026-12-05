@@ -5,12 +5,11 @@
 //! set to something (an empty `NO_COLOR` is unset, as no-color.org has it).
 //! `main` writes the flag into the environment before anything runs, so the
 //! template filters (`fg`, `bg`, `bold`, `dim`), which read `NO_COLOR` from
-//! the render's environment, and every `exec()` child see the same choice.
+//! the render's environment, and every `_.exec()` child see the same choice.
 //! A table is coloured only on a terminal unless `--color always` says so; a
 //! template filter is not, since a prompt reads it through a pipe.
 
 use std::ffi::OsStr;
-use std::io::IsTerminal;
 
 /// `--color`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -60,6 +59,10 @@ pub struct Glyphs {
     /// A tree branch with more below it, and the last one.
     pub branch: &'static str,
     pub last_branch: &'static str,
+    /// The bar that carries a tree down past a branch with more below it.
+    pub pipe: &'static str,
+    /// A log line's mark: it belongs to the row above, and is no layer.
+    pub line: &'static str,
     pub ellipsis: &'static str,
     /// The dash of a sentence, and of a cell with nothing in it.
     pub dash: &'static str,
@@ -74,6 +77,8 @@ pub const UNICODE: Glyphs = Glyphs {
     tainted: "\u{203c}",
     branch: "\u{251c}\u{2500}",
     last_branch: "\u{2514}\u{2500}",
+    pipe: "\u{2502}",
+    line: "\u{2506}",
     ellipsis: "\u{2026}",
     dash: "\u{2014}",
 };
@@ -87,6 +92,8 @@ pub const ASCII: Glyphs = Glyphs {
     tainted: "!!",
     branch: "|-",
     last_branch: "`-",
+    pipe: "|",
+    line: ":",
     ellipsis: "...",
     dash: "-",
 };
@@ -130,9 +137,19 @@ impl Style {
         Style::new(
             choice,
             no_color(std::env::var_os("NO_COLOR").as_deref()),
-            std::io::stdout().is_terminal(),
+            crate::cli::stdout_is_terminal(),
             ascii,
         )
+    }
+
+    /// The glyphs a `text` tree is drawn with.
+    pub fn tree(self) -> libbeachcomber::render::Tree {
+        let g = self.glyphs();
+        libbeachcomber::render::Tree {
+            branch: g.branch,
+            last: g.last_branch,
+            pipe: g.pipe,
+        }
     }
 
     pub fn glyphs(self) -> &'static Glyphs {

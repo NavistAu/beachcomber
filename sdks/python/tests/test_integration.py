@@ -108,8 +108,9 @@ def test_status_returns_cache_rows(client: Client) -> None:
 
 
 def test_a_status_row_says_when_it_polls_next(client: Client) -> None:
-    client.put("widget5ttl", {"v": 1}, ttl="1m")
-    row = next(r for r in client.status() if r.provider == "widget5ttl")
+    # `hostname` polls; a put, even one with a ttl, never does.
+    client.get("hostname.short")
+    row = next(r for r in client.status() if r.provider == "hostname")
     assert isinstance(row.next_poll_in_secs, int)
 
 
@@ -188,14 +189,13 @@ def test_eval_raw_expression(client: Client) -> None:
 
 
 def test_exec_is_disabled_without_the_option(client: Client) -> None:
-    client.put("execwidget:template", {"out": "{{ exec(['printf', 'x']) }}"})
+    client.put("execwidget:template", {"out": "{{ _.exec(['printf', 'x']) }}"})
     with pytest.raises(ServerError) as excinfo:
         client.get("execwidget.out", cwd="/tmp")
     assert "exec() is disabled in this context" in excinfo.value.message
 
 
-def test_exec_runs_on_a_client_with_the_option(client: Client, daemon) -> None:
-    client.put("execwidget2:template", {"out": "{{ exec(['printf', 'x']) }}"})
+def test_exec_runs_on_a_client_with_the_option(daemon) -> None:
     exec_client = Client(socket_path=daemon.socket_path, timeout_ms=5000, exec=True)
     try:
         assert exec_client.get("execwidget2.out", cwd="/tmp") == "x"
@@ -287,3 +287,21 @@ def test_watch_yields_the_resolved_value_and_refires_on_a_template_edit(
         second = stream.next_event(timeout_ms=5000)
         assert second is not None
         assert second.data == "v1!"
+
+
+def test_io_puts_then_reads_with_the_input_bound(client: Client) -> None:
+    client.put("view:template.n", "{{ input.n }}")
+    client.put("view:template.stored", "{{ comb.sess.s1.n }}")
+    assert client.io("sess.{session_id}", "view.n", {"session_id": "s1", "n": 5}) == 5
+    # JSON text is taken as it is, and the put is visible to the read.
+    assert client.io("sess.{session_id}", "view.stored", '{"session_id":"s1","n":6}', ttl="1h") == 6
+    with pytest.raises(ParseError):
+        client.io("sess.{session_id}", "view.n", {"n": 1})
+
+
+def test_session_io_uses_the_session(client: Client) -> None:
+    client.put("view:template.n", "{{ input.n }}")
+    with client.session() as session:
+        assert session.io("sess.{session_id}", "view.n", {"session_id": "s2", "n": 7}) == 7
+        # Not a JSON object: nothing stored, the read goes on.
+        assert session.io("sess.x", "view.n", "nope") is None

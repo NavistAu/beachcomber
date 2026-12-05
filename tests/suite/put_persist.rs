@@ -187,7 +187,10 @@ fn a_corrupt_file_is_warned_about_ignored_and_replaced() {
         text.contains("persisted puts") && text.contains("ignored"),
         "{text}"
     );
-    assert_eq!(h.entries(), vec![json!({"key": "p.v", "data": 1})]);
+    assert_eq!(
+        h.entries(),
+        vec![json!({"key": "p.v", "data": 1, "schema": 2})]
+    );
 }
 
 #[test]
@@ -207,4 +210,56 @@ fn cache_reports_persist_on_a_persisted_node_and_refuses_a_put_to_it() {
         .failure();
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
     assert!(stderr.contains("is written by the daemon"), "{stderr}");
+}
+
+#[test]
+fn an_equal_persisted_put_does_not_rewrite_the_file() {
+    let h = Home::new();
+    {
+        let d = h.daemon();
+        comb(
+            &d,
+            &h.home,
+            &["put", "--persist", "eq", r#"{"a": 1, "b": null}"#],
+        );
+        std::fs::remove_file(h.file()).unwrap();
+        comb(
+            &d,
+            &h.home,
+            &["put", "--persist", "eq", r#"{"a": 1, "b": null}"#],
+        );
+        assert!(!h.file().exists(), "an equal put rewrote the file");
+        assert_eq!(get(&d, "eq.a", None), Some(json!(1)));
+        assert_eq!(get(&d, "eq:cache.a.persist", None), Some(json!(true)));
+        comb(&d, &h.home, &["put", "--persist", "eq", r#"{"a": 2}"#]);
+        assert_eq!(h.entries().len(), 1);
+    }
+    let d = h.daemon();
+    assert_eq!(get(&d, "eq.a", None), Some(json!(2)));
+}
+
+#[test]
+fn an_equal_persisted_ttl_put_keeps_its_expiry_right() {
+    let h = Home::new();
+    let expires = |h: &Home| h.entries()[0]["expires"].as_u64().unwrap();
+    let d = h.daemon();
+    comb(
+        &d,
+        &h.home,
+        &["put", "--persist", "--ttl", "600s", "t.v", "1"],
+    );
+    let first = expires(&h);
+    comb(
+        &d,
+        &h.home,
+        &["put", "--persist", "--ttl", "600s", "t.v", "1"],
+    );
+    assert!(
+        expires(&h) >= first,
+        "the persisted expiry moved with the renewal"
+    );
+    // Not persisting any more drops the entry and the mark.
+    comb(&d, &h.home, &["put", "--ttl", "600s", "t.v", "1"]);
+    assert!(h.entries().is_empty());
+    assert_eq!(get(&d, "t:cache.v.persist", None), None);
 }

@@ -1,6 +1,6 @@
 //! Cache entry lifecycle state machine.
 //!
-//! Executable form of the behaviour described in `docs/architecture.md` §5.
+//! Executable form of the behaviour described in `website/docs/internals/architecture.md` §5.
 //! State transitions: Cold → Active → Decay(1..=depth) → Evicted (depth defaults to 4). Per-entry state
 //! held in `LifecycleEntry`; scheduler dispatches on demand/fsevent/tick
 //! via `LifecycleRegistry`.
@@ -19,7 +19,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::provider::InvalidationStrategy;
+use crate::cache::Origin;
+use crate::provider::Schedule;
 
 /// Decay steps before eviction unless a lifecycle says otherwise.
 pub const DEFAULT_DECAY: u8 = 4;
@@ -57,14 +58,13 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Lifecycle key. `path` is the instance's root: None for the instance at `~`,
 /// Some(root) for a rooted one. `node` is the address a static entry belongs
-/// to — a put's (`source` is `"put"` then) or a template leaf's memo
-/// (`source` is [`MEMO_SOURCE`](crate::cache::MEMO_SOURCE)) — and `""` for
-/// every Source instance.
+/// to — a put's (`source` is [`Origin::Put`] then) or a template leaf's memo
+/// ([`Origin::Memo`]) — and `""` for every Source instance.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
     pub provider: String,
     pub path: Option<String>,
-    pub source: String,
+    pub source: Origin,
     pub node: String,
 }
 
@@ -87,60 +87,56 @@ pub struct DecayTimer {
     pub step_deadline: Instant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StrategyKind {
-    Poll,
-    Watch,
-    WatchAndPoll,
-}
-
+/// A schedule as the lifecycle runs it: the Source's own, with the decay
+/// depth resolved (its own, else its provider's `_` prototype at the
+/// instance's directory).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceLifecycleConfig {
-    pub strategy_kind: StrategyKind,
-    /// Some for Poll/WatchAndPoll, None for pure Watch.
-    pub poll_interval: Option<Duration>,
-    /// Polls in the Active window; the window is `interval × count`.
-    pub poll_count: u32,
+    pub schedule: Schedule,
     /// Decay steps before eviction, at least 1.
     pub decay: u8,
 }
 
 impl SourceLifecycleConfig {
-    pub fn from_strategy(strategy: &InvalidationStrategy, decay: u8) -> Self {
-        let (kind, poll_interval, poll_count) = match strategy {
-            InvalidationStrategy::Poll {
-                interval_secs,
-                count,
-            } => (
-                StrategyKind::Poll,
-                Some(Duration::from_secs(*interval_secs)),
-                *count,
-            ),
-            InvalidationStrategy::Watch { .. } => (StrategyKind::Watch, None, DEFAULT_POLL_COUNT),
-            InvalidationStrategy::WatchAndPoll {
-                interval_secs,
-                count,
-                ..
-            } => (
-                StrategyKind::WatchAndPoll,
-                Some(Duration::from_secs(*interval_secs)),
-                *count,
-            ),
-        };
-        Self {
-            strategy_kind: kind,
-            poll_interval,
-            poll_count,
-            decay,
-        }
+    pub fn new(schedule: Schedule, decay: u8) -> Self {
+        Self { schedule, decay }
     }
 
-    /// The Active window: `interval × count`; a watch-only Source has no
-    /// interval of its own and takes the default one.
+    /// The lifecycle of a ttl of `secs` with no watch: Active for the ttl,
+    /// one decay step as long, no poll.
+    pub fn ttl(secs: u64) -> Self {
+        Self::new(Schedule::poll(secs, 0), 1)
+    }
+
+    /// The poll timer's interval: `None` for a watch-only Source and for a
+    /// ttl, which nothing polls.
+    pub fn poll_interval(&self) -> Option<Duration> {
+        self.schedule.poll_interval()
+    }
+
+    /// Polls in the Active window, for a schedule with a poll timer.
+    pub fn poll_count(&self) -> Option<u32> {
+        self.schedule.poll.filter(|p| p.count > 0).map(|p| p.count)
+    }
+
+    /// The Active window: the ttl, else `interval × count`; a watch-only
+    /// Source has no interval of its own and takes the default window.
     pub fn lifespan(&self) -> Duration {
-        self.poll_interval
-            .unwrap_or(Duration::from_secs(DEFAULT_POLL_INTERVAL_SECS))
-            * self.poll_count
+        self.schedule
+            .ttl()
+            .unwrap_or_else(|| match self.schedule.poll {
+                Some(p) => Duration::from_secs(p.interval_secs) * p.count,
+                None => Duration::from_secs(DEFAULT_POLL_INTERVAL_SECS) * DEFAULT_POLL_COUNT,
+            })
+    }
+
+    /// How long decay step `step` lasts: `lifespan × 2^step`, or for a ttl
+    /// (a step as long as itself, not doubling) the ttl itself.
+    pub fn step_length(&self, step: u8) -> Duration {
+        match self.schedule.ttl() {
+            Some(ttl) => ttl,
+            None => self.lifespan() * (1u32 << step),
+        }
     }
 }
 
@@ -226,7 +222,7 @@ impl LifecycleRegistry {
         match self.entries.get_mut(&key) {
             None => {
                 // Cold → Active
-                let poll_timer = config.poll_interval.map(|p| PollTimer {
+                let poll_timer = config.poll_interval().map(|p| PollTimer {
                     last_fired: now,
                     interval: p,
                 });
@@ -263,7 +259,7 @@ impl LifecycleRegistry {
                     entry.state = LifecycleState::Active;
                     if let Some(pt) = entry.poll_timer.as_mut() {
                         pt.last_fired = now;
-                        if let Some(pi) = config.poll_interval {
+                        if let Some(pi) = config.poll_interval() {
                             pt.interval = pi;
                         }
                     }
@@ -287,11 +283,18 @@ impl LifecycleRegistry {
         let Some(entry) = self.entries.get_mut(key) else {
             return false;
         };
-        entry.poll_timer = match (config.poll_interval, entry.poll_timer.take()) {
-            (Some(interval), Some(timer)) => Some(PollTimer { interval, ..timer }),
-            (Some(interval), None) => Some(PollTimer {
+        let scale = match entry.state {
+            LifecycleState::Decay(step) => 1u32.checked_shl(step as u32).unwrap_or(u32::MAX),
+            _ => 1,
+        };
+        entry.poll_timer = match (config.poll_interval(), entry.poll_timer.take()) {
+            (Some(base), Some(timer)) => Some(PollTimer {
+                interval: base.saturating_mul(scale),
+                ..timer
+            }),
+            (Some(base), None) => Some(PollTimer {
                 last_fired: entry.decay_timer.last_demand,
-                interval,
+                interval: base.saturating_mul(scale),
             }),
             (None, _) => None,
         };
@@ -318,7 +321,7 @@ impl LifecycleRegistry {
                 refresh: false,
             };
         };
-        if crate::cache::is_static_label(&key.source) {
+        if key.source.is_static() {
             return FseventOutcome {
                 transition: None,
                 refresh: true,
@@ -377,11 +380,11 @@ impl LifecycleRegistry {
                     if let LifecycleState::Decay(step) = new_state {
                         let rate_mult = 1u32 << step;
 
-                        dt.step_deadline = now + entry.config.lifespan() * rate_mult;
+                        dt.step_deadline = now + entry.config.step_length(step);
 
                         // Adjust poll interval if there is a poll path.
                         if let Some(pt) = entry.poll_timer.as_mut()
-                            && let Some(p) = entry.config.poll_interval
+                            && let Some(p) = entry.config.poll_interval()
                         {
                             pt.interval = p * rate_mult;
                         }
@@ -419,12 +422,18 @@ impl LifecycleRegistry {
             }
             for key in held {
                 if let Some(entry) = self.entries.get_mut(&key) {
-                    let step = 1u32 << entry.config.decay;
-                    entry.decay_timer.step_deadline = now + entry.config.lifespan() * step;
+                    entry.decay_timer.step_deadline =
+                        now + entry.config.step_length(entry.config.decay);
                 }
                 actions.evictions.retain(|k| *k != key);
             }
         }
+
+        // An instance evicted this tick does not also run: its run would write
+        // back a record with no lifecycle left to evict it.
+        actions
+            .polls_due
+            .retain(|key| !actions.evictions.contains(key));
 
         // Remove evicted entries after iteration.
         for key in &actions.evictions {
@@ -448,19 +457,19 @@ impl LifecycleRegistry {
         self.entries.remove(key);
     }
 
-    /// Remove every lifecycle key of the static `label` (a put's, a memo's)
+    /// Remove every lifecycle key of the static writer `origin` (a put's, a memo's)
     /// for `(provider, path)` whose address `displaced` names, and return
     /// them.
     pub fn remove_static_keys(
         &mut self,
-        label: &str,
+        origin: &Origin,
         provider: &str,
         path: Option<&str>,
         displaced: impl Fn(&str) -> bool,
     ) -> Vec<Key> {
         let mut removed = Vec::new();
         self.entries.retain(|key, _| {
-            let gone = key.source == label
+            let gone = key.source == *origin
                 && key.provider == provider
                 && key.path.as_deref() == path
                 && displaced(&key.node);
@@ -504,7 +513,7 @@ mod tests {
         Key {
             provider: provider.to_string(),
             path: Some(path.to_string()),
-            source: "main".to_string(),
+            source: crate::cache::Origin::source("main"),
             node: String::new(),
         }
     }
@@ -513,18 +522,13 @@ mod tests {
         Key {
             provider: provider.to_string(),
             path: None,
-            source: "main".to_string(),
+            source: crate::cache::Origin::source("main"),
             node: String::new(),
         }
     }
 
     fn test_config() -> SourceLifecycleConfig {
-        SourceLifecycleConfig {
-            strategy_kind: StrategyKind::Poll,
-            poll_interval: Some(Duration::from_secs(60)),
-            poll_count: 12,
-            decay: DEFAULT_DECAY,
-        }
+        SourceLifecycleConfig::new(Schedule::poll(60, 12), DEFAULT_DECAY)
     }
 
     /// Scenario: Cold cache miss triggers inline fetch.
@@ -541,6 +545,17 @@ mod tests {
         assert_eq!(outcome.watch_registration, WatchAction::Register);
         assert_eq!(reg.state(&key), Some(&LifecycleState::Active));
         assert_eq!(reg.poll_interval(&key), Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn remove_forgets_the_key_and_only_that_key() {
+        let mut reg = LifecycleRegistry::new();
+        let (gone, kept) = (test_key("git", "/a"), test_key("git", "/b"));
+        reg.on_demand(gone.clone(), test_config(), Instant::now());
+        reg.on_demand(kept.clone(), test_config(), Instant::now());
+        reg.remove(&gone);
+        assert_eq!(reg.state(&gone), None);
+        assert_eq!(reg.state(&kept), Some(&LifecycleState::Active));
     }
 
     /// Scenario: Warm read resets Active window.
@@ -835,22 +850,14 @@ mod tests {
     }
 
     fn watch_only() -> SourceLifecycleConfig {
-        SourceLifecycleConfig::from_strategy(
-            &InvalidationStrategy::Watch {
-                patterns: vec![],
-                abs_paths: vec![],
-            },
-            DEFAULT_DECAY,
-        )
+        SourceLifecycleConfig::new(Schedule::default(), DEFAULT_DECAY)
     }
 
     fn watch_and_poll() -> SourceLifecycleConfig {
-        SourceLifecycleConfig::from_strategy(
-            &InvalidationStrategy::WatchAndPoll {
-                patterns: vec![],
-                abs_paths: vec![],
-                interval_secs: 60,
-                count: 12,
+        SourceLifecycleConfig::new(
+            Schedule {
+                watch: vec!["f".into()],
+                ..Schedule::poll(60, 12)
             },
             DEFAULT_DECAY,
         )
@@ -882,7 +889,7 @@ mod tests {
     fn a_file_event_on_a_memo_runs_it_and_renews_nothing() {
         let mut reg = LifecycleRegistry::new();
         let key = Key {
-            source: crate::cache::MEMO_SOURCE.to_string(),
+            source: Origin::Memo,
             node: "context".to_string(),
             ..test_key_global("kubecontext")
         };
@@ -974,7 +981,7 @@ mod tests {
     #[test]
     fn the_active_window_is_interval_times_count() {
         let mut cfg = ten_second_poll(DEFAULT_DECAY);
-        cfg.poll_count = 3;
+        cfg.schedule.poll.as_mut().unwrap().count = 3;
         assert_eq!(cfg.lifespan(), Duration::from_secs(30));
 
         let mut reg = LifecycleRegistry::new();
@@ -988,15 +995,62 @@ mod tests {
     }
 
     fn ten_second_poll(decay: u8) -> SourceLifecycleConfig {
-        SourceLifecycleConfig {
-            strategy_kind: StrategyKind::Poll,
-            poll_interval: Some(Duration::from_secs(10)),
-            poll_count: 1,
-            decay,
-        }
+        SourceLifecycleConfig::new(Schedule::poll(10, 1), decay)
     }
 
-    /// Depth 1: valid for one poll, stale for one doubled step, then gone.
+    /// A ttl of 10 s: live 10 s, stale 10 s, evicted at 20 s, and nothing
+    /// polls it on the way.
+    #[test]
+    fn a_ttl_is_live_then_stale_for_as_long_then_evicted_and_never_polled() {
+        let mut reg = LifecycleRegistry::new();
+        let key = test_key_global("p");
+        let t0 = Instant::now();
+        let cfg = SourceLifecycleConfig::ttl(10);
+        assert_eq!(cfg.poll_interval(), None);
+        reg.on_demand(key.clone(), cfg, t0);
+        assert_eq!(reg.poll_interval(&key), None);
+
+        let at = |s| t0 + Duration::from_secs(s);
+        let mut polled = Vec::new();
+        for s in [9, 10, 19] {
+            polled.extend(reg.tick(at(s)).polls_due);
+            let want = if s < 10 {
+                LifecycleState::Active
+            } else {
+                LifecycleState::Decay(1)
+            };
+            assert_eq!(reg.state(&key), Some(&want), "at {s} s");
+        }
+        let actions = reg.tick(at(20));
+        polled.extend(actions.polls_due);
+        assert_eq!(actions.evictions, vec![key.clone()]);
+        assert_eq!(reg.state(&key), None);
+        assert!(polled.is_empty(), "a ttl never polls: {polled:?}");
+    }
+
+    /// A read in a ttl's stale step makes it live again, for a full ttl.
+    #[test]
+    fn a_read_in_a_ttls_stale_step_makes_it_live_again() {
+        let mut reg = LifecycleRegistry::new();
+        let key = test_key_global("p");
+        let t0 = Instant::now();
+        reg.on_demand(key.clone(), SourceLifecycleConfig::ttl(10), t0);
+        reg.tick(t0 + Duration::from_secs(10));
+
+        let outcome = reg.demand(
+            key.clone(),
+            || unreachable!("the entry has its config"),
+            t0 + Duration::from_secs(15),
+        );
+        assert_eq!(outcome.transition, StateTransition::Reinstated { from: 1 });
+        reg.tick(t0 + Duration::from_secs(24));
+        assert_eq!(reg.state(&key), Some(&LifecycleState::Active));
+        assert!(reg.tick(t0 + Duration::from_secs(25)).polls_due.is_empty());
+        assert_eq!(reg.state(&key), Some(&LifecycleState::Decay(1)));
+    }
+
+    /// `poll(10s, 1)` at depth 1: valid for one poll, stale for one doubled
+    /// step, then gone.
     #[test]
     fn depth_one_is_valid_then_stale_for_one_step_then_evicted() {
         let mut reg = LifecycleRegistry::new();
@@ -1018,6 +1072,37 @@ mod tests {
         assert_eq!(reg.state(&key), None);
     }
 
+    /// A poll and the eviction falling due on one tick: the instance is
+    /// evicted and not run, so no record outlives its lifecycle. A held one
+    /// still polls.
+    #[test]
+    fn an_instance_evicted_on_the_tick_its_poll_falls_due_is_not_polled() {
+        let mut reg = LifecycleRegistry::new();
+        let key = test_key_global("p");
+        let t0 = Instant::now();
+        // poll(10s, 1), decay 1: Decay(1) at 10 s, with a 20 s poll and step,
+        // so both fall due at 30 s.
+        reg.on_demand(key.clone(), ten_second_poll(1), t0);
+        assert_eq!(
+            reg.tick(t0 + Duration::from_secs(10)).polls_due,
+            vec![key.clone()]
+        );
+
+        let actions = reg.tick(t0 + Duration::from_secs(30));
+        assert_eq!(actions.evictions, vec![key.clone()]);
+        assert!(actions.polls_due.is_empty(), "{actions:?}");
+
+        let (callee, caller) = (test_key_global("callee"), test_key_global("caller"));
+        let callers_of = HashMap::from([(callee.clone(), vec![caller.clone()])]);
+        let mut reg = LifecycleRegistry::new();
+        reg.on_demand(callee.clone(), ten_second_poll(1), t0);
+        reg.on_demand(caller, test_config(), t0);
+        reg.tick_holding(t0 + Duration::from_secs(10), &callers_of);
+        let held = reg.tick_holding(t0 + Duration::from_secs(30), &callers_of);
+        assert!(held.evictions.is_empty(), "{held:?}");
+        assert_eq!(held.polls_due, vec![callee]);
+    }
+
     /// A callee that would be evicted while a caller that names it still has a
     /// lifecycle stays at its last decay step; it goes the tick after its
     /// callers have, and a caller leaving in the same tick holds nothing.
@@ -1031,7 +1116,7 @@ mod tests {
         // Active) and one decay step of 60 s.
         reg.on_demand(callee.clone(), ten_second_poll(1), t0);
         let mut longer = ten_second_poll(1);
-        longer.poll_count = 3;
+        longer.schedule.poll.as_mut().unwrap().count = 3;
         reg.on_demand(caller.clone(), longer, t0);
 
         let at = |s| t0 + Duration::from_secs(s);

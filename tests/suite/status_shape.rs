@@ -13,6 +13,7 @@ use beachcomber::cli::status_format::{RenderOpts, render_preset, render_sh_env, 
 fn sample_rows() -> Vec<CacheRow> {
     vec![
         CacheRow {
+            warn: None,
             shadowed: false,
             provider: "git".into(),
             path: Some("/home/me/ws/foo".into()),
@@ -28,6 +29,7 @@ fn sample_rows() -> Vec<CacheRow> {
             failure: None,
         },
         CacheRow {
+            warn: None,
             shadowed: false,
             provider: "git".into(),
             path: Some("/home/me/ws/foo".into()),
@@ -43,6 +45,7 @@ fn sample_rows() -> Vec<CacheRow> {
             failure: None,
         },
         CacheRow {
+            warn: None,
             shadowed: false,
             provider: "hostname".into(),
             path: None,
@@ -147,6 +150,7 @@ fn sh_preset_emits_sourceable_assignments() {
 #[test]
 fn a_wide_value_is_measured_in_columns() {
     let row = |provider: &str, field: &str, value: &str| CacheRow {
+        warn: None,
         shadowed: false,
         provider: provider.into(),
         path: Some("/home/me/ws/foo".into()),
@@ -206,6 +210,7 @@ fn human_preset_truncates_value_to_meet_total_cap() {
     // Use a wider total cap so the VALUE column still gets some chars before truncation.
     let mut rows = sample_rows();
     rows.push(CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: Some("/home/me/ws/foo".into()),
@@ -244,9 +249,28 @@ fn human_preset_truncates_value_to_meet_total_cap() {
 }
 
 #[test]
+fn a_long_value_takes_the_whole_cap_the_other_columns_leave() {
+    let mut rows = sample_rows();
+    rows[0].value = serde_json::json!("a".repeat(300));
+    let opts = RenderOpts {
+        is_tty: true,
+        no_color: true,
+        max_width: Some(120),
+        no_trunc: false,
+        ascii: true,
+        depth: None,
+    };
+    let out = render_preset(&status_preset("human"), &rows, &opts);
+    let widest = out.lines().map(libbeachcomber::term::width).max().unwrap();
+    // The cap, less the two columns PATH's floor leaves over.
+    assert_eq!(widest, 118, "{out}");
+}
+
+#[test]
 fn human_preset_colours_the_age_of_a_failing_row() {
     use beachcomber::cache::FailureSnapshot;
     let rows = vec![CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: None,
@@ -276,6 +300,7 @@ fn human_preset_colours_the_age_of_a_failing_row() {
     );
     let mut failing = rows.clone();
     failing[0].failure = Some(FailureSnapshot {
+        stopped: false,
         consecutive_failures: 1,
         suppressed_until_unix_ms: None,
         last_error: None,
@@ -290,6 +315,7 @@ fn human_preset_colours_the_age_of_a_failing_row() {
 #[test]
 fn json_preset_path_none_serializes_as_null() {
     let rows = vec![CacheRow {
+        warn: None,
         shadowed: false,
         provider: "hostname".into(),
         path: None,
@@ -316,6 +342,7 @@ fn json_preset_path_none_serializes_as_null() {
 #[test]
 fn csv_preset_quotes_values_with_commas() {
     let rows = vec![CacheRow {
+        warn: None,
         shadowed: false,
         provider: "test".into(),
         path: None,
@@ -352,6 +379,7 @@ fn custom_template_renders_per_row() {
 #[test]
 fn custom_template_supports_truncate_filter() {
     let rows = vec![CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: None,
@@ -408,6 +436,7 @@ fn cache_row_kind_serde_round_trip() {
 #[test]
 fn custom_template_supports_age_human() {
     let rows = vec![CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: None,
@@ -896,12 +925,13 @@ fn resolve_max_width_cases() {
 
     for case in cases {
         assert_eq!(
-            resolve_max_width(case.arg, case.terminal),
+            resolve_max_width(case.arg, case.terminal).unwrap(),
             case.expected,
             "case: {}",
             case.name
         );
     }
+    assert!(resolve_max_width(Some("bogus"), Some(200)).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -916,6 +946,7 @@ fn max_width_value_column_shrinks_not_others() {
 
     // One row: long value, short provider/path/field.
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: Some("/repo".into()),
@@ -963,6 +994,7 @@ fn max_width_total_row_width_does_not_exceed_cap() {
 
     // Row with a long value that would easily blow past a 80-col cap.
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "mise".into(),
         path: Some("-".into()),
@@ -1034,6 +1066,7 @@ fn failure_snapshot_serde_round_trip() {
     use serde_json::json;
 
     let snap = FailureSnapshot {
+        stopped: false,
         consecutive_failures: 5,
         suppressed_until_unix_ms: Some(1_700_000_000_000),
         last_error: None,
@@ -1048,6 +1081,7 @@ fn failure_snapshot_serde_round_trip() {
 
     // optional field absent when None
     let snap2 = FailureSnapshot {
+        stopped: false,
         consecutive_failures: 1,
         suppressed_until_unix_ms: None,
         last_error: None,
@@ -1062,6 +1096,7 @@ fn cache_row_new_fields_serde_round_trip() {
     use serde_json::json;
 
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: Some("/repo".into()),
@@ -1114,7 +1149,7 @@ async fn lifecycle_snapshots_message_returns_per_entry_data() {
             provider: "load".to_string(),
             instances: vec![Instance {
                 source: "loadavg".to_string(),
-                root: None,
+                root: beachcomber::query::Dir::Global,
             }],
         })
         .await;
@@ -1191,7 +1226,7 @@ async fn status_response_lifecycle_row_carries_kind_and_fields() {
     // `target/` working tree; `git status`/`git diff` over it on the Linux CI runner
     // took >30s and timed the test out.
     // Request the whole provider ("git") so both sources (refs + diff) are warmed.
-    // A field request like "git.branch" only demands the refs source (canon §150/§268),
+    // A field request like "git.branch" only demands the refs source,
     // which would leave the diff source absent from the status output.
     let repo = GitRepoFixture::new();
     let repo_path = repo.path_str();
@@ -1436,6 +1471,7 @@ fn human_preset_includes_ttl_column_and_drops_stale() {
     use beachcomber::cli::status_format::{FormatOptions, render_human};
 
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: Some("/repo".into()),
@@ -1470,6 +1506,7 @@ fn sample_lifecycle_row() -> beachcomber::cache::CacheRow {
     use beachcomber::cache::{CacheRow, RowKind};
     use serde_json::json;
     CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: Some("/repo".into()),
@@ -1584,6 +1621,7 @@ fn lc_row(provider: &str, decay: u8) -> beachcomber::cache::CacheRow {
     use beachcomber::cache::{CacheRow, RowKind};
     use serde_json::json;
     CacheRow {
+        warn: None,
         shadowed: false,
         provider: provider.into(),
         path: None,
@@ -1608,6 +1646,7 @@ fn once_row(provider: &str) -> beachcomber::cache::CacheRow {
     use beachcomber::cache::{CacheRow, RowKind};
     use serde_json::json;
     CacheRow {
+        warn: None,
         shadowed: false,
         provider: provider.into(),
         path: None,
@@ -1709,6 +1748,7 @@ fn human_renders_p_zero_k_zero_without_panic() {
     use beachcomber::cache::{CacheRow, RowKind};
     use serde_json::json;
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "edge".into(),
         path: None,
@@ -1748,6 +1788,7 @@ fn failure_state_renders_warn_and_red_row() {
     use serde_json::json;
 
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "flaky".into(),
         path: None,
@@ -1765,6 +1806,7 @@ fn failure_state_renders_warn_and_red_row() {
         polls_elapsed: None,
         next_poll_in_secs: None,
         failure: Some(FailureSnapshot {
+            stopped: false,
             consecutive_failures: 3,
             suppressed_until_unix_ms: None,
             last_error: None,
@@ -1791,6 +1833,7 @@ fn render_preset_ascii_flag_swaps_glyphs() {
     use serde_json::json;
 
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: None,
@@ -1855,6 +1898,7 @@ fn render_preset_color_respects_caller_decision_not_re_anding_with_tty() {
     use serde_json::json;
 
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: None,
@@ -1905,6 +1949,7 @@ fn human_and_table_presets_write_paths_from_tilde() {
     use serde_json::json;
 
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: Some("/Users/x/ws/beachcomber".into()),
@@ -1954,6 +1999,7 @@ fn machine_presets_keep_real_path_under_home() {
     use serde_json::json;
 
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "git".into(),
         path: Some("/home/testuser/ws/beachcomber".into()),
@@ -2002,6 +2048,7 @@ fn human_preset_path_compaction_frees_width_for_value() {
     use serde_json::json;
 
     let row = CacheRow {
+        warn: None,
         shadowed: false,
         provider: "p".into(),
         path: Some("/home/testuser/p".into()),
@@ -2063,6 +2110,7 @@ fn human_preset_path_compaction_frees_width_for_value() {
 /// constraint, so the rendered line is pushed to the cap.
 fn wide_value_row() -> CacheRow {
     CacheRow {
+        warn: None,
         shadowed: false,
         provider: "mise".into(),
         path: Some("/home/me/ws/foo".into()),
@@ -2123,6 +2171,7 @@ fn human_rows_leave_the_right_margin_unpainted() {
     // the row simply overflowed). Budget-aware SOURCE truncation
     // (MAX_SOURCE_WIDTH.min(cap / 5)) leaves enough room that it does not.
     let config_row = beachcomber::cache::CacheRow {
+        warn: None,
         shadowed: false,
         provider: "myapp".into(),
         path: Some("/repo".into()),
@@ -2199,28 +2248,35 @@ fn human_caps_path_column_keeping_the_tail() {
 }
 
 #[test]
-fn human_caps_source_column_keeping_the_tail() {
-    // SOURCE truncates like PATH — from the head, keeping the tail that
-    // tells one config file from another.
+fn human_keeps_a_config_label_whole_until_the_width_needs_it_cut() {
+    // SOURCE keeps its natural width while the row fits; past the cap it is
+    // cut first, from the middle, keeping `config(` and the file name.
     let mut row = sample_lifecycle_row();
-    row.source = "config:~/.config/beachcomber/conf.d/mine.toml".into(); // 45 chars
-    let opts = RenderOpts {
-        is_tty: false,
-        no_color: true,
-        max_width: Some(120),
-        no_trunc: false,
-        ascii: true,
-        depth: None,
+    row.source = "config(~/.config/beachcomber/conf.d/mine.toml)".into(); // 46 chars
+    let at = |cap: usize| {
+        let opts = RenderOpts {
+            is_tty: false,
+            no_color: true,
+            max_width: Some(cap),
+            no_trunc: false,
+            ascii: true,
+            depth: None,
+        };
+        render_preset(&status_preset("human"), std::slice::from_ref(&row), &opts)
     };
-    let out = render_preset(&status_preset("human"), &[row], &opts);
+    let wide = at(120);
     assert!(
-        out.contains("...mber/conf.d/mine.toml"),
-        "SOURCE cell should truncate from the head and keep its tail: {out}"
+        wide.contains("config(~/.config/beachcomber/conf.d/mine.toml)"),
+        "the label fits at cap 120, so it is whole: {wide}"
     );
+    let narrow = at(100);
     assert!(
-        !out.contains("config:~/.config/beachcomber/conf.d/mine.toml"),
-        "the full 45-char label must not survive at cap 120: {out}"
+        !narrow.contains("config(~/.config/beachcomber/conf.d/mine.toml)"),
+        "{narrow}"
     );
+    let cut = narrow.lines().nth(1).unwrap();
+    assert!(cut.contains("config(~/"), "the head stays: {narrow}");
+    assert!(cut.contains("mine.toml)"), "the file name stays: {narrow}");
 }
 
 #[test]
@@ -2442,6 +2498,7 @@ fn width_split_gives_value_priority_over_path() {
 
 fn nested_row() -> CacheRow {
     CacheRow {
+        warn: None,
         shadowed: false,
         provider: "agent".into(),
         path: Some("/repo".into()),
@@ -3346,6 +3403,21 @@ fn memo_rows_are_facet_rows() {
     assert!(row["age_ms"].is_u64(), "{row}");
 }
 
+/// `failure.last_error` is in a `-f` template's context, as in csv and sh.
+#[test]
+fn a_template_reads_the_failures_last_error() {
+    use beachcomber::cache::FailureSnapshot;
+    let mut row = sample_lifecycle_row();
+    row.failure = Some(FailureSnapshot {
+        stopped: false,
+        consecutive_failures: 2,
+        suppressed_until_unix_ms: None,
+        last_error: Some("exit status: 128".into()),
+    });
+    let out = render_status_template("{{ failure.last_error }}", &[row]);
+    assert_eq!(out.trim_end(), "exit status: 128");
+}
+
 /// A failing Source's row with nothing stored says why where its value
 /// would be, in the tables, and in its own column and variable elsewhere.
 #[test]
@@ -3354,6 +3426,7 @@ fn a_failing_row_with_no_value_shows_its_latest_error() {
     let mut row = sample_lifecycle_row();
     row.value = serde_json::Value::Null;
     row.failure = Some(FailureSnapshot {
+        stopped: false,
         consecutive_failures: 2,
         suppressed_until_unix_ms: None,
         last_error: Some("git.refs: data: `git`: exit status: 128".into()),
@@ -3389,6 +3462,7 @@ fn the_defaults_show_a_failing_row_with_no_value() {
     let mut failing = sample_lifecycle_row();
     failing.value = serde_json::Value::Null;
     failing.failure = Some(FailureSnapshot {
+        stopped: false,
         consecutive_failures: 1,
         suppressed_until_unix_ms: None,
         last_error: Some("data: `git`: exit status: 128".into()),

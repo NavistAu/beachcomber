@@ -7,7 +7,6 @@
 use beachcomber::cache::Cache;
 use beachcomber::protocol::Response;
 use beachcomber::provider::registry::ProviderRegistry;
-use beachcomber::server::Server;
 use beachcomber::watcher_registry::WatcherRegistry;
 use serde_json::{Value as Json, json};
 use std::path::PathBuf;
@@ -38,9 +37,10 @@ fn serve_with(registry: ProviderRegistry) -> Served {
     let sock = tmp.path().join("s");
     let watchers = Arc::new(WatcherRegistry::new());
     let cache = Arc::new(Cache::with_watchers(watchers.clone()));
-    let handle = Server::new(sock.clone(), cache, Arc::new(registry), None, watchers)
-        .spawn()
-        .unwrap();
+    let handle =
+        crate::common::scheduler::server(sock.clone(), cache, Arc::new(registry), watchers)
+            .spawn()
+            .unwrap();
     let s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
     s.set_nonblocking(true).unwrap();
     Served {
@@ -168,7 +168,7 @@ async fn a_memo_op_stores_a_value_and_its_keys() {
         leaf,
         json!({"source": "memo", "hash": H1,
                "watch": ["/h/.kube/config"],
-               "poll": {"interval": "600s", "count": 1}, "decay": 1})
+               "poll": {"interval": "600s", "count": 0}, "decay": 1})
     );
 }
 
@@ -306,7 +306,7 @@ async fn a_template_write_drops_the_hash() {
     let leaf = d.cache_of("demo.f", None).await;
     assert!(leaf.get("hash").is_none(), "{leaf}");
     assert_eq!(leaf["source"], json!("memo"), "the record stays: {leaf}");
-    assert_eq!(leaf["poll"], json!({"interval": "600s", "count": 1}));
+    assert_eq!(leaf["poll"], json!({"interval": "600s", "count": 0}));
     assert_eq!(
         d.get("demo:memo.f", None).await.data,
         Some(json!("v")),
@@ -480,7 +480,7 @@ async fn a_bad_memo_request_is_refused() {
             json!({"op": "memo", "key": "demo.f", "hash": H1, "ttl": "500ms"})
         )
         .await,
-        "invalid ttl: 500ms"
+        "ttl: must be a whole number of seconds"
     );
     assert_eq!(
         refused(
@@ -488,7 +488,7 @@ async fn a_bad_memo_request_is_refused() {
             json!({"op": "memo", "key": "demo.f", "hash": H1, "ttl": "0s"})
         )
         .await,
-        "ttl must be at least 1s"
+        "ttl: must be at least 1s"
     );
     assert!(
         refused(&mut d, json!({"op": "memo", "key": "demo.f"}))

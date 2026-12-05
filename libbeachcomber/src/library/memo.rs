@@ -18,40 +18,35 @@
 //! A hit ends the render at once, as an error carrying the memo ([`MemoHit`]),
 //! which the evaluator turns back into the leaf's value
 //! ([`crate::eval::evaluate`]). So whatever follows `cache()` in the leaf — an
-//! `exec()` above all — never runs on a hit.
+//! `_.exec()` above all — never runs on a hit.
 
 use super::{is_absent, is_absent_text};
-use crate::engine::{EngineCtx, op_error};
+use crate::engine::{EngineCtx, ctx, op_error};
 use crate::protocol::Wait;
 use crate::validity::{Hasher, hex};
 use minijinja::value::{Kwargs, Rest, Value as MjValue, ValueKind};
 use minijinja::{Environment, Error};
 use serde_json::Value as JsonValue;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-pub(super) fn add_cache(env: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
+pub(super) fn add_cache(env: &mut Environment<'_>) {
     env.add_filter(
         "cache",
-        move |piped: MjValue, args: Rest<MjValue>, kwargs: Kwargs| {
-            cache(&ctx, piped, &args, &kwargs)
-        },
+        |piped: MjValue, args: Rest<MjValue>, kwargs: Kwargs| cache(&ctx(), piped, &args, &kwargs),
     );
 }
 
-pub(super) fn add_watch(env: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
-    env.add_filter("watch", move |piped: MjValue, args: Rest<MjValue>| {
-        watch(&ctx, piped, &args)
+pub(super) fn add_watch(env: &mut Environment<'_>) {
+    env.add_filter("watch", |piped: MjValue, args: Rest<MjValue>| {
+        watch(&ctx(), piped, &args)
     });
 }
 
-pub(super) fn add_ttl(env: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
-    env.add_filter("ttl", move |piped: MjValue, args: Rest<MjValue>| {
-        ttl(&ctx, piped, &args)
+pub(super) fn add_ttl(env: &mut Environment<'_>) {
+    env.add_filter("ttl", |piped: MjValue, args: Rest<MjValue>| {
+        ttl(&ctx(), piped, &args)
     });
 }
 
@@ -66,6 +61,9 @@ pub struct Memo {
     pub age_ms: u128,
     /// The leaf's value; `None` for a memo of absence.
     pub data: Option<JsonValue>,
+    /// The lines the render that stored it raised, sent only to a read that
+    /// asks for its log.
+    pub log: Vec<crate::protocol::LogLine>,
 }
 
 impl Memo {
@@ -78,6 +76,10 @@ impl Memo {
             stale: half.get("stale").and_then(JsonValue::as_bool)?,
             age_ms: half.get("age_ms").and_then(JsonValue::as_u64)?.into(),
             data: half.get("data").cloned().filter(|d| !d.is_null()),
+            log: half
+                .get("log")
+                .and_then(|l| serde_json::from_value(l.clone()).ok())
+                .unwrap_or_default(),
         })
     }
 }
@@ -143,6 +145,8 @@ impl Leaf {
 }
 
 /// What the resolver knows about the render running now.
+// A resolution holds a few, on a stack it pushes and pops: no gain in boxing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Frame {
     /// A text rendered for a surface, stored nowhere: `-f`, `comb eval`, a
@@ -250,9 +254,11 @@ fn cache(
         let hash = memo_hash(inputs, &leaf.paths).map_err(op_error)?;
         if leaf.takes(hash) {
             leaf.cached = Some(Cached::Hit);
+            say_hit(leaf);
             let data = leaf.memo.as_ref().and_then(|m| m.data.clone());
             return Ok(Some(data));
         }
+        say_miss(leaf, hash);
         leaf.cached = Some(Cached::Miss(hash));
         Ok(None)
     })?;
@@ -260,6 +266,60 @@ fn cache(
         Some(Some(data)) => Err(op_error("memo hit").with_source(MemoHit(data))),
         _ => Ok(piped),
     }
+}
+
+/// Where comb's own reasons about a memo come from: a read's, never stored
+/// with the memo it is about.
+pub const ORIGIN: &str = "memo";
+
+/// Say why the memo answered: `debug` with its age, or `warn` when a reader
+/// that waits nothing took a stale one.
+fn say_hit(leaf: &Leaf) {
+    use crate::library::log::{raise_at, wanted};
+    use crate::protocol::Level;
+    let Some(memo) = &leaf.memo else { return };
+    let level = if memo.stale {
+        Level::Warn
+    } else {
+        Level::Debug
+    };
+    if !wanted(level) {
+        return;
+    }
+    let age = crate::render::duration(Duration::from_millis(memo.age_ms as u64));
+    let msg = if memo.stale {
+        format!("--wait 0 served a stale memo, {age} old, rather than render")
+    } else {
+        format!("memo hit, {age} old")
+    };
+    raise_at(level, Some(ORIGIN), Some(&leaf.key), &msg);
+}
+
+/// Say why the memo did not answer, at `info`.
+fn say_miss(leaf: &Leaf, hash: u64) {
+    use crate::library::log::{raise_at, wanted};
+    use crate::protocol::Level;
+    if !wanted(Level::Info) {
+        return;
+    }
+    let why = match &leaf.memo {
+        _ if leaf.force => "--force renders past the memo",
+        None => "no memo",
+        Some(m) if m.hash.is_none() && !m.stale => {
+            "an invalidation dropped the memo's hash (a put, a refresh or a watched file)"
+        }
+        Some(m) if m.stale => "the memo is past its ttl",
+        Some(m) if m.hash.as_deref() != Some(hex(hash).as_str()) => {
+            "an input or a watched file changed since the memo (its hash differs)"
+        }
+        Some(_) => "the memo did not answer",
+    };
+    raise_at(
+        Level::Info,
+        Some(ORIGIN),
+        Some(&leaf.key),
+        &format!("memo miss: {why}; rendered"),
+    );
 }
 
 /// The hash `cache()` stores a leaf's memo under: FNV-1a 64
@@ -382,12 +442,7 @@ fn ttl(ctx: &EngineCtx, piped: MjValue, args: &[MjValue]) -> Result<MjValue, Err
             return Ok(());
         }
         let d = crate::duration::from_value(d).map_err(|e| op_error(format!("ttl(): {e}")))?;
-        if d.is_zero() {
-            return Err(op_error("ttl(): interval must be at least 1s"));
-        }
-        if d.subsec_nanos() != 0 {
-            return Err(op_error("ttl(): interval must be whole seconds"));
-        }
+        crate::duration::whole_seconds(d).map_err(|e| op_error(format!("ttl(): {e}")))?;
         if leaf.ttl.replace(d).is_some() {
             return Err(op_error("ttl(): given twice"));
         }
@@ -399,9 +454,10 @@ fn ttl(ctx: &EngineCtx, piped: MjValue, args: &[MjValue]) -> Result<MjValue, Err
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::build_engine_env;
+    use crate::engine::{engine_env, with_ctx};
     use crate::library::testing::ctx_with;
     use serde_json::json;
+    use std::sync::Arc;
 
     /// A render of `expr` as the leaf `p.f`, with `memo` the daemon's: the
     /// expression's value, or its error's text, and the frame it left.
@@ -418,11 +474,12 @@ mod tests {
             force,
             Wait::Budget,
         )));
-        let env = build_engine_env(ctx);
-        let out = env
-            .compile_expression(expr)
-            .and_then(|e| e.eval(()))
-            .map(|v| v.to_string());
+        let out = with_ctx(ctx, || {
+            engine_env()
+                .compile_expression(expr)
+                .and_then(|e| e.eval(()))
+                .map(|v| v.to_string())
+        });
         let out = match out {
             Ok(v) => Ok(v),
             Err(e) => match hit_in(&e) {
@@ -453,6 +510,7 @@ mod tests {
             stale: false,
             age_ms: 7,
             data,
+            log: Vec::new(),
         }
     }
 
@@ -519,7 +577,7 @@ mod tests {
         assert_eq!(out.unwrap(), "x/y");
         assert_eq!(leaf.paths, [PathBuf::from("/r/x/y")]);
         let (out, leaf) = leaf_render(ctx.clone(), None, false, "none | watch()");
-        assert_eq!((out.unwrap(), leaf.paths), ("none".into(), vec![]));
+        assert_eq!((out.unwrap(), leaf.paths), ("None".into(), vec![]));
         let (out, _) = leaf_render(ctx, None, false, "1 | watch()");
         assert!(
             out.unwrap_err()
@@ -559,9 +617,9 @@ mod tests {
         for (bad, why) in [
             (
                 "'v' | ttl('500ms')",
-                "ttl(): interval must be whole seconds",
+                "ttl(): must be a whole number of seconds",
             ),
-            ("'v' | ttl('0s')", "ttl(): interval must be at least 1s"),
+            ("'v' | ttl('0s')", "ttl(): must be at least 1s"),
             ("'v' | ttl('soon')", "ttl(): invalid duration `soon`"),
             ("'v' | ttl()", "ttl(): takes one duration"),
             ("'v' | ttl('1s', '2s')", "ttl(): takes one duration"),
@@ -593,14 +651,15 @@ mod tests {
     /// The daemon renders with no frames: the three are refused, by name.
     #[test]
     fn with_no_frame_the_filters_are_refused() {
-        let env = build_engine_env(ctx_with(&[], None));
+        let env = engine_env();
         for name in ["cache", "watch", "ttl"] {
-            let err = env
-                .compile_expression(&format!("'v' | {name}('1s')"))
-                .unwrap()
-                .eval(())
-                .unwrap_err()
-                .to_string();
+            let err = with_ctx(ctx_with(&[], None), || {
+                env.compile_expression(&format!("'v' | {name}('1s')"))
+                    .unwrap()
+                    .eval(())
+                    .unwrap_err()
+            })
+            .to_string();
             assert!(
                 err.contains(&format!(
                     "{name}(): a client template's filter; a Source's records are the daemon's"
@@ -617,12 +676,13 @@ mod tests {
         let ctx = client(&[], None);
         let frames = ctx.memo.clone().unwrap();
         frames.push(Frame::Format);
-        let env = build_engine_env(ctx);
-        let out = env
-            .compile_expression("'v' | watch('/a') | ttl('500ms') | cache() | upper")
-            .unwrap()
-            .eval(())
-            .unwrap();
+        let out = with_ctx(ctx, || {
+            engine_env()
+                .compile_expression("'v' | watch('/a') | ttl('500ms') | cache() | upper")
+                .unwrap()
+                .eval(())
+                .unwrap()
+        });
         assert_eq!(out.as_str(), Some("V"));
         assert!(matches!(frames.pop(), Some(Frame::Format)));
     }
@@ -685,6 +745,7 @@ mod tests {
                 stale,
                 age_ms: 1,
                 data: None,
+                log: Vec::new(),
             })
         };
         let takes =
@@ -771,7 +832,7 @@ mod tests {
             &[
                 MjValue::from("kubectl x"),
                 MjValue::from(()),
-                MjValue::from_serialize(json!({"b": 1, "a": [true]})),
+                MjValue::from(minijinja::value::Serde(json!({"b": 1, "a": [true]}))),
             ],
             &[absent.to_path_buf()],
         )
@@ -798,6 +859,7 @@ mod tests {
                 stale: false,
                 age_ms: 4,
                 data: Some(json!("prod")),
+                log: Vec::new(),
             })
         );
         assert_eq!(
@@ -806,7 +868,8 @@ mod tests {
                 hash: None,
                 stale: true,
                 age_ms: 4,
-                data: None
+                data: None,
+                log: Vec::new(),
             })
         );
         assert_eq!(Memo::from_half(&json!("x")), None);

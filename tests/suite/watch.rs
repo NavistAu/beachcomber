@@ -1,11 +1,10 @@
 use beachcomber::cache::Cache;
-use beachcomber::cache::Schedule;
 use beachcomber::protocol::Response;
+use beachcomber::provider::Schedule;
 use beachcomber::provider::registry::ProviderRegistry;
 use beachcomber::provider::{
-    FailbackConfig, FieldSchema, InvalidationStrategy, Source, SourceMetadata, SourceResult, Value,
+    FailbackConfig, FieldSchema, Source, SourceMetadata, SourceResult, Value,
 };
-use beachcomber::server::Server;
 use beachcomber::watcher_registry::WatcherRegistry;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -49,18 +48,13 @@ fn watched_meta() -> SourceMetadata {
                 name: "dirty".into(),
             },
         ],
-        invalidation: InvalidationStrategy::Poll {
-            interval_secs: 60,
-            count: 1,
+        schedule: Schedule {
+            failback: FailbackConfig {
+                reattempts: 3,
+                interval_secs: 1,
+            },
+            ..Schedule::poll(60, 1)
         },
-        failback: FailbackConfig {
-            reattempts: 3,
-            interval_secs: 1,
-        },
-        decay: None,
-        budget: beachcomber::scheduler::lifecycle::DEFAULT_BUDGET,
-        timeout: beachcomber::scheduler::lifecycle::DEFAULT_TIMEOUT,
-        nearest: false,
     }
 }
 
@@ -96,10 +90,11 @@ async fn watch_receives_initial_value() {
         None,
         "main",
         git_fields("main", false),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let stream = UnixStream::connect(&sock).await.unwrap();
@@ -141,11 +136,12 @@ async fn watch_receives_updates() {
         None,
         "main",
         git_fields("main", false),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
     let cache_writer = cache.clone();
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let stream = UnixStream::connect(&sock).await.unwrap();
@@ -175,7 +171,8 @@ async fn watch_receives_updates() {
         None,
         "main",
         git_fields("feature/new-branch", false),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
 
     // Read the update
@@ -209,11 +206,12 @@ async fn watch_filters_unchanged_field() {
         None,
         "main",
         git_fields("main", false),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
     let cache_writer = cache.clone();
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let stream = UnixStream::connect(&sock).await.unwrap();
@@ -243,7 +241,8 @@ async fn watch_filters_unchanged_field() {
         None,
         "main",
         git_fields("main", true),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
 
     // Should NOT receive any update — branch didn't change. On this
@@ -274,11 +273,12 @@ async fn watch_provider_level_gets_all_changes() {
         None,
         "main",
         git_fields("main", false),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
     let cache_writer = cache.clone();
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let stream = UnixStream::connect(&sock).await.unwrap();
@@ -312,7 +312,8 @@ async fn watch_provider_level_gets_all_changes() {
         None,
         "main",
         git_fields("main", true),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
 
     // Should receive an update
@@ -341,7 +342,7 @@ async fn watch_miss_then_update() {
     // Do NOT pre-populate cache
     let cache_writer = cache.clone();
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let stream = UnixStream::connect(&sock).await.unwrap();
@@ -376,7 +377,8 @@ async fn watch_miss_then_update() {
         None,
         "main",
         git_fields("main", false),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
 
     // Should receive the populated value
@@ -436,7 +438,7 @@ async fn open_watch(
 async fn a_watch_on_a_namespace_nothing_answers_wakes_on_its_first_put() {
     let (_tmp, sock, cache, registry, watchers) = setup();
     let writer = cache.clone();
-    let handle = Server::new(sock.clone(), cache, registry, None, watchers)
+    let handle = crate::common::scheduler::server(sock.clone(), cache, registry, watchers)
         .spawn()
         .unwrap();
 
@@ -445,7 +447,14 @@ async fn a_watch_on_a_namespace_nothing_answers_wakes_on_its_first_put() {
     assert!(first.data.is_none(), "and its first frame is a miss");
 
     writer
-        .write_static("nowhere", None, "put", "x", Value::String("1".into()), None)
+        .write_static(
+            "nowhere",
+            None,
+            &beachcomber::cache::Origin::Put,
+            "x",
+            Value::String("1".into()),
+            None,
+        )
         .unwrap();
     let frame = next_frame(&mut reader).await;
     assert_eq!(frame.data.unwrap(), serde_json::json!("1"));
@@ -456,7 +465,7 @@ async fn a_watch_on_a_namespace_nothing_answers_wakes_on_its_first_put() {
 async fn a_template_put_wakes_a_watch_on_the_field() {
     let (_tmp, sock, cache, registry, watchers) = setup();
     let writer = cache.clone();
-    let handle = Server::new(sock.clone(), cache, registry, None, watchers)
+    let handle = crate::common::scheduler::server(sock.clone(), cache, registry, watchers)
         .spawn()
         .unwrap();
 
@@ -467,7 +476,7 @@ async fn a_template_put_wakes_a_watch_on_the_field() {
         .write_static(
             "nowhere:template",
             None,
-            "put",
+            &beachcomber::cache::Origin::Put,
             "x",
             Value::String("{{ 1 }}".into()),
             None,
@@ -486,7 +495,7 @@ async fn a_template_put_wakes_a_watch_on_the_field() {
 async fn a_watch_on_the_put_facet_wakes_on_a_data_write() {
     let (_tmp, sock, cache, registry, watchers) = setup();
     let writer = cache.clone();
-    let handle = Server::new(sock.clone(), cache, registry, None, watchers)
+    let handle = crate::common::scheduler::server(sock.clone(), cache, registry, watchers)
         .spawn()
         .unwrap();
 
@@ -494,7 +503,14 @@ async fn a_watch_on_the_put_facet_wakes_on_a_data_write() {
     assert!(first.ok && first.data.is_none(), "{first:?}");
 
     writer
-        .write_static("nowhere", None, "put", "x", Value::String("1".into()), None)
+        .write_static(
+            "nowhere",
+            None,
+            &beachcomber::cache::Origin::Put,
+            "x",
+            Value::String("1".into()),
+            None,
+        )
         .unwrap();
     let frame = next_frame(&mut reader).await;
     assert_eq!(frame.data.unwrap(), serde_json::json!("1"));
@@ -512,9 +528,10 @@ async fn introspect_counts_one_watch_once() {
         None,
         "refs",
         git_fields("main", false),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     // A watch at a nested path, so its chain has several links.
@@ -587,10 +604,11 @@ async fn watch_ends_when_client_disconnects_without_a_write() {
         None,
         "refs",
         git_fields("main", false),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let stream = UnixStream::connect(&sock).await.unwrap();
@@ -645,10 +663,11 @@ async fn watch_stays_open_while_client_is_connected() {
         None,
         "refs",
         git_fields("main", false),
-        Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let stream = UnixStream::connect(&sock).await.unwrap();

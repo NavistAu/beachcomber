@@ -46,13 +46,21 @@ pub fn head_of(key: &str) -> &str {
 /// and an index that is not a canonical decimal. The facet syntax of the head
 /// is [`parse_facet`]'s to judge.
 pub fn split_key(key: &str) -> Result<(&str, String), String> {
+    let (head, segments) = parse_key(key)?;
+    Ok((head, format_address(&segments)))
+}
+
+/// [`split_key`], with the address as its segments rather than canonical
+/// text: `p.a['b.c'][0]` is `p` and `a`, `b.c`, `0`. Refuses what
+/// [`split_key`] refuses, with the same message.
+pub fn parse_key(key: &str) -> Result<(&str, Vec<String>), String> {
     let invalid = || format!("invalid key: {key}");
     let head = head_of(key);
     if head.is_empty() || head.starts_with(['/', '~']) || head.contains(']') {
         return Err(invalid());
     }
     let segments = parse_segments(&key[head.len()..], true).ok_or_else(invalid)?;
-    Ok((head, format_address(&segments)))
+    Ok((head, segments))
 }
 
 /// The segments of a canonical address (or of one a caller wrote below a
@@ -222,12 +230,15 @@ pub fn quote(segment: &str) -> Cow<'_, str> {
 
 /// Append `segment` to the canonical `address`.
 pub fn push(address: &str, segment: &str) -> String {
+    // One allocation, sized: every read builds an address per leaf.
     let quoted = quote(segment);
-    if address.is_empty() || quoted.starts_with('[') {
-        format!("{address}{quoted}")
-    } else {
-        format!("{address}.{quoted}")
+    let mut out = String::with_capacity(address.len() + 1 + quoted.len());
+    out.push_str(address);
+    if !address.is_empty() && !quoted.starts_with('[') {
+        out.push('.');
     }
+    out.push_str(&quoted);
+    out
 }
 
 /// The canonical form of `segments`.
@@ -299,6 +310,17 @@ pub fn reserved(name: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("'{name}' is reserved: {meaning}"))
+}
+
+/// The one segment no field is named, and why: `_` is a node's own in every
+/// facet, as `<p>:cache._.decay` is and as `comb get -v` keeps each node's
+/// metadata. One rule for a `put`, a config `result` and a template.
+pub const NOT_A_FIELD: &str =
+    "'_' is reserved: it names a node's own settings and metadata (<p>:cache._.decay)";
+
+/// Why `segment` cannot name a field, or `None` when it can.
+pub fn field_error(segment: &str) -> Option<&'static str> {
+    (segment == "_").then_some(NOT_A_FIELD)
 }
 
 /// Refuse a head whose base no provider could have: a [`reserved`] word, or a
@@ -542,6 +564,13 @@ mod tests {
         assert_eq!(head_of("git.branch"), "git");
         assert_eq!(head_of("mise['x']"), "mise");
         assert_eq!(head_of("git:cache"), "git:cache");
+    }
+
+    #[test]
+    fn underscore_is_no_field() {
+        assert!(field_error("_").is_some());
+        assert_eq!(field_error("__"), None);
+        assert_eq!(field_error("a_b"), None);
     }
 
     #[test]

@@ -1,8 +1,7 @@
 //! Classification, reference discovery and the template render for value
 //! expressions — `libbeachcomber::eval`, the primitives `resolve` is built on.
 //!
-//! Pins canon `field_resolution.md` invariant 14: a value expression written as
-//! exactly one `{{ expr }}` keeps the expression's natural type; one written
+//! Pins the two forms of a value expression: one written as exactly one `{{ expr }}` keeps the expression's natural type; one written
 //! with literal text or more than one tag is a string-valued template. A
 //! source with no tags at all is its own literal text — there is no
 //! bare-expression form. Evaluation against fetched data is `tests/suite/resolve.rs`.
@@ -14,7 +13,7 @@ use std::collections::HashSet;
 
 /// `src`'s refs, read in the client's engine.
 fn discover_refs(src: &str) -> Vec<Ref> {
-    let probe = Probe::new(libbeachcomber::engine::build_engine_env(Default::default()));
+    let probe = Probe::new(libbeachcomber::engine::engine_env());
     libbeachcomber::eval::discover_refs(&probe, src)
 }
 
@@ -361,14 +360,14 @@ fn render_template_over_assembled_context() {
         "main*"
     );
     // A null in the assembled context renders as nothing — not the literal
-    // word `none`. The same "missing is falsy" reading canon gives `env.*`
-    // misses and `render::render_value` gives an explicit null.
+    // word `none`. It reads like a missing
+    // `env.*`, and like `render::render_value` on an explicit null.
     let rendered = render_template("[{{ git.tag }}]", &ctx).unwrap();
     assert_eq!(rendered, "[]");
     assert!(!rendered.contains("none"), "got: {rendered}");
 
     // An unbound name is undefined, and chaining through it stays undefined —
-    // not a render error (see `build_engine_env`'s `Chainable`).
+    // not a render error (see `engine_env`'s `Chainable`).
     assert_eq!(
         render_template("[{{ nope.field }}]", &json!({})).unwrap(),
         "[]"
@@ -390,7 +389,7 @@ fn render_template_has_no_exec() {
     // With `exec()` off, a call fails at the call site with the on-topic
     // message — not minijinja's "unknown function", indistinguishable from a
     // typo.
-    let err = render_template("{{ exec(['printf', 'x']) }}", &json!({})).unwrap_err();
+    let err = render_template("{{ _.exec(['printf', 'x']) }}", &json!({})).unwrap_err();
     assert!(err.contains(": expression eval error:"), "got: {err}");
     assert!(
         err.contains("exec() is disabled in this context"),

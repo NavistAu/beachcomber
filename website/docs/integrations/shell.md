@@ -6,13 +6,16 @@ sidebar_position: 1
 
 Shell prompts run on every keypress that produces a new prompt line. If your prompt calls `git status`, `kubectl config current-context`, or similar tools, you are forking a process — often several — dozens of times per minute. On a busy workstation with many terminal windows open, this adds up quickly and causes visible prompt lag.
 
-Beachcomber solves this by keeping those values in a shared cache updated by a background daemon. Your prompt calls `comb g`, which reads from that cache over a Unix socket in roughly 34 microseconds. The underlying tool (git, kubectl, etc.) runs on a timer in the background, not on your prompt's critical path.
+Beachcomber solves this by keeping those values in a shared cache updated by a background daemon. Your prompt calls `comb g`, which reads from that cache over a Unix socket, so no tool runs on the call. The underlying tool (git, kubectl, etc.) runs on a timer in the background, not on your prompt's critical path.
+
+Each `comb g` still starts a process, about 5 ms. To skip that, add `eval "$(comb init zsh)"` (or `bash`, or
+`comb init fish | source`) to your rc file, or run `comb init --install`: see [Faster shell calls](./fast-shell.md).
 
 ## Prerequisites
 
 Before adding shell integration, make sure `comb` is installed and on your `PATH`. Run `comb --version` to confirm.
 
-The daemon is socket-activated — it starts automatically the first time your prompt runs `comb g`, and shuts down after an idle period. You do not need to launch it manually. At any point, run `comb s` to confirm the daemon is reachable and see cache statistics.
+The daemon is socket-activated — it starts automatically the first time your prompt runs `comb g`, and it stays resident unless `[daemon] idle_shutdown` is set (then it exits after that long with no demand). You do not need to launch it manually. At any point, run `comb s` to confirm the daemon is reachable and see cache statistics.
 
 ## zsh
 
@@ -168,15 +171,15 @@ To confirm data freshness, make a change in a repository (stage a file) and pres
 
 ## Performance
 
-Each `comb g` call returns a cached value over a Unix socket. Typical round-trip time is around 34 microseconds. Compare that to the tools beachcomber replaces:
+Each `comb g` call is one process that reads a cached value over a Unix socket. Most of its cost is starting the process: the read itself is about 36 µs. Compare that to the tools beachcomber replaces:
 
 | Source | Typical cost |
 |---|---|
-| `comb g` (cached) | ~34 µs |
-| `git rev-parse --abbrev-ref HEAD` | 5–15 ms |
+| `comb g git.branch` (cached), measured | ~4.4 ms, of which `comb --version` alone is 3.5 ms |
+| The same after `comb init zsh`, measured | ~0.19 ms (bash 0.25, fish 0.5) |
 | `kubectl config current-context` | 50–150 ms |
 
-A prompt that used to call `git` and `kubectl` directly could take 60–170 ms to draw. With beachcomber it takes under 1 ms. The difference is most noticeable when switching between many terminal tabs quickly or working over a slow filesystem.
+The measured rows come from an Apple M2 Max MacBook Pro (12 cores, 32 GB, arm64), timed with `hyperfine` in one harness ([how](../internals/performance.md#a-read-from-a-shell-without-a-process)). The cost of `comb g` stays fixed while the tool it replaces gets slower with the repository or the tool. A prompt that reads several values pays for one start per `comb g`, unless `comb init` has given it the function. A shell or editor integration that keeps a session open through an SDK pays about 36 µs a read and no process at all.
 
 The daemon handles the expensive work on its own schedule, independent of your prompt.
 

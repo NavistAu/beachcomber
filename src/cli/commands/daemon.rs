@@ -50,9 +50,10 @@ pub fn run_daemon(
     let log_path = Config::log_path();
     config.persist_puts();
 
-    // A configuration with errors is refused before anything is set up: the
-    // log level it names is not trusted to build the logger.
-    let errors = config.errors();
+    // A configuration it cannot run without is refused before anything is set
+    // up. Any other error has been excised (a bad `log_level` among them, so
+    // the logger is built on the default); the daemon logs each once it can.
+    let errors = config.refusals();
     if !errors.is_empty() {
         for line in crate::daemon::refusal(&errors) {
             eprintln!("{line}");
@@ -108,6 +109,11 @@ pub fn run_daemon(
     }
 
     tracing::info!("Starting beachcomber daemon");
+    // Migrated before the logger was up: logged now.
+    config
+        .migrated()
+        .iter()
+        .for_each(crate::config::migrate::log);
     tracing::info!("Socket: {:?}", socket_path);
     tracing::info!("Log file: {:?}", log_path);
 
@@ -117,10 +123,10 @@ pub fn run_daemon(
     }
 
     let pid_path = socket_path.with_file_name("pid");
-    let binary_hash = match crate::singleton::hash_current_binary() {
+    let binary_id = match crate::singleton::current_binary_id() {
         Ok(h) => h,
         Err(e) => {
-            tracing::error!("failed to hash current binary for singleton identity: {e}");
+            tracing::error!("failed to read the binary's identity for the singleton: {e}");
             return Outcome::Error;
         }
     };
@@ -128,7 +134,7 @@ pub fn run_daemon(
         &pid_path,
         &socket_path,
         env!("BEACHCOMBER_VERSION"),
-        &binary_hash,
+        &binary_id,
     ) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
@@ -152,7 +158,7 @@ pub fn run_daemon(
     // it is serving the socket, or superseded (after a short serving-probe grace)
     // if it is wedged before bind. Startup orphan-reaping by binary path was
     // removed (it also killed peer daemons on other socket paths). See
-    // `docs/canon/singleton.md` §"Same-build serving probe".
+    // `website/docs/internals/architecture.md` §7.
 
     // The env file becomes the daemon's own environment, which every Source
     // reads and every command it runs inherits. Setting it is sound only while
@@ -187,6 +193,13 @@ pub fn run_daemon(
             spawn_parent_death_watch(cancel.clone(), parent_pid);
         }
 
+        // Capture start timestamp BEFORE watch registration so a binary
+        // replaced between exec and watch registration is caught below.
+        let our_start_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
         let cancel_for_self_watch = cancel.clone();
         if let Err(e) = crate::singleton::spawn_binary_self_watch(move || {
             cancel_for_self_watch.cancel();
@@ -199,10 +212,6 @@ pub fn run_daemon(
         // The config self-watch is spawned by `run_daemon_with_cancel`, which
         // owns the cache and registry a providers change reloads in place.
 
-        let our_start_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
         if let Ok(exe) = std::env::current_exe() {
             match crate::singleton::binary_newer_than(&exe, our_start_ms) {
                 Ok(true) => {
@@ -218,7 +227,7 @@ pub fn run_daemon(
             }
         }
 
-        // Orphan reaping — reaping daemon only (canon §"Who reaps"). The
+        // Orphan reaping — reaping daemon only. The
         // reaper role is decided against the ENV-FREE resolution (config →
         // default, ignoring --socket and $BEACHCOMBER_SOCKET): env is
         // per-process, and honoring it here lets two daemons of one uid each
@@ -226,7 +235,7 @@ pub fn run_daemon(
         // interval's first tick fires immediately (startup sweep), then
         // hourly. Sweeps run on the blocking pool: the process walk and the
         // SIGTERM grace waits are synchronous. Reaper health is surfaced via
-        // introspect/status/check (canon invariant 13).
+        // introspect/status/check, never silently degraded.
         let reaper_health = std::sync::Arc::new(crate::singleton::ReaperHealth::default());
         if crate::singleton::policy::is_canonical_daemon(
             &socket_path,
@@ -235,8 +244,7 @@ pub fn run_daemon(
             use std::sync::atomic::Ordering::Relaxed;
             reaper_health.armed.store(true, Relaxed);
 
-            // Visibility self-test at arming (canon §"Reaper visibility
-            // self-test") — warn once here, not per sweep.
+            // Visibility self-test at arming — warn once here, not per sweep.
             {
                 use crate::boundaries::proc_table::{ProcessTable, RealProcessTable};
                 let visible = RealProcessTable.pid1_visible();

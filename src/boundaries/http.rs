@@ -2,6 +2,20 @@
 
 use std::time::Duration;
 
+/// Default upper bound on an HTTP response body (10 MiB).
+pub const DEFAULT_MAX_HTTP_BYTES: u64 = 10 * 1024 * 1024;
+
+static MAX_HTTP_BYTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(DEFAULT_MAX_HTTP_BYTES);
+
+pub fn set_max_http_bytes(bytes: u64) {
+    MAX_HTTP_BYTES.store(bytes.max(1024), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn max_http_bytes() -> u64 {
+    MAX_HTTP_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone)]
 pub struct HttpResponse {
     pub status: u16,
@@ -59,6 +73,8 @@ pub fn fetch(
 
     let body_bytes = response
         .body_mut()
+        .with_config()
+        .limit(max_http_bytes())
         .read_to_vec()
         .map_err(|e| e.to_string())?;
 

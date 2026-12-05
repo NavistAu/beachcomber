@@ -6,13 +6,12 @@
 //! sequences (colours, OSC 8 links) 0. There is no character-count variant.
 
 use super::{UNDEFINED, arguments, is_absent, text, whole};
-use crate::engine::{EngineCtx, op_error};
+use crate::engine::op_error;
 use crate::term;
 use minijinja::value::{Kwargs, Rest, Value as MjValue};
 use minijinja::{Environment, Error};
-use std::sync::Arc;
 
-pub(super) fn add_width(jinja: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_width(jinja: &mut Environment<'_>) {
     jinja.add_filter("width", |value: MjValue| -> Result<MjValue, Error> {
         if is_absent(&value) {
             return Ok(UNDEFINED);
@@ -21,7 +20,7 @@ pub(super) fn add_width(jinja: &mut Environment<'_>, _: &Arc<EngineCtx>) {
     });
 }
 
-pub(super) fn add_pad(jinja: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_pad(jinja: &mut Environment<'_>) {
     jinja.add_filter(
         "pad",
         |value: MjValue, args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
@@ -34,7 +33,7 @@ pub(super) fn add_pad(jinja: &mut Environment<'_>, _: &Arc<EngineCtx>) {
     );
 }
 
-pub(super) fn add_truncate(jinja: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_truncate(jinja: &mut Environment<'_>) {
     jinja.add_filter(
         "truncate",
         |value: MjValue, args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
@@ -115,7 +114,7 @@ mod tests {
         assert_eq!(eval("'日本' | width").unwrap(), "4");
         assert_eq!(eval("'\\u001b[31mab\\u001b[0m' | width").unwrap(), "2");
         assert_eq!(eval("12 | width").unwrap(), "2");
-        assert_eq!(eval("(none | width) is undefined").unwrap(), "true");
+        assert_eq!(eval("(none | width) is undefined").unwrap(), "True");
         assert!(
             eval("[1] | width")
                 .unwrap_err()
@@ -149,6 +148,15 @@ mod tests {
     }
 
     #[test]
+    fn a_bool_reads_as_text_the_way_tilde_prints_it() {
+        assert_eq!(eval("true | pad(5)").unwrap(), "True ");
+        assert_eq!(
+            eval("(false | width) == (false ~ '') | length").unwrap(),
+            "True"
+        );
+    }
+
+    #[test]
     fn pad_checks_its_arguments_first() {
         for bad in [
             "'x' | pad(2.5)",
@@ -164,8 +172,8 @@ mod tests {
             let err = eval(bad).unwrap_err();
             assert!(err.contains("pad():"), "`{bad}` gave `{err}`");
         }
-        assert_eq!(eval("(none | pad(3)) is undefined").unwrap(), "true");
-        assert_eq!(eval("(missing | pad(3)) is undefined").unwrap(), "true");
+        assert_eq!(eval("(none | pad(3)) is undefined").unwrap(), "True");
+        assert_eq!(eval("(missing | pad(3)) is undefined").unwrap(), "True");
         assert_eq!(eval("7 | pad(3, 'right')").unwrap(), "  7");
     }
 
@@ -200,6 +208,6 @@ mod tests {
             let err = eval(bad).unwrap_err();
             assert!(err.contains("truncate():"), "`{bad}` gave `{err}`");
         }
-        assert_eq!(eval("(none | truncate(3)) is undefined").unwrap(), "true");
+        assert_eq!(eval("(none | truncate(3)) is undefined").unwrap(), "True");
     }
 }

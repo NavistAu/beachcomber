@@ -77,6 +77,119 @@ pub fn check_length(socket: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Ensure `dir` exists as a real (non-symlink) directory owned by the current
+/// user with mode `0o700`. Refuses symlinks and directories owned by another
+/// user to prevent `/tmp` pre-creation and symlink attacks.
+pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("refusing symlink socket directory: {}", dir.display()),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "socket directory path is not a directory: {}",
+                        dir.display()
+                    ),
+                ));
+            }
+            let uid = unsafe { libc::getuid() };
+            if meta.uid() != uid {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "socket directory {} is owned by uid {}, expected {uid}",
+                        dir.display(),
+                        meta.uid()
+                    ),
+                ));
+            }
+            if meta.mode() & 0o077 != 0 {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+            let meta = std::fs::symlink_metadata(dir)?;
+            let uid = unsafe { libc::getuid() };
+            if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("socket directory verification failed: {}", dir.display()),
+                ));
+            }
+            if meta.mode() & 0o077 != 0 {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Verify that the peer on a connected Unix domain socket belongs to the
+/// current user's UID (`getpeereid` on macOS/BSD, `SO_PEERCRED` on Linux).
+pub fn verify_peer_uid(fd: std::os::unix::io::RawFd) -> std::io::Result<()> {
+    let expected = unsafe { libc::getuid() };
+    let peer_uid = peer_uid(fd)?;
+    if peer_uid != expected {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("socket peer uid {peer_uid} does not match current uid {expected}"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn peer_uid(fd: std::os::unix::io::RawFd) -> std::io::Result<libc::uid_t> {
+    let mut euid: libc::uid_t = 0;
+    let mut egid: libc::gid_t = 0;
+    if unsafe { libc::getpeereid(fd, &mut euid, &mut egid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(euid)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_uid(fd: std::os::unix::io::RawFd) -> std::io::Result<libc::uid_t> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(cred.uid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +235,37 @@ mod tests {
         let err = check_length(Path::new(&long)).unwrap_err();
         assert!(err.contains("SUN_LEN") && err.contains(&long), "{err}");
         assert!(check_length(Path::new("/tmp/s")).is_ok());
+    }
+
+    #[test]
+    fn ensure_private_dir_rejects_symlinks_and_tightens_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("real");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = ensure_private_dir(&link).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        // Must not have chmodded the symlink target.
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+
+        ensure_private_dir(&target).unwrap();
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn verify_peer_uid_accepts_same_user_socket_pair() {
+        use std::os::unix::io::AsRawFd;
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        verify_peer_uid(a.as_raw_fd()).unwrap();
     }
 }

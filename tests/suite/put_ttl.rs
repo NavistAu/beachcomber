@@ -62,11 +62,11 @@ async fn each_put_address_gets_its_own_lifecycle() {
     let rows = put_rows(&client, "build");
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[0].field, "eta");
-    assert_eq!(rows[0].poll_interval_secs, Some(60));
     assert_eq!(rows[1].field, "status");
-    assert_eq!(rows[1].poll_interval_secs, Some(300));
     for row in &rows {
-        assert_eq!(row.poll_count, Some(1), "{row:?}");
+        // A ttl never polls, so a row of one shows no poll.
+        assert_eq!(row.poll_interval_secs, None, "{row:?}");
+        assert_eq!(row.poll_count, None, "{row:?}");
         assert!(
             matches!(row.kind, Some(RowKind::Lifecycle { decay: 0, .. })),
             "{row:?}"
@@ -94,7 +94,7 @@ async fn a_nested_row_takes_the_lifecycle_of_the_put_address_above_it() {
             matches!(row.kind, Some(RowKind::Lifecycle { .. })),
             "{row:?}"
         );
-        assert_eq!(row.poll_interval_secs, Some(60), "{row:?}");
+        assert_eq!(row.poll_interval_secs, None, "{row:?}");
     }
     handle.abort();
 }
@@ -194,7 +194,10 @@ async fn put_with_an_invalid_ttl_is_refused() {
         )
         .unwrap();
     assert!(!r.ok);
-    assert_eq!(r.error.as_deref(), Some("invalid ttl: soon"));
+    assert_eq!(
+        r.error.as_deref(),
+        Some(format!("ttl: {}", libbeachcomber::duration::refuse_parse("soon")).as_str(),)
+    );
     let r = client
         .put(
             "build.status",
@@ -205,7 +208,7 @@ async fn put_with_an_invalid_ttl_is_refused() {
         )
         .unwrap();
     assert!(!r.ok);
-    assert_eq!(r.error.as_deref(), Some("ttl must be at least 1s"));
+    assert_eq!(r.error.as_deref(), Some("ttl: must be at least 1s"));
     assert!(put_rows(&client, "build").is_empty(), "nothing was written");
     handle.abort();
 }
@@ -223,7 +226,10 @@ async fn a_sub_second_put_ttl_is_still_refused() {
         )
         .unwrap();
     assert!(!r.ok);
-    assert_eq!(r.error.as_deref(), Some("invalid ttl: 500ms"));
+    assert_eq!(
+        r.error.as_deref(),
+        Some("ttl: must be a whole number of seconds")
+    );
     assert!(put_rows(&client, "build").is_empty(), "nothing was written");
     handle.abort();
 }

@@ -44,6 +44,10 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     local tmpdir = read_line("mktemp -d " .. (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/beachcomber-luasub-XXXXXX")
     if not tmpdir or tmpdir == "" then return nil end
     local env = "HOME=" .. tmpdir .. " XDG_CONFIG_HOME=" .. tmpdir .. " XDG_STATE_HOME=" .. tmpdir .. "/.local/state"
+    os.execute("mkdir -p '" .. tmpdir .. "/beachcomber'")
+    local cf = io.open(tmpdir .. "/beachcomber/config.toml", "w")
+    cf:write('[client.providers.mapexec]\ntemplate.v = """{{ _.exec(\'echo "$MARK"\') | trim }}"""\n[client.providers.badex]\ntemplate.ex = \'{{ _.exec("definitely-missing-cmd-4f2a") }}\'\n')
+    cf:close()
     local socket_path = tmpdir .. "/sock"
     local pid = testdaemon.start(comb_bin, tmpdir, socket_path)
     if not pid then
@@ -87,7 +91,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     "a template that cannot resolve is the resolver's error, not a null hit",
     "a namespace read with one bad leaf is the resolver's error, not a null hit",
     "a template cycle is the resolver's error",
-    "a failed exec() is a server_error, never a transport kind",
+    "a failed _.exec() is a server_error, never a transport kind",
     "a group whose leaf fails reports the leaf's line",
     "refresh of a provider is ok, through comb refresh",
     "refresh of a static namespace is the daemon's refusal, in its words alone",
@@ -129,7 +133,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
   assert_true(c:put("bad:template", {
     bad = "{{ bad.bad }}",
     cyc = "{{ bad.cyc }}",
-    ex = '{{ exec("definitely-missing-cmd-4f2a") }}',
+    ex = '{{ _.exec("definitely-missing-cmd-4f2a") }}',
     grp = { leaf = "{{ bad.grp.leaf }}" },
   }, { path = "/tmp" }))
 
@@ -176,12 +180,24 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
 
   test(names[8], function()
     assert_eq(c:get("spg.g"), 1)
-    assert_eq(last_argv(guard), "get -f json spg.g --global")
+    assert_eq(last_argv(guard), "get -f json --global -- spg.g")
   end)
 
   test("put with persist passes --persist", function()
     assert_true(c:put("sppersist", { p = 1 }, { persist = true }))
     assert_true(last_argv(guard):find(" --persist", 1, true) ~= nil, last_argv(guard))
+  end)
+
+  test("io puts the input, reads with it bound, and refuses a missing placeholder field", function()
+    assert_true(c:put("iov:template", { n = "{{ input.n }}", stored = "{{ comb.sess.s1.n }}" }))
+    assert_eq(c:io("sess.{session_id}", "iov.n", { session_id = "s1", n = 5 }), 5)
+    assert_eq(c:io("sess.{session_id}", "iov.stored", '{"session_id":"s1","n":6}', { ttl = "1h", persist = true }), 6)
+    local v, err = c:io("sess.{session_id}", "iov.n", { n = 1 })
+    assert_nil(v)
+    assert_eq(err.kind, "parse_error")
+    local s = c:session()
+    assert_eq(s:io("sess.x", "iov.n", "nope"), nil)
+    s:close()
   end)
 
   test(names[9], function()
@@ -197,14 +213,14 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     local value, err = c:get("sp.n", { cwd = "/tmp" })
     assert_nil(err)
     assert_eq(value, 1)
-    assert_eq(last_argv(guard), "get -f json sp.n --path /tmp")
+    assert_eq(last_argv(guard), "get -f json --path /tmp -- sp.n")
   end)
 
   test(names[22], function()
     local value, err = c:get("sp:template.t", { cwd = "/tmp" })
     assert_nil(err)
     assert_eq(value, "{{ 1 + 1 }}", "the template as stored")
-    assert_eq(last_argv(guard), "get -f json sp:template.t --path /tmp")
+    assert_eq(last_argv(guard), "get -f json --path /tmp -- sp:template.t")
     value, err = c:get("sp:put.n", { cwd = "/tmp" })
     assert_nil(err)
     assert_eq(value, 1, "the stored value")
@@ -213,7 +229,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
   test(names[23], function()
     assert_eq(c:get("sp.n", { cwd = "/tmp" }), 1)
     assert_eq(last_call(guard),
-      "--socket " .. guard.socket .. " --color always --no-exec get -f json sp.n --path /tmp")
+      "--socket " .. guard.socket .. " --color always --no-exec get -f json --path /tmp -- sp.n")
   end)
 
   test(names[26], function()
@@ -228,7 +244,6 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
   end)
 
   test(names[27], function()
-    assert_true(c:put("mapexec:template", { v = "{{ exec('echo \"$MARK\"') | trim }}" }, { path = "/tmp" }))
     local execc = Client.new(require("beachcomber.subprocess_backend").new({
       comb_bin = guard.comb, socket_path = guard.socket, exec = true }))
     local value, err = execc:get("mapexec.v", { cwd = "/tmp", env = { MARK = "from-map", PATH = "/usr/bin:/bin" } })
@@ -238,7 +253,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
   end)
 
   test(names[28], function()
-    assert_true(c:put("noexec:template", { v = "{{ exec('echo hi') }}" }, { path = "/tmp" }))
+    assert_true(c:put("noexec:template", { v = "{{ _.exec('echo hi') }}" }, { path = "/tmp" }))
     local value, err = c:get("noexec.v", { cwd = "/tmp" })
     assert_nil(value)
     assert_eq(err.kind, "server_error")
@@ -264,7 +279,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
   end)
 
   test(names[31], function()
-    local value, err = c:eval("{{ exec('echo hi') }}", { cwd = "/tmp" })
+    local value, err = c:eval("{{ _.exec('echo hi') }}", { cwd = "/tmp" })
     assert_nil(value)
     assert_eq(err.kind, "server_error")
     assert_true(err.message:find("exec() is disabled", 1, true) ~= nil, tostring(err))
@@ -274,23 +289,23 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     local value, err = c:get("sp.n:age", { cwd = "/tmp" })
     assert_nil(err)
     assert_nil(value)
-    assert_eq(last_argv(guard), "get -f json sp.n:age --path /tmp")
+    assert_eq(last_argv(guard), "get -f json --path /tmp -- sp.n:age")
     -- A bracketed key keeps its brackets.
     value, err = c:get("sp['o'].k", { cwd = "/tmp" })
     assert_nil(err)
     assert_eq(value, "v")
-    assert_eq(last_argv(guard), "get -f json sp['o'].k --path /tmp")
+    assert_eq(last_argv(guard), "get -f json --path /tmp -- sp['o'].k")
   end)
 
   test(names[12], function()
     local value, err = c:get("sp.n", { cwd = "/tmp", wait = "50ms" })
     assert_nil(err)
     assert_eq(value, 1)
-    assert_eq(last_argv(guard), "get -f json sp.n --path /tmp --wait=50ms")
+    assert_eq(last_argv(guard), "get -f json --path /tmp --wait=50ms -- sp.n")
     value, err = c:get("sp.n", { cwd = "/tmp", wait = "forever" })
     assert_nil(err)
     assert_eq(value, 1)
-    assert_eq(last_argv(guard), "get -f json sp.n --path /tmp --wait=forever")
+    assert_eq(last_argv(guard), "get -f json --path /tmp --wait=forever -- sp.n")
   end)
 
   test(names[#names], function()
@@ -311,7 +326,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     assert_nil(value)
     assert_eq(err.kind, "server_error")
     assert_eq(err.message:sub(1, #"cannot --force static namespace"), "cannot --force static namespace", "the daemon's words alone")
-    assert_eq(last_argv(guard), "get -f json sp.n --path /tmp --force")
+    assert_eq(last_argv(guard), "get -f json --path /tmp --force -- sp.n")
   end)
 
   test(names[14], function()
@@ -338,7 +353,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
   test(names[17], function()
     local execc = Client.new(require("beachcomber.subprocess_backend").new({
       comb_bin = guard.comb, socket_path = guard.socket, exec = true }))
-    local value, err = execc:get("bad.ex", { cwd = "/tmp" })
+    local value, err = execc:get("badex.ex", { cwd = "/tmp" })
     assert_nil(value)
     assert_eq(err.kind, "server_error")
     assert_true(err.message:find("definitely-missing-cmd-4f2a", 1, true) ~= nil, "expected the resolver's error, got: " .. tostring(err))
@@ -357,14 +372,14 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     local value, err = s:get("sp.n")
     assert_nil(err)
     assert_nil(value, "no directory yet: the global entry")
-    assert_eq(last_argv(guard), "get -f json sp.n --global")
+    assert_eq(last_argv(guard), "get -f json --global -- sp.n")
     assert_eq(s:set_context("/tmp"), true)
     value, err = s:get("sp.n")
     assert_nil(err)
     assert_eq(value, 1)
-    assert_eq(last_argv(guard), "get -f json sp.n --path /tmp")
+    assert_eq(last_argv(guard), "get -f json --path /tmp -- sp.n")
     assert_eq(s:put("sess", { v = 1 }), true)
-    assert_eq(last_argv(guard), "put sess {\"v\":1} --path /tmp")
+    assert_eq(last_argv(guard), "put --path /tmp -- sess {\"v\":1}")
     value = s:get("spg.g", { cwd = guard.home })
     assert_eq(value, 1, "an explicit cwd wins over the session's directory")
     assert_eq(s:close(), true)
@@ -382,7 +397,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     local ok, err = c:refresh("hostname")
     assert_nil(err)
     assert_true(ok)
-    assert_eq(last_argv(guard), "refresh hostname --global")
+    assert_eq(last_argv(guard), "refresh --global -- hostname")
   end)
 
   test(names[20], function()
@@ -390,11 +405,31 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     assert_nil(ok)
     assert_eq(err.kind, "server_error")
     assert_eq(err.message, "nothing to refresh: sp has no sources", "the daemon's words alone")
-    assert_eq(last_argv(guard), "refresh sp --path /tmp")
+    assert_eq(last_argv(guard), "refresh --path /tmp -- sp")
   end)
   end)
 
   c:close()
   os.execute("kill " .. tostring(guard.pid) .. " 2>/dev/null; rm -rf " .. guard.tmpdir)
   if not ran then error(failure, 0) end
+
+  -- A `comb` that refuses a daemon of another protocol major says so on
+  -- stderr; this tier gives it the kind the ffi tier does.
+  suite("subprocess_backend and a daemon of another protocol major")
+  local words = "the daemon speaks protocol 3.0 and this client 2.0, which cannot talk: "
+    .. "upgrade this client to one that speaks it"
+  local fake = os.tmpname()
+  local f = io.open(fake, "w")
+  f:write("#!/bin/sh\necho 'error: daemon: " .. words .. "' >&2\nexit 2\n")
+  f:close()
+  os.execute("chmod +x " .. fake)
+  local backend = require("beachcomber.subprocess_backend").new({ comb_bin = fake, socket_path = "/nonexistent" })
+  test("every op is protocol_mismatch, in the CLI's words", function()
+    for _, env in ipairs({ backend:get("x.y"), backend:put("x", 1), backend:refresh("x"), backend:status() }) do
+      assert_eq(env.ok, false)
+      assert_eq(env.error.kind, "protocol_mismatch")
+      assert_eq(env.error.message, words)
+    end
+  end)
+  os.remove(fake)
 end

@@ -3,18 +3,17 @@
 //! `hyperlink`.
 //!
 //! All are pure string transforms (no filesystem, network or process access),
-//! so unlike `exec()` they need no `allow_exec` gating and are on every
+//! so unlike `_.exec()` they need no `allow_exec` gating and are on every
 //! surface. A colour is a name, a palette index or `#rrggbb` ([`crate::term`]),
 //! drawn at the depth the render's `env` says its terminal has. With
 //! `NO_COLOR` set to something there ([`EngineCtx::colour`]) no item emits an
 //! escape sequence.
 
 use super::{UNDEFINED, is_absent, text};
-use crate::engine::{EngineCtx, op_error};
+use crate::engine::{ctx, op_error};
 use crate::term::{Colour, Depth, Ground, sgr};
 use minijinja::value::{Value as MjValue, ValueKind};
 use minijinja::{Environment, Error};
-use std::sync::Arc;
 
 /// Run `style` over the text of `value`; absent is undefined.
 fn styled(
@@ -28,60 +27,55 @@ fn styled(
     style(text(name, value)?).map(MjValue::from)
 }
 
-pub(super) fn add_fg(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    add_ground(jinja, ctx, "fg", Ground::Fore);
+pub(super) fn add_fg(jinja: &mut Environment<'_>) {
+    add_ground(jinja, "fg", Ground::Fore);
 }
 
-pub(super) fn add_bg(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    add_ground(jinja, ctx, "bg", Ground::Back);
+pub(super) fn add_bg(jinja: &mut Environment<'_>) {
+    add_ground(jinja, "bg", Ground::Back);
 }
 
-fn add_ground(
-    jinja: &mut Environment<'_>,
-    ctx: &Arc<EngineCtx>,
-    name: &'static str,
-    ground: Ground,
-) {
-    let (on, depth) = (ctx.colour(), ctx.depth());
+fn add_ground(jinja: &mut Environment<'_>, name: &'static str, ground: Ground) {
     jinja.add_filter(name, move |value: MjValue, colour: MjValue| {
         // The colour is checked first, so an empty or absent subject does not
         // hide a typo.
         let colour = colour_arg(name, &colour)?;
+        let ctx = ctx();
+        let (on, depth) = (ctx.colour(), ctx.depth());
         styled(name, &value, |s| Ok(paint(&s, colour, ground, depth, on)))
     });
 }
 
-pub(super) fn add_bold(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    add_attribute(jinja, ctx, "bold", 1);
+pub(super) fn add_bold(jinja: &mut Environment<'_>) {
+    add_attribute(jinja, "bold", 1);
 }
 
-pub(super) fn add_dim(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    add_attribute(jinja, ctx, "dim", 2);
+pub(super) fn add_dim(jinja: &mut Environment<'_>) {
+    add_attribute(jinja, "dim", 2);
 }
 
-pub(super) fn add_italic(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    add_attribute(jinja, ctx, "italic", 3);
+pub(super) fn add_italic(jinja: &mut Environment<'_>) {
+    add_attribute(jinja, "italic", 3);
 }
 
-pub(super) fn add_underline(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    add_attribute(jinja, ctx, "underline", 4);
+pub(super) fn add_underline(jinja: &mut Environment<'_>) {
+    add_attribute(jinja, "underline", 4);
 }
 
-pub(super) fn add_invert(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    add_attribute(jinja, ctx, "invert", 7);
+pub(super) fn add_invert(jinja: &mut Environment<'_>) {
+    add_attribute(jinja, "invert", 7);
 }
 
-fn add_attribute(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>, name: &'static str, code: u8) {
-    let on = ctx.colour();
+fn add_attribute(jinja: &mut Environment<'_>, name: &'static str, code: u8) {
     jinja.add_filter(name, move |value: MjValue| {
+        let on = ctx().colour();
         styled(name, &value, |s| Ok(attribute(s, code, on)))
     });
 }
 
-pub(super) fn add_hyperlink(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let on = ctx.colour();
-    jinja.add_function("hyperlink", move |url: MjValue, label: MjValue| {
-        hyperlink(&url, &label, on)
+pub(super) fn add_hyperlink(jinja: &mut Environment<'_>) {
+    jinja.add_function("hyperlink", |url: MjValue, label: MjValue| {
+        hyperlink(&url, &label, ctx().colour())
     });
 }
 
@@ -133,7 +127,7 @@ pub(super) fn attribute(text: String, code: u8, on: bool) -> String {
     sgr(&code.to_string(), &text)
 }
 
-/// `hyperlink(url, text)`: `text` as an OSC 8 link to `url`. Absent text is
+/// `_.hyperlink(url, text)`: `text` as an OSC 8 link to `url`. Absent text is
 /// undefined, an absent or empty `url` leaves the text unlinked, and a `url`
 /// that is not a string, or holds a control character, is an error.
 fn hyperlink(url: &MjValue, label: &MjValue, on: bool) -> Result<MjValue, Error> {
@@ -163,7 +157,8 @@ fn hyperlink(url: &MjValue, label: &MjValue, on: bool) -> Result<MjValue, Error>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::build_pure_engine_env;
+    use crate::engine::{EngineCtx, pure_engine_env, with_ctx};
+    use std::sync::Arc;
 
     /// `expr` rendered with `vars` as the render's environment.
     fn eval(vars: &[(&str, &str)], expr: &str) -> Result<String, String> {
@@ -174,12 +169,13 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let jinja = build_pure_engine_env(Arc::new(ctx));
-        jinja
-            .compile_expression(expr)
-            .and_then(|e| e.eval(MjValue::UNDEFINED))
-            .map(|v| v.to_string())
-            .map_err(|e| e.to_string())
+        with_ctx(Arc::new(ctx), || {
+            pure_engine_env()
+                .compile_expression(expr)
+                .and_then(|e| e.eval(MjValue::UNDEFINED))
+                .map(|v| v.to_string())
+                .map_err(|e| e.to_string())
+        })
     }
 
     const TRUE: &[(&str, &str)] = &[("COLORTERM", "truecolor")];
@@ -266,9 +262,9 @@ mod tests {
         assert_eq!(eval(TRUE, "'' | bold").unwrap(), "");
         assert_eq!(
             eval(TRUE, "(none | fg('red')) is undefined").unwrap(),
-            "true"
+            "True"
         );
-        assert_eq!(eval(TRUE, "(missing | bold) is undefined").unwrap(), "true");
+        assert_eq!(eval(TRUE, "(missing | bold) is undefined").unwrap(), "True");
     }
 
     #[test]
@@ -333,11 +329,11 @@ mod tests {
     #[test]
     fn hyperlink_wraps_text_in_osc_8() {
         assert_eq!(
-            eval(&[], "hyperlink('https://x.test/1', '#1')").unwrap(),
+            eval(&[], "_.hyperlink('https://x.test/1', '#1')").unwrap(),
             "\x1b]8;;https://x.test/1\x1b\\#1\x1b]8;;\x1b\\"
         );
         assert_eq!(
-            eval(&[], "hyperlink('u', 7)").unwrap(),
+            eval(&[], "_.hyperlink('u', 7)").unwrap(),
             "\x1b]8;;u\x1b\\7\x1b]8;;\x1b\\"
         );
     }
@@ -346,31 +342,31 @@ mod tests {
     fn hyperlink_absent_text_is_undefined_and_absent_url_is_the_text() {
         for text in ["none", "missing"] {
             assert_eq!(
-                eval(&[], &format!("hyperlink('u', {text}) is undefined")).unwrap(),
-                "true"
+                eval(&[], &format!("_.hyperlink('u', {text}) is undefined")).unwrap(),
+                "True"
             );
         }
-        assert_eq!(eval(&[], "hyperlink(none, 'text')").unwrap(), "text");
-        assert_eq!(eval(&[], "hyperlink(missing, 'text')").unwrap(), "text");
-        assert_eq!(eval(&[], "hyperlink('u', '')").unwrap(), "");
+        assert_eq!(eval(&[], "_.hyperlink(none, 'text')").unwrap(), "text");
+        assert_eq!(eval(&[], "_.hyperlink(missing, 'text')").unwrap(), "text");
+        assert_eq!(eval(&[], "_.hyperlink('u', '')").unwrap(), "");
     }
 
     #[test]
     fn hyperlink_errors_and_colour_off() {
-        let err = eval(&[], "hyperlink(3, 'x')").unwrap_err();
+        let err = eval(&[], "_.hyperlink(3, 'x')").unwrap_err();
         assert!(
             err.contains("hyperlink(): the url must be a string"),
             "{err}"
         );
-        let err = eval(&[], "hyperlink('a\\u001b[0m', 'x')").unwrap_err();
+        let err = eval(&[], "_.hyperlink('a\\u001b[0m', 'x')").unwrap_err();
         assert!(
             err.contains("hyperlink(): the url holds a control character"),
             "{err}"
         );
         // A bad url is an error even with no text.
-        assert!(eval(&[], "hyperlink(3, none)").is_err());
+        assert!(eval(&[], "_.hyperlink(3, none)").is_err());
         assert_eq!(
-            eval(&[("NO_COLOR", "1")], "hyperlink('u', 'text')").unwrap(),
+            eval(&[("NO_COLOR", "1")], "_.hyperlink('u', 'text')").unwrap(),
             "text"
         );
     }

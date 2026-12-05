@@ -69,6 +69,41 @@ def _read_args(
     )
 
 
+def _io_args(
+    put_key: str,
+    get_key: str,
+    input: Any,
+    cwd: Optional[str],
+    env: Optional[dict],
+    force: bool,
+    wait: Optional[str],
+    ttl: Optional[str],
+    persist: bool,
+) -> tuple:
+    """The arguments after the handle of ``bc_io`` and ``bc_session_io``:
+    ``input`` is JSON text as given, else the object as JSON; ``ttl`` and
+    ``persist`` ride in ``options_json`` beside ``force`` and ``wait``."""
+    text = input if isinstance(input, str) else json.dumps(input)
+    options: dict = {}
+    if force:
+        options["force"] = True
+    if wait is not None:
+        options["wait"] = wait
+    if ttl is not None:
+        options["ttl"] = ttl
+    if persist:
+        options["persist"] = True
+    cwd_b, env_b, _ = _read_args(cwd, env, False, None)
+    return (
+        put_key.encode(),
+        get_key.encode(),
+        text.encode(),
+        cwd_b,
+        env_b,
+        json.dumps(options).encode() if options else None,
+    )
+
+
 def _parse_hello(data: Optional[dict]) -> HelloInfo:
     if not isinstance(data, dict):
         data = {}
@@ -206,10 +241,11 @@ class WatchStream:
 
     def close(self) -> None:
         """End the stream and free the underlying native watch handle."""
-        if self._ptr is not None:
-            self._lib.call_void("bc_watch_cancel", self._ptr)
-            self._lib.call_void("bc_watch_free", self._ptr)
-            self._ptr = None
+        ptr = self._ptr
+        self._ptr = None
+        if ptr is not None:
+            self._lib.call_void("bc_watch_cancel", ptr)
+            self._lib.call_void("bc_watch_free", ptr)
 
     def __enter__(self) -> "WatchStream":
         return self
@@ -230,14 +266,14 @@ class Client:
             its per-user default).
         timeout_ms: How long one read or write on the socket may take, in
             milliseconds; at least 1. ``None`` is the library's default
-            (100).
+            (250).
         connect_timeout_ms: How long connecting keeps retrying before it
             gives up, in milliseconds; ``0`` is one attempt. ``None`` is the
             library's default (1500).
         autostart: Whether to attempt starting the daemon if it isn't
             running. ``None`` is the library's default (on).
         exec: Whether a template this client renders (:meth:`get`,
-            :meth:`eval`) may call ``exec()``. ``None`` is the library's
+            :meth:`eval`) may call ``_.exec()``. ``None`` is the library's
             default, off: a template that calls it then fails with
             ``exec() is disabled in this context``.
 
@@ -281,9 +317,10 @@ class Client:
 
     def close(self) -> None:
         """Free the underlying native client handle."""
-        if self._ptr is not None:
-            self._lib.call_void("bc_client_free", self._ptr)
-            self._ptr = None
+        ptr = self._ptr
+        self._ptr = None
+        if ptr is not None:
+            self._lib.call_void("bc_client_free", ptr)
 
     def __del__(self) -> None:
         self.close()
@@ -382,6 +419,39 @@ class Client:
             ttl.encode() if ttl is not None else None,
             path.encode() if path is not None else None,
             persist,
+        )
+
+    def io(
+        self,
+        put_key: str,
+        get_key: str,
+        input: Any,
+        cwd: Optional[str] = None,
+        env: Optional[dict] = None,
+        force: bool = False,
+        wait: Optional[str] = None,
+        ttl: Optional[str] = None,
+        persist: bool = False,
+    ) -> Any:
+        """``comb io``: put ``input``, a JSON object, at ``put_key``, then read
+        ``get_key`` on a connection of its own with the input bound as ``input`` in templates
+        (``comb io``). ``input`` is a dict or JSON text. ``{field}`` in either key is
+        filled from the input's top-level string or number ``field``; a missing one
+        raises :class:`~libbeachcomber.exceptions.ParseError` and stores nothing.
+        Input that is not a JSON object stores nothing and the read goes on.
+        ``cwd`` addresses the put as well as the read (``None``: the global entry).
+        ``ttl`` and ``persist`` are :meth:`put`'s; ``force`` and ``wait`` are :meth:`get`'s.
+
+        Returns:
+            What :meth:`get` returns.
+
+        Raises:
+            CombError: subclass matching the failure kind.
+        """
+        return self._lib.call(
+            "bc_io",
+            self._handle(),
+            *_io_args(put_key, get_key, input, cwd, env, force, wait, ttl, persist),
         )
 
     def introspect(
@@ -511,7 +581,7 @@ class Session:
         # Held so the client is not freed while its session is open.
         self._client = client
         self._lib = client._lib
-        ptr = self._lib.call_ptr("bc_session_open", client._ptr)
+        ptr = self._lib.call_ptr("bc_session_open", client._handle())
         if not ptr:
             raise IoError("bc_session_open returned NULL (allocation failure)", self._lib.version)
         self._ptr = ptr
@@ -526,9 +596,10 @@ class Session:
 
     def close(self) -> None:
         """Close and free the underlying native session handle."""
-        if self._ptr is not None:
-            self._lib.call_void("bc_session_close", self._ptr)
-            self._ptr = None
+        ptr = self._ptr
+        self._ptr = None
+        if ptr is not None:
+            self._lib.call_void("bc_session_close", ptr)
 
     def __del__(self) -> None:
         self.close()
@@ -589,6 +660,39 @@ class Session:
             ttl.encode() if ttl is not None else None,
             path.encode() if path is not None else None,
             persist,
+        )
+
+    def io(
+        self,
+        put_key: str,
+        get_key: str,
+        input: Any,
+        cwd: Optional[str] = None,
+        env: Optional[dict] = None,
+        force: bool = False,
+        wait: Optional[str] = None,
+        ttl: Optional[str] = None,
+        persist: bool = False,
+    ) -> Any:
+        """:meth:`Client.io`: put ``input``, a JSON object, at ``put_key``, then read
+        ``get_key`` on this session's persistent connection with the input bound as ``input`` in templates
+        (``comb io``). ``input`` is a dict or JSON text. ``{field}`` in either key is
+        filled from the input's top-level string or number ``field``; a missing one
+        raises :class:`~libbeachcomber.exceptions.ParseError` and stores nothing.
+        Input that is not a JSON object stores nothing and the read goes on.
+        ``cwd`` addresses the put as well as the read (``None``: this session's directory, else the global entry).
+        ``ttl`` and ``persist`` are :meth:`put`'s; ``force`` and ``wait`` are :meth:`get`'s.
+
+        Returns:
+            What :meth:`get` returns.
+
+        Raises:
+            CombError: subclass matching the failure kind.
+        """
+        return self._lib.call(
+            "bc_session_io",
+            self._handle(),
+            *_io_args(put_key, get_key, input, cwd, env, force, wait, ttl, persist),
         )
 
     def refresh(self, key: str, path: Optional[str] = None) -> None:

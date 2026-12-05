@@ -114,6 +114,37 @@ impl Client {
         build_client(&self.socket_path).session()
     }
 
+    /// [`Self::connect`], reusing the session the last command of this
+    /// process gave back ([`Pooled`]), if it was to this socket and is still
+    /// open: what a resolver worker does, so a read costs no connect and no
+    /// handshake. Only when [`set_pooling`] turned it on; otherwise as
+    /// [`Self::connect`].
+    pub fn connect_pooled(&self) -> Result<Pooled, CombError> {
+        if pooling() {
+            let mut pool = POOL
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Checked by `connect` a moment ago ([`pooled_is_open`]).
+            let checked = CHECKED.swap(false, std::sync::atomic::Ordering::Relaxed);
+            if let Some((at, session)) = pool.take()
+                && at == self.socket_path
+                && (checked || session.is_open())
+            {
+                return Ok(Pooled(Some((at, session))));
+            }
+        }
+        match self.connect() {
+            Ok(session) => Ok(Pooled(Some((self.socket_path.clone(), session)))),
+            Err(e) => {
+                // A worker that cannot reach the daemon hands the call back.
+                if pooling() {
+                    crate::cli::ask_fallback();
+                }
+                Err(e)
+            }
+        }
+    }
+
     /// Store `data` at `key`, replacing whatever is stored at that address.
     pub fn put(
         &self,
@@ -123,7 +154,14 @@ impl Client {
         path: Option<&str>,
         persist: bool,
     ) -> std::io::Result<Response> {
-        unit_to_response(self.inner().put(key, data, ttl, path, persist))
+        to_response(
+            self.inner().put_logged(key, data, ttl, path, persist),
+            |log| {
+                let mut response = Response::miss();
+                response.log = log;
+                response
+            },
+        )
     }
 
     pub fn refresh(&self, key: &str, path: Option<&str>) -> std::io::Result<Response> {
@@ -153,6 +191,67 @@ impl Client {
             .parse()
             .map_err(|e: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         introspect_to_response(self.inner().introspect(subject, duration_secs))
+    }
+}
+
+static POOLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static POOL: std::sync::Mutex<Option<(PathBuf, libbeachcomber::Session)>> =
+    std::sync::Mutex::new(None);
+
+/// Keep a command's session for the next command of this process (a resolver
+/// worker answers many).
+pub fn set_pooling(on: bool) {
+    POOLING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a kept session to `socket` is open: the daemon serves it.
+pub fn pooled_is_open(socket: &Path) -> bool {
+    let pool = POOL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let open = pool
+        .as_ref()
+        .is_some_and(|(at, session)| at == socket && session.is_open());
+    CHECKED.store(open, std::sync::atomic::Ordering::Relaxed);
+    open
+}
+
+/// Whether this process keeps its sessions ([`set_pooling`]): a resolver
+/// worker.
+pub fn pooling() -> bool {
+    POOLING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A session given back to the pool when the command is done with it, if
+/// pooling is on and the command did not panic part-way through a request.
+pub struct Pooled(Option<(PathBuf, libbeachcomber::Session)>);
+
+impl std::ops::Deref for Pooled {
+    type Target = libbeachcomber::Session;
+    fn deref(&self) -> &Self::Target {
+        &self.0.as_ref().expect("held until drop").1
+    }
+}
+
+impl std::ops::DerefMut for Pooled {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0.as_mut().expect("held until drop").1
+    }
+}
+
+impl Drop for Pooled {
+    fn drop(&mut self) {
+        if POOLING.load(std::sync::atomic::Ordering::Relaxed)
+            && !std::thread::panicking()
+            && let Some((at, mut session)) = self.0.take()
+        {
+            session.set_log(None);
+            *POOL
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((at, session));
+        }
     }
 }
 

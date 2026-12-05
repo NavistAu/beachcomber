@@ -25,6 +25,7 @@ BcClient *bc_client_new(const char *options_json);
 void bc_client_free(BcClient *client);
 
 char *bc_get(BcClient *client, const char *key, const char *cwd, const char *env_json, const char *options_json);
+char *bc_io(BcClient *client, const char *put_key, const char *get_key, const char *json_input, const char *cwd, const char *env_json, const char *options_json);
 char *bc_put(BcClient *client, const char *key, const char *json_data, const char *ttl, const char *path, bool persist);
 char *bc_refresh(BcClient *client, const char *key, const char *path);
 char *bc_status(BcClient *client);
@@ -36,6 +37,7 @@ char *bc_eval(BcClient *client, const char *template_str, const char *cwd, const
 BcSession *bc_session_open(BcClient *client);
 void bc_session_close(BcSession *session);
 char *bc_session_get(BcSession *session, const char *key, const char *cwd, const char *env_json, const char *options_json);
+char *bc_session_io(BcSession *session, const char *put_key, const char *get_key, const char *json_input, const char *cwd, const char *env_json, const char *options_json);
 char *bc_session_put(BcSession *session, const char *key, const char *json_data, const char *ttl, const char *path, bool persist);
 char *bc_session_refresh(BcSession *session, const char *key, const char *path);
 char *bc_session_set_context(BcSession *session, const char *path);
@@ -52,9 +54,9 @@ void bc_string_free(char *ptr);
 -- point 3: "required symbols are checked at load, not on first use").
 local REQUIRED_SYMBOLS = {
   "bc_version", "bc_client_new", "bc_client_free", "bc_string_free",
-  "bc_get", "bc_put", "bc_refresh", "bc_status", "bc_introspect", "bc_hello",
+  "bc_get", "bc_put", "bc_io", "bc_refresh", "bc_status", "bc_introspect", "bc_hello",
   "bc_eval",
-  "bc_session_open", "bc_session_close", "bc_session_get", "bc_session_put", "bc_session_refresh",
+  "bc_session_open", "bc_session_close", "bc_session_get", "bc_session_put", "bc_session_io", "bc_session_refresh",
   "bc_session_set_context",
   "bc_watch_open", "bc_watch_next", "bc_watch_cancel", "bc_watch_free",
 }

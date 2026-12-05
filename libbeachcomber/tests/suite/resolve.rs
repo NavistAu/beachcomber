@@ -123,6 +123,7 @@ fn both(d: Value, t: Value) -> Got {
         age_ms: Some(30),
         rest: None,
         memo: None,
+        ..Got::default()
     }
 }
 
@@ -233,12 +234,11 @@ fn now_is_one_value_per_resolution() {
     let vars = spec_env();
     let mut f = MapFetch::default();
     let p = Some(CWD);
-    let tree =
-        json!({ "a": "{{ now() }}", "b": "{{ now() - 60 }}", "c": "{{ spinner('ab', '10s') }}" });
+    let tree = json!({ "a": "{{ _.now() }}", "b": "{{ _.now() - 60 }}", "c": "{{ _.spinner('ab', '10s') }}" });
     f.seed("clock", p, tmpl(tree))
-        .seed("clock.a", p, tmpl(json!("{{ now() }}")))
-        .seed("clock.b", p, tmpl(json!("{{ now() - 60 }}")))
-        .seed("clock.c", p, tmpl(json!("{{ spinner('ab', '10s') }}")));
+        .seed("clock.a", p, tmpl(json!("{{ _.now() }}")))
+        .seed("clock.b", p, tmpl(json!("{{ _.now() - 60 }}")))
+        .seed("clock.c", p, tmpl(json!("{{ _.spinner('ab', '10s') }}")));
     let mut i = inputs(&vars);
     i.now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_791_342_010);
     let got = resolve("clock", &i, &mut f).unwrap().unwrap();
@@ -567,7 +567,7 @@ fn an_import_cycle_errors_without_panicking() {
     assert_eq!(
         resolve_with("s.c", &mut f, &vars),
         Err(ResolveError::Runtime(
-            "s.c: template render error: recursion limit exceeded (in s:macro.b:1)".into()
+            "s.c: template render error: recursion limit exceeded (in s:macro.a:1)".into()
         ))
     );
     let reads = f
@@ -698,6 +698,35 @@ fn an_address_past_a_template_can_miss_inside_the_rendered_object() {
     assert_eq!(
         resolve("scanline.stats.nope", &inputs(&env), &mut f),
         Ok(None)
+    );
+}
+
+/// A template's layer has no value where its render holds nothing, so the
+/// layers below it answer there: a template at `p.prompt` does not hide a
+/// put at `p.prompt.glyph.minor`. Where the render does hold the address, it
+/// wins over the data beneath.
+#[test]
+fn an_address_past_a_template_its_render_lacks_reads_the_data_below() {
+    let env = spec_env();
+    let mut f = MapFetch::default();
+    let under = |rest: &str, d: Value| Got {
+        data: Some(d),
+        age_ms: Some(30),
+        ..tmpl_rest(json!("{{ {'held': 'rendered'} }}"), rest)
+    };
+    f.seed(
+        "p.prompt.glyph.minor",
+        Some(CWD),
+        under("glyph.minor", json!("put")),
+    );
+    f.seed("p.prompt.held", Some(CWD), under("held", json!("put")));
+    assert_eq!(
+        resolve("p.prompt.glyph.minor", &inputs(&env), &mut f),
+        Ok(Some(json!("put")))
+    );
+    assert_eq!(
+        resolve("p.prompt.held", &inputs(&env), &mut f),
+        Ok(Some(json!("rendered")))
     );
 }
 
@@ -1092,7 +1121,7 @@ fn a_chain_of_distinct_keys_is_bounded_by_the_depth_limit() {
 
 // ── 9. exec() ─────────────────────────────────────────────────────────────────
 
-const EXEC_TMPL: &str = "{{ exec(['printf', 'x']) }}";
+const EXEC_TMPL: &str = "{{ _.exec(['printf', 'x']) }}";
 
 #[test]
 fn exec_runs_when_the_surface_allows_it() {
@@ -1121,11 +1150,11 @@ fn exec_is_a_runtime_error_when_the_surface_disallows_it() {
 
 #[test]
 fn exec_runs_in_the_template_form_too_and_is_refused_the_same_way() {
-    // Both forms of canon invariant 14 share one environment, so the
+    // Both forms of a value expression share one environment, so the
     // surface's decision reaches a template exactly as it reaches a tag.
     let env = spec_env();
     let mut f = MapFetch::default();
-    let src = "prefix {{ exec(['printf', 'x']) }} suffix";
+    let src = "prefix {{ _.exec(['printf', 'x']) }} suffix";
     let mut i = inputs(&env);
     i.allow_exec = true;
     assert_eq!(
@@ -1149,7 +1178,7 @@ fn a_failing_command_is_a_runtime_error_not_a_config_error() {
     let mut f = MapFetch::default();
     let mut i = inputs(&env);
     i.allow_exec = true;
-    for src in ["{{ exec('exit 3') }}", "[{{ exec('exit 3') }}]"] {
+    for src in ["{{ _.exec('exit 3') }}", "[{{ _.exec('exit 3') }}]"] {
         match eval(src, &i, &mut f).unwrap_err() {
             ResolveError::Runtime(m) => {
                 assert!(!m.contains("compile error"), "{src}: {m}");
@@ -1202,7 +1231,7 @@ fn an_exec_argument_may_be_a_ref_to_another_template() {
     f.seed(
         "chain.a",
         Some(CWD),
-        tmpl(json!("{{ exec(['printf', chain.b]) }}")),
+        tmpl(json!("{{ _.exec(['printf', chain.b]) }}")),
     )
     .seed("chain.b", Some(CWD), tmpl(json!("{{ 'bee' }}")));
     let mut i = inputs(&env);
@@ -1387,7 +1416,7 @@ fn none_is_absent_and_text_around_it_is_a_string() {
 fn a_number_json_cannot_hold_is_an_error() {
     let env = spec_env();
     let mut f = MapFetch::default();
-    match eval("{{ 1 / 0 }}", &inputs(&env), &mut f) {
+    match eval("{{ 1e308 * 10 }}", &inputs(&env), &mut f) {
         Err(ResolveError::Runtime(m)) => assert!(m.contains("inf"), "unexpected message: {m}"),
         other => panic!("expected a runtime error, got {other:?}"),
     }
@@ -1445,7 +1474,7 @@ fn a_miss_binds_nothing_so_default_fires_at_any_depth() {
     // every `| default(...)` in the wild silently render empty; pre-creating
     // an empty `comb.nope` to hold a missed field would make the
     // whole-provider ref *defined* and render `{}`. Chaining through a miss
-    // stays undefined, so it is falsy at any depth (canon).
+    // stays undefined, so it is falsy at any depth.
     let env = spec_env();
     let mut f = MapFetch::default();
     let i = inputs(&env);
@@ -1488,7 +1517,7 @@ fn a_miss_binds_nothing_so_default_fires_at_any_depth() {
             &mut f
         )
         .unwrap(),
-        Some(json!(r#"V|{"f": "V"}"#))
+        Some(json!("V|{'f': 'V'}"))
     );
 
     // A resolved hit lands beside a resolved miss on the same provider: the
@@ -1527,7 +1556,7 @@ fn the_two_expression_forms_keep_their_types() {
 fn the_single_tag_form_keeps_structured_shapes() {
     // An interior node resolves to its subtree as an object, a sequence
     // stays a sequence, and a filter yielding an iterable keeps that shape
-    // too (canon invariants 8 and 12) — the typed path never re-renders a
+    // too — the typed path never re-renders a
     // structured result as a string. Literal text is what stringifies it.
     let env = spec_env();
     let mut f = MapFetch::default();
@@ -1832,7 +1861,7 @@ fn a_literal_comb_field_stays_precise_beside_a_computed_name() {
             &mut f,
             &env
         ),
-        Some(json!("main/a1/true"))
+        Some(json!("main/a1/True"))
     );
     let keys = f.keys();
     assert!(
@@ -1916,8 +1945,8 @@ fn every_form_of_env_reads_the_caller_environment() {
         ),
         ("{% for k in env %}{{ k }},{% endfor %}", "A,B,"),
         ("{{ env | length }}", "2"),
-        ("{{ env.NOPE is defined }}", "false"),
-        ("{{ env['NOPE'] is undefined }}", "true"),
+        ("{{ env.NOPE is defined }}", "False"),
+        ("{{ env['NOPE'] is undefined }}", "True"),
         ("{{ env.NOPE | default('fb') }}", "fb"),
         ("[{{ env.NOPE }}]", "[]"),
     ];
@@ -1930,7 +1959,13 @@ fn every_form_of_env_reads_the_caller_environment() {
             "with a lazy comb: {src}"
         );
         // A string result, whichever form: one tag of text renders the same.
+        // A lone tag is the value itself, so a bool is JSON's, not jinja's text.
         let as_text = |v: Option<Value>| v.map(|v| v.as_str().map_or(v.to_string(), String::from));
+        let want = match want {
+            "True" => "true",
+            "False" => "false",
+            w => w,
+        };
         f.seed("t.leaf", Some(CWD), tmpl(json!(src)))
             .seed("t", Some(CWD), tmpl(json!({ "leaf": src })))
             .seed("t.outer", Some(CWD), tmpl(json!("{{ t.leaf }}")));
@@ -2114,7 +2149,7 @@ fn a_templates_files_are_read_in_the_addressed_directory() {
 
 /// A leaf whose every render appends one `x` to the file `$COUNT` names, and
 /// whose value is `v`: the file's length is how many times it rendered.
-const COUNTED: &str = r#"{{ exec('printf x >> "$COUNT"; printf v') }}"#;
+const COUNTED: &str = r#"{{ _.exec('printf x >> "$COUNT"; printf v') }}"#;
 
 /// `k.shared` read from five places in one resolution: directly, through two
 /// other templates, and through both leaves of a group read whole.
@@ -2172,7 +2207,7 @@ fn a_node_that_failed_to_render_is_not_rendered_again() {
     f.seed(
         "k.fail",
         Some(CWD),
-        tmpl(json!(r#"{{ exec('printf x >> "$COUNT"; exit 3') }}"#)),
+        tmpl(json!(r#"{{ _.exec('printf x >> "$COUNT"; exit 3') }}"#)),
     )
     .seed(
         "g",
@@ -2290,6 +2325,7 @@ fn a_miss_renders_and_queues_a_write_with_the_leafs_final_output() {
         data: Some(json!("X")),
         watch: paths.to_vec(),
         ttl: Some(std::time::Duration::from_secs(600)),
+        log: Vec::new(),
     };
     assert_eq!(traced.memos, std::slice::from_ref(&want));
     assert!(f.writes.is_empty(), "traced: the caller writes");
@@ -2677,4 +2713,313 @@ fn a_budget_wait_renders_a_stale_memo() {
         ..inputs(&env)
     };
     assert_eq!(resolve("p.f", &zero, &mut f), Ok(Some(json!("NOW"))));
+}
+
+// ── Vars: `[client.providers.<p>] var.<name>`, sent beside a template half ──
+
+/// `got`, with `vars` (and their memos) beside it, as the daemon sends a
+/// template half of a provider that has vars.
+fn with_vars(got: Got, vars: &Value, var_memo: Option<Value>) -> Got {
+    Got {
+        var: Some(vars.clone()),
+        var_memo,
+        ..got
+    }
+}
+
+/// A provider whose leaves `a` and `b` read the var `r`, a command that
+/// appends to `log` and prints a map; `c` reads none.
+fn var_fetch(log: &std::path::Path) -> MapFetch {
+    let r = format!(
+        "{{{{ \"echo run >> {} && echo '{{\\\"n\\\": 2}}'\" | exec() | fromjson }}}}",
+        log.display()
+    );
+    let vars = json!({ "r": r, "s": "{{ r.n * 10 }}", "gone": "{{ none }}" });
+    let tree = json!({
+        "a": "{{ r.n }}",
+        "b": "{{ s + r.n }}",
+        "c": "{{ 'plain' }}",
+        "d": "{{ gone is defined }}",
+    });
+    let mut f = MapFetch::default();
+    let p = Some(CWD);
+    let leaf = |k: &str| with_vars(tmpl(tree[k].clone()), &vars, None);
+    f.seed("p", p, with_vars(tmpl(tree.clone()), &vars, None))
+        .seed("p.a", p, leaf("a"))
+        .seed("p.b", p, leaf("b"))
+        .seed("p.c", p, leaf("c"))
+        .seed("p.d", p, leaf("d"));
+    f
+}
+
+fn runs(log: &std::path::Path) -> usize {
+    std::fs::read_to_string(log).map_or(0, |s| s.lines().count())
+}
+
+/// However many leaves read a var, it is computed once per resolution, and
+/// a var reads another; it is no field of the provider. The table came with
+/// the read: one request.
+#[test]
+fn a_var_is_computed_once_per_resolution_and_is_no_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let env = env_of(&[]);
+    let mut f = var_fetch(&log);
+    assert_eq!(
+        resolve("p", &exec_inputs(&env), &mut f),
+        Ok(Some(json!({"a": 2, "b": 22, "c": "plain", "d": false})))
+    );
+    assert_eq!(runs(&log), 1, "three readers, one run");
+    assert_eq!(f.keys(), vec!["p"]);
+
+    let mut f = var_fetch(&log);
+    assert_eq!(
+        resolve("p.b", &exec_inputs(&env), &mut f),
+        Ok(Some(json!(22)))
+    );
+    assert_eq!(runs(&log), 2);
+    assert_eq!(f.keys(), vec!["p.b"], "the vars came beside the template");
+}
+
+/// A var no leaf of the read names is never computed.
+#[test]
+fn a_var_is_computed_only_when_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let env = env_of(&[]);
+    let mut f = var_fetch(&log);
+    assert_eq!(
+        resolve("p.c", &exec_inputs(&env), &mut f),
+        Ok(Some(json!("plain")))
+    );
+    assert_eq!(
+        resolve("p.d", &exec_inputs(&env), &mut f),
+        Ok(Some(json!(false)))
+    );
+    assert_eq!(
+        runs(&log),
+        0,
+        "an absent var binds nothing, and r was never read"
+    );
+    assert_eq!(f.keys(), vec!["p.c", "p.d"]);
+}
+
+/// A provider with no vars: a leaf reading other providers bare costs the
+/// requests for those and nothing more; the leaf alone, one request.
+#[test]
+fn a_provider_with_no_vars_costs_no_request() {
+    let env = env_of(&[]);
+    let mut f = MapFetch::default();
+    f.seed("p.a", Some(CWD), tmpl(json!("{{ 'x' ~ (q or '') }}")));
+    assert_eq!(resolve("p.a", &inputs(&env), &mut f), Ok(Some(json!("x"))));
+    assert_eq!(f.keys(), vec!["p.a", "q"]);
+    let mut f = MapFetch::default();
+    f.seed("p.a", Some(CWD), tmpl(json!("{{ 'x' }}")));
+    assert_eq!(resolve("p.a", &inputs(&env), &mut f), Ok(Some(json!("x"))));
+    assert_eq!(f.keys(), vec!["p.a"], "exactly one request");
+}
+
+/// A cached var is memoised as a cached leaf is, at `<p>.var.<name>`: a miss
+/// queues its write, a hit runs nothing.
+#[test]
+fn a_cached_var_is_memoised_at_its_var_address() {
+    let env = env_of(&[("SOCK", "/s")]);
+    let vars = json!({ "r": "{{ env.SOCK | cache() | upper }}" });
+    let mut f = MapFetch::default();
+    f.seed(
+        "p.a",
+        Some(CWD),
+        with_vars(tmpl(json!("{{ r }}!")), &vars, None),
+    );
+    let traced = resolve_traced("p.a", &inputs(&env), &mut f).unwrap();
+    assert_eq!(traced.value, Some(json!("/S!")));
+    assert_eq!(traced.memos.len(), 1);
+    assert_eq!(traced.memos[0].key, "p.var.r");
+    assert_eq!(traced.memos[0].hash, hash_of(&["/s"]));
+    assert_eq!(traced.memos[0].data, Some(json!("/S")));
+
+    let mut f = MapFetch::default();
+    let hit = json!({ "r": memo(hash_of(&["/s"]), Some(json!("HIT")), 5) });
+    f.seed(
+        "p.a",
+        Some(CWD),
+        with_vars(tmpl(json!("{{ r }}!")), &vars, Some(hit)),
+    );
+    let traced = resolve_traced("p.a", &inputs(&env), &mut f).unwrap();
+    assert_eq!(traced.value, Some(json!("HIT!")));
+    assert!(traced.memos.is_empty(), "a hit writes nothing");
+    assert_eq!(traced.oldest_input_ms, Some(5), "as old as its memo");
+}
+
+/// What a var reads is what the leaf that read it depends on: a watch
+/// follows it.
+#[test]
+fn a_leaf_depends_on_what_its_vars_read() {
+    let env = env_of(&[]);
+    let vars = json!({ "r": "{{ git.branch }}" });
+    let mut f = MapFetch::default();
+    f.seed(
+        "p.a",
+        Some(CWD),
+        with_vars(tmpl(json!("{{ r }}")), &vars, None),
+    )
+    .seed("git.branch", Some(CWD), data(json!("main")));
+    assert_eq!(
+        resolve("p.a", &inputs(&env), &mut f),
+        Ok(Some(json!("main")))
+    );
+    assert_eq!(
+        deps("p.a", &inputs(&env), &mut f).unwrap(),
+        vec![
+            ("p.a".to_string(), Some(CWD.to_string())),
+            ("git.branch".to_string(), Some(CWD.to_string())),
+        ]
+    );
+}
+
+/// A var hides the provider of its name; vars reading each other in a ring
+/// are a cycle, named.
+#[test]
+fn a_var_hides_a_provider_and_a_ring_of_vars_is_a_cycle() {
+    let env = env_of(&[]);
+    let mut f = MapFetch::default();
+    let vars = json!({ "git": "{{ 'mine' }}" });
+    f.seed(
+        "p.a",
+        Some(CWD),
+        with_vars(tmpl(json!("{{ git }}")), &vars, None),
+    );
+    assert_eq!(
+        resolve("p.a", &inputs(&env), &mut f),
+        Ok(Some(json!("mine")))
+    );
+    assert_eq!(f.keys(), vec!["p.a"]);
+
+    let mut f = MapFetch::default();
+    let vars = json!({ "x": "{{ y }}", "y": "{{ x }}" });
+    f.seed(
+        "p.a",
+        Some(CWD),
+        with_vars(tmpl(json!("{{ x }}")), &vars, None),
+    );
+    match resolve("p.a", &inputs(&env), &mut f) {
+        Err(ResolveError::Config(m)) => {
+            assert!(m.contains("p.var.x") && m.contains("cycle"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// ── A partial environment ─────────────────────────────────────────────────────
+
+/// An env of `pairs`, covering those names and `unset`, which it holds unset.
+fn partial(pairs: &[(&str, &str)], unset: &[&str]) -> libbeachcomber::env::Partial {
+    libbeachcomber::env::Partial {
+        vars: env_of(pairs),
+        track: std::sync::Arc::new(libbeachcomber::env::Track::new(Some(
+            pairs
+                .iter()
+                .map(|(k, _)| k.to_string())
+                .chain(unset.iter().map(|k| k.to_string()))
+                .collect(),
+        ))),
+    }
+}
+
+/// Resolve `key`, whose template is `template`, under `env`, with `exec` on.
+fn resolve_partial(
+    template: &str,
+    key: &str,
+    env: &libbeachcomber::env::Partial,
+) -> Result<Option<Value>, ResolveError> {
+    let mut fetch = MapFetch::default();
+    fetch.seed(key, Some(CWD), tmpl(json!(template)));
+    let none = HashMap::new();
+    let mut inputs = Inputs {
+        env,
+        ..inputs(&none)
+    };
+    inputs.allow_exec = true;
+    resolve(key, &inputs, &mut fetch)
+}
+
+#[test]
+fn a_partial_env_answers_from_the_variables_it_covers() {
+    let env = partial(&[("A", "1")], &["UNSET"]);
+    let got = resolve_partial("{{ env.A ~ (env.UNSET or '-') }}", "p.x", &env).unwrap();
+    assert_eq!(got, Some(json!("1-")));
+    assert!(
+        !env.was_missed(),
+        "an unset variable it was told of is an answer"
+    );
+    assert_eq!(
+        env.track.used(),
+        ["A", "UNSET"],
+        "and both are what it used"
+    );
+}
+
+#[test]
+fn a_partial_env_marks_a_variable_it_does_not_cover() {
+    let env = partial(&[("A", "1")], &[]);
+    let _ = resolve_partial("{{ env.OTHER or env.A }}", "p.x", &env);
+    assert!(env.was_missed());
+
+    let env = partial(&[("A", "1")], &[]);
+    let _ = resolve_partial("{{ env['OT' ~ 'HER'] }}", "p.x", &env);
+    assert!(env.was_missed(), "a computed name is a name");
+
+    let env = partial(&[("A", "1")], &[]);
+    let _ = resolve_partial("{{ env | length }}", "p.x", &env);
+    assert!(env.was_missed(), "a listing needs every variable");
+}
+
+#[test]
+fn a_partial_env_reads_env_dot_a_key_by_its_cover() {
+    let env = partial(&[], &["SET_NOWHERE"]);
+    let mut fetch = MapFetch::default();
+    let none = HashMap::new();
+    let inputs = Inputs {
+        env: &env,
+        ..inputs(&none)
+    };
+    assert_eq!(
+        resolve("env.SET_NOWHERE", &inputs, &mut fetch).unwrap(),
+        None
+    );
+    assert!(!env.was_missed());
+    assert_eq!(resolve("env.ELSEWHERE", &inputs, &mut fetch).unwrap(), None);
+    assert!(env.was_missed());
+}
+
+#[test]
+fn a_whole_watched_env_runs_a_command_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let env = libbeachcomber::env::Partial {
+        vars: env_of(&[("PATH", "/usr/bin:/bin"), ("A", "1")]),
+        track: std::sync::Arc::new(libbeachcomber::env::Track::new(None)),
+    };
+    let template = format!(
+        "{{{{ env.A ~ ('touch {}' | exec()) ~ env.NOPE }}}}",
+        marker.display()
+    );
+    let _ = resolve_partial(&template, "p.x", &env);
+    assert!(marker.exists(), "the whole env: the command runs");
+    assert!(env.was_missed(), "and needed every variable");
+    assert_eq!(env.track.used(), ["A", "NOPE"]);
+}
+
+#[test]
+fn a_partial_env_runs_no_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let env = partial(&[("PATH", "/usr/bin:/bin")], &[]);
+    let template = format!("{{{{ 'touch {}' | exec() }}}}", marker.display());
+    let _ = resolve_partial(&template, "p.x", &env);
+    assert!(env.was_missed());
+    assert!(
+        !marker.exists(),
+        "the child would have seen only the partial env"
+    );
 }

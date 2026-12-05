@@ -2,7 +2,7 @@ use beachcomber::cache::Cache;
 use beachcomber::config::Config;
 use beachcomber::provider::registry::ProviderRegistry;
 use beachcomber::provider::{
-    FailbackConfig, FieldSchema, InvalidationStrategy, Source, SourceMetadata, SourceResult, Value,
+    FailbackConfig, FieldSchema, Schedule, Source, SourceMetadata, SourceResult, Value,
 };
 use beachcomber::query::Instance;
 use beachcomber::scheduler::{Scheduler, SchedulerMessage};
@@ -45,19 +45,18 @@ fn slow_source_meta() -> SourceMetadata {
         fields: vec![FieldSchema {
             name: "value".into(),
         }],
-        invalidation: InvalidationStrategy::Poll {
-            interval_secs: 60,
-            count: 2,
+        schedule: Schedule {
+            failback: FailbackConfig {
+                reattempts: 3,
+                interval_secs: 30,
+            },
+            decay: None,
+            budget: beachcomber::scheduler::lifecycle::DEFAULT_BUDGET,
+            // The Source's own timeout, which the scheduler applies to its run.
+            timeout: Duration::from_secs(1),
+            nearest: false,
+            ..Schedule::poll(60, 2)
         },
-        failback: FailbackConfig {
-            reattempts: 3,
-            interval_secs: 30,
-        },
-        decay: None,
-        budget: beachcomber::scheduler::lifecycle::DEFAULT_BUDGET,
-        // The Source's own timeout, which the scheduler applies to its run.
-        timeout: Duration::from_secs(1),
-        nearest: false,
     }
 }
 
@@ -140,7 +139,7 @@ async fn slow_provider_times_out() {
             provider: "slow".to_string(),
             instances: vec![Instance {
                 source: "main".to_string(),
-                root: None,
+                root: beachcomber::query::Dir::Global,
             }],
         })
         .await;
@@ -218,7 +217,7 @@ fn an_inline_run_is_cut_off_at_the_sources_timeout() {
         xdg.join("beachcomber").join("config.toml"),
         r#"
 [daemon.providers.t.sources.main]
-data = "{{ exec('sleep 5', timeout='6s') }}"
+data = "{{ _.exec('sleep 5', timeout='6s') }}"
 result.v = "{{ data }}"
 return = "{{ result | timeout('50ms') }}"
 "#,

@@ -14,7 +14,7 @@ the value refreshes as soon as it changes.
 ```toml
 # ~/.config/beachcomber/conf.d/pkg.toml
 [daemon.providers.pkg.sources.main]
-root = "{{ lup('package.json') | dirname }}"
+root = "{{ _.lup('package.json') | dirname }}"
 data = "{{ 'package.json' | read | fromjson }}"
 result.name = "{{ data.name }}"
 result.version = "{{ data.version }}"
@@ -34,8 +34,8 @@ cd ~/app/src/deep && comb get pkg
 ```
 
 ```
-name=my-app
-version=2.4.0
+name     my-app
+version  2.4.0
 ```
 
 ## Other formats
@@ -50,11 +50,16 @@ Pick the parse filter for the file:
 | INI or `key=value` | `"{{ 'setup.cfg' \| read \| fromini }}"` |
 | One value | `"{{ '.node-version' \| read \| trim }}"` |
 
+One malformed file fails a whole loop: `fromjson` throws, the run fails, and the Source keeps its last good value for every
+entry. For files that may be caught mid-write, use `fromjson(strict=false)`: the bad file reads as absent
+(`{% if j %}` skips it), the others stay current, and `comb get -v` shows a warning with the parse error and the
+start of the text.
+
 A Cargo crate's name and version, with `pick` keeping two keys of the `[package]` table:
 
 ```toml
 [daemon.providers.crate.sources.main]
-root = "{{ lup('Cargo.toml') | dirname }}"
+root = "{{ _.lup('Cargo.toml') | dirname }}"
 data = "{{ 'Cargo.toml' | read | fromtoml }}"
 result = "{{ data.package | pick('name', 'version') }}"
 return = "{{ result | watch('Cargo.toml') | nearest }}"
@@ -75,7 +80,7 @@ A version file, watched so an edit shows on the next read:
 
 ```toml
 [daemon.providers.nodever.sources.main]
-root = "{{ lup('.node-version') | dirname }}"
+root = "{{ _.lup('.node-version') | dirname }}"
 data = "{{ '.node-version' | read | trim }}"
 result.version = "{{ data }}"
 return = "{{ result | watch('.node-version') | poll('300s') | nearest }}"
@@ -106,8 +111,8 @@ comb get hosts
 ```
 
 ```
-mtime=1777558367
-size=213
+mtime  1777558367
+size   213
 ```
 
 ## Missing files

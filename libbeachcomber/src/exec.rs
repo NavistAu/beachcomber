@@ -1,5 +1,5 @@
-//! Spawn engine backing the `exec()` jinja function, registered in
-//! `engine::build_engine_env`.
+//! Spawn engine backing the `_.exec()` and `_.execa()` jinja functions, registered
+//! in `engine::engine_env`.
 //!
 //! [`run`] spawns one argv command in its own process group, writes+closes
 //! stdin, and drains stdout/stderr concurrently — each on its own thread —
@@ -24,7 +24,7 @@
 //!   The child is spawned in its own process group
 //!   (`CommandExt::process_group(0)`), and this function kills the whole
 //!   group (`libc::killpg`, SIGKILL) once the primary child is done —
-//!   **on every outcome, including a clean exit**: an `exec()` call on a
+//!   **on every outcome, including a clean exit**: an `_.exec()` call on a
 //!   statusline render path has no legitimate reason to leave a daemon
 //!   child running past its own return, so this module doesn't try to
 //!   support that. Even so, a reader thread's final receive is bounded by
@@ -38,7 +38,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -57,16 +57,18 @@ pub(crate) const MAX_EXEC_STDOUT: usize = 1 << 20;
 const POLL_INTERVAL_MIN: Duration = Duration::from_millis(1);
 const POLL_INTERVAL_MAX: Duration = Duration::from_millis(10);
 
-/// How much of stderr a failure message keeps, in bytes (may split a
-/// multi-byte UTF-8 sequence at the boundary; decoded lossily).
+/// How much of stderr a failure message keeps, in bytes: the *tail*, since a
+/// command's error is usually its last line. The cut moves forward to a UTF-8
+/// character boundary, so the message may keep slightly fewer bytes.
 const STDERR_ERROR_BYTES: usize = 512;
 
-/// How much of stderr the reader thread *retains* while draining — a small
-/// multiple of [`STDERR_ERROR_BYTES`], generous enough that the final
-/// truncation in [`failure_message`] is never starved of material, but
-/// bounded so a chatty child's stderr can't grow this buffer unboundedly.
-/// The reader keeps reading past this limit (a child that fills its stderr
-/// pipe and blocks on it would never finish), it just stops appending.
+/// How much of stderr the reader thread *retains* while draining — the last
+/// this-many bytes, a small multiple of [`STDERR_ERROR_BYTES`], generous
+/// enough that the final truncation in [`failure_message`] is never starved
+/// of material, but bounded so a chatty child's stderr can't grow this buffer
+/// unboundedly. The reader keeps reading past this limit (a child that fills
+/// its stderr pipe and blocks on it would never finish), discarding the
+/// oldest bytes as new ones arrive.
 const STDERR_RETENTION_BYTES: usize = STDERR_ERROR_BYTES * 4;
 
 /// Bound on the final stdout/stderr handoff after the process group has
@@ -80,9 +82,6 @@ const READER_JOIN_GRACE: Duration = Duration::from_millis(300);
 /// directory is `cwd` when set.
 pub(crate) struct ExecRequest<'a> {
     pub cmd: &'a str,
-    /// What failure messages call the command when `cmd` alone would
-    /// mislead (a script run as `sh -c`); `cmd` when `None`.
-    pub label: Option<&'a str>,
     pub args: &'a [String],
     pub stdin: Option<&'a str>,
     pub timeout: Duration,
@@ -101,17 +100,36 @@ enum Outcome {
     WaitFailed(std::io::Error),
 }
 
+/// What a run that was accepted left behind: how it ended, stdout and stderr
+/// decoded as [`clean_stdout`] does.
+pub(crate) struct Ran {
+    /// The exit code; none when a signal ended the process.
+    pub code: Option<i32>,
+    /// The signal that ended the process, if one did.
+    pub signal: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// [`run_with`] where only a zero exit is accepted: `_.exec()`. Returns stdout.
+pub(crate) fn run(req: &ExecRequest) -> Result<String, String> {
+    run_with(req, ExitStatus::success).map(|ran| ran.stdout)
+}
+
 /// Spawn `req.cmd` with `req.args`, write+close stdin, and drain stdout and
 /// stderr concurrently while polling for exit or `req.timeout_ms`. See the
 /// module doc for the full bounded-deadline contract.
 ///
-/// On success, stdout is decoded lossy-UTF-8 with at most one trailing `\n`
-/// (and a preceding `\r`, if present) stripped. On failure, the error names
-/// the command (`req.label`, else `req.cmd`), what happened (a non-zero exit status, a timeout, an oversized
-/// stdout, or the spawn `io::Error`), and stderr truncated to
-/// [`STDERR_ERROR_BYTES`].
-pub(crate) fn run(req: &ExecRequest) -> Result<String, String> {
-    let name = req.label.unwrap_or(req.cmd);
+/// An exit `accept` approves is a success: stdout is decoded lossy-UTF-8 with
+/// at most one trailing `\n` (and a preceding `\r`, if present) stripped. On
+/// failure, the error names the whole argv as run ([`argv_text`]), what
+/// happened (an exit `accept` refused, a timeout, an oversized stdout, or the
+/// spawn `io::Error`), and [`STDERR_ERROR_BYTES`] of stderr.
+pub(crate) fn run_with(
+    req: &ExecRequest,
+    accept: impl Fn(&ExitStatus) -> bool,
+) -> Result<Ran, String> {
+    let name = &argv_text(req.cmd, req.args);
     let mut command = Command::new(req.cmd);
     command
         .args(req.args)
@@ -219,7 +237,7 @@ pub(crate) fn run(req: &ExecRequest) -> Result<String, String> {
     // successful exit nor a slow oversized writer's timeout can mask an
     // oversized stdout.
     let outcome = match outcome {
-        Outcome::Exited(status) if status.success() && stdout_capped.load(Ordering::Relaxed) => {
+        Outcome::Exited(status) if accept(&status) && stdout_capped.load(Ordering::Relaxed) => {
             Outcome::Capped
         }
         Outcome::TimedOut if stdout_capped.load(Ordering::Relaxed) => Outcome::Capped,
@@ -227,8 +245,13 @@ pub(crate) fn run(req: &ExecRequest) -> Result<String, String> {
     };
 
     match outcome {
-        Outcome::Exited(status) if status.success() => {
-            stdout_outcome(stdout_result, name, &stderr_buf)
+        Outcome::Exited(status) if accept(&status) => {
+            stdout_outcome(stdout_result, name, &stderr_buf).map(|stdout| Ran {
+                code: status.code(),
+                signal: status.signal(),
+                stdout,
+                stderr: clean_stdout(&stderr_buf),
+            })
         }
         Outcome::Exited(status) => Err(failure_message(name, format!("{status}"), &stderr_buf)),
         Outcome::TimedOut => Err(failure_message(
@@ -250,7 +273,7 @@ pub(crate) fn run(req: &ExecRequest) -> Result<String, String> {
 }
 
 /// Turn the stdout reader's final receive into the success/failure result a
-/// clean exit reports. `Ok` means the reader actually sent its buffer back;
+/// accepted exit reports. `Ok` means the reader actually sent its buffer back;
 /// a `Timeout` (abandoned after [`READER_JOIN_GRACE`]) or `Disconnected`
 /// (reader thread panicked) must still be a *failure*, not an empty
 /// success — a descendant that outlived the process-group kill may be
@@ -319,9 +342,9 @@ where
                 Ok(0) => break,
                 Ok(n) => {
                     total += n;
-                    if buf.len() < retain_limit {
-                        let keep = (retain_limit - buf.len()).min(n);
-                        buf.extend_from_slice(&chunk[..keep]);
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.len() > retain_limit {
+                        buf.drain(..buf.len() - retain_limit);
                     }
                     if let Some(capped) = &hard_cap
                         && total > retain_limit
@@ -354,6 +377,28 @@ fn clean_stdout(buf: &[u8]) -> String {
     s
 }
 
+/// `cmd` and `args` as one line a shell would split back into the same argv:
+/// a word that is empty or holds anything outside a safe set is
+/// single-quoted ([`crate::render::shell_quote`]).
+fn argv_text(cmd: &str, args: &[String]) -> String {
+    let safe = |w: &str| {
+        !w.is_empty()
+            && w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-./:=@%+,".contains(c))
+    };
+    std::iter::once(cmd)
+        .chain(args.iter().map(String::as_str))
+        .map(|w| {
+            if safe(w) {
+                w.to_string()
+            } else {
+                crate::render::shell_quote(w)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn failure_message(cmd: &str, reason: String, stderr: &[u8]) -> String {
     let stderr_trunc = truncate_lossy(stderr, STDERR_ERROR_BYTES);
     if stderr_trunc.is_empty() {
@@ -364,11 +409,11 @@ fn failure_message(cmd: &str, reason: String, stderr: &[u8]) -> String {
 }
 
 fn truncate_lossy(bytes: &[u8], limit: usize) -> String {
-    let slice = if bytes.len() > limit {
-        &bytes[..limit]
-    } else {
-        bytes
-    };
+    let mut slice = &bytes[bytes.len().saturating_sub(limit)..];
+    // Don't start mid-character: skip UTF-8 continuation bytes.
+    while slice.len() < bytes.len() && slice.first().is_some_and(|b| b & 0xC0 == 0x80) {
+        slice = &slice[1..];
+    }
     String::from_utf8_lossy(slice).into_owned()
 }
 
@@ -385,7 +430,6 @@ mod tests {
     fn echo_roundtrip_strips_trailing_newline() {
         let req = ExecRequest {
             cmd: "/bin/echo",
-            label: None,
             args: &["hello".to_string()],
             stdin: None,
             timeout: Duration::from_millis(1000),
@@ -399,7 +443,6 @@ mod tests {
     fn stdin_roundtrip_via_cat() {
         let req = ExecRequest {
             cmd: "cat",
-            label: None,
             args: &[],
             stdin: Some("round trip"),
             timeout: Duration::from_millis(1000),
@@ -416,7 +459,6 @@ mod tests {
         // `stdin` is `None`, not left open until the child times out.
         let req = ExecRequest {
             cmd: "cat",
-            label: None,
             args: &[],
             stdin: None,
             timeout: Duration::from_millis(1000),
@@ -442,7 +484,6 @@ mod tests {
         let payload = "x".repeat(256 * 1024);
         let req = ExecRequest {
             cmd: "cat",
-            label: None,
             args: &[],
             stdin: Some(&payload),
             timeout: Duration::from_millis(3000),
@@ -468,7 +509,6 @@ mod tests {
         let payload = "x".repeat(256 * 1024);
         let req = ExecRequest {
             cmd: "sh",
-            label: None,
             args: &["-c".to_string(), "sleep 3".to_string()],
             stdin: Some(&payload),
             timeout: Duration::from_millis(50),
@@ -494,7 +534,6 @@ mod tests {
         // even though the command we asked for already finished.
         let req = ExecRequest {
             cmd: "sh",
-            label: None,
             args: &["-c".to_string(), "sleep 3 & echo started".to_string()],
             stdin: None,
             timeout: Duration::from_millis(200),
@@ -515,7 +554,6 @@ mod tests {
     fn nonzero_exit_error_carries_stderr() {
         let req = ExecRequest {
             cmd: "sh",
-            label: None,
             args: &["-c".to_string(), "echo boom >&2; exit 3".to_string()],
             stdin: None,
             timeout: Duration::from_millis(1000),
@@ -532,10 +570,72 @@ mod tests {
     }
 
     #[test]
+    fn failure_names_the_whole_argv_quoted() {
+        let req = ExecRequest {
+            cmd: "sh",
+            args: &[
+                "-c".to_string(),
+                "exit 4".to_string(),
+                "it's".to_string(),
+                String::new(),
+                "plain".to_string(),
+            ],
+            stdin: None,
+            timeout: Duration::from_millis(1000),
+            env: &test_env(),
+            cwd: None,
+        };
+        let err = run(&req).unwrap_err();
+        assert_eq!(err, r"`sh -c 'exit 4' 'it'\''s' '' plain`: exit status: 4");
+    }
+
+    #[test]
+    fn spawn_failure_names_the_whole_argv() {
+        let req = ExecRequest {
+            cmd: "definitely-not-a-real-command-xyz",
+            args: &["--flag".to_string(), "two words".to_string()],
+            stdin: None,
+            timeout: Duration::from_millis(1000),
+            env: &test_env(),
+            cwd: None,
+        };
+        let err = run(&req).unwrap_err();
+        assert!(
+            err.starts_with(
+                "`definitely-not-a-real-command-xyz --flag 'two words'`: failed to spawn: "
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn long_stderr_error_keeps_the_tail() {
+        let req = ExecRequest {
+            cmd: "sh",
+            args: &[
+                "-c".to_string(),
+                "head -c 3000 /dev/zero | tr '\\0' x >&2; echo; echo FINAL-MARKER >&2; exit 1"
+                    .to_string(),
+            ],
+            stdin: None,
+            timeout: Duration::from_millis(5000),
+            env: &test_env(),
+            cwd: None,
+        };
+        let err = run(&req).unwrap_err();
+        assert!(err.contains("FINAL-MARKER"), "tail must survive: {err}");
+        // The stderr part is bounded; the command before it is named whole.
+        let stderr_part = err
+            .rsplit_once("exit status: 1: ")
+            .expect("stderr follows")
+            .1;
+        assert!(stderr_part.len() <= STDERR_ERROR_BYTES, "bounded: {err}");
+    }
+
+    #[test]
     fn spawn_failure_for_nonexistent_command() {
         let req = ExecRequest {
             cmd: "definitely-not-a-real-command-xyz",
-            label: None,
             args: &[],
             stdin: None,
             timeout: Duration::from_millis(1000),
@@ -550,7 +650,6 @@ mod tests {
     fn timeout_kills_child() {
         let req = ExecRequest {
             cmd: "sh",
-            label: None,
             args: &["-c".to_string(), "sleep 5".to_string()],
             stdin: None,
             timeout: Duration::from_millis(20),
@@ -575,7 +674,6 @@ mod tests {
         // proves stdout and stderr are drained concurrently.
         let req = ExecRequest {
             cmd: "sh",
-            label: None,
             args: &["-c".to_string(), "head -c 2000000 /dev/zero".to_string()],
             stdin: None,
             timeout: Duration::from_millis(5000),
@@ -601,7 +699,6 @@ mod tests {
         // bring the deadline forward of the cap.
         let req = ExecRequest {
             cmd: "sh",
-            label: None,
             args: &[
                 "-c".to_string(),
                 "head -c 2000000 /dev/zero; sleep 30".to_string(),
@@ -620,6 +717,31 @@ mod tests {
             "took {:?}",
             start.elapsed()
         );
+    }
+
+    fn sh(script: &str) -> Result<Ran, String> {
+        let req = ExecRequest {
+            cmd: "sh",
+            args: &["-c".to_string(), script.to_string()],
+            stdin: None,
+            timeout: Duration::from_millis(1000),
+            env: &test_env(),
+            cwd: None,
+        };
+        run_with(&req, |_| true)
+    }
+
+    #[test]
+    fn an_accepted_nonzero_exit_keeps_its_streams() {
+        let ran = sh("echo out; echo err >&2; exit 1").unwrap();
+        assert_eq!((ran.code, ran.signal), (Some(1), None));
+        assert_eq!((ran.stdout.as_str(), ran.stderr.as_str()), ("out", "err"));
+    }
+
+    #[test]
+    fn a_signal_is_a_result_with_no_code() {
+        let ran = sh("kill -9 $$").unwrap();
+        assert_eq!((ran.code, ran.signal), (None, Some(9)));
     }
 
     #[test]

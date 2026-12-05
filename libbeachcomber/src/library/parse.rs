@@ -2,28 +2,31 @@
 //! `fromyaml`, `regex_search` and `regex_replace`.
 
 use super::{UNDEFINED, arguments, is_absent, is_absent_text, text, whole};
-use crate::engine::{EngineCtx, op_error};
-use minijinja::value::{Kwargs, Rest, Value as MjValue};
+use crate::engine::op_error;
+use minijinja::value::{Kwargs, Rest, Serde, Value as MjValue};
 use minijinja::{Environment, Error, ErrorKind};
-use std::sync::Arc;
 
-pub(super) fn add_fromjson(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
-    env.add_filter("fromjson", fromjson_filter);
+pub(super) fn add_fromjson(env: &mut Environment<'_>) {
+    env.add_filter("fromjson", |value: MjValue, kwargs: Kwargs| {
+        let strict = kwargs.get::<Option<bool>>("strict")?.unwrap_or(true);
+        kwargs.assert_all_used()?;
+        fromjson_filter(value, strict)
+    });
 }
 
-pub(super) fn add_fromtoml(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_fromtoml(env: &mut Environment<'_>) {
     env.add_filter("fromtoml", fromtoml);
 }
 
-pub(super) fn add_fromyaml(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_fromyaml(env: &mut Environment<'_>) {
     env.add_filter("fromyaml", fromyaml);
 }
 
-pub(super) fn add_regex_search(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_regex_search(env: &mut Environment<'_>) {
     env.add_filter("regex_search", regex_search);
 }
 
-pub(super) fn add_regex_replace(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_regex_replace(env: &mut Environment<'_>) {
     env.add_filter(
         "regex_replace",
         |value: MjValue, args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
@@ -38,7 +41,7 @@ pub(super) fn add_regex_replace(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
     );
 }
 
-pub(super) fn add_fromini(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_fromini(env: &mut Environment<'_>) {
     env.add_filter("fromini", fromini);
 }
 
@@ -47,14 +50,29 @@ pub(super) fn add_fromini(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
 ///
 /// Text that is not JSON is an `InvalidOperation` error carrying serde's
 /// message, so a tool that printed something else fails at the filter rather
-/// than rendering `undefined` three attributes later.
-fn fromjson_filter(value: MjValue) -> Result<MjValue, Error> {
+/// than rendering `undefined` three attributes later. `strict=false` makes
+/// such text absent instead (a loop over many files survives one caught
+/// mid-write) and raises a warning, naming the text's start, for `comb get -v`.
+fn fromjson_filter(value: MjValue, strict: bool) -> Result<MjValue, Error> {
     if is_absent_text(&value) {
         return Ok(UNDEFINED);
     }
-    serde_json::from_str::<serde_json::Value>(&text("fromjson", &value)?)
-        .map(|v| MjValue::from_serialize(&v))
-        .map_err(|e| Error::new(ErrorKind::InvalidOperation, format!("fromjson(): {e}")))
+    let src = text("fromjson", &value)?;
+    match serde_json::from_str::<serde_json::Value>(&src) {
+        Ok(v) => Ok(MjValue::from(Serde(&v))),
+        Err(e) if strict => Err(Error::new(
+            ErrorKind::InvalidOperation,
+            format!("fromjson(): {e}"),
+        )),
+        Err(e) => {
+            let head: String = src.chars().take(40).collect();
+            super::log::raise(
+                crate::protocol::Level::Warn,
+                &format!("fromjson(): skipped text that is not JSON ({e}): '{head}'"),
+            );
+            Ok(UNDEFINED)
+        }
+    }
 }
 
 /// `s | fromini`: section -> {key: string}. Keys before any section land
@@ -78,7 +96,7 @@ fn fromini(value: MjValue) -> Result<MjValue, Error> {
             table[k] = serde_json::Value::String(v.to_string());
         }
     }
-    Ok(MjValue::from_serialize(serde_json::Value::Object(out)))
+    Ok(MjValue::from(Serde(serde_json::Value::Object(out))))
 }
 
 /// `s | fromtoml`: a TOML document as a map. A datetime is its text.
@@ -86,10 +104,14 @@ fn fromtoml(value: MjValue) -> Result<MjValue, Error> {
     if is_absent_text(&value) {
         return Ok(UNDEFINED);
     }
-    let doc: toml::Table = text("fromtoml", &value)?
-        .parse()
-        .map_err(|e: toml::de::Error| op_error(format!("fromtoml(): {}", e.message())))?;
-    Ok(MjValue::from_serialize(toml_json(toml::Value::Table(doc))))
+    let src = text("fromtoml", &value)?;
+    let doc: toml::Table = src.parse().map_err(|e: toml::de::Error| {
+        op_error(format!(
+            "fromtoml(): {}",
+            crate::toml_text::reason(&e, &src)
+        ))
+    })?;
+    Ok(MjValue::from(Serde(toml_json(toml::Value::Table(doc)))))
 }
 
 fn toml_json(v: toml::Value) -> serde_json::Value {
@@ -101,7 +123,7 @@ fn toml_json(v: toml::Value) -> serde_json::Value {
             serde_json::Number::from_f64(f).map_or_else(|| J::String(f.to_string()), J::Number)
         }
         toml::Value::Boolean(b) => J::Bool(b),
-        toml::Value::Datetime(d) => J::String(d.to_string()),
+        toml::Value::Datetime(d) => J::String(crate::toml_text::datetime(&d)),
         toml::Value::Array(a) => J::Array(a.into_iter().map(toml_json).collect()),
         toml::Value::Table(t) => J::Object(t.into_iter().map(|(k, v)| (k, toml_json(v))).collect()),
     }
@@ -117,7 +139,7 @@ fn fromyaml(value: MjValue) -> Result<MjValue, Error> {
         .map_err(|e| op_error(format!("fromyaml(): {e}")))?;
     match docs.len() {
         0 => Ok(UNDEFINED),
-        1 => Ok(MjValue::from_serialize(yaml_json(docs.remove(0))?)),
+        1 => Ok(MjValue::from(Serde(yaml_json(docs.remove(0))?))),
         n => Err(op_error(format!("fromyaml(): {n} documents; expected one"))),
     }
 }
@@ -182,11 +204,11 @@ fn regex_search(value: MjValue, pattern_arg: MjValue) -> Result<MjValue, Error> 
     }
     let s = text("regex_search", &value)?;
     Ok(re.captures(&s).map_or(UNDEFINED, |caps| {
-        MjValue::from_serialize(
+        MjValue::from(Serde(
             caps.iter()
                 .map(|g| g.map(|m| m.as_str()))
                 .collect::<Vec<_>>(),
-        )
+        ))
     }))
 }
 
@@ -221,14 +243,15 @@ fn regex_replace(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::build_engine_env;
+    use crate::engine::engine_env;
     use crate::library::testing::eval_json;
 
     #[test]
     fn fromjson_parses_an_object_that_round_trips() {
-        let v = fromjson_filter(MjValue::from(
-            r#"{"context": "mycluster", "nodes": [1, 2]}"#,
-        ))
+        let v = fromjson_filter(
+            MjValue::from(r#"{"context": "mycluster", "nodes": [1, 2]}"#),
+            true,
+        )
         .unwrap();
         assert_eq!(
             serde_json::to_value(&v).unwrap(),
@@ -239,7 +262,7 @@ mod tests {
     #[test]
     fn fromjson_result_is_navigable_in_an_expression() {
         // The shipped `talos.toml` shape: parse a tool's JSON, then read one key.
-        let env = build_engine_env(Default::default());
+        let env = engine_env();
         let expr = env.compile_expression("(s | fromjson).context").unwrap();
         let out = expr
             .eval(minijinja::context! { s => r#"{"context": "mycluster", "roles": null}"# })
@@ -249,12 +272,38 @@ mod tests {
 
     #[test]
     fn fromjson_rejects_text_that_is_not_json() {
-        let err = fromjson_filter(MjValue::from("error: current-context is not set")).unwrap_err();
+        let err =
+            fromjson_filter(MjValue::from("error: current-context is not set"), true).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidOperation);
         assert!(
             err.to_string().contains("fromjson():"),
             "error should name the filter, got: {err}"
         );
+    }
+
+    #[test]
+    fn fromjson_lenient_is_absent_and_warns() {
+        let ((lenient, strict), log) =
+            super::super::log::capture(crate::protocol::Level::Warn, "t", false, || {
+                let env = engine_env();
+                let ev = |e: &str| {
+                    env.compile_expression(e)
+                        .unwrap()
+                        .eval(minijinja::context! { s => r#"{"a": "#, g => r#"{"a": 1}"# })
+                };
+                assert_eq!(
+                    ev("(g | fromjson(strict=false)).a").unwrap().to_string(),
+                    "1"
+                );
+                (
+                    ev("(s | fromjson(strict=false)) is undefined"),
+                    ev("s | fromjson"),
+                )
+            });
+        assert!(lenient.unwrap().is_true());
+        assert!(strict.is_err());
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(log[0].msg.contains("{\"a\": "), "{}", log[0].msg);
     }
 
     #[test]
@@ -296,7 +345,7 @@ mod tests {
         let e = err("[1] | fromtoml");
         assert!(e.contains("fromtoml(): expected text"), "{e}");
         for absent in ["''", "none", "nope"] {
-            assert_eq!(ok(&format!("({absent} | fromtoml) is undefined")), "true");
+            assert_eq!(ok(&format!("({absent} | fromtoml) is undefined")), "True");
         }
     }
 
@@ -329,7 +378,7 @@ mod tests {
         for absent in ["''", "none", "nope", "'# only a comment\\n'"] {
             assert_eq!(
                 ok(&format!("({absent} | fromyaml) is undefined")),
-                "true",
+                "True",
                 "{absent}"
             );
         }
@@ -362,11 +411,11 @@ mod tests {
 
     #[test]
     fn regex_search_without_a_match_or_subject_is_undefined() {
-        assert_eq!(ok("('abc' | regex_search('z')) is undefined"), "true");
-        assert_eq!(ok("(none | regex_search('a')) is undefined"), "true");
-        assert_eq!(ok("(nope | regex_search('a')) is undefined"), "true");
-        assert_eq!(ok("('' | regex_search('a')) is undefined"), "true");
-        assert_eq!(ok("('' | regex_search('^')) is defined"), "true");
+        assert_eq!(ok("('abc' | regex_search('z')) is undefined"), "True");
+        assert_eq!(ok("(none | regex_search('a')) is undefined"), "True");
+        assert_eq!(ok("(nope | regex_search('a')) is undefined"), "True");
+        assert_eq!(ok("('' | regex_search('a')) is undefined"), "True");
+        assert_eq!(ok("('' | regex_search('^')) is defined"), "True");
     }
 
     #[test]
@@ -406,8 +455,8 @@ mod tests {
 
     #[test]
     fn regex_replace_checks_its_arguments_first() {
-        assert_eq!(ok("(none | regex_replace('a', 'b')) is undefined"), "true");
-        assert_eq!(ok("(nope | regex_replace('a', 'b')) is undefined"), "true");
+        assert_eq!(ok("(none | regex_replace('a', 'b')) is undefined"), "True");
+        assert_eq!(ok("(nope | regex_replace('a', 'b')) is undefined"), "True");
         for subject in ["'abc'", "none"] {
             let e = err(&format!("{subject} | regex_replace('(', 'x')"));
             assert!(e.contains("regex_replace(): invalid pattern"), "{e}");

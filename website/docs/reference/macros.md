@@ -59,7 +59,9 @@ usage = '''
 [WARN] local    config(~/.config/beachcomber/config.toml): [client.providers.scanline] macro.rate: unknown macro library 'scanline:macro.theme' (no layer declares it)
 ```
 
-- A library that does not compile, or prints, is an error, and it is not seeded.
+- A library that does not compile, or prints, is a configuration error: the daemon runs without that library (a
+  running daemon keeps the one it had), a template importing it fails where it renders, and a `put` of one is refused.
+  See [Configuration Reference: Errors](./configuration-reference.md#errors).
 - One that imports a library no layer declares is a warning: a later `put` may declare it.
 
 `comb status -a`, or `--filter facet=macro`, shows one row per library per layer, its SOURCE the file or `put`.
@@ -88,7 +90,7 @@ A client template imports a library by its address, written as a string:
   `<p>:template`, `comb eval`, `-f`, a `comb status` row, and an SDK's `get` and `eval`.
 - A library is something a value depends on: `comb watch` follows it, so editing the library re-renders the watch.
   It is text, like a template, so its age is not the value's.
-- `exec()` in a macro runs only where the importing render may run it.
+- `_.exec()` in a macro runs only where the importing render may run it.
 
 What fails:
 

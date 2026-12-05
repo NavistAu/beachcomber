@@ -82,7 +82,7 @@ fn a_held_registration_is_pending_and_waits_for_no_one() {
         let (_events, rx) = tokio::sync::mpsc::channel(1);
         scheduler.use_watcher(FsWatcher::with_backend(Box::new(Held(gate.clone()))), rx);
         rt.spawn(scheduler.run());
-        Server::new(sock.clone(), cache, registry, Some(handle), watchers)
+        Server::new(sock.clone(), cache, registry, handle, watchers)
             .spawn()
             .unwrap();
     }
@@ -179,12 +179,14 @@ fn a_watch_that_fails_is_shown_and_tried_again_on_a_later_read() {
     );
 
     unlock();
-    // A read asks again once the failure is `WATCH_RETRY_INTERVAL` old.
+    // A read asks again once the failure is `WATCH_RETRY_INTERVAL` old: the
+    // daemon's clock is moved on by that much rather than waited out.
+    d.advance(WATCH_RETRY_INTERVAL);
     poll_until(
         "introspect watches",
         "the watch Active after a later read",
-        WATCH_RETRY_INTERVAL + Duration::from_secs(10),
-        Duration::from_millis(100),
+        Duration::from_secs(10),
+        Duration::from_millis(5),
         || {
             ask(&sock, get.clone());
             watches(&sock)
@@ -296,6 +298,21 @@ fn a_watch_goes_when_its_instance_decays_and_a_read_brings_it_back() {
         || watches(&sock),
         Vec::is_empty,
     );
+    // The providers listing puts the decay on that provider alone.
+    let listing = ask(&sock, json!({"op": "introspect", "subject": "providers"}));
+    let in_backoff: Vec<(&str, &str)> = listing["data"]["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| !p["in_backoff"].is_null())
+        .map(|p| {
+            (
+                p["name"].as_str().unwrap(),
+                p["in_backoff"]["stage"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(in_backoff, [("w", "Decay1")], "{listing}");
 
     std::fs::write(&file, "2").unwrap();
     assert_eq!(

@@ -21,9 +21,11 @@
 use crate::cache::{Cache, RecordFreshness, RecordState};
 use crate::provider::Value;
 use crate::provider::registry::{CalleeMap, ProviderRegistry};
+use crate::query::Dir;
 use crate::run::{Cycle, Outcome, Want};
 use crate::scheduler::lifecycle::Key;
 use libbeachcomber::eval::{Probe, undeclared_names};
+use libbeachcomber::merge::deep_merge;
 use serde_json::Value as Json;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -32,6 +34,10 @@ thread_local! {
     /// Why the last call on this thread failed, for the run that made it to
     /// report: see [`ran`].
     static FAILED_CALL: RefCell<Option<String>> = const { RefCell::new(None) };
+
+    /// Whether the last run on this thread failed with `log.fatal`: see
+    /// [`ran`].
+    static FATAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 
     /// The instances running on this thread, outermost first: the innermost is
     /// the caller of any call made now.
@@ -97,12 +103,11 @@ fn is_running(provider: &str, source: &str) -> bool {
 
 /// Note, against the run in progress on this thread, that it called
 /// `provider`'s `source` at the instances of `chain`.
-fn note_call(provider: &str, source: &str, chain: &[Option<String>]) {
+fn note_call(provider: &str, source: &str, chain: &[Dir]) {
     RUNNING.with(|r| {
         if let Some(frame) = r.borrow_mut().last_mut() {
-            frame
-                .called
-                .insert((provider.into(), source.into()), chain.to_vec());
+            let roots = chain.iter().cloned().map(Dir::into_address).collect();
+            frame.called.insert((provider.into(), source.into()), roots);
         }
     });
 }
@@ -112,13 +117,20 @@ pub fn instance_key(provider: &str, source_name: &str, root: Option<&str>) -> Ke
     Key {
         provider: provider.to_string(),
         path: root.map(str::to_string),
-        source: source_name.to_string(),
+        source: crate::cache::Origin::source(source_name),
         node: String::new(),
     }
 }
 
-/// Whether the instance has failed enough times in a row that its failback
-/// holds it back until the backoff ends.
+/// The run on this thread has failed with `log.fatal`.
+pub fn mark_fatal() {
+    FATAL.set(true);
+}
+
+/// Whether the instance is held back: it has failed enough times in a row
+/// that its failback holds it until the backoff ends, or a `log.fatal` has
+/// stopped it, which no time ends. A stopped instance whose failed run's
+/// inputs have changed since is re-armed here, one `stat` each, and runs.
 pub fn in_failback_backoff(
     registry: &ProviderRegistry,
     provider: &str,
@@ -129,8 +141,8 @@ pub fn in_failback_backoff(
         .failures
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&instance_key(provider, source_name, root))
-        .is_some_and(|state| state.is_suppressed())
+        .get_mut(&instance_key(provider, source_name, root))
+        .is_some_and(|state| state.holds_back())
 }
 
 /// A Source's record as a call finds it, and how old it is.
@@ -172,12 +184,12 @@ pub fn source_call(
             "sources: {provider}.{source}: no such source"
         )));
     }
-    // A disabled provider produces nothing: a miss.
-    if registry.is_disabled(provider) {
+    // A disabled provider or Source produces nothing: a miss.
+    if registry.is_disabled(provider) || registry.is_source_disabled(provider, source) {
         return Ok(None);
     }
-    let entry = entry.and_then(crate::query::address_of);
-    Ok(kept_chain(registry, provider, source, entry.as_deref())?
+    let entry = Dir::named(entry, registry.home());
+    Ok(kept_chain(registry, provider, source, &entry)?
         .and_then(|chain| stored(cache, provider, source, &chain)))
 }
 
@@ -206,7 +218,8 @@ pub fn run_call(
     if is_running(provider, source) {
         return Err(itself());
     }
-    let chain = match warm_called(registry, cache, provider, source, entry) {
+    let arrived = tokio::time::Instant::now();
+    let chain = match warm_chain(registry, cache, provider, source, entry, arrived) {
         Ok(chain) => chain,
         Err(Unwarmed::Cycle) => return Err(itself()),
         Err(Unwarmed::Fault(message)) => return Err(call_error(message)),
@@ -214,7 +227,7 @@ pub fn run_call(
     Ok(stored(cache, provider, source, &chain))
 }
 
-/// Why [`warm_called`] could not bring a chain up to date.
+/// Why [`warm_chain`] could not bring a chain up to date.
 enum Unwarmed {
     /// Waiting for a run would close a ring of runs waiting on one another.
     Cycle,
@@ -231,30 +244,34 @@ enum Unwarmed {
 /// wait for would defeat the record's validity. A disabled provider has no
 /// instances: nothing of it runs, and the call is noted all the same, with
 /// none, since what the caller stored depends on the answer and switching the
-/// provider on changes it.
-fn warm_called(
+/// provider on changes it. An instance whose Source watches its tree is
+/// checked once the file events from before `arrived` are heard, as a read of
+/// it would be ([`tree_barrier`]).
+fn warm_chain(
     registry: &Arc<ProviderRegistry>,
     cache: &Arc<Cache>,
     provider: &str,
     source: &str,
     entry: Option<&str>,
-) -> Result<Vec<Option<String>>, Unwarmed> {
-    if registry.is_disabled(provider) {
+    arrived: tokio::time::Instant,
+) -> Result<Vec<Dir>, Unwarmed> {
+    if registry.is_disabled(provider) || registry.is_source_disabled(provider, source) {
         note_call(provider, source, &[]);
         return Ok(Vec::new());
     }
-    let entry = entry.and_then(crate::query::address_of);
-    let chain = crate::query::instance_chain(registry, provider, source, entry.as_deref())
+    let entry = Dir::named(entry, registry.home());
+    let chain = crate::query::instance_chain(registry, provider, source, &entry)
         .map_err(Unwarmed::Fault)?;
     for root in &chain {
-        let root = root.as_deref();
+        let root = root.address();
         // A valid instance is the common call: answered before anything
         // shared is locked.
-        let want = match cache.record_state(provider, root, source) {
-            RecordState::Valid => continue,
-            RecordState::Cold => Want::Cold,
-            RecordState::Invalid => Want::Changed,
-            RecordState::Stale => Want::Any,
+        if let Some(barrier) = tree_barrier(registry, cache, provider, source, root) {
+            crate::run::block_on(barrier.pass(arrived));
+        }
+        let Some(want) = Want::for_read(record_state(registry, cache, provider, source, root))
+        else {
+            continue;
         };
         let key = instance_key(provider, source, root);
         let Some(run) = registry.runs().start(want, registry, cache, &key) else {
@@ -276,46 +293,120 @@ fn warm_called(
     Ok(chain)
 }
 
-/// The stored records of `provider`'s Source `source` at the instances of
-/// `chain` (nearest first), merged nearest-first; `None` when nothing is
-/// stored.
-fn stored(
+/// What a read finds of the record of `provider`'s Source `source` at `root`,
+/// counting what its last run called: a valid record whose callee has an
+/// input changed, or was stored with a new value after it, is
+/// [`RecordState::Invalid`], through any number of calls between Sources. A
+/// callee past its lifetime, or with nothing stored, leaves it as it is: the
+/// caller's own lifetime stands for those.
+pub fn record_state(
+    registry: &ProviderRegistry,
     cache: &Cache,
     provider: &str,
     source: &str,
-    chain: &[Option<String>],
-) -> Option<CalledRecord> {
-    let mut merged = Json::Object(Default::default());
+    root: Option<&str>,
+) -> RecordState {
+    let own = cache.record_state(provider, root, source);
+    if own == RecordState::Valid
+        && callee_moved(registry, cache, provider, source, root, &mut Vec::new())
+    {
+        RecordState::Invalid
+    } else {
+        own
+    }
+}
+
+/// Whether a callee of the instance at `root`, or of its callees, changed
+/// since the instance's record was stored. `seen` stops a ring of calls.
+// shortcut: a callee that changes while its caller runs, after the call, is
+// older than the caller's record and goes unseen until the caller's next run;
+// stamp each call with the callee's value if that window matters.
+fn callee_moved(
+    registry: &ProviderRegistry,
+    cache: &Cache,
+    provider: &str,
+    source: &str,
+    root: Option<&str>,
+    seen: &mut Vec<Key>,
+) -> bool {
+    let Some(called) = registry.callees_of(provider, source, root) else {
+        return false;
+    };
+    let key = instance_key(provider, source, root);
+    if seen.contains(&key) {
+        return false;
+    }
+    seen.push(key);
+    let Some(stored) = cache
+        .get_source(provider, root, source)
+        .map(|r| r.last_refreshed)
+    else {
+        return false;
+    };
+    called.iter().any(|((p, s), roots)| {
+        roots.iter().any(|r| {
+            let r = r.as_deref();
+            cache.record_state(p, r, s) == RecordState::Invalid
+                || cache.changed_at(p, r, s).is_some_and(|at| at > stored)
+                || callee_moved(registry, cache, p, s, r, seen)
+        })
+    })
+}
+
+/// The barrier a check of the instance at `root` waits on first, when its
+/// Source watches its tree and that tree is watched: a change in the tree,
+/// which no stat sees, is then in the record's state. `None` when there is
+/// nothing to wait for.
+pub fn tree_barrier<'c>(
+    registry: &ProviderRegistry,
+    cache: &'c Cache,
+    provider: &str,
+    source: &str,
+    root: Option<&str>,
+) -> Option<&'c Arc<crate::watcher::Barrier>> {
+    let watches = registry
+        .source_at(provider, source, root)
+        .is_some_and(|s| crate::provider::watches_tree(&s.metadata().schedule));
+    (watches && cache.tree_is_watched(provider, root, source))
+        .then(|| cache.barrier())
+        .flatten()
+}
+
+/// The stored records of `provider`'s Source `source` at the instances of
+/// `chain` (nearest first), merged nearest-first; `None` when nothing is
+/// stored.
+fn stored(cache: &Cache, provider: &str, source: &str, chain: &[Dir]) -> Option<CalledRecord> {
+    let mut merged = serde_json::Map::new();
     let mut oldest: Option<RecordFreshness> = None;
     for root in chain.iter().rev() {
-        let Some(stored) = cache.get_source(provider, root.as_deref(), source) else {
+        let Some(stored) = cache.get_source(provider, root.address(), source) else {
             continue;
         };
         if stored.fields.is_empty() {
             continue;
         }
-        deep_merge(&mut merged, &to_json(&stored.fields));
+        deep_merge(&mut merged, to_json(&stored.fields));
         if oldest
             .as_ref()
             .is_none_or(|o| stored.last_refreshed < o.last_refreshed)
         {
             oldest = Some(RecordFreshness {
-                source: Arc::from(source),
-                entry: root.as_deref().map(Arc::from),
+                source: crate::cache::Origin::source(source),
+                entry: root.address().map(Arc::from),
                 last_refreshed: stored.last_refreshed,
                 expected_interval_secs: stored.expected_interval_secs,
             });
         }
     }
     oldest.map(|fresh| CalledRecord {
-        value: merged,
+        value: Json::Object(merged),
         fresh,
     })
 }
 
 /// Bring `provider` up to date for a read from `entry`, as a `get` of it
 /// would before answering: each of its Sources, and each Source its lines
-/// call, runs a cold instance of its chain once ([`warm_called`]). What
+/// call, runs a cold instance of its chain once ([`warm_chain`]). What
 /// `comb.<p>` in a `data` line does before it reads.
 ///
 /// A run never waits on itself: a Source already running on this thread is
@@ -335,13 +426,16 @@ pub fn warm_provider(
         .provider_sources(provider)
         .unwrap_or_default()
         .iter()
+        .filter(|s| !registry.is_source_disabled(provider, &s.name))
         .map(|s| (provider.to_string(), s.name.clone()));
     let called = registry.lines().all_calls(provider).iter().cloned();
+    // One instant for every Source: a barrier passed for one serves the rest.
+    let arrived = tokio::time::Instant::now();
     for (p, s) in own.chain(called).collect::<Vec<_>>() {
         if is_running(&p, &s) {
             continue;
         }
-        match warm_called(registry, cache, &p, &s, entry) {
+        match warm_chain(registry, cache, &p, &s, entry, arrived) {
             Ok(_) | Err(Unwarmed::Cycle) => {}
             Err(Unwarmed::Fault(message)) => return Err(call_error(message)),
         }
@@ -356,8 +450,8 @@ fn kept_chain(
     registry: &ProviderRegistry,
     provider: &str,
     source: &str,
-    dir: Option<&str>,
-) -> Result<Option<Vec<Option<String>>>, String> {
+    dir: &Dir,
+) -> Result<Option<Vec<Dir>>, String> {
     registry
         .instance_walk(provider, source, dir)
         .collect(|root_dir| match registry.renders_root(provider, source) {
@@ -370,33 +464,24 @@ fn kept_chain(
 /// why a call it made failed, if one did. A Source whose run fails because it
 /// called a Source that does not exist, or itself, is a fault of the lines,
 /// which a read shows; any other failure, a called Source's own included, stays
-/// a miss.
-pub fn ran<T>(execute: impl FnOnce() -> Result<T, String>) -> (Result<T, String>, Option<String>) {
+/// a miss. Beside it, whether the run failed with `log.fatal` ([`mark_fatal`]).
+pub fn ran<T>(
+    execute: impl FnOnce() -> Result<T, String>,
+) -> (Result<T, String>, Option<String>, bool) {
     FAILED_CALL.with(|f| *f.borrow_mut() = None);
+    FATAL.set(false);
     let result = execute();
     let failed_call = FAILED_CALL.with(|f| f.borrow_mut().take());
-    (result, failed_call)
+    (result, failed_call, FATAL.take())
 }
 
-fn to_json(fields: &std::collections::HashMap<String, Value>) -> Json {
-    serde_json::to_value(fields).unwrap_or(Json::Null)
-}
-
-/// `over` laid on `base`: objects merge per key, anything else replaces.
-fn deep_merge(base: &mut Json, over: &Json) {
-    match (base, over) {
-        (Json::Object(base), Json::Object(over)) => {
-            for (k, v) in over {
-                match base.get_mut(k) {
-                    Some(existing) => deep_merge(existing, v),
-                    None => {
-                        base.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-        }
-        (base, over) => *base = over.clone(),
-    }
+/// `fields` as JSON members. Serializing a `Value` cannot fail (a non-finite
+/// float becomes `null`), so the `Null` fallback is never taken.
+fn to_json(fields: &std::collections::HashMap<String, Value>) -> serde_json::Map<String, Json> {
+    fields
+        .iter()
+        .map(|(k, v)| (k.clone(), serde_json::to_value(v).unwrap_or(Json::Null)))
+        .collect()
 }
 
 /// A Source a line names to call.
@@ -411,7 +496,7 @@ pub enum Called {
 /// The Sources `line` calls, each once, sorted. A `daemon` or `sources.` read
 /// any other way than the call is an error: the call is the one way, and a
 /// Source named any other way could not be warmed before the line renders.
-/// A bare `sources` (the map itself, as `merge(sources)` takes it) is the
+/// A bare `sources` (the map itself, as `_.merge(sources)` takes it) is the
 /// caller's to allow or refuse.
 pub fn called_in(probe: &Probe<'_>, line: &str) -> Result<Vec<Called>, String> {
     calls_in(&undeclared_names(probe, line, true)?)
@@ -461,12 +546,7 @@ mod tests {
     }
 
     fn called(line: &str) -> Result<Vec<Called>, String> {
-        called_in(
-            &Probe::new(libbeachcomber::engine::build_pure_engine_env(
-                Default::default(),
-            )),
-            line,
-        )
+        called_in(&Probe::new(libbeachcomber::engine::pure_engine_env()), line)
     }
 
     #[test]
@@ -478,15 +558,34 @@ mod tests {
                 Called::Of("q".into(), "s".into())
             ]
         );
-        assert_eq!(called("{{ merge(sources) }}").unwrap(), vec![]);
+        assert_eq!(called("{{ _.merge(sources) }}").unwrap(), vec![]);
         assert!(called("{{ daemon.providers.q }}").is_err());
         assert!(called("{{ sources.b.x }}").is_err());
     }
 
-    #[test]
-    fn deeper_records_win_and_objects_merge() {
-        let mut base = serde_json::json!({"a": 1, "o": {"x": 1, "y": 1}});
-        deep_merge(&mut base, &serde_json::json!({"a": 2, "o": {"y": 2}}));
-        assert_eq!(base, serde_json::json!({"a": 2, "o": {"x": 1, "y": 2}}));
+    #[tokio::test(start_paused = true)]
+    async fn a_merged_record_is_as_old_as_the_oldest_it_took_from() {
+        let cache = Cache::new();
+        let put = |path: Option<&str>, x: i64| {
+            let fields = std::collections::HashMap::from([(
+                "x".to_string(),
+                crate::provider::Value::Int(x),
+            )]);
+            cache.put_source(
+                "p",
+                path,
+                "s",
+                fields,
+                &crate::provider::Schedule::default(),
+                None,
+            );
+        };
+        put(Some("/near"), 1);
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+        put(None, 2);
+        let chain = [Dir::At("/near".to_string()), Dir::Global];
+        let record = stored(&cache, "p", "s", &chain).expect("both are stored");
+        assert_eq!(record.value, serde_json::json!({"x": 1}));
+        assert_eq!(record.fresh.entry.as_deref(), Some("/near"));
     }
 }

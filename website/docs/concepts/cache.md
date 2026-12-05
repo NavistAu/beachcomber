@@ -45,7 +45,7 @@ $ comb get time.once
 ```
 
 The first read ran `date` and kept the answer. The second found the kept answer at `cache()` and stopped there:
-`exec()` never ran.
+`_.exec()` never ran.
 
 Everything before `cache()` decides whether the kept answer can be used. Everything after it is the work that's
 skipped when it can.
@@ -179,8 +179,8 @@ A template this long reads better over several lines. A TOML string in `'''` can
 
 ```shell-session
 $ comb get time:cache.once
-age_ms=11320
-source=memo
+age_ms  11320
+source  memo
 …
 ```
 

@@ -2,7 +2,7 @@ use beachcomber::cache::Cache;
 use beachcomber::config::Config;
 use beachcomber::provider::registry::ProviderRegistry;
 use beachcomber::provider::{
-    FailbackConfig, FieldSchema, InvalidationStrategy, Source, SourceMetadata, SourceResult, Value,
+    FailbackConfig, FieldSchema, Schedule, Source, SourceMetadata, SourceResult, Value,
 };
 use beachcomber::query::Instance;
 use beachcomber::scheduler::{Scheduler, SchedulerMessage};
@@ -60,18 +60,13 @@ fn counter_source_meta() -> SourceMetadata {
         fields: vec![FieldSchema {
             name: "count".into(),
         }],
-        invalidation: InvalidationStrategy::Poll {
-            interval_secs: 60,
-            count: 2,
+        schedule: Schedule {
+            failback: FailbackConfig {
+                reattempts: 3,
+                interval_secs: 30,
+            },
+            ..Schedule::poll(60, 2)
         },
-        failback: FailbackConfig {
-            reattempts: 3,
-            interval_secs: 30,
-        },
-        decay: None,
-        budget: beachcomber::scheduler::lifecycle::DEFAULT_BUDGET,
-        timeout: beachcomber::scheduler::lifecycle::DEFAULT_TIMEOUT,
-        nearest: false,
     }
 }
 
@@ -151,7 +146,7 @@ async fn rapid_refreshes_are_deduplicated() {
                 provider: "counter".to_string(),
                 instances: vec![Instance {
                     source: "main".to_string(),
-                    root: None,
+                    root: beachcomber::query::Dir::Global,
                 }],
             })
             .await;
@@ -302,11 +297,10 @@ fn held(poll_secs: u64) -> Held {
     let runs = Arc::new(AtomicU32::new(0));
     let gate = Arc::new(Gate::new());
     let meta = SourceMetadata {
-        invalidation: InvalidationStrategy::Poll {
-            interval_secs: poll_secs,
-            count: 60,
+        schedule: Schedule {
+            timeout: Duration::from_secs(600),
+            ..Schedule::poll(poll_secs, 60)
         },
-        timeout: Duration::from_secs(600),
         ..counter_source_meta()
     };
     let mut registry = ProviderRegistry::new();
@@ -335,15 +329,9 @@ fn held(poll_secs: u64) -> Held {
     tokio::spawn(scheduler.run());
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("s");
-    beachcomber::server::Server::new(
-        sock.clone(),
-        cache,
-        registry,
-        Some(handle.clone()),
-        watchers,
-    )
-    .spawn()
-    .unwrap();
+    beachcomber::server::Server::new(sock.clone(), cache, registry, handle.clone(), watchers)
+        .spawn()
+        .unwrap();
     Held {
         sock,
         _dir: dir,
@@ -463,7 +451,7 @@ async fn a_refresh_during_a_reads_run_queues_one_rerun() {
 fn gated_source(dir: &std::path::Path, poll: &str) -> String {
     format!(
         "[daemon.providers.demo.sources.s]\n\
-         data = \"{{{{ exec('touch {d}/started; while [ ! -f {d}/go ]; do sleep 0.01; done; echo 1') | trim }}}}\"\n\
+         data = \"{{{{ _.exec('touch {d}/started; while [ ! -f {d}/go ]; do sleep 0.01; done; echo 1') | trim }}}}\"\n\
          result.n = \"{{{{ data }}}}\"\n\
          return = \"{{{{ result | poll('{poll}') }}}}\"\n",
         d = dir.display()
@@ -495,7 +483,7 @@ async fn a_reload_supersedes_a_run_a_read_started() {
         sock.clone(),
         cache.clone(),
         in_force.clone(),
-        Some(handle.clone()),
+        handle.clone(),
         watchers,
     )
     .spawn()
@@ -550,7 +538,7 @@ async fn a_ring_of_reads_between_runs_finds_the_last_value_and_waits_on_nothing(
     let side = |provider: &str, source: &str, other: &str| {
         format!(
             "[daemon.providers.{provider}.sources.{source}]\n\
-             data = \"{{{{ exec('touch {d}/{source}; while [ ! -f {d}/go ]; do sleep 0.01; done') ~ \
+             data = \"{{{{ _.exec('touch {d}/{source}; while [ ! -f {d}/go ]; do sleep 0.01; done') ~ \
              '{source}<' ~ (comb['{other}' ~ ''].v if comb['{other}' ~ ''] else '-') ~ '>' }}}}\"\n\
              result.v = \"{{{{ data }}}}\"\n\
              return = \"{{{{ result | timeout('3s') }}}}\"\n",
@@ -564,7 +552,7 @@ async fn a_ring_of_reads_between_runs_finds_the_last_value_and_waits_on_nothing(
         .unwrap()
         .share(&cache);
     let sock = dir.join("s");
-    beachcomber::server::Server::new(sock.clone(), cache, registry, None, watchers)
+    crate::common::scheduler::server(sock.clone(), cache, registry, watchers)
         .spawn()
         .unwrap();
 

@@ -7,20 +7,19 @@
 
 use super::{UNDEFINED, arguments, is_absent, is_absent_text, text, whole};
 use crate::duration::{self, Unit};
-use crate::engine::{EngineCtx, op_error};
+use crate::engine::{EngineCtx, ctx, op_error};
 use crate::render;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, civil};
 use minijinja::value::{Kwargs, Rest, Value as MjValue, ValueKind};
 use minijinja::{Environment, Error};
-use std::sync::Arc;
 use std::time::Duration;
 
-pub(super) fn add_seconds(jinja: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_seconds(jinja: &mut Environment<'_>) {
     jinja.add_filter("seconds", seconds);
 }
 
-pub(super) fn add_duration(jinja: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_duration(jinja: &mut Environment<'_>) {
     jinja.add_filter(
         "duration",
         |value: MjValue, args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
@@ -91,28 +90,26 @@ fn number(name: &str, value: &MjValue, signed: bool) -> Result<f64, Error> {
     Ok(secs)
 }
 
-pub(super) fn add_now(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
-    jinja.add_function("now", move |args: Rest<MjValue>, kwargs: Kwargs| {
+pub(super) fn add_now(jinja: &mut Environment<'_>) {
+    jinja.add_function("now", |args: Rest<MjValue>, kwargs: Kwargs| {
         if !args.is_empty() || kwargs.args().next().is_some() {
             return Err(op_error("now(): takes no arguments"));
         }
-        Ok(MjValue::from((ctx.now_millis() / 1000) as i64))
+        Ok(MjValue::from((ctx().now_millis() / 1000) as i64))
     });
 }
 
-pub(super) fn add_strftime(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
+pub(super) fn add_strftime(jinja: &mut Environment<'_>) {
     jinja.add_filter(
         "strftime",
-        move |value: MjValue, args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
+        |value: MjValue, args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
             let [fmt, tz] = arguments("strftime", &args, &kwargs, ["fmt", "tz"])?;
             let fmt = fmt.ok_or_else(|| op_error("strftime(): takes a format"))?;
             let fmt = match fmt.as_str() {
                 Some(f) => f.to_string(),
                 None => return Err(op_error("strftime(): the format must be a string")),
             };
-            let zone = zone("strftime", &ctx, tz.as_ref())?;
+            let zone = zone("strftime", &ctx(), tz.as_ref())?;
             if is_absent(&value) {
                 return Ok(UNDEFINED);
             }
@@ -124,9 +121,8 @@ pub(super) fn add_strftime(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
     );
 }
 
-pub(super) fn add_fromiso(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
-    jinja.add_filter("fromiso", move |value: MjValue| -> Result<MjValue, Error> {
+pub(super) fn add_fromiso(jinja: &mut Environment<'_>) {
+    jinja.add_filter("fromiso", |value: MjValue| -> Result<MjValue, Error> {
         if is_absent_text(&value) {
             return Ok(UNDEFINED);
         }
@@ -146,7 +142,7 @@ pub(super) fn add_fromiso(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
                             .map(|d| d.to_datetime(civil::Time::midnight()))
                     })
                     .map_err(|_| bad())?;
-                let zone = zone("fromiso", &ctx, None)?;
+                let zone = zone("fromiso", &ctx(), None)?;
                 civil.to_zoned(zone).map_err(|_| bad())?.timestamp()
             }
         };
@@ -159,11 +155,10 @@ pub(super) fn add_fromiso(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
     });
 }
 
-pub(super) fn add_ago(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
+pub(super) fn add_ago(jinja: &mut Environment<'_>) {
     jinja.add_filter(
         "ago",
-        move |value: MjValue, args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
+        |value: MjValue, args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
             let [parts, floor] = arguments("ago", &args, &kwargs, ["parts", "floor"])?;
             let parts = parts_arg("ago", parts)?;
             let floor = floor_arg("ago", floor, Unit::Second)?;
@@ -171,7 +166,7 @@ pub(super) fn add_ago(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
                 return Ok(UNDEFINED);
             }
             let at = number("ago", &value, true)?;
-            let apart_ms = (ctx.now_millis() as f64 - at * 1000.0).round();
+            let apart_ms = (ctx().now_millis() as f64 - at * 1000.0).round();
             let span = Duration::from_millis(apart_ms.abs() as u64);
             if span.as_millis() < u128::from(floor.millis()) {
                 return Ok(MjValue::from("now"));
@@ -186,21 +181,22 @@ pub(super) fn add_ago(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
     );
 }
 
-pub(super) fn add_spinner(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
+pub(super) fn add_spinner(jinja: &mut Environment<'_>) {
     jinja.add_function(
         "spinner",
-        move |args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
+        |args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
             let [frames, step] = arguments("spinner", &args, &kwargs, ["frames", "step"])?;
             let frames = frames.ok_or_else(|| op_error("spinner(): takes frames"))?;
             let step = match step.as_ref().filter(|s| !is_absent(s)) {
                 None => Duration::from_secs(1),
-                Some(s) => {
-                    duration::from_value(s).map_err(|e| op_error(format!("spinner(): step {e}")))?
-                }
+                Some(s) => duration::from_value(s)
+                    .map_err(|e| op_error(format!("spinner(): step: {e}")))?,
             };
             if step.is_zero() {
-                return Err(op_error("spinner(): step must be at least 1ms"));
+                return Err(op_error(format!(
+                    "spinner(): step: {}",
+                    duration::refuse_below("1ms")
+                )));
             }
             if is_absent(&frames) {
                 return Ok(UNDEFINED);
@@ -218,7 +214,7 @@ pub(super) fn add_spinner(jinja: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
             if frames.is_empty() {
                 return Err(op_error("spinner(): frames is empty"));
             }
-            let tick = ctx.now_millis() / step.as_millis();
+            let tick = ctx().now_millis() / step.as_millis();
             Ok(frames[(tick % frames.len() as u128) as usize].clone())
         },
     );
@@ -233,7 +229,7 @@ fn zone(name: &str, ctx: &EngineCtx, tz: Option<&MjValue>) -> Result<TimeZone, E
                 .ok_or_else(|| op_error(format!("{name}(): tz must be a zone name")))?
                 .to_string(),
         ),
-        None => ctx.env.get("TZ").filter(|t| !t.is_empty()).cloned(),
+        None => ctx.var("TZ").filter(|t| !t.is_empty()).map(str::to_string),
     };
     match named {
         Some(zone) => {
@@ -284,10 +280,10 @@ mod tests {
 
     #[test]
     fn now_is_the_renders_clock() {
-        assert_eq!(at("now()").unwrap(), T.to_string());
-        assert_eq!(at("now() - 3600").unwrap(), (T - 3600).to_string());
-        assert_eq!(eval_at(1500, &[], "now()").unwrap(), "1");
-        for bad in ["now(1)", "now(x=1)"] {
+        assert_eq!(at("_.now()").unwrap(), T.to_string());
+        assert_eq!(at("_.now() - 3600").unwrap(), (T - 3600).to_string());
+        assert_eq!(eval_at(1500, &[], "_.now()").unwrap(), "1");
+        for bad in ["_.now(1)", "_.now(x=1)"] {
             let err = at(bad).unwrap_err();
             assert!(err.contains("now():"), "{bad}: {err}");
         }
@@ -295,14 +291,14 @@ mod tests {
 
     #[test]
     fn strftime_formats_in_the_zone() {
-        assert_eq!(at("now() | strftime('%H:%M')").unwrap(), "03:00");
+        assert_eq!(at("_.now() | strftime('%H:%M')").unwrap(), "03:00");
         assert_eq!(
-            at("now() | strftime('%F %T')").unwrap(),
+            at("_.now() | strftime('%F %T')").unwrap(),
             "2026-10-07 03:00:00"
         );
         // tz= wins over TZ.
         assert_eq!(
-            at("now() | strftime('%F %H', tz='Australia/Sydney')").unwrap(),
+            at("_.now() | strftime('%F %H', tz='Australia/Sydney')").unwrap(),
             "2026-10-07 14"
         );
         assert_eq!(
@@ -314,13 +310,13 @@ mod tests {
             eval_at(
                 T * 1000,
                 &[("TZ", "Australia/Sydney")],
-                "now() | strftime('%H')"
+                "_.now() | strftime('%H')"
             )
             .unwrap(),
             "14"
         );
         assert_eq!(at("1.5 | strftime('%S', tz='UTC')").unwrap(), "01");
-        assert_eq!(at("(none | strftime('%F')) is undefined").unwrap(), "true");
+        assert_eq!(at("(none | strftime('%F')) is undefined").unwrap(), "True");
     }
 
     #[test]
@@ -383,9 +379,9 @@ mod tests {
 
     #[test]
     fn fromiso_absent_empty_and_malformed() {
-        assert_eq!(at("('' | fromiso) is undefined").unwrap(), "true");
-        assert_eq!(at("(none | fromiso) is undefined").unwrap(), "true");
-        assert_eq!(at("(missing | fromiso) is undefined").unwrap(), "true");
+        assert_eq!(at("('' | fromiso) is undefined").unwrap(), "True");
+        assert_eq!(at("(none | fromiso) is undefined").unwrap(), "True");
+        assert_eq!(at("(missing | fromiso) is undefined").unwrap(), "True");
         for bad in [
             "'yesterday'",
             "'2026-13-45'",
@@ -398,24 +394,27 @@ mod tests {
         }
         // scanline's "a missing timestamp means now".
         assert_eq!(
-            at("(missing | fromiso) | default(now(), true)").unwrap(),
+            at("(missing | fromiso) | default(_.now(), true)").unwrap(),
             T.to_string()
         );
     }
 
     #[test]
     fn ago_is_the_distance_to_now() {
-        assert_eq!(at("(now() - 11520) | ago").unwrap(), "3h12m ago");
-        assert_eq!(at("(now() + 11520) | ago").unwrap(), "in 3h12m");
-        assert_eq!(at("(now() - 90) | ago").unwrap(), "1m30s ago");
-        assert_eq!(at("(now() - 11520) | ago(1)").unwrap(), "3h ago");
-        assert_eq!(at("(now() - 11520) | ago(floor='h')").unwrap(), "3h ago");
+        assert_eq!(at("(_.now() - 11520) | ago").unwrap(), "3h12m ago");
+        assert_eq!(at("(_.now() + 11520) | ago").unwrap(), "in 3h12m");
+        assert_eq!(at("(_.now() - 90) | ago").unwrap(), "1m30s ago");
+        assert_eq!(at("(_.now() - 11520) | ago(1)").unwrap(), "3h ago");
+        assert_eq!(at("(_.now() - 11520) | ago(floor='h')").unwrap(), "3h ago");
         // Under the floor, now.
-        assert_eq!(at("now() | ago").unwrap(), "now");
-        assert_eq!(at("(now() - 30) | ago(floor='m')").unwrap(), "now");
-        assert_eq!(at("(now() - 0.4) | ago").unwrap(), "now");
-        assert_eq!(at("(now() - 0.4) | ago(floor='ms')").unwrap(), "400ms ago");
-        assert_eq!(at("(none | ago) is undefined").unwrap(), "true");
+        assert_eq!(at("_.now() | ago").unwrap(), "now");
+        assert_eq!(at("(_.now() - 30) | ago(floor='m')").unwrap(), "now");
+        assert_eq!(at("(_.now() - 0.4) | ago").unwrap(), "now");
+        assert_eq!(
+            at("(_.now() - 0.4) | ago(floor='ms')").unwrap(),
+            "400ms ago"
+        );
+        assert_eq!(at("(none | ago) is undefined").unwrap(), "True");
         for bad in [
             "'x' | ago",
             "5 | ago(0)",
@@ -431,21 +430,21 @@ mod tests {
     fn spinner_picks_a_frame_by_the_clock() {
         let frame = |ms: u64, expr: &str| eval_at(ms, &[], expr).unwrap();
         for (ms, want) in [(0, "a"), (999, "a"), (1000, "b"), (2000, "c"), (3000, "a")] {
-            assert_eq!(frame(ms, "spinner('abc')"), want, "{ms}");
+            assert_eq!(frame(ms, "_.spinner('abc')"), want, "{ms}");
         }
-        assert_eq!(frame(250, "spinner('abc', '250ms')"), "b");
-        assert_eq!(frame(500, "spinner('abc', step='250ms')"), "c");
-        assert_eq!(frame(10_000, "spinner(['x', 'y'], 5)"), "x");
-        assert_eq!(frame(5_000, "spinner(['x', 'y'], 5)"), "y");
-        assert_eq!(frame(0, "spinner(none) is undefined"), "true");
+        assert_eq!(frame(250, "_.spinner('abc', '250ms')"), "b");
+        assert_eq!(frame(500, "_.spinner('abc', step='250ms')"), "c");
+        assert_eq!(frame(10_000, "_.spinner(['x', 'y'], 5)"), "x");
+        assert_eq!(frame(5_000, "_.spinner(['x', 'y'], 5)"), "y");
+        assert_eq!(frame(0, "_.spinner(none) is undefined"), "True");
         for bad in [
-            "spinner('')",
-            "spinner([])",
-            "spinner('ab', '0ms')",
-            "spinner('ab', 'soon')",
-            "spinner(3)",
-            "spinner()",
-            "spinner('ab', '1s', 3)",
+            "_.spinner('')",
+            "_.spinner([])",
+            "_.spinner('ab', '0ms')",
+            "_.spinner('ab', 'soon')",
+            "_.spinner(3)",
+            "_.spinner()",
+            "_.spinner('ab', '1s', 3)",
         ] {
             let err = eval_at(0, &[], bad).unwrap_err();
             assert!(err.contains("spinner():"), "`{bad}` gave `{err}`");
@@ -463,11 +462,11 @@ mod tests {
         assert_eq!(eval("0 | duration").unwrap(), "0s");
         assert_eq!(eval("0 | duration(floor='m')").unwrap(), "0m");
         assert_eq!(eval("30 | duration(floor='h')").unwrap(), "0h");
-        assert_eq!(eval("(none | duration) is undefined").unwrap(), "true");
-        assert_eq!(eval("(missing | duration) is undefined").unwrap(), "true");
+        assert_eq!(eval("(none | duration) is undefined").unwrap(), "True");
+        assert_eq!(eval("(missing | duration) is undefined").unwrap(), "True");
         assert_eq!(
             eval("(none | duration(floor=none))is undefined").unwrap(),
-            "true"
+            "True"
         );
     }
 
@@ -500,7 +499,7 @@ mod tests {
         assert_eq!(eval("'90' | seconds").unwrap(), "90");
         assert_eq!(eval("45 | seconds").unwrap(), "45");
         assert_eq!(eval("1.5 | seconds").unwrap(), "1.5");
-        assert_eq!(eval("(none | seconds) is undefined").unwrap(), "true");
+        assert_eq!(eval("(none | seconds) is undefined").unwrap(), "True");
         for bad in ["'soon'", "''", "-3", "'-1s'", "true", "[1]"] {
             let err = eval(&format!("{bad} | seconds")).unwrap_err();
             assert!(err.contains("seconds():"), "`{bad}` gave `{err}`");

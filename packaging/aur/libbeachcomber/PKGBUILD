@@ -1,6 +1,6 @@
 # Maintainer: NavistAu <github@navistau.io>
 pkgname=libbeachcomber
-pkgver=0.10.1
+pkgver=0.11.0
 pkgrel=1
 pkgdesc="C client library for the beachcomber daemon (headers, shared/static lib, pkg-config)"
 arch=('x86_64' 'aarch64')
@@ -10,16 +10,6 @@ depends=('beachcomber')
 makedepends=()
 source=("$pkgname-$pkgver.tar.gz::https://github.com/NavistAu/beachcomber/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
-
-build() {
-    cd "beachcomber-$pkgver"
-    make -C sdks/c VERSION="$pkgver"
-}
-
-check() {
-    cd "beachcomber-$pkgver"
-    make -C sdks/c test
-}
 
 package() {
     cd "beachcomber-$pkgver"

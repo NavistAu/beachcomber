@@ -1,9 +1,8 @@
-use beachcomber::cache::Schedule;
-use beachcomber::cache::{Cache, PUT_SOURCE};
+use beachcomber::cache::{Cache, Origin};
 use beachcomber::protocol::Response;
+use beachcomber::provider::Schedule;
 use beachcomber::provider::Value;
 use beachcomber::provider::registry::ProviderRegistry;
-use beachcomber::server::Server;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -38,7 +37,14 @@ async fn get_force_evicts_and_re_executes() {
     let mut fields = HashMap::new();
     fields.insert("name".to_string(), Value::String("stale-host".to_string()));
     fields.insert("short".to_string(), Value::String("stale".to_string()));
-    cache.put_source("hostname", None, "host", fields, Schedule::poll(60, 1));
+    cache.put_source(
+        "hostname",
+        None,
+        "host",
+        fields,
+        &Schedule::poll(60, 1),
+        None,
+    );
 
     // Confirm the cache has the stale entry.
     assert!(
@@ -46,7 +52,8 @@ async fn get_force_evicts_and_re_executes() {
         "cache should have the seeded entry"
     );
 
-    let server = Server::new(sock.clone(), Arc::clone(&cache), registry, None, watchers);
+    let server =
+        crate::common::scheduler::server(sock.clone(), Arc::clone(&cache), registry, watchers);
     let handle = server.spawn().unwrap();
 
     // Send a force=true get for hostname.
@@ -100,9 +107,17 @@ async fn get_without_force_returns_cached_entry() {
     let mut fields = HashMap::new();
     fields.insert("name".to_string(), Value::String("cached-host".to_string()));
     fields.insert("short".to_string(), Value::String("cached".to_string()));
-    cache.put_source("hostname", None, "host", fields, Schedule::poll(60, 1));
+    cache.put_source(
+        "hostname",
+        None,
+        "host",
+        fields,
+        &Schedule::poll(60, 1),
+        None,
+    );
 
-    let server = Server::new(sock.clone(), Arc::clone(&cache), registry, None, watchers);
+    let server =
+        crate::common::scheduler::server(sock.clone(), Arc::clone(&cache), registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -138,9 +153,19 @@ async fn force_on_static_namespace_returns_error() {
 
     let mut fields = HashMap::new();
     fields.insert("val".to_string(), Value::String("hello".to_string()));
-    cache.put_source("mystore", None, PUT_SOURCE, fields, Schedule::default());
+    cache
+        .write_static(
+            "mystore",
+            None,
+            &Origin::Put,
+            "",
+            Value::Object(fields),
+            None,
+        )
+        .unwrap();
 
-    let server = Server::new(sock.clone(), Arc::clone(&cache), registry, None, watchers);
+    let server =
+        crate::common::scheduler::server(sock.clone(), Arc::clone(&cache), registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -204,22 +229,17 @@ struct FlakyProvider(
 );
 
 fn flaky_meta() -> beachcomber::provider::SourceMetadata {
-    use beachcomber::provider::{FailbackConfig, FieldSchema, InvalidationStrategy};
+    use beachcomber::provider::{FailbackConfig, FieldSchema, Schedule};
     beachcomber::provider::SourceMetadata {
         name: "main".into(),
         fields: vec![FieldSchema { name: "v".into() }],
-        invalidation: InvalidationStrategy::Poll {
-            interval_secs: 60,
-            count: 2,
+        schedule: Schedule {
+            failback: FailbackConfig {
+                reattempts: 3,
+                interval_secs: 30,
+            },
+            ..Schedule::poll(60, 2)
         },
-        failback: FailbackConfig {
-            reattempts: 3,
-            interval_secs: 30,
-        },
-        decay: None,
-        budget: beachcomber::scheduler::lifecycle::DEFAULT_BUDGET,
-        timeout: beachcomber::scheduler::lifecycle::DEFAULT_TIMEOUT,
-        nearest: false,
     }
 }
 
@@ -246,7 +266,8 @@ async fn a_forced_run_that_fails_keeps_the_last_good_value() {
     registry
         .register_sources("flaky", FlakyProvider(runs.clone(), fail.clone()).sources())
         .unwrap();
-    let server = Server::new(sock.clone(), cache, Arc::new(registry), None, watchers);
+    let server =
+        crate::common::scheduler::server(sock.clone(), cache, Arc::new(registry), watchers);
     let handle = server.spawn().unwrap();
 
     let get = |force: bool| {

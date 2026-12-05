@@ -23,7 +23,7 @@ Or place the SDK's `beachcomber.lua` (or `beachcomber/` directory) somewhere on 
 
 ## Without the SDK
 
-If you do not want to install the Lua SDK, you can call the `comb` binary directly using `vim.fn.system()`. This forks a process on each call, but because `comb g` returns in under 1ms it is still fast enough for statusline use:
+If you do not want to install the Lua SDK, you can call the `comb` binary directly using `vim.fn.system()`. This starts a shell and a `comb` process on each call, about 5 ms or more, where the SDK takes about 0.3 ms: fine for a statusline that refreshes now and then, not for one redrawn on every keystroke. (`comb init` does not help here: `vim.fn.system()` runs a non-interactive shell, which never loads it.)
 
 ```lua
 -- lua/beachcomber-status.lua (no SDK required)
@@ -60,7 +60,7 @@ This module has the same interface as the SDK-based version below, so lualine an
 
 Inside neovim the SDK binds `libbeachcomber` through LuaJIT's `ffi` — no process forking, sub-millisecond calls. This is the recommended approach if you can install the SDK.
 
-The SDK exposes a single `connect()` call that returns a persistent client. Call `client:get(key, { cwd = ... })` to read a value: it returns what `comb get` prints in that directory, or `nil` on a miss. `cwd` is the working directory, and rooted providers like `git` need it; without one the read addresses the global entry. A template-backed key such as `kubecontext.context` is rendered the way `comb get` renders it; `kubecontext` calls `kubectl` through `exec()`, so connect with `exec = true`.
+The SDK exposes a single `connect()` call that returns a persistent client. Call `client:get(key, { cwd = ... })` to read a value: it returns what `comb get` prints in that directory, or `nil` on a miss. `cwd` is the working directory, and rooted providers like `git` need it; without one the read addresses the global entry. A template-backed key such as `kubecontext.context` is rendered the way `comb get` renders it; `kubecontext` calls `kubectl` through `_.exec()`, so connect with `exec = true`.
 
 Create a helper module so the same client is reused across your config:
 

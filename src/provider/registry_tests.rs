@@ -1,6 +1,6 @@
 use crate::provider::registry::ProviderRegistry;
 use crate::provider::{
-    FailbackConfig, FieldSchema, InvalidationStrategy, Source, SourceMetadata, SourceResult,
+    FailbackConfig, FieldSchema, Schedule, Source, SourceMetadata, SourceResult,
 };
 
 /// A provider of one Source, `s`, of one field, `f`, that answers nothing.
@@ -10,18 +10,13 @@ fn named_meta() -> SourceMetadata {
     SourceMetadata {
         name: "s".into(),
         fields: vec![FieldSchema { name: "f".into() }],
-        invalidation: InvalidationStrategy::Poll {
-            interval_secs: 60,
-            count: 1,
+        schedule: Schedule {
+            failback: FailbackConfig {
+                reattempts: 3,
+                interval_secs: 60,
+            },
+            ..Schedule::poll(60, 1)
         },
-        failback: FailbackConfig {
-            reattempts: 3,
-            interval_secs: 60,
-        },
-        decay: None,
-        budget: crate::scheduler::lifecycle::DEFAULT_BUDGET,
-        timeout: crate::scheduler::lifecycle::DEFAULT_TIMEOUT,
-        nearest: false,
     }
 }
 
@@ -201,7 +196,7 @@ fn a_definition_is_the_body_and_not_the_schedule() {
     assert_eq!(load("{{ 1 }}", "", "9s").definition("p", "s"), same);
     assert_ne!(load("{{ 2 }}", "", "5s").definition("p", "s"), same);
     assert_ne!(
-        load("{{ 1 }}", "{{ exec('pwd') }}", "5s").definition("p", "s"),
+        load("{{ 1 }}", "{{ _.exec('pwd') }}", "5s").definition("p", "s"),
         same,
         "a changed root is a changed definition"
     );

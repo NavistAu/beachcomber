@@ -54,7 +54,7 @@
 --
 --   * Environment. A call's `env` map is the spawned comb's whole
 --     environment: the command runs as `env -i K=V …`, every pair
---     shell-escaped, so `env.*` and an `exec()` child see exactly the map.
+--     shell-escaped, so `env.*` and an `_.exec()` child see exactly the map.
 --     With no map the spawn inherits this process's environment, which is
 --     what the ffi tier renders with too. The command is the absolute path
 --     to comb, since `env -i` leaves no `$PATH` to find it by.
@@ -64,7 +64,7 @@
 --   * Colour. `--color never` when the render's environment sets a non-empty
 --     `NO_COLOR`, else `--color always` (the template filters would otherwise
 --     draw nothing into a pipe): the rule `EngineCtx::colour` has.
---   * `exec()`. `--no-exec` unless the client was made with `exec = true`.
+--   * `_.exec()`. `--no-exec` unless the client was made with `exec = true`.
 --
 -- `eval` is one spawn of `comb eval -f json [--path P | --global] --
 -- <template>`, spawned as `get` is. Exit 0 is an answer: the value, or
@@ -97,7 +97,7 @@ local function command(self, args, env, rendering)
     local names = {}
     for name in pairs(env) do names[#names + 1] = name end
     table.sort(names)
-    parts[#parts + 1] = "env -i"
+    parts[#parts + 1] = "env -i --"
     for _, name in ipairs(names) do
       parts[#parts + 1] = shell_escape(name .. "=" .. tostring(env[name]))
     end
@@ -105,6 +105,9 @@ local function command(self, args, env, rendering)
   parts[#parts + 1] = shell_escape(self._bin)
   if self._socket then
     parts[#parts + 1] = "--socket " .. shell_escape(self._socket)
+  end
+  if self._autostart == false then
+    parts[#parts + 1] = "--no-autostart"
   end
   if rendering then
     local no_colour
@@ -171,6 +174,18 @@ local function line_after(stderr, prefix)
   return nil
 end
 
+--- `comb`'s refusal of a daemon whose protocol major is not its own, as the
+-- envelope the ffi tier gives it (`protocol_mismatch`), or nil.
+local function protocol_refusal(stderr)
+  for line in (stderr or ""):gmatch("[^\n]+") do
+    local at = line:find("the daemon speaks protocol ", 1, true)
+    if at and line:find("which cannot talk", 1, true) then
+      return { ok = false, error = { kind = "protocol_mismatch", message = line:sub(at) } }
+    end
+  end
+  return nil
+end
+
 --- Parse `comb status -f json` output (one JSON object per line) into an
 -- array of row tables.
 --
@@ -226,18 +241,25 @@ function M.new(opts)
   end
   local socket = opts.socket_path or os.getenv("BEACHCOMBER_SOCKET")
   if socket == "" then socket = nil end
-  return setmetatable({ _bin = comb_bin, _socket = socket, _exec = opts.exec == true }, Backend)
+  return setmetatable({
+    _bin = comb_bin,
+    _socket = socket,
+    _exec = opts.exec == true,
+    _autostart = opts.autostart,
+  }, Backend)
 end
 
 function Backend:name()
   return "subprocess"
 end
 
+local get_response
+
 --- One `comb get -f json <key>` (the header comment). Exit 0 is an answer:
 -- the value on stdout, or `null` for a miss. Exit 2 is an error, reported as
 -- `error: <who>: <why>`: an `error: <key>: ` line is the daemon's refusal of
 -- `key` or the resolver's own error (a template that does not compile, a
--- cycle, a failed `exec()`), an `error: <key>.<leaf>: ` line a leaf of a
+-- cycle, a failed `_.exec()`), an `error: <key>.<leaf>: ` line a leaf of a
 -- group failing, and anything else the CLI failing before it asked at all.
 function Backend:get(key, cwd, env, options)
   options = options or {}
@@ -247,13 +269,20 @@ function Backend:get(key, cwd, env, options)
     return { ok = false, error = { kind = "parse_error",
       message = "malformed options_json: invalid type: " .. type(wait) .. ", expected a string" } }
   end
-  local cmd = command(self, " get -f json " .. shell_escape(key) .. path_arg(cwd), env, true)
-  if options.force then cmd = cmd .. " --force" end
+  local flags = " get -f json" .. path_arg(cwd)
+  if options.force then flags = flags .. " --force" end
   -- `=` keeps a wait that starts with `-` the flag's value.
-  if wait ~= nil then cmd = cmd .. " " .. shell_escape("--wait=" .. wait) end
-  local out, ok, err = run(cmd)
+  if wait ~= nil then flags = flags .. " " .. shell_escape("--wait=" .. wait) end
+  local cmd = command(self, flags .. " -- " .. shell_escape(key), env, true)
+  return get_response(key, run(cmd))
+end
 
+--- `bc_get`'s response from the outcome of one `comb get -f json` or
+-- `comb io -f json` of `key`.
+get_response = function(key, out, ok, err)
   if not ok then
+    local mismatch = protocol_refusal(err)
+    if mismatch then return mismatch end
     err = err or ""
     -- comb's usage error for `--wait`: the library's words after the flag.
     local refused = err:match("error: invalid value '[^\n]*' for '%-%-wait <[^>]*>': ([^\n]*)")
@@ -285,11 +314,43 @@ function Backend:get(key, cwd, env, options)
   return { ok = true, data = value }
 end
 
+--- One `comb io -f json <put key> <get key>`, `input` (JSON text) on its stdin
+-- through a temporary file. A placeholder the input cannot fill is the
+-- library's parse_error.
+function Backend:io(put_key, get_key, input, cwd, env, options)
+  options = options or {}
+  local flags = " io -f json" .. path_arg(cwd)
+  if options.force then flags = flags .. " --force" end
+  if options.wait ~= nil then flags = flags .. " " .. shell_escape("--wait=" .. tostring(options.wait)) end
+  if options.ttl ~= nil then flags = flags .. " " .. shell_escape("--ttl=" .. tostring(options.ttl)) end
+  if options.persist then flags = flags .. " --persist" end
+  local cmd = command(self, flags .. " -- " .. shell_escape(put_key) .. " " .. shell_escape(get_key), env, true)
+  local infile = os.tmpname()
+  local f = io.open(infile, "w")
+  if not f then
+    os.remove(infile)
+    return { ok = false, error = { kind = "io_error", message = "cannot write " .. infile } }
+  end
+  f:write(input)
+  f:close()
+  local out, ok, err = run(cmd .. " <" .. shell_escape(infile))
+  os.remove(infile)
+  if not ok then
+    local why = (err or ""):match("error: ([^\n]*input has no field[^\n]*)")
+      or (err or ""):match("error: ([^\n]*input field [^\n]* is not a string or number)")
+      or (err or ""):match("error: ([^\n]*needs input, and there is none)")
+    if why then return { ok = false, error = { kind = "parse_error", message = why } } end
+  end
+  return get_response(get_key, out, ok, err)
+end
+
 --- One `comb eval -f json` (the header comment).
 function Backend:eval(template, cwd, env)
   local cmd = command(self, " eval -f json" .. path_arg(cwd) .. " -- " .. shell_escape(template), env, true)
   local out, ok, err = run(cmd)
   if not ok then
+    local mismatch = protocol_refusal(err)
+    if mismatch then return mismatch end
     err = (err or ""):gsub("%s+$", "")
     -- The CLI failed before answering at all: no daemon, a bad argument.
     if err == "" or err:sub(1, #"error: daemon:") == "error: daemon:" then
@@ -312,11 +373,14 @@ function Backend:put(key, data, ttl, path, persist)
   if not encoded then
     return { ok = false, error = { kind = "parse_error", message = "json encode error: " .. tostring(enc_err) } }
   end
-  local cmd = command(self, " put " .. shell_escape(key) .. " " .. shell_escape(encoded) .. path_arg(path))
-  if ttl then cmd = cmd .. " --ttl " .. shell_escape(ttl) end
-  if persist then cmd = cmd .. " --persist" end
+  local flags = " put" .. path_arg(path)
+  if ttl then flags = flags .. " --ttl " .. shell_escape(ttl) end
+  if persist then flags = flags .. " --persist" end
+  local cmd = command(self, flags .. " -- " .. shell_escape(key) .. " " .. shell_escape(encoded))
   local _, ok, err = run(cmd)
   if not ok then
+    local mismatch = protocol_refusal(err)
+    if mismatch then return mismatch end
     return { ok = false, error = { kind = "server_error", message = (err or ""):gsub("%s+$", "") } }
   end
   return { ok = true }
@@ -329,9 +393,11 @@ end
 -- same Sources but then *reads*, so it answers a sourceless key with a
 -- different refusal and an unowned field with a plain miss.
 function Backend:refresh(key, path)
-  local cmd = command(self, " refresh " .. shell_escape(key) .. path_arg(path))
+  local cmd = command(self, " refresh" .. path_arg(path) .. " -- " .. shell_escape(key))
   local _, ok, err = run(cmd)
   if not ok then
+    local mismatch = protocol_refusal(err)
+    if mismatch then return mismatch end
     err = err or ""
     local message = line_after(err, "error: " .. key .. ": ") or err:gsub("%s+$", "")
     return { ok = false, error = { kind = "server_error", message = message } }
@@ -341,6 +407,8 @@ end
 
 function Backend:status()
   local rows, err = status_rows(self)
+  local mismatch = not rows and protocol_refusal(err)
+  if mismatch then return mismatch end
   if not rows then
     return { ok = false, error = { kind = "server_error", message = err ~= "" and err or "comb status failed" } }
   end
@@ -364,6 +432,11 @@ end
 function Session:get(key, cwd, env, options)
   if cwd == nil then cwd = self._path end
   return self._backend:get(key, cwd, env, options)
+end
+
+function Session:io(put_key, get_key, input, cwd, env, options)
+  if cwd == nil then cwd = self._path end
+  return self._backend:io(put_key, get_key, input, cwd, env, options)
 end
 
 function Session:put(key, data, ttl, path, persist)

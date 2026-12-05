@@ -3,6 +3,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod compiled;
+pub mod excise;
+pub mod migrate;
+
 /// Deep-merge `overlay` onto `base`: matching table keys recurse; everything
 /// else (scalars, arrays, and table/non-table type mismatches) is last-wins
 /// — `overlay`'s value replaces whatever was at that slot in `base`.
@@ -37,7 +41,7 @@ pub use libbeachcomber::duration::{GRAMMAR as DURATION_GRAMMAR, parse as parse_d
 /// [`parse_duration`] as clap's value parser: every duration flag takes the
 /// one grammar and refuses anything else in the same words.
 pub fn duration_arg(s: &str) -> Result<Duration, String> {
-    parse_duration(s).ok_or_else(|| format!("invalid duration `{s}`: {DURATION_GRAMMAR}"))
+    parse_duration(s).ok_or_else(|| libbeachcomber::duration::refuse_parse(s))
 }
 
 /// A duration a config value holds: a string in the one grammar, or an
@@ -110,12 +114,12 @@ fn deserialize_duration_text<'de, D: serde::Deserializer<'de>>(
 /// read through [`Config::daemon`] and [`Config::client`].
 #[derive(Debug, Clone)]
 pub struct Config {
-    daemon: DaemonConfig,
+    daemon: std::sync::Arc<DaemonConfig>,
     /// `[client]`: what a client reads from the daemon's configuration; today
     /// only `providers` (`[client.providers.<p>] template.<leaf> = "…"`, seeded
     /// as `<p>:template.<leaf>`). A `toml::Value`, so that a `[client]` of the
     /// wrong type still composes and the per-file check can report it.
-    client: toml::Value,
+    client: std::sync::Arc<toml::Value>,
     /// The `config.toml` this config was loaded from, whether or not the file
     /// exists — `Config::conf_d_dir_for` gives the other half of the composed
     /// set, so the filename is spelled in one place. `Some` only for a
@@ -130,10 +134,10 @@ pub struct Config {
     /// the one source of truth. `errors()` were found in them and the daemon
     /// seeds its facets from them, so an edit after the load cannot slip past
     /// the check or be seeded unchecked. Empty for the default.
-    layers: Vec<(PathBuf, toml::Value)>,
+    layers: std::sync::Arc<Vec<(PathBuf, toml::Value)>>,
     /// `layers` deep-merged in order ([`deep_merge_toml`]): what the settings
     /// were read from, merged once.
-    composed: toml::Value,
+    composed: std::sync::Arc<toml::Value>,
     /// Everything wrong with `layers`, found once when they were composed: a
     /// file that could not be read or parsed, a rule a file breaks, a value
     /// the composition cannot hold.
@@ -145,6 +149,14 @@ pub struct Config {
     /// `None`, keeping none, unless the daemon process asked for its file, so
     /// an embedded or test daemon never reads or writes the ambient one.
     puts_file: Option<PathBuf>,
+    /// The files this load migrated ([`migrate`]).
+    migrated: Vec<migrate::Change>,
+    /// What each of `errors` took out of `layers` ([`excise`]): `layers` are
+    /// what is in force, every unit an error names already gone from them.
+    excised: Vec<excise::Excision>,
+    /// The layers of the configuration in force before this one, when this is
+    /// a reload's: where a unit that broke keeps its last good definition.
+    last: Option<std::sync::Arc<excise::Layers>>,
 }
 
 /// What the composed layers deserialize to: the two roots. Private, so the
@@ -175,6 +187,10 @@ pub struct ReadLayers {
     /// One per file that exists but could not be read or parsed, each prefixed
     /// with the file's `config:<path>` label.
     pub errors: Vec<String>,
+    /// The files migrated as they were read ([`migrate::Migrator::load`]).
+    pub migrated: Vec<migrate::Change>,
+    /// One per error: the file it took out, or kept as it was last loaded.
+    pub excised: Vec<excise::Excision>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -194,7 +210,7 @@ pub struct DaemonConfig {
     /// Each line is KEY=VALUE (or KEY="VALUE"). Blank lines and #comments are ignored.
     /// These vars are injected into the daemon's environment before any providers execute,
     /// making them reach a Source's lines as `env.VAR` (an unset one renders empty)
-    /// and the commands its `exec()` runs.
+    /// and the commands its `_.exec()` runs.
     /// Default: `env` beside the config file.
     pub env_file: Option<String>,
     /// How often the watchdog checks the scheduler heartbeat. Default: disabled (None).
@@ -224,24 +240,48 @@ pub struct DaemonConfig {
     /// `Config::errors`.
     #[serde(default = "empty_table")]
     pub providers: toml::Value,
-    /// `[daemon.plugin]`: where `plugin(name, ...)` finds libraries, `path`
+    /// `[daemon.plugin]`: where `_.plugin(name, ...)` finds libraries, `path`
     /// only (`Config::plugin_path`). A `toml::Value` for the reason
     /// `Config::client` is one.
     #[serde(default = "empty_table")]
     pub plugin: toml::Value,
+    /// `[daemon.limits]`: resource and safety caps applied by the daemon and
+    /// template engine.
+    #[serde(default)]
+    pub limits: LimitsConfig,
+}
+
+/// `[daemon.limits]`: configurable resource and safety caps.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LimitsConfig {
+    /// Maximum bytes read by the `read` filter (default: 4 MiB).
+    pub max_read_bytes: Option<u64>,
+    /// Maximum NDJSON request line size in bytes (default: 16 MiB).
+    pub max_request_bytes: Option<usize>,
+    /// Maximum concurrent client socket connections (default: 256).
+    pub max_connections: Option<usize>,
+    /// Maximum entries returned by `glob` (default: 10,000).
+    pub max_glob_entries: Option<usize>,
+    /// MiniJinja execution fuel per template render (default: 500,000).
+    pub template_fuel: Option<u64>,
+    /// Maximum HTTP response body size in bytes for `_.url()` (default: 10 MiB).
+    pub max_http_bytes: Option<u64>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            daemon: DaemonConfig::default(),
-            client: empty_table(),
+            daemon: Default::default(),
+            client: std::sync::Arc::new(empty_table()),
             config_path: None,
-            layers: Vec::new(),
-            composed: empty_table(),
+            layers: Default::default(),
+            composed: std::sync::Arc::new(empty_table()),
             errors: Vec::new(),
             socket_flag: None,
             puts_file: None,
+            migrated: Vec::new(),
+            excised: Vec::new(),
+            last: None,
         }
     }
 }
@@ -263,11 +303,62 @@ impl Default for DaemonConfig {
             budget: None,
             providers: empty_table(),
             plugin: empty_table(),
+            limits: LimitsConfig::default(),
         }
     }
 }
 
 impl DaemonConfig {
+    pub const DEFAULT_MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+    pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+
+    pub fn max_read_bytes(&self) -> u64 {
+        self.limits
+            .max_read_bytes
+            .unwrap_or(libbeachcomber::engine::DEFAULT_MAX_READ_BYTES)
+    }
+
+    pub fn max_request_bytes(&self) -> usize {
+        self.limits
+            .max_request_bytes
+            .unwrap_or(Self::DEFAULT_MAX_REQUEST_BYTES)
+            .max(1024)
+    }
+
+    pub fn max_connections(&self) -> usize {
+        self.limits
+            .max_connections
+            .unwrap_or(Self::DEFAULT_MAX_CONNECTIONS)
+            .max(1)
+    }
+
+    pub fn max_glob_entries(&self) -> usize {
+        self.limits
+            .max_glob_entries
+            .unwrap_or(libbeachcomber::engine::DEFAULT_MAX_GLOB_ENTRIES)
+    }
+
+    pub fn template_fuel(&self) -> u64 {
+        self.limits
+            .template_fuel
+            .unwrap_or(libbeachcomber::engine::DEFAULT_TEMPLATE_FUEL)
+    }
+
+    pub fn max_http_bytes(&self) -> u64 {
+        self.limits
+            .max_http_bytes
+            .unwrap_or(crate::boundaries::http::DEFAULT_MAX_HTTP_BYTES)
+    }
+
+    /// Apply configured safety limits to process-wide engine and HTTP boundaries.
+    pub fn apply_limits(&self) {
+        libbeachcomber::engine::set_limits(
+            self.max_read_bytes(),
+            self.max_glob_entries(),
+            self.template_fuel(),
+        );
+        crate::boundaries::http::set_max_http_bytes(self.max_http_bytes());
+    }
     /// Whole seconds, at least 1: a zero interval would panic the timer, so
     /// the accessor refuses it as well as the configuration check.
     pub fn watchdog_interval_duration(&self) -> Option<Duration> {
@@ -320,7 +411,7 @@ impl DaemonConfig {
 }
 
 impl Config {
-    /// The directories `plugin(name, ...)` searches for `lib<name>.<ext>`, in
+    /// The directories `_.plugin(name, ...)` searches for `lib<name>.<ext>`, in
     /// order: `[daemon.plugin] path` with a leading `~` written as `home`, or,
     /// when the list is not given, the `plugins` directory beside the config
     /// file (none for a `Config` built in memory, which reads nothing ambient).
@@ -351,9 +442,17 @@ impl Config {
         }
     }
 
-    /// The configuration at the default location: [`Self::load_from`] the
-    /// config home's `config.toml`.
+    /// The configuration at the default location, for a client: the config
+    /// home's `config.toml` composed, a file behind the current schema read as
+    /// migrated but left as it is ([`migrate::Migrator::in_memory`]). Reading
+    /// config never writes it; [`Self::load_for_daemon`] does.
     pub fn load() -> Self {
+        Self::load_with(&Self::config_path(), &migrate::Migrator::in_memory())
+    }
+
+    /// [`Self::load`] for the daemon, which migrates the files migration is
+    /// on for ([`Self::load_from`]).
+    pub fn load_for_daemon() -> Self {
         Self::load_from(&Self::config_path())
     }
 
@@ -370,17 +469,82 @@ impl Config {
     ///
     /// Always returns a `Config`, and every problem with the files (one that
     /// cannot be read or parsed, a rule it breaks, a value the composition
-    /// cannot hold) is in [`Self::errors`]: the daemon refuses to
-    /// start on it, `comb check config` fails and the config self-watch does
-    /// not restart into it. The settings of a composition that does not load
-    /// are the defaults.
+    /// cannot hold) is in [`Self::errors`], what each took out of the layers
+    /// in [`Self::excised`]: the daemon runs on the rest, and `comb check
+    /// config` fails. Only [`Self::refusals`] stop a start.
     pub fn load_from(config_path: &Path) -> Self {
-        let read = Self::read_layers(
+        // A process that watches its inputs ([`compiled::set_watching`])
+        // and has seen no change since its last load uses that load; one that
+        // saw a change reads the sources.
+        let changed = match compiled::watched(config_path) {
+            compiled::Watched::Quiet(config) => return config,
+            compiled::Watched::Changed => true,
+            compiled::Watched::Unwatched => false,
+        };
+        // Watched, then stamped, before the read: an edit during it is a
+        // miss next time.
+        let watch = compiled::Watch::new(config_path);
+        let inputs = compiled::inputs(config_path);
+        if !changed && let Some(config) = compiled::remembered(config_path, &inputs) {
+            return config;
+        }
+        let kept = if changed {
+            None
+        } else {
+            compiled::read(config_path, &inputs)
+        };
+        let read = match kept {
+            Some(read) => read,
+            None => {
+                let read = Self::read_layers_with(
+                    Some(&Self::defaults_dir_for(config_path)),
+                    Some(config_path),
+                    &Self::conf_d_dir_for(config_path),
+                    &migrate::Migrator::default(),
+                    None,
+                    None,
+                );
+                compiled::write(config_path, inputs.clone(), &read);
+                read
+            }
+        };
+        let migrated = !read.migrated.is_empty();
+        let config = Self::compose(read, Some(config_path.to_path_buf()), None);
+        if !migrated {
+            compiled::remember(config_path, inputs, &config, watch);
+        }
+        config
+    }
+
+    /// [`Self::load_from`], migrating with `migrator`. Writing the files it
+    /// migrates is the daemon's: [`Self::load_from`] does, and
+    /// [`migrate::Migrator::in_memory`] does not.
+    pub fn load_with(config_path: &Path, migrator: &migrate::Migrator) -> Self {
+        let read = Self::read_layers_with(
             Some(&Self::defaults_dir_for(config_path)),
             Some(config_path),
             &Self::conf_d_dir_for(config_path),
+            migrator,
+            None,
+            None,
         );
-        Self::compose(read, Some(config_path.to_path_buf()))
+        Self::compose(read, Some(config_path.to_path_buf()), None)
+    }
+
+    /// [`Self::load_from`] for a reload of `running`, the configuration in
+    /// force: a unit that breaks keeps its definition in `running`'s layer of
+    /// the same file, where it has one ([`excise`]).
+    pub fn load_after(config_path: &Path, running: &Config) -> Self {
+        let last = std::sync::Arc::clone(&running.layers);
+        let read = Self::read_layers_with(
+            Some(&Self::defaults_dir_for(config_path)),
+            Some(config_path),
+            &Self::conf_d_dir_for(config_path),
+            &migrate::Migrator::default(),
+            None,
+            Some(&last),
+        );
+        Self::compose(read, Some(config_path.to_path_buf()), Some(last))
     }
 
     /// The configuration `layers` compose to, in order, with no file behind
@@ -390,15 +554,176 @@ impl Config {
         Self::compose(
             ReadLayers {
                 layers,
-                errors: Vec::new(),
+                ..ReadLayers::default()
             },
+            None,
             None,
         )
     }
 
-    fn compose(read: ReadLayers, config_path: Option<PathBuf>) -> Self {
-        let ReadLayers { layers, mut errors } = read;
-        errors.extend(Self::validate_layers(&layers));
+    fn compose(
+        read: ReadLayers,
+        config_path: Option<PathBuf>,
+        last: Option<std::sync::Arc<excise::Layers>>,
+    ) -> Self {
+        let ReadLayers {
+            mut layers,
+            errors,
+            migrated,
+            excised,
+        } = read;
+        // A file's `schema` is about the file: it does not compose.
+        for (_, layer) in &mut layers {
+            if let Some(table) = layer.as_table_mut() {
+                table.remove("schema");
+            }
+        }
+        let mut config = Self::composed_from(layers, config_path, migrated);
+        let own = std::mem::replace(&mut config.errors, errors);
+        config.excised = excised;
+        config.last = last;
+        config.excise(&own);
+        config
+    }
+
+    /// Take out of the layers the unit each of `errors` names ([`excise`]),
+    /// composing again and taking out what that composition's own checks then
+    /// find, until nothing more is taken out. Every error is kept in
+    /// [`Self::errors`], each with what it cost in [`Self::excised`]. Whether
+    /// the layers changed: a caller that checks more than the composition
+    /// (the provider load) checks them again.
+    pub fn excise(&mut self, errors: &[String]) -> bool {
+        let handled =
+            |excised: &[excise::Excision], e: &String| excised.iter().any(|x| x.error == *e);
+        let mut pending: Vec<String> = errors
+            .iter()
+            .filter(|e| !handled(&self.excised, e))
+            .cloned()
+            .collect();
+        let mut changed_any = false;
+        // Each round takes something out of finite layers, or grafts a unit
+        // once: it ends. The bound is a backstop.
+        for _ in 0..64 {
+            if pending.is_empty() {
+                break;
+            }
+            let changed = excise::apply(
+                std::sync::Arc::make_mut(&mut self.layers),
+                &pending,
+                self.last.as_deref(),
+                &mut self.excised,
+            );
+            for e in pending.drain(..) {
+                if !self.errors.contains(&e) {
+                    self.errors.push(e);
+                }
+            }
+            if !changed {
+                break;
+            }
+            changed_any = true;
+            let next = Self::composed_from((*self.layers).clone(), None, Vec::new());
+            self.daemon = next.daemon;
+            self.client = next.client;
+            self.composed = next.composed;
+            pending = next
+                .errors
+                .into_iter()
+                .filter(|e| !handled(&self.excised, e))
+                .collect();
+        }
+        changed_any
+    }
+
+    /// Gate live-reloaded acting-call edits (`exec`, `execa`, `url`, `plugin`,
+    /// remote `listening`) in user config files (`config.toml` and `conf.d/`).
+    ///
+    /// Non-acting edits reload immediately with zero prompt. Any added or
+    /// modified acting line in a file not yet approved at its current content
+    /// in the trust registry is excised via [`Self::excise`], which grafts
+    /// the prior trusted definition from `running` (`kept: true`) so the
+    /// daemon keeps serving without breaking, while surfacing a warning
+    /// pointing to `comb trust <file>`.
+    pub fn gate_acting_edits(&mut self, config_path: &Path, running: &Config) {
+        use crate::trust::{Standing, review};
+
+        let defaults_dir = Self::defaults_dir_for(config_path);
+        let prev_by_path: HashMap<&Path, &toml::Value> = running
+            .layers
+            .iter()
+            .map(|(p, v)| (p.as_path(), v))
+            .collect();
+        let trust_reg = crate::trust::load().ok();
+        let home = libbeachcomber::path::Home::from_env();
+
+        let mut errors = Vec::new();
+        for (file, layer) in self.layers.iter() {
+            if file.starts_with(&defaults_dir) {
+                continue;
+            }
+            let cur_acts: Vec<review::Item> = crate::project::items(layer, None)
+                .into_iter()
+                .filter(|it| it.class == review::Class::Acts)
+                .collect();
+            if cur_acts.is_empty() {
+                continue;
+            }
+            let prev_acts: Vec<review::Item> = prev_by_path
+                .get(file.as_path())
+                .map(|v| {
+                    crate::project::items(v, None)
+                        .into_iter()
+                        .filter(|it| it.class == review::Class::Acts)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let changed: Vec<review::Entry> = review::diff(&prev_acts, &cur_acts)
+                .into_iter()
+                .filter(|e| matches!(e.diff, review::Diff::Added | review::Diff::Changed { .. }))
+                .collect();
+            if changed.is_empty() {
+                continue;
+            }
+
+            let approved = trust_reg
+                .as_ref()
+                .and_then(|r| r.open(file).ok())
+                .is_some_and(|v| v.standing == Standing::Approved);
+            if approved {
+                continue;
+            }
+
+            let label = format!("config({})", file.display());
+            let shown = home.compact_path(file);
+            for entry in changed {
+                let Some((leaf, table)) = entry.item.key.split_last() else {
+                    continue;
+                };
+                if table.is_empty() {
+                    continue;
+                }
+                let table_name = table.join(".");
+                errors.push(format!(
+                    "{label}: [{table_name}] {leaf}: acting call changed and is not trusted \
+                     (run: comb trust {shown})"
+                ));
+            }
+        }
+
+        if !errors.is_empty() {
+            self.excise(&errors);
+        }
+    }
+
+    /// One composition of `layers`, its errors its own checks': the rules
+    /// each file breaks, a value the composition cannot hold, the watchdog.
+    fn composed_from(
+        layers: Vec<(PathBuf, toml::Value)>,
+        config_path: Option<PathBuf>,
+        migrated: Vec<migrate::Change>,
+    ) -> Self {
+        let mut errors = Self::validate_layers(&layers);
         let mut merged = empty_table();
         for (_, layer) in &layers {
             deep_merge_toml(&mut merged, layer.clone());
@@ -431,18 +756,48 @@ impl Config {
             }
         };
         let mut config = Config {
-            daemon: composed.daemon,
-            client: composed.client,
+            daemon: std::sync::Arc::new(composed.daemon),
+            client: std::sync::Arc::new(composed.client),
             config_path,
-            layers,
-            composed: merged,
+            layers: std::sync::Arc::new(layers),
+            composed: std::sync::Arc::new(merged),
             errors: Vec::new(),
             socket_flag: None,
             puts_file: None,
+            migrated,
+            excised: Vec::new(),
+            last: None,
         };
         errors.extend(config.watchdog_errors());
         config.errors = errors;
         config
+    }
+
+    /// What each error took out of the configuration in force, or kept.
+    pub fn excised(&self) -> &[excise::Excision] {
+        &self.excised
+    }
+
+    /// The errors a daemon cannot start over: one that names no file, which
+    /// cannot be excised ([`excise::Unit::Unnamed`]), and an excised `[daemon]
+    /// socket_path`. Clients read it from the files themselves
+    /// ([`Self::socket_only`]), so a daemon on the default socket in its place
+    /// would serve where they do not look, or take another daemon's socket.
+    pub fn refusals(&self) -> Vec<String> {
+        self.excised
+            .iter()
+            .filter(|x| {
+                !x.kept
+                    && match &x.unit {
+                        excise::Unit::At { path, .. } => {
+                            path.len() == 2 && path[0] == "daemon" && path[1] == "socket_path"
+                        }
+                        excise::Unit::Unnamed => true,
+                        _ => false,
+                    }
+            })
+            .map(|x| x.error.clone())
+            .collect()
     }
 
     /// A configuration from the text of one layer that has no file, labelled
@@ -452,13 +807,22 @@ impl Config {
         let path = PathBuf::from("<in memory>");
         match toml::from_str::<toml::Value>(text) {
             Ok(layer) => Self::from_layers(vec![(path, layer)]),
-            Err(e) => Self::compose(
-                ReadLayers {
-                    layers: Vec::new(),
-                    errors: vec![Self::parse_error(&path, &e)],
-                },
-                None,
-            ),
+            Err(e) => {
+                let error = Self::parse_error(&path, &e, text);
+                Self::compose(
+                    ReadLayers {
+                        excised: vec![excise::Excision {
+                            error: error.clone(),
+                            unit: excise::Unit::File(Self::error_label(&path)),
+                            kept: false,
+                        }],
+                        errors: vec![error],
+                        ..ReadLayers::default()
+                    },
+                    None,
+                    None,
+                )
+            }
         }
     }
 
@@ -482,13 +846,12 @@ impl Config {
     /// first line, which carries the line and column, and the reason, which
     /// the toml crate puts below its snippet. Verdict lists, the daemon's
     /// refusal and the reload log all show this one line.
-    fn parse_error(file: &Path, e: &toml::de::Error) -> String {
+    fn parse_error(file: &Path, e: &toml::de::Error, src: &str) -> String {
         let text = e.to_string();
         let at = text.lines().next().unwrap_or_default().trim_end();
         // The reason may run to several lines ("invalid string", "expected
         // ..."): folded, so the error stays one line.
-        let reason = e
-            .message()
+        let reason = libbeachcomber::toml_text::reason(e, src)
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
@@ -499,6 +862,12 @@ impl Config {
         } else {
             format!("{}: {at}: {reason}", Self::error_label(file))
         }
+    }
+
+    /// The files this load migrated, for the daemon to log once its logger is
+    /// up (each was logged as it happened, to whatever logger there was).
+    pub fn migrated(&self) -> &[migrate::Change] {
+        &self.migrated
     }
 
     /// The layers this configuration was composed from, for seeding.
@@ -556,6 +925,32 @@ impl Config {
             plugin.insert("path".into(), toml::Value::Array(dirs.collect()));
             daemon.insert("plugin".into(), toml::Value::Table(plugin));
         }
+        let mut limits = toml::Table::new();
+        limits.insert(
+            "max_read_bytes".into(),
+            toml::Value::Integer(d.max_read_bytes() as i64),
+        );
+        limits.insert(
+            "max_request_bytes".into(),
+            toml::Value::Integer(d.max_request_bytes() as i64),
+        );
+        limits.insert(
+            "max_connections".into(),
+            toml::Value::Integer(d.max_connections() as i64),
+        );
+        limits.insert(
+            "max_glob_entries".into(),
+            toml::Value::Integer(d.max_glob_entries() as i64),
+        );
+        limits.insert(
+            "template_fuel".into(),
+            toml::Value::Integer(d.template_fuel() as i64),
+        );
+        limits.insert(
+            "max_http_bytes".into(),
+            toml::Value::Integer(d.max_http_bytes() as i64),
+        );
+        daemon.insert("limits".into(), toml::Value::Table(limits));
         let mut out = toml::Table::new();
         out.insert("daemon".into(), toml::Value::Table(daemon));
         toml::Value::Table(out)
@@ -572,10 +967,36 @@ impl Config {
     /// Settings compose by deep merge, but facet tables are seeded per layer so
     /// each record keeps the label of the file that set it — which is only
     /// possible while the layers are still separable.
+    ///
+    /// The main file and each `conf.d/` file is brought to the current schema
+    /// as it is read ([`migrate::Migrator::load`]); `config.toml`'s
+    /// `schema.migrate` is the default for `conf.d/`. The managed `defaults/`
+    /// are this binary's and are not migrated.
     pub fn read_layers(
         defaults: Option<&Path>,
         config_path: Option<&Path>,
         conf_d: &Path,
+    ) -> ReadLayers {
+        Self::read_layers_with(
+            defaults,
+            config_path,
+            conf_d,
+            &migrate::Migrator::default(),
+            None,
+            None,
+        )
+    }
+
+    /// A file that cannot be read, parsed or migrated is one error and is
+    /// excised whole, or, given `last` (a reload's configuration in force),
+    /// keeps the layer it had there.
+    fn read_layers_with(
+        defaults: Option<&Path>,
+        config_path: Option<&Path>,
+        conf_d: &Path,
+        migrator: &migrate::Migrator,
+        only: Option<&str>,
+        last: Option<&excise::Layers>,
     ) -> ReadLayers {
         let mut files: Vec<(PathBuf, Option<&str>)> = Vec::new();
         let plan =
@@ -583,6 +1004,7 @@ impl Config {
         if let Some(plan) = &plan {
             files.extend(plan.loaded());
         }
+        let defaults_count = files.len();
         if let Some(p) = config_path {
             files.push((p.to_path_buf(), None));
         }
@@ -592,22 +1014,74 @@ impl Config {
                 .map(|file| (file, None)),
         );
         let mut out = ReadLayers::default();
-        for (file, text) in files {
+        let excise_file = |out: &mut ReadLayers, file: PathBuf, error: String| {
+            let kept = last
+                .and_then(|last| last.iter().find(|(f, _)| *f == file))
+                .map(|(_, layer)| layer.clone());
+            out.excised.push(excise::Excision {
+                error: error.clone(),
+                unit: excise::Unit::File(Self::error_label(&file)),
+                kept: kept.is_some(),
+            });
+            out.errors.push(error);
+            if let Some(layer) = kept {
+                out.layers.push((file, layer));
+            }
+        };
+        let mut inherited = true;
+        for (i, (file, text)) in files.into_iter().enumerate() {
             let content = match text {
                 Some(text) => text.to_string(),
                 None => match std::fs::read_to_string(&file) {
                     Ok(c) => c,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(e) => {
-                        out.errors
-                            .push(format!("{}: could not read: {e}", Self::error_label(&file)));
+                        let error = format!("{}: could not read: {e}", Self::error_label(&file));
+                        excise_file(&mut out, file, error);
                         continue;
                     }
                 },
             };
-            match toml::from_str::<toml::Value>(&content) {
-                Ok(layer) => out.layers.push((file, layer)),
-                Err(e) => out.errors.push(Self::parse_error(&file, &e)),
+            // Only the files that could hold `only` are parsed: `config.toml`
+            // always is, for the `schema.migrate` it sets for `conf.d/`.
+            if only.is_some_and(|word| !content.contains(word))
+                && config_path != Some(file.as_path())
+            {
+                continue;
+            }
+            let shipped = (i < defaults_count)
+                .then(|| file.file_name().and_then(|n| n.to_str()))
+                .flatten()
+                .and_then(|name| crate::daemon::defaults::parsed_as_written(name, &content));
+            let parsed = match shipped {
+                Some(layer) => Ok(layer),
+                None => toml::from_str::<toml::Value>(&content),
+            };
+            let layer = match parsed {
+                Ok(layer) => layer,
+                Err(e) => {
+                    let error = Self::parse_error(&file, &e, &content);
+                    excise_file(&mut out, file, error);
+                    continue;
+                }
+            };
+            if i < defaults_count {
+                out.layers.push((file, layer));
+                continue;
+            }
+            let main = config_path == Some(file.as_path());
+            if main {
+                inherited = migrate::schema(&layer)
+                    .ok()
+                    .and_then(|s| s.migrate)
+                    .unwrap_or(true);
+            }
+            match migrator.load(&file, layer, main || inherited) {
+                Ok((layer, change)) => {
+                    out.layers.push((file, layer));
+                    out.migrated.extend(change);
+                }
+                Err(e) => excise_file(&mut out, file, e),
             }
         }
         out
@@ -694,7 +1168,7 @@ impl Config {
     /// block already stands behind, with zero Sources.
     pub fn named_providers(&self) -> Vec<String> {
         let mut names = Vec::new();
-        for (root, client) in [(&self.client, true), (&self.daemon.providers, false)] {
+        for (root, client) in [(&*self.client, true), (&self.daemon.providers, false)] {
             // `[client]` nests the table under `providers`; `[daemon.providers]` is it.
             let table = if client {
                 root.get("providers")
@@ -726,7 +1200,7 @@ impl Config {
     /// `[client.providers]` is applied in place. Only the two roots exist
     /// (`crate::shape::seeded::read` refuses any other), so nothing else is kept.
     pub fn settings(&self) -> toml::Value {
-        let mut composed = self.composed.clone();
+        let mut composed = (*self.composed).clone();
         if let Some(table) = composed.as_table_mut() {
             table.retain(|root, _| root == "client" || root == "daemon");
             for root in ["client", "daemon"] {
@@ -745,7 +1219,7 @@ impl Config {
     /// How an error names the file `path`: its label as every surface shows
     /// it, `config(~/.config/beachcomber/conf.d/10-mine.toml)`.
     pub fn error_label(path: &Path) -> String {
-        crate::cache::presented_label(&Self::config_label(path))
+        Self::config_label(path).presented_label()
     }
 
     /// `message`, an error about a table of this configuration
@@ -778,12 +1252,11 @@ impl Config {
         }
     }
 
-    /// The static source label for a record seeded from `path`: `config:` plus
-    /// the file's path with `$HOME` written as `~`
-    /// (`config:~/.config/beachcomber/conf.d/10-mine.toml`).
-    pub fn config_label(path: &Path) -> String {
-        let shown = libbeachcomber::path::Home::from_env().compact_path(path);
-        format!("{}{shown}", crate::cache::CONFIG_SOURCE_PREFIX)
+    /// The writer of a record seeded from `path`: the file, its path with
+    /// `$HOME` written as `~` (`~/.config/beachcomber/conf.d/10-mine.toml`).
+    pub fn config_label(path: &Path) -> crate::cache::Origin {
+        let shown = labelling_home().compact_path(path);
+        crate::cache::Origin::Config(std::sync::Arc::from(&*shown))
     }
 
     /// The conf.d directory for a given main config file path:
@@ -860,7 +1333,7 @@ impl Config {
 
     /// Load environment variables from the env file ([`Self::env_file_path`]).
     /// Sets them in the process environment, so they reach a Source's lines as
-    /// `env.VAR` (an unset one renders empty) and the commands its `exec()` runs.
+    /// `env.VAR` (an unset one renders empty) and the commands its `_.exec()` runs.
     /// Returns the number of variables loaded. `comb daemon` calls it once,
     /// before its runtime starts.
     ///
@@ -891,39 +1364,69 @@ impl Config {
     }
 
     /// The env file's `KEY=VALUE` lines, in order: blanks and `#` comments
-    /// skipped, one pair of surrounding quotes stripped. No file is none.
+    /// skipped, one pair of surrounding quotes stripped. No file is none. A
+    /// line it cannot use is logged and left out ([`Self::env_file_problems`]).
     fn env_file_vars(&self) -> Vec<(String, String)> {
-        let Some(content) = self
-            .env_file_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-        else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for line in content.lines() {
-            let line = line.trim();
+        let (vars, problems) = self.read_env_file();
+        for problem in problems {
+            tracing::warn!("[daemon] {problem}");
+        }
+        vars
+    }
 
-            // Skip blanks and comments
+    /// What is wrong with the env file, one message per problem: a configured
+    /// file that cannot be read, and each line left out (with its number and
+    /// why). `comb check config` shows them as warnings.
+    pub fn env_file_problems(&self) -> Vec<String> {
+        self.read_env_file().1
+    }
+
+    fn read_env_file(&self) -> (Vec<(String, String)>, Vec<String>) {
+        let Some(path) = self.env_file_path() else {
+            return (Vec::new(), Vec::new());
+        };
+        let shown = libbeachcomber::path::Home::from_env().compact_path(&path);
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            // The `env` beside the config file is optional; a file named in
+            // `[daemon] env_file` is meant to be there.
+            Err(e) if self.daemon.env_file.is_some() => {
+                return (Vec::new(), vec![format!("env_file {shown}: {e}")]);
+            }
+            Err(_) => return (Vec::new(), Vec::new()),
+        };
+        let (mut vars, mut problems) = (Vec::new(), Vec::new());
+        for (n, line) in content.lines().enumerate() {
+            let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim();
-                let value = value.trim();
-
-                // Strip surrounding quotes if present
-                let value = if (value.starts_with('"') && value.ends_with('"'))
-                    || (value.starts_with('\'') && value.ends_with('\''))
-                {
-                    &value[1..value.len() - 1]
-                } else {
-                    value
-                };
-                out.push((key.to_string(), value.to_string()));
+            let skipped = |why: &str| format!("env_file {shown}:{}: {why}: skipped", n + 1);
+            let Some((key, value)) = line.split_once('=') else {
+                problems.push(skipped("no '='"));
+                continue;
+            };
+            let key = key.trim();
+            let value = value.trim();
+            // Strip one pair of surrounding quotes (both ends, so a lone `"` stays)
+            let value = if value.len() >= 2
+                && ((value.starts_with('"') && value.ends_with('"'))
+                    || (value.starts_with('\'') && value.ends_with('\'')))
+            {
+                &value[1..value.len() - 1]
+            } else {
+                value
+            };
+            // set_var panics on an empty key or a NUL byte.
+            if key.is_empty() {
+                problems.push(skipped("empty key"));
+            } else if key.contains('\0') || value.contains('\0') {
+                problems.push(skipped("NUL byte"));
+            } else {
+                vars.push((key.to_string(), value.to_string()));
             }
         }
-        out
+        (vars, problems)
     }
 
     pub fn resolve_socket_path(&self) -> PathBuf {
@@ -937,8 +1440,39 @@ impl Config {
     pub fn resolve_socket_path_with_source(
         &self,
     ) -> (PathBuf, libbeachcomber::socket::SocketSource) {
-        let configured = self.daemon.socket_path.as_deref().map(configured_socket);
-        libbeachcomber::socket::resolve(self.socket_flag.as_deref(), configured.as_deref())
+        libbeachcomber::socket::resolve(
+            self.socket_flag.as_deref(),
+            socket_in(&self.layers).as_deref(),
+        )
+    }
+
+    /// [`Self::resolve_socket_path_with_source`] without composing the
+    /// configuration: the one setting a client that finds a daemon serving
+    /// needs from it. The same files in the same order (`defaults/`,
+    /// `config.toml`, `conf.d/*.toml`), read by the same code as a full load
+    /// ([`Self::read_layers_with`]) and the setting taken from the layers by
+    /// the same function ([`socket_in`]), so the two cannot disagree; it only
+    /// skips parsing the files that do not mention `socket_path`. A file that
+    /// does not load (it does not parse, it is behind with migration off, it
+    /// is for a newer comb) is no layer, here and in a full load; loading
+    /// reports it when a daemon has to be started.
+    pub fn socket_only(flag: Option<&Path>) -> (PathBuf, libbeachcomber::socket::SocketSource) {
+        Self::socket_only_from(&Self::config_path(), flag)
+    }
+
+    fn socket_only_from(
+        config_path: &Path,
+        flag: Option<&Path>,
+    ) -> (PathBuf, libbeachcomber::socket::SocketSource) {
+        let read = Self::read_layers_with(
+            Some(&Self::defaults_dir_for(config_path)),
+            Some(config_path),
+            &Self::conf_d_dir_for(config_path),
+            &migrate::Migrator::in_memory(),
+            Some("socket_path"),
+            None,
+        );
+        libbeachcomber::socket::resolve(flag, socket_in(&read.layers).as_deref())
     }
 
     /// The CLI's `--socket`, which beats every other way of naming the socket.
@@ -990,6 +1524,17 @@ impl Config {
 }
 
 /// A configured path with a leading `~` written as this process's `$HOME`.
+/// `[daemon] socket_path` of the layers: the last layer to set it wins, as
+/// composing has it. The one reading of it, for a loaded configuration and
+/// for [`Config::socket_only`].
+fn socket_in(layers: &[(PathBuf, toml::Value)]) -> Option<PathBuf> {
+    layers
+        .iter()
+        .filter_map(|(_, layer)| layer.get("daemon")?.get("socket_path")?.as_str())
+        .next_back()
+        .map(configured_socket)
+}
+
 fn home_relative(path: &str) -> Result<PathBuf, libbeachcomber::path::PathError> {
     libbeachcomber::path::expand_tilde(path, std::env::var("HOME").ok().as_deref())
 }
@@ -999,6 +1544,30 @@ fn home_relative(path: &str) -> Result<PathBuf, libbeachcomber::path::PathError>
 /// directory: the text as written is all there is to try.
 fn configured_socket(path: &str) -> PathBuf {
     home_relative(path).unwrap_or_else(|_| PathBuf::from(path))
+}
+
+/// This process's [`libbeachcomber::path::Home`], looked up once per `$HOME`
+/// rather than once per label (a load labels every layer, twice). A `$HOME`
+/// not there yet is looked up again next time, as it may be by then.
+fn labelling_home() -> libbeachcomber::path::Home {
+    use libbeachcomber::path::Home;
+    static KEPT: std::sync::Mutex<Option<(String, Home)>> = std::sync::Mutex::new(None);
+    let Ok(raw) = std::env::var("HOME") else {
+        return Home::from_env();
+    };
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, home)) = kept.as_ref()
+        && *at == raw
+    {
+        return home.clone();
+    }
+    let home = Home::of(Some(&raw));
+    if std::path::Path::new(&raw).is_dir() {
+        *kept = Some((raw, home.clone()));
+    }
+    home
 }
 
 #[cfg(test)]
@@ -1107,6 +1676,51 @@ mod tests {
             .collect();
         // Lexical, not numeric: "10-a.toml" < "2-b.toml" because '1' < '2'.
         assert_eq!(names, vec!["10-a.toml", "2-b.toml", "z.toml"]);
+    }
+
+    #[test]
+    fn socket_only_agrees_with_a_full_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("config.toml");
+        let conf_d = tmp.path().join("conf.d");
+        let defaults = Config::defaults_dir_for(&main);
+        std::fs::create_dir(&conf_d).unwrap();
+        std::fs::create_dir(&defaults).unwrap();
+        let socket = |text: &str| format!("[daemon]\nsocket_path = \"{text}\"\n");
+        // A full load and `socket_only` over the same files, with and
+        // without the flag, resolve the same socket.
+        let check = |flag: Option<&Path>| {
+            let mut full = Config::load_from(&main);
+            full.set_socket_flag(flag.map(Path::to_path_buf));
+            let (full, only) = (
+                full.resolve_socket_path_with_source(),
+                Config::socket_only_from(&main, flag),
+            );
+            assert_eq!(full, only);
+            full.0
+        };
+        // Nothing configured: the environment or the default.
+        check(None);
+        // `defaults/` is the first layer: an unmanaged file there names it.
+        std::fs::write(defaults.join("mine.toml"), socket("/d.sock")).unwrap();
+        assert_eq!(check(None), PathBuf::from("/d.sock"));
+        // `config.toml` beats it, a later conf.d file beats that.
+        std::fs::write(&main, socket("/a.sock")).unwrap();
+        assert_eq!(check(None), PathBuf::from("/a.sock"));
+        std::fs::write(conf_d.join("10.toml"), socket("/b.sock")).unwrap();
+        assert_eq!(check(None), PathBuf::from("/b.sock"));
+        // A file that does not parse is no layer in either: the rest decide.
+        std::fs::write(conf_d.join("20.toml"), "[daemon]\nsocket_path = \n").unwrap();
+        assert_eq!(check(None), PathBuf::from("/b.sock"));
+        // ... and so is one for a newer comb.
+        std::fs::write(
+            conf_d.join("30.toml"),
+            format!("schema.version = 99\n{}", socket("/c.sock")),
+        )
+        .unwrap();
+        assert_eq!(check(None), PathBuf::from("/b.sock"));
+        // The flag beats the files.
+        assert_eq!(check(Some(Path::new("/f.sock"))), PathBuf::from("/f.sock"));
     }
 
     #[test]

@@ -52,7 +52,7 @@ let battery = session.get("battery.percent", None)?;
 - **Synchronous** — no async runtime needed
 - **Socket activation** — starts the daemon automatically if not running
 - **The value `comb get` prints** — templates rendered, `serde_json::Value` out
-- **Persistent sessions** — reuse one connection for multiple queries (15µs/query vs 34µs)
+- **Persistent sessions** — reuse one connection for multiple queries (about 36 µs a read)
 - **Configurable timeouts** — default 250ms, adjustable via `ClientConfig`
 
 ## API reference
@@ -62,10 +62,10 @@ let battery = session.get("battery.percent", None)?;
 ```rust
 let client = Client::new();                          // auto-discover socket
 let client = Client::with_config(ClientConfig { .. }); // explicit config
-let client = Client::with_config(ClientConfig { exec: true, ..Default::default() }); // templates may call exec()
+let client = Client::with_config(ClientConfig { exec: true, ..Default::default() }); // templates may call _.exec()
 ```
 
-`ClientConfig.exec` is off by default: a template that calls `exec()` on a client without it fails with `exec() is disabled in this context`.
+`ClientConfig.exec` is off by default: a template that calls `_.exec()` on a client without it fails with `exec() is disabled in this context`.
 
 #### `client.get(key, path)`
 
@@ -99,6 +99,10 @@ Handshake — returns a `HelloInfo` with daemon and protocol version strings.
 
 Write a JSON value into the cache as static data. `ttl` and `path` are `Option<&str>`. Pass `serde_json::Value::Null` as `data` to remove the node. `persist: true` keeps the put across a daemon restart, best effort.
 
+#### `io::io(&mut session, text, put_key, get_key, put, &inputs)`
+
+`comb io` for one key: puts `text` (a JSON object) at `put_key`, then reads `get_key` on the session's connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is `IoError::Prepare` and stores nothing, and text that is not a JSON object stores nothing and the read goes on. `put` is `io::Put { ttl, persist, path }`, `inputs` the `resolve::Inputs` of a read; returns `Option<serde_json::Value>`, what `resolve::resolve` returns. This is what the C ABI's `bc_io` and every SDK's `io` call.
+
 #### `client.introspect(subject, duration_secs)`
 
 Inspect a daemon subsystem. `subject` is an `IntrospectSubject` enum variant: `Daemon`, `Providers`, `Config`, `Cache`, `Lifecycle`, `Watches`, `Timers`, `Demand`, `Procs`. `duration_secs` is `Option<u64>` (only used by `Procs`).
@@ -116,7 +120,7 @@ while let Some(event) = stream.next_event()? {
 
 #### `client.session()`
 
-Open a persistent connection. Reduces per-query overhead to ~15µs.
+Open a persistent connection: no connect per query, about 36 µs a read of `git.branch` at a path (Apple M2 Max MacBook Pro; see [Performance](../internals/performance.md#round-5-the-warm-read)).
 
 ```rust
 let mut session = client.session()?;
@@ -127,7 +131,7 @@ let dirty = session.get("git.dirty", None)?;
 
 ### `libbeachcomber::resolve`
 
-The one client-side resolver — the function `comb get`, `comb eval`, `bc_get`/`bc_eval` and every SDK's `get` and `eval` answer from. `Client::get` and `Session::get` are this function with the process's environment; the daemon holds templates as data (`<provider>:template`, seeded from configuration or `put`) and never evaluates one, so the client renders them with the caller's environment and directory. A plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace. `Ok(None)` is a miss; `Err(ResolveError::Config)` is a template that does not compile or cycles, `Runtime` a failed or disabled `exec()`, `Fetch` a daemon the library could not ask or a key it refused.
+The one client-side resolver — the function `comb get`, `comb eval`, `bc_get`/`bc_eval` and every SDK's `get` and `eval` answer from. `Client::get` and `Session::get` are this function with the process's environment; the daemon holds templates as data (`<provider>:template`, seeded from configuration or `put`) and never evaluates one, so the client renders them with the caller's environment and directory. A plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace. `Ok(None)` is a miss; `Err(ResolveError::Config)` is a template that does not compile or cycles, `Runtime` a failed or disabled `_.exec()`, `Fetch` a daemon the library could not ask or a key it refused.
 
 ```rust
 use libbeachcomber::{Client, Wait};

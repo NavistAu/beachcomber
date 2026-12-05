@@ -105,10 +105,10 @@ Arguments that are more than a string are JSON text: client options, a `put`'s d
 These are real envelopes from a client made with `bc_client_new(NULL)`:
 
 ```text
-bc_hello            {"data":{"daemon_version":"0.9.1+sha.e22096aa","protocol_version":"1.0"},"ok":true}
+bc_hello            {"data":{"daemon_version":"0.9.1+sha.e22096aa","protocol_version":"2.0"},"ok":true}
 bc_get hostname.short   {"data":"myhost","ok":true}
 bc_get nosuch.thing     {"data":null,"ok":true}
-bc_eval "{{ exec('echo hi') }}"
+bc_eval "{{ _.exec('echo hi') }}"
                     {"error":{"kind":"server_error","message":"<eval>: expression eval error: exec() is disabled in this context"},"ok":false}
 ```
 
@@ -156,6 +156,7 @@ passes on what its caller gave and adds no defaults of its own.
 | `parse_error` | library | A request, response, option or template could not be read. |
 | `server_error` | library | The daemon refused the request, or a template failed to render. |
 | `timeout` | library | A read or write ran out `timeout_ms`. |
+| `protocol_mismatch` | ABI | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library. |
 | `busy` | ABI | A session or watch is in use by another caller. |
 | `panic` | ABI | The library panicked; caught at the boundary. |
 | `library_not_found` | SDK | No `libbeachcomber` loaded from any candidate. |
@@ -223,12 +224,12 @@ A call's `env` map becomes the spawned `comb`'s whole environment, `--socket` ca
 `$BEACHCOMBER_SOCKET`, and `--no-exec` is passed unless the client allows `exec`, so a spawned render matches an FFI
 one.
 
-## `exec()` is off on a client
+## `_.exec()` is off on a client
 
-A template can call `exec()` to run a command. `comb` allows it; a library client does not unless you ask, so a
+A template can call `_.exec()` to run a command. `comb` allows it; a library client does not unless you ask, so a
 program that embeds an SDK never spawns processes on the user's behalf by accident. Pass `exec: true` when you create
 the client (`bc_client_new("{\"exec\":true}")`, `Client(exec=True)`, `WithExec(true)`, and so on). Without it, a
-template that calls `exec()` fails with `exec() is disabled in this context`, as the envelope above shows. The option
+template that calls `_.exec()` fails with `exec() is disabled in this context`, as the envelope above shows. The option
 applies to everything the client renders: `get`, `eval`, sessions and watches.
 
 ## Versions

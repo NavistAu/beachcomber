@@ -85,7 +85,7 @@ Connect to the daemon and return a `Client`.
 | `socket_path` | string | Override automatic socket discovery |
 | `timeout_ms` | number | `ffi` transport: how long one read or write on the socket may take. Left out, the library's default (250); the SDK has none of its own. 0 is refused |
 | `connect_timeout_ms` | number | `ffi` transport: how long connecting keeps retrying a socket nobody answers yet; 0 is a single attempt. Left out, the library's default (1500) |
-| `exec` | boolean | `ffi` transport: let templates this client renders call `exec()`. Off by default — a template that calls it then fails with `exec() is disabled in this context` |
+| `exec` | boolean | `ffi` transport: let templates this client renders call `_.exec()`. Off by default — a template that calls it then fails with `exec() is disabled in this context` |
 | `backend` | module | Override the socket backend (advanced) |
 
 The subprocess transport cannot bound a spawned `comb`, so `comb.connect` refuses `timeout_ms` and `connect_timeout_ms` there: it returns `nil` and an `unsupported` error naming the `ffi` transport.
@@ -96,7 +96,7 @@ Returns `nil, err` on failure.
 
 The value `comb get` prints for this key, cwd and env: the daemon holds the templates (`<provider>:template`, seeded from configuration or `put`) and the client renders them. A plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace; a miss is `nil` with no error. The unrendered halves are facets, read like any key: `p:template.x` is the template as stored, `p:put.x` and `p:source.x` those layers' values. `key` is `"provider"` or `"provider.field"`.
 
-`opts.cwd` is the directory the read addresses (default: the global entry); `opts.env` is the caller's environment for `env.*` refs (default: the calling process's environment, as `comb` renders); `opts.force` re-executes every Source the read demands first, as `comb get --force`; `opts.wait` is how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration (`"0"`, `"50ms"`, `"2s"`) or `"forever"`, anything else a `"parse_error"` on both transports. A template that calls `exec()` needs `exec = true` on the connect. Over `subprocess` the spawned `comb` runs with exactly `opts.env` as its environment, so `env.*` and an `exec()` child see that map; a `get` without it sees this process's environment.
+`opts.cwd` is the directory the read addresses (default: the global entry); `opts.env` is the caller's environment for `env.*` refs (default: the calling process's environment, as `comb` renders); `opts.force` re-executes every Source the read demands first, as `comb get --force`; `opts.wait` is how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration (`"0"`, `"50ms"`, `"2s"`) or `"forever"`, anything else a `"parse_error"` on both transports. A template that calls `_.exec()` needs `exec = true` on the connect. Over `subprocess` the spawned `comb` runs with exactly `opts.env` as its environment, so `env.*` and an `_.exec()` child see that map; a `get` without it sees this process's environment.
 
 ### `Client:refresh(key [, opts])` → `true | nil, error`
 
@@ -113,6 +113,10 @@ Handshake — returns a table with `daemon_version` and `protocol_version` field
 ### `Client:put(key, data [, opts])` → `true | nil, error`
 
 Write a value into the cache as static data. Pass `nil` (or `beachcomber.null`) for `data` to remove the node. `opts.ttl` (e.g. `"30s"`), `opts.path` (default: the global entry), `opts.persist` (keep the put across a daemon restart, best effort).
+
+### `Client:io(put_key, get_key, input [, opts])` → `value | nil [, error]`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a table or JSON text; `opts` are `cwd`, `env`, `force` and `wait` as `get`, and `ttl` and `persist` as `put`. Returns what `get` returns. Over the subprocess transport it runs `comb io`. `Session:io` is the same on the session's connection.
 
 ### `Client:introspect(subject [, opts])` → `table | nil, error`
 
@@ -136,11 +140,11 @@ Release the client.
 
 ### Errors
 
-An `err` carries `kind`, one of `Error.KINDS` — the ABI's `daemon_not_running`, `connection_failed`, `io_error`, `parse_error`, `server_error`, `timeout`, `busy` and `panic`, and this SDK's own `library_not_found`, `library_symbol` and `unsupported`; `message`, the ABI's message as it came; and `library_version`, the loaded library's version (`nil` over `subprocess`). Branch on `kind`.
+An `err` carries `kind`, one of `Error.KINDS` — the ABI's `daemon_not_running`, `connection_failed`, `io_error`, `parse_error`, `server_error`, `timeout`, `protocol_mismatch` (the daemon speaks another protocol major: restart it, or upgrade the library), `busy` and `panic`, and this SDK's own `library_not_found`, `library_symbol` and `unsupported`; `message`, the ABI's message as it came; and `library_version`, the loaded library's version (`nil` over `subprocess`). Branch on `kind`.
 
 ## Wire protocol reference
 
-All operations follow the wire contract defined in [docs/protocol-spec.md](https://github.com/NavistAu/beachcomber/blob/main/docs/protocol-spec.md).
+All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.md).
 
 ## Library discovery
 

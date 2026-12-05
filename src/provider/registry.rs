@@ -1,10 +1,11 @@
-use crate::boundaries::library::LibloadingLoader;
+use crate::boundaries::library::TrustedLoader;
 use crate::cache::{Cache, Layers};
 use crate::config::Config;
 use crate::engine::PluginSet;
 use crate::provider::config_source::{
     ConfigSource, DaemonRead, data_warnings, lint_lines, load_probe,
 };
+use crate::provider::scoped::Overlay;
 use crate::provider::source_call::Called;
 use crate::provider::{
     FailbackConfig, ProviderMetadata, Source, SourceMetadata, Value, is_sentinel,
@@ -15,13 +16,18 @@ use crate::shape::decorators::EngineDefaults;
 use crate::shape::provider::ProviderLines;
 use dashmap::DashMap;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 /// What [`ProviderRegistry::load`] made of a configuration.
 pub struct ConfigLoad {
-    /// The providers that did load; trustworthy only when `errors` is empty.
+    /// The providers that loaded, every unit an error names excised.
     pub registry: ProviderRegistry,
+    /// Every error the configuration has, each in [`Self::config`]'s
+    /// `excised()` with what it took out.
     pub errors: Vec<String>,
+    /// The configuration in force: the one loaded, less what its errors
+    /// excised. What the daemon serves, seeds and watches from.
+    pub config: Config,
     /// What is likely a mistake but may not be, and does not stop the load:
     /// a client template reading a name no provider has, which a `put` may
     /// yet make.
@@ -95,16 +101,25 @@ impl From<Arc<ProviderRegistry>> for RegistryHandle {
 /// Sources that hold it, so it is bound late and holds the registry weakly.
 #[derive(Default)]
 pub struct RegistryReader {
-    bound: OnceLock<(Weak<ProviderRegistry>, Arc<Cache>)>,
+    /// The registry last shared with this reader: a registry layered over another
+    /// ([`ProviderRegistry::with_projects`]) shares its Sources and their reader, and binds it
+    /// to itself.
+    bound: std::sync::RwLock<Option<(Weak<ProviderRegistry>, Arc<Cache>)>>,
+}
+
+impl RegistryReader {
+    fn bound(&self) -> Option<(Weak<ProviderRegistry>, Arc<Cache>)> {
+        self.bound.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 impl DaemonRead for RegistryReader {
     fn ran_calling(&self, provider: &str, source: &str, dir: Option<&str>, called: CalleeMap) {
-        if let Some((registry, _)) = self.bound.get()
+        if let Some((registry, _)) = self.bound()
             && let Some(registry) = registry.upgrade()
         {
-            let root = dir.and_then(crate::query::address_of);
-            registry.set_callees((provider, source, root.as_deref()), called);
+            let root = crate::query::Dir::named(dir, registry.home());
+            registry.set_callees((provider, source, root.address()), called);
         }
     }
 
@@ -116,14 +131,14 @@ impl DaemonRead for RegistryReader {
         source: &str,
         dir: Option<&str>,
     ) -> Result<Option<serde_json::Value>, String> {
-        let Some((registry, cache)) = self.bound.get() else {
+        let Some((registry, cache)) = self.bound() else {
             debug_assert!(false, "a config Source read from a registry never shared");
             return Ok(None);
         };
         let Some(registry) = registry.upgrade() else {
             return Ok(None);
         };
-        crate::provider::source_call::run_call(&registry, cache, provider, source, dir)
+        crate::provider::source_call::run_call(&registry, &cache, provider, source, dir)
             .map(|record| record.map(|r| r.value))
     }
 
@@ -138,13 +153,14 @@ impl DaemonRead for RegistryReader {
         provider: &str,
         dir: Option<&str>,
     ) -> Result<Option<HashMap<String, Value>>, String> {
-        let Some((registry, cache)) = self.bound.get() else {
+        let Some((registry, cache)) = self.bound() else {
             debug_assert!(false, "a config Source read from a registry never shared");
             return Ok(None);
         };
         let Some(registry) = registry.upgrade() else {
             return Ok(None);
         };
+        let cache = &cache;
         let Ok(plan) = crate::query::QueryPlan::build(provider, dir, &registry) else {
             return Ok(None);
         };
@@ -157,18 +173,18 @@ impl DaemonRead for RegistryReader {
                 &registry,
                 cache,
                 &plan.provider,
-                plan.requested_path.as_deref(),
+                plan.requested_path.address(),
             )?;
         }
         let instances = crate::query::instances_for(
             &registry,
             &plan.provider,
             &crate::query::SourceDemand::All,
-            plan.requested_path.as_deref(),
+            &plan.requested_path,
         )?;
         let merged = cache.read_merged(
             &plan.provider,
-            plan.requested_path.as_deref(),
+            &plan.requested_path,
             &instances,
             &registry,
             Layers::All,
@@ -185,7 +201,7 @@ impl DaemonRead for RegistryReader {
             cache,
             &registry,
             &plan.provider,
-            plan.requested_path.as_deref(),
+            &plan.requested_path,
             merged,
         );
         Ok(returned.read.map(|m| m.fields))
@@ -263,13 +279,12 @@ struct KeptRoot {
 
 /// The directories a `root` line's answer for `dir` can depend on, nearest
 /// first: `dir` and each above it, up to `$HOME` (or `/` outside it).
-fn walk_up(dir: &str) -> Vec<std::path::PathBuf> {
-    let home = crate::query::home_dir();
+pub(crate) fn walk_up(dir: &str, home: &crate::query::Home) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut at = Some(std::path::Path::new(dir));
     while let Some(here) = at {
         out.push(here.to_path_buf());
-        if home.as_deref() == Some(here) {
+        if home.dir().map(std::path::Path::new) == Some(here) {
             break;
         }
         at = here.parent();
@@ -279,10 +294,10 @@ fn walk_up(dir: &str) -> Vec<std::path::PathBuf> {
 
 /// How many of `walked` (from [`walk_up`]) the answer `found` depends on: up
 /// to the root it found when that is one of them, else all of them.
-fn walked_to(walked: &[std::path::PathBuf], found: &Found) -> usize {
+fn walked_to(walked: &[std::path::PathBuf], found: &Found, home: &crate::query::Home) -> usize {
     let root = match found {
         Found::At(root) => Some(std::path::PathBuf::from(root)),
-        Found::Home => crate::query::home_dir(),
+        Found::Home => home.dir().map(std::path::PathBuf::from),
         Found::Nothing => None,
     };
     root.and_then(|root| walked.iter().position(|dir| *dir == root))
@@ -316,6 +331,9 @@ pub struct ProviderRegistry {
     /// records here, whoever started it, so an instance in backoff is skipped
     /// by all of them.
     pub(crate) failures: crate::scheduler::SourceFailureMap,
+    /// The lines each instance's latest run raised, carried over a reload
+    /// as the failures are.
+    pub(crate) logs: Arc<crate::run::RunLogs>,
     /// What every config Source reads `comb.<p>` through.
     reader: Arc<RegistryReader>,
     /// Every provider's `template`, `result` and `return` lines, compiled.
@@ -351,7 +369,37 @@ pub struct ProviderRegistry {
     retirements: Arc<Retirements>,
     /// The reload epoch this registry was put in force at (see [`Retirements`]).
     born: std::sync::atomic::AtomicU64,
+    /// The `$HOME` that is the global entry ([`crate::query::Dir`]): the
+    /// `HOME` of the variables the registry was loaded with, else this
+    /// process's.
+    home: crate::query::Home,
+    /// Each `enabled.template`, by provider, or `p.s` for a Source's.
+    gates: HashMap<String, crate::provider::gate::Gate>,
+    /// The last error of each check that failed, by provider: shared by the
+    /// registries a switch makes, so the poll's note reaches whichever is in
+    /// force.
+    gate_errors: Arc<DashMap<String, String>>,
+    /// The variables the registry was loaded with: what a check reads as `env`.
+    vars: Arc<HashMap<String, String>>,
+    /// What the configuration's errors took out of it ([`crate::config::excise`]):
+    /// a read at `-v` says so, and `comb check config` and `comb status` count it.
+    pub(crate) excised: Arc<Vec<crate::config::excise::Excision>>,
+    /// The Sources project files define, by (provider, source): each is also the Source
+    /// registered, which picks the definition by directory ([`Self::source_at`]).
+    scoped: HashMap<(String, String), Arc<crate::provider::scoped::Scoped>>,
+    /// The configuration [`Self::load`] built this from: what a project file's Sources are
+    /// layered over when the project files in force change.
+    config: Option<Arc<Config>>,
+    /// The registry this one layers project files' Sources over ([`Self::with_projects`]):
+    /// the user's own, loaded from `config`. `None` for that one.
+    base: Option<Arc<ProviderRegistry>>,
+    /// As a base: what each project file in force built over it, by file
+    /// ([`Self::overlay_built`]).
+    overlays_built: std::sync::Mutex<HashMap<std::path::PathBuf, (Overlay, Arc<OverlayBuilt>)>>,
 }
+
+/// What an overlay builds: each provider's Sources, and what did not build, said.
+type OverlayBuilt = (Vec<(String, Vec<Arc<ConfigSource>>)>, Vec<String>);
 
 /// The Sources a reload removed or changed, by the reload epoch that did it.
 /// A run that began under a registry older than that epoch holds a result
@@ -389,6 +437,7 @@ impl ProviderRegistry {
             roots: DashMap::new(),
             root_errors: DashMap::new(),
             failures: Arc::default(),
+            logs: Arc::default(),
             reader: Arc::new(RegistryReader::default()),
             lines: Arc::new(
                 ProviderLines::new(&toml::Table::new())
@@ -403,7 +452,29 @@ impl ProviderRegistry {
             definitions: HashMap::new(),
             retirements: Arc::default(),
             born: std::sync::atomic::AtomicU64::new(0),
+            home: crate::query::Home::from_env(),
+            gates: HashMap::new(),
+            gate_errors: Arc::default(),
+            vars: Arc::default(),
+            excised: Arc::default(),
+            scoped: HashMap::new(),
+            config: None,
+            base: None,
+            overlays_built: Default::default(),
         }
+    }
+
+    /// The `$HOME` that is the global entry: every directory this registry's
+    /// daemon keys, walks or runs in at `~` is found against it.
+    pub fn home(&self) -> &crate::query::Home {
+        &self.home
+    }
+
+    /// This registry with `home` as its `$HOME`, in place of the one it was
+    /// loaded with.
+    pub fn with_home(mut self, home: crate::query::Home) -> Self {
+        self.home = home;
+        self
     }
 
     /// The providers' own lines: what a read of a provider's records, and the
@@ -440,6 +511,22 @@ impl ProviderRegistry {
         }
     }
 
+    /// What the instance (provider, source, root) called on its last run;
+    /// `None` when it called nothing.
+    pub fn callees_of(
+        &self,
+        provider: &str,
+        source: &str,
+        root: Option<&str>,
+    ) -> Option<CalleeMap> {
+        if self.callees.is_empty() {
+            return None;
+        }
+        self.callees
+            .get(&(provider.into(), source.into(), root.map(str::to_string)))
+            .map(|called| called.clone())
+    }
+
     /// Forget what the instance at `root` called: the scheduler calls this
     /// beside [`Self::forget_roots`] when the instance is evicted.
     pub fn forget_callees(&self, provider: &str, source: &str, root: Option<&str>) {
@@ -464,8 +551,9 @@ impl ProviderRegistry {
             .keys()
             .filter(|(p, s)| {
                 self.is_disabled(p) != next.is_disabled(p)
+                    || self.is_source_disabled(p, s) != next.is_source_disabled(p, s)
                     || next.source(p, s).is_none()
-                    || self.definition(p, s) != next.definition(p, s)
+                    || self.base_definition(p, s) != next.base_definition(p, s)
             })
             .cloned()
             .collect();
@@ -541,6 +629,9 @@ impl ProviderRegistry {
     pub fn callers_of(
         &self,
     ) -> HashMap<crate::scheduler::lifecycle::Key, Vec<crate::scheduler::lifecycle::Key>> {
+        if self.callees.is_empty() {
+            return HashMap::new();
+        }
         use crate::provider::source_call::instance_key;
         let mut out: HashMap<_, Vec<_>> = HashMap::new();
         for entry in self.callees.iter() {
@@ -579,7 +670,11 @@ impl ProviderRegistry {
             if out.iter().any(|(op, oi)| *op == p && *oi == instance) {
                 continue;
             }
-            let key = (p.clone(), instance.source.clone(), instance.root.clone());
+            let key = (
+                p.clone(),
+                instance.source.clone(),
+                instance.root.address().map(str::to_string),
+            );
             if let Some(called) = self.callees.get(&key) {
                 for ((cp, cs), roots) in called.iter() {
                     for root in roots {
@@ -606,8 +701,8 @@ impl ProviderRegistry {
 
     /// Let config Sources read `comb.<p>` from `cache`: [`Self::share`]'s half.
     fn bind(self: &Arc<Self>, cache: &Arc<Cache>) {
-        let bound = self.reader.bound.set((Arc::downgrade(self), cache.clone()));
-        assert!(bound.is_ok(), "a registry is bound once");
+        *self.reader.bound.write().unwrap_or_else(|e| e.into_inner()) =
+            Some((Arc::downgrade(self), cache.clone()));
     }
 
     /// Whether `provider`'s Source `source` finds its root by rendering a
@@ -647,17 +742,23 @@ impl ProviderRegistry {
         &self,
         provider: &str,
         source: &str,
-        dir: Option<&str>,
+        dir: &crate::query::Dir,
     ) -> crate::query::InstanceWalk {
-        let nearest = self
-            .source(provider, source)
-            .is_some_and(|s| s.has_root() && s.metadata().nearest);
-        crate::query::InstanceWalk::new(dir, nearest)
+        let at = match dir {
+            crate::query::Dir::At(at) => Some(at.as_str()),
+            crate::query::Dir::Global => None,
+        };
+        // Only project files define it, and none at `dir`: no instance.
+        let nearest = match self.source_at(provider, source, at) {
+            Some(s) => s.has_root() && s.metadata().schedule.nearest,
+            None => self.source(provider, source).is_some(),
+        };
+        crate::query::InstanceWalk::new(dir, nearest, &self.home)
     }
 
     /// What `provider`'s Source `source` finds as its root for `dir`:
     /// [`Found::At`] a directory, [`Found::Home`] when that is `$HOME` (the
-    /// instance at `~`, see [`crate::query::normalise_path`]), or
+    /// instance at `~`, see [`crate::query::Dir`]), or
     /// [`Found::Nothing`]. What nothing means is the walk's
     /// ([`crate::query::InstanceWalk`]).
     ///
@@ -691,7 +792,7 @@ impl ProviderRegistry {
         // it renders is a change the next read sees.
         let walked = self
             .renders_root(provider, source)
-            .then(|| crate::cache::Stamped::take(walk_up(dir)));
+            .then(|| crate::cache::Stamped::take(walk_up(dir, &self.home)));
         let found = src.root(dir);
         if let Err(msg) = &found
             && self.renders_root(provider, source)
@@ -708,23 +809,19 @@ impl ProviderRegistry {
             // A test's Source walks up from `dir`, which is canonical: an
             // ancestor of it is too, and only `~` is special.
             Some(root) if !self.renders_root(provider, source) => {
-                if crate::query::is_home(&root) {
-                    Found::Home
-                } else {
-                    Found::At(root)
-                }
+                Found::from(crate::query::Dir::of(&root, &self.home))
             }
             // A rendered root is whatever the line says: canonicalise it.
-            Some(root) if root == dir && !crate::query::is_home(&root) => Found::At(root),
-            Some(root) => match crate::query::address_of(&root) {
-                Some(root) => Found::At(root),
-                None => Found::Home,
-            },
+            Some(root) if root == dir => Found::from(crate::query::Dir::of(&root, &self.home)),
+            Some(root) => Found::from(crate::query::Dir::canonical(&root, &self.home)),
             None => Found::Nothing,
         };
         if let Some(mut walked) = walked {
             let now = tokio::time::Instant::now();
-            let unclaimed = root == Found::Nothing && src.has_root() && src.metadata().nearest;
+            let nearest = self
+                .source_at(provider, source, Some(dir))
+                .is_none_or(|s| s.metadata().schedule.nearest);
+            let unclaimed = root == Found::Nothing && src.has_root() && nearest;
             // An old unclaimed answer goes as a new one comes in, so a
             // long-lived daemon does not hold one per directory ever asked
             // about.
@@ -734,7 +831,7 @@ impl ProviderRegistry {
                         .is_none_or(|at| now.duration_since(at) < UNCLAIMED_TTL)
                 });
             }
-            let depends = walked_to(&walk_up(dir), &root);
+            let depends = walked_to(&walk_up(dir, &self.home), &root, &self.home);
             walked.truncate(depends);
             self.roots.insert(
                 (provider.to_string(), source.to_string(), dir.to_string()),
@@ -808,6 +905,13 @@ impl ProviderRegistry {
     /// Sources is read, run, polled or watched, and a call to one is a miss.
     pub fn is_disabled(&self, provider: &str) -> bool {
         self.lines.is_disabled(provider)
+    }
+
+    /// Whether `provider`'s Source `source` is switched off (its own
+    /// `enabled`): it is not read, run, polled or watched, and a call to it is
+    /// a miss, as for a disabled provider. Its siblings are untouched.
+    pub fn is_source_disabled(&self, provider: &str, source: &str) -> bool {
+        self.lines.is_source_off(provider, source)
     }
 
     /// Whether `provider`'s `result` is the default merge of its Sources, under
@@ -913,10 +1017,32 @@ impl ProviderRegistry {
                 errors.push(e);
                 Vec::new()
             });
-        let plugins = Arc::new(PluginSet::new(search, Arc::new(LibloadingLoader)));
+        let plugins = Arc::new(PluginSet::new(search, Arc::new(TrustedLoader::new())));
         let env = Arc::new(env.clone());
+        let (out, build_errors) = self.build_sources(config, providers, &plugins, &env, None);
+        errors.extend(build_errors);
+        (
+            ConfigSources {
+                providers: out,
+                plugins: Some(plugins),
+            },
+            errors,
+        )
+    }
+
+    /// The Sources `providers` declares, built over `plugins` and linted; each a project
+    /// file's at `scope` when one is given.
+    fn build_sources(
+        &self,
+        config: &Config,
+        providers: &toml::Table,
+        plugins: &Arc<PluginSet>,
+        env: &Arc<HashMap<String, String>>,
+        scope: Option<&crate::provider::config_source::Scope>,
+    ) -> (Vec<(String, Vec<ConfigSource>)>, Vec<String>) {
+        let mut errors = Vec::new();
         // Every line below is read in the one engine.
-        let probe = load_probe(&env, &plugins);
+        let probe = load_probe(plugins);
 
         // A `_` table's lines apply to Sources below it; they are compiled
         // here as a Source's own are, so a broken prototype does not load.
@@ -931,12 +1057,13 @@ impl ProviderRegistry {
         }
         // What builds is checked further whatever else does not: one broken
         // table hides no other.
-        let (decls, shape_errors) = crate::shape::build(providers, &engine_defaults(config), &env);
+        let (decls, shape_errors) = crate::shape::build(providers, &engine_defaults(config), env);
         errors.extend(shape_errors);
         let mut out = Vec::new();
         for decl in decls {
             let mut built = Vec::new();
-            for spec in decl.sources {
+            for mut spec in decl.sources {
+                spec.project = scope.cloned();
                 match ConfigSource::new(
                     spec,
                     env.clone(),
@@ -954,13 +1081,7 @@ impl ProviderRegistry {
                 out.push((decl.name, built));
             }
         }
-        (
-            ConfigSources {
-                providers: out,
-                plugins: Some(plugins),
-            },
-            errors,
-        )
+        (out, errors)
     }
 
     /// Register a provider only configuration names: it has zero
@@ -995,6 +1116,216 @@ impl ProviderRegistry {
             .cloned()
     }
 
+    /// The Source as it is defined for the instance at `root` (`None` is the instance at
+    /// `~`): a project file's at or above it, else the user's ([`crate::provider::scoped`]).
+    /// What runs an instance, and what schedules it.
+    pub fn source_at(
+        &self,
+        provider: &str,
+        source: &str,
+        root: Option<&str>,
+    ) -> Option<Arc<dyn Source>> {
+        if !self.scoped.is_empty()
+            && let Some(scoped) = self.scoped.get(&(provider.to_string(), source.to_string()))
+        {
+            return scoped.at(root.or(self.home.dir())?);
+        }
+        self.source(provider, source)
+    }
+
+    /// [`Self::source_at`]'s metadata.
+    pub fn source_metadata_at(
+        &self,
+        provider: &str,
+        source: &str,
+        root: Option<&str>,
+    ) -> Option<SourceMetadata> {
+        if self.scoped.is_empty() {
+            return self.source_metadata(provider, source).cloned();
+        }
+        self.source_at(provider, source, root)
+            .map(|s| s.metadata().clone())
+    }
+
+    /// Put the Sources of `overlays`, the project files in force, beside the user's: each
+    /// that a project file defines differently from (or apart from) `config`, the
+    /// configuration this registry was loaded from, applies at its file's directory and
+    /// below. What does not build, or would clash with the provider's other Sources, is
+    /// left out with a warning naming the file.
+    fn add_projects(&mut self, overlays: &[Overlay]) -> Vec<String> {
+        use crate::provider::scoped::Scoped;
+        let mut warnings = Vec::new();
+        let (Some(config), Some(plugins)) = (self.config.clone(), self.plugins.clone()) else {
+            return warnings;
+        };
+        let mut found: HashMap<(String, String), crate::provider::scoped::Scopes> = HashMap::new();
+        for overlay in overlays {
+            let built = self.overlay_built(overlay, &config, &plugins);
+            warnings.extend(built.1.iter().cloned());
+            for (provider, sources) in &built.0 {
+                for source in sources {
+                    let key = (provider.clone(), source.metadata().name.clone());
+                    let inherited = self.definitions.get(&key) == Some(&source.body())
+                        && self.source_metadata(&key.0, &key.1).is_some_and(|m| {
+                            m.schedule == source.metadata().schedule
+                                && m.fields.len() == source.metadata().fields.len()
+                        });
+                    if !inherited {
+                        found
+                            .entry(key)
+                            .or_default()
+                            .push((overlay.scope.clone(), source.clone()));
+                    }
+                }
+            }
+        }
+        if let Some(base) = &self.base {
+            let mut built = base
+                .overlays_built
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            built.retain(|file, _| overlays.iter().any(|o| o.file == *file));
+        }
+        let mut keys: Vec<_> = found.keys().cloned().collect();
+        keys.sort();
+        for key in keys {
+            let scopes = found.remove(&key).unwrap_or_default();
+            let (provider, name) = (key.0.clone(), key.1.clone());
+            let (provider, name) = (&provider, &name);
+            let base = self.sources.get(&key).cloned();
+            let scoped = Arc::new(Scoped::new(
+                provider,
+                base.clone(),
+                self.definitions.get(&key).cloned(),
+                scopes,
+            ));
+            let mut meta =
+                self.providers
+                    .get(provider)
+                    .cloned()
+                    .unwrap_or_else(|| ProviderMetadata {
+                        name: provider.clone(),
+                        sources: Vec::new(),
+                    });
+            match meta.sources.iter_mut().find(|s| s.name == *name) {
+                Some(slot) => *slot = scoped.metadata().clone(),
+                None => meta.sources.push(scoped.metadata().clone()),
+            }
+            if let Err(e) = meta.validate(self.merges_by_default(provider)) {
+                warnings.push(format!(
+                    "[daemon.providers.{provider}.sources.{name}] from a project file is not \
+                     applied: {e}"
+                ));
+                continue;
+            }
+            self.index_fields(provider, scoped.metadata());
+            let definition = scoped.definition();
+            self.rendered_roots.insert(key.clone());
+            self.config_sources.insert(key.clone());
+            self.definitions.insert(key.clone(), definition);
+            self.sources.insert(key.clone(), scoped.clone());
+            self.scoped.insert(key, scoped);
+            self.providers.insert(provider.clone(), meta);
+        }
+        warnings
+    }
+
+    /// The Sources `overlay` builds over `config`, and what does not build, kept by the base
+    /// ([`Self::with_projects`]) while the overlay is as it was: a registry layered again
+    /// builds only the project files that changed.
+    fn overlay_built(
+        &self,
+        overlay: &Overlay,
+        config: &Config,
+        plugins: &Arc<PluginSet>,
+    ) -> Arc<OverlayBuilt> {
+        use crate::provider::config_source::Scope;
+        let kept = self.base.as_ref().map(|b| &b.overlays_built);
+        if let Some(kept) = kept
+            && let Some((was, built)) = kept
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&overlay.file)
+            && was == overlay
+        {
+            return built.clone();
+        }
+        // The providers it names (and the prototypes they take) are all it can change: the
+        // rest are the user's as they are, and are neither copied nor built again.
+        let every = overlay.providers.contains_key("_");
+        let user: toml::Table = config
+            .daemon()
+            .providers
+            .as_table()
+            .into_iter()
+            .flatten()
+            .filter(|(p, _)| every || *p == "_" || overlay.providers.contains_key(*p))
+            .map(|(p, v)| (p.clone(), v.clone()))
+            .collect();
+        let mut merged = toml::Value::Table(user);
+        crate::config::deep_merge_toml(&mut merged, toml::Value::Table(overlay.providers.clone()));
+        let toml::Value::Table(table) = merged else {
+            unreachable!("a table merged into a table is a table")
+        };
+        let scope = Scope {
+            dir: overlay.scope.clone(),
+            untrusted: overlay.untrusted.clone(),
+        };
+        let (built, errors) =
+            self.build_sources(config, &table, plugins, &self.vars.clone(), Some(&scope));
+        let built = Arc::new((
+            built
+                .into_iter()
+                .map(|(p, sources)| (p, sources.into_iter().map(Arc::new).collect()))
+                .collect(),
+            errors
+                .into_iter()
+                .map(|e| format!("{}: {e}", overlay.file.display()))
+                .collect(),
+        ));
+        if let Some(kept) = kept {
+            kept.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(overlay.file.clone(), (overlay.clone(), built.clone()));
+        }
+        built
+    }
+
+    /// The user's registry under this one with `overlays`, the project files in force, put
+    /// beside its Sources ([`Self::add_projects`]), and what that warned of: the user's Sources
+    /// and lines as they were built, not loaded again, so entering a project costs its own
+    /// Sources only. The switches (`enabled.template`) are this registry's, as they are now.
+    /// Unshared, its runtime state empty: [`Self::adopt`] it.
+    pub fn with_projects(self: &Arc<Self>, overlays: &[Overlay]) -> (Self, Vec<String>) {
+        let base = self.base.clone().unwrap_or_else(|| self.clone());
+        debug_assert!(base.scoped.is_empty(), "a base has no project Sources");
+        let mut next = Self {
+            sources: base.sources.clone(),
+            providers: base.providers.clone(),
+            declared_sources: base.declared_sources.clone(),
+            sentinel_sources: base.sentinel_sources.clone(),
+            // The Sources are the base's, and read through its reader: this registry's, once
+            // shared ([`Self::bind`]).
+            reader: base.reader.clone(),
+            lines: self.lines.clone(),
+            config_sources: base.config_sources.clone(),
+            rendered_roots: base.rendered_roots.clone(),
+            data_calls: base.data_calls.clone(),
+            plugins: base.plugins.clone(),
+            definitions: base.definitions.clone(),
+            home: base.home.clone(),
+            gates: self.gates.clone(),
+            gate_errors: Arc::clone(&self.gate_errors),
+            vars: Arc::clone(&base.vars),
+            excised: Arc::clone(&base.excised),
+            config: base.config.clone(),
+            ..Self::new()
+        };
+        next.base = Some(base);
+        let warnings = next.add_projects(overlays);
+        (next, warnings)
+    }
+
     /// The Sources that answer `field` (a canonical address below the
     /// provider): the Source declared at the nearest ancestor node of the key —
     /// `field` itself, then each shorter prefix (`foo.bar.baz` tries
@@ -1002,15 +1333,17 @@ impl ProviderRegistry {
     /// sentinel field (they answer for the provider node), in declaration
     /// order, else none.
     pub fn sources_for_key(&self, provider: &str, field: &str) -> Vec<&str> {
-        let mut node = field.to_string();
-        while !node.is_empty() {
-            if let Some(owners) = self
-                .declared_sources
-                .get(&(provider.to_string(), node.clone()))
-            {
+        self.sources_for_path(provider, &libbeachcomber::key::segments(field))
+    }
+
+    /// [`Self::sources_for_key`] for an address already parsed into its
+    /// segments.
+    pub fn sources_for_path<S: AsRef<str>>(&self, provider: &str, path: &[S]) -> Vec<&str> {
+        for len in (1..=path.len()).rev() {
+            let node = libbeachcomber::key::format_address(&path[..len]);
+            if let Some(owners) = self.declared_sources.get(&(provider.to_string(), node)) {
                 return owners.iter().map(String::as_str).collect();
             }
-            node = libbeachcomber::key::parent(&node).unwrap_or_default();
         }
         self.sentinel_sources
             .get(provider)
@@ -1108,13 +1441,47 @@ impl ProviderRegistry {
     /// The one loader: startup, the config watch's gate and `comb check
     /// config` all build the provider set here, so they agree on what loads.
     /// The config Sources (`[daemon.providers.<p>.sources.<s>]`, whose lines see
-    /// `vars`, the daemon's own variables, and call `plugin()` on
+    /// `vars`, the daemon's own variables, and call `_.plugin()` on
     /// `[daemon.plugin] path`) and the providers only the config names; then every
     /// check a config has: the per-file ones and the Sources against the set built.
     /// The shipped providers are layers of `config`, as any other file's are: a
     /// config with no layers has no providers.
+    ///
+    /// The unit each error names is excised from `config`'s layers (or keeps
+    /// its last good definition, on a reload) and the load runs again, until
+    /// an error-free remainder loads ([`Config::excise`]): every error is
+    /// returned, the providers are what the rest makes.
     pub fn load(config: &Config, vars: &HashMap<String, String>) -> ConfigLoad {
+        let mut config = config.clone();
+        let mut load = Self::load_once(&config, vars);
+        let mut errors = load.errors.clone();
+        while config.excise(&load.errors) {
+            load = Self::load_once(&config, vars);
+            for e in &load.errors {
+                if !errors.contains(e) {
+                    errors.push(e.clone());
+                }
+            }
+        }
+        // What the composition's own rounds found on the way.
+        for e in config.errors() {
+            if !errors.contains(&e) {
+                errors.push(e);
+            }
+        }
+        load.registry.excised = Arc::new(config.excised().to_vec());
+        ConfigLoad {
+            errors,
+            config,
+            ..load
+        }
+    }
+
+    fn load_once(config: &Config, vars: &HashMap<String, String>) -> ConfigLoad {
         let mut registry = Self::new();
+        if let Some(home) = vars.get("HOME") {
+            registry.home = crate::query::Home::of(Some(home));
+        }
 
         // ── The providers' own lines ──────────────────────────────────────────
         // First: what a provider's `result` says decides what its Sources may
@@ -1130,6 +1497,9 @@ impl ProviderRegistry {
             Ok(lines) => registry.lines = Arc::new(lines),
             Err(e) => errors.extend(e),
         }
+        registry.vars = Arc::new(vars.clone());
+        registry.config = Some(Arc::new(config.clone()));
+        registry.load_gates(providers, &mut errors);
 
         // ── Config Sources ────────────────────────────────────────────────────
         let (
@@ -1156,6 +1526,21 @@ impl ProviderRegistry {
                 })
             })
             .collect();
+        let mut warnings: Vec<String> = built
+            .iter()
+            .flat_map(|(provider, sources)| {
+                sources.iter().filter_map(move |s| {
+                    let who = format!(
+                        "[daemon.providers.{provider}.sources.{}]",
+                        s.metadata().name
+                    );
+                    s.root_line()
+                        .map(|root| crate::provider::config_source::root_warnings(&who, root))
+                })
+            })
+            .flatten()
+            .map(|w| config.locate(w))
+            .collect();
         for (name, sources) in built {
             if let Err(e) = registry.register_config_sources(&name, sources) {
                 errors.push(e);
@@ -1176,6 +1561,7 @@ impl ProviderRegistry {
                 && name != "_"
                 && !registry.is_registered(name)
                 && !config.client_names(name)
+                && !config.excised().iter().any(|x| x.is_under_provider(name))
             {
                 errors.push(format!(
                     "[daemon.providers.{name}] enabled: no provider is named '{name}' (no \
@@ -1189,7 +1575,7 @@ impl ProviderRegistry {
 
         // A Source that did not build is not registered; a call to it is not
         // a second error for the same fault (`check_calls` knows the tables).
-        errors.extend(registry.check_calls(providers));
+        errors.extend(registry.check_calls(providers, config.excised()));
         errors.extend(config.errors());
         // The seed, planned here once for whoever puts this load in force.
         // What it could not plan (a `template` line that renders no table, a
@@ -1198,10 +1584,10 @@ impl ProviderRegistry {
         // it. What the load and the per-file rules already said is not said
         // twice.
         let mut seed = crate::daemon::seed::plan(config, &registry);
-        let mut warnings = std::mem::take(&mut seed.warnings);
+        warnings.extend(std::mem::take(&mut seed.warnings));
         warnings.extend(
             registry
-                .data_line_warnings(config, &seed, vars, &data_lines)
+                .data_line_warnings(config, &seed, &data_lines)
                 .into_iter()
                 .map(|w| config.locate(w)),
         );
@@ -1230,9 +1616,145 @@ impl ProviderRegistry {
         ConfigLoad {
             registry,
             errors: located,
+            // `load` puts the configuration in force here.
+            config: Config::default(),
             warnings,
             seed,
         }
+    }
+
+    /// Switch off each Source with `enabled = false`. Read every
+    /// `enabled.template` and render each that loads, once: one that renders
+    /// false starts switched off; one that fails starts on, its error kept for
+    /// `comb check providers`.
+    fn load_gates(&mut self, providers: &toml::Table, errors: &mut Vec<String>) {
+        use crate::provider::gate;
+        for name in gate::sources_off(providers) {
+            self.lines = Arc::new(self.lines.switched(&name, true));
+        }
+        self.gates = gate::gates(providers);
+        if self.gates.is_empty() {
+            return;
+        }
+        let probe = gate::probe();
+        for (name, g) in &self.gates {
+            let found = gate::lint_gate(&probe, name, &g.template);
+            if !found.is_empty() {
+                errors.extend(found);
+                continue;
+            }
+            match gate::render(name, &g.template, &self.vars) {
+                Ok(true) => {}
+                Ok(false) => self.lines = Arc::new(self.lines.switched(name, true)),
+                Err(e) => {
+                    tracing::warn!("{name} enabled.template: {e}");
+                    self.gate_errors.insert(name.clone(), e);
+                }
+            }
+        }
+    }
+
+    /// Each provider's `enabled.template`, by provider.
+    pub fn gates(&self) -> &HashMap<String, crate::provider::gate::Gate> {
+        &self.gates
+    }
+
+    /// What a check reads as `env`.
+    pub fn vars(&self) -> &Arc<HashMap<String, String>> {
+        &self.vars
+    }
+
+    /// Whether `provider`'s `enabled.template` has switched it off.
+    pub fn is_switched_off(&self, provider: &str) -> bool {
+        self.lines.is_switched_off(provider)
+    }
+
+    /// Note how `provider`'s check last rendered: `Err` keeps its error, `Ok`
+    /// clears it. Whether the error is new, to log it once.
+    pub fn note_gate(&self, provider: &str, rendered: Result<(), String>) -> bool {
+        match rendered {
+            Ok(()) => {
+                self.gate_errors.remove(provider);
+                false
+            }
+            Err(e) => self.gate_errors.insert(provider.to_string(), e.clone()) != Some(e),
+        }
+    }
+
+    /// Why `provider` (or `p.s`, a Source) is switched off, as `comb check
+    /// providers` says it; `None` when it is on.
+    pub fn disabled_reason(&self, provider: &str) -> Option<String> {
+        if !self.is_disabled(provider) {
+            return None;
+        }
+        if !self.gates.contains_key(provider) {
+            return Some("disabled".into());
+        }
+        Some(match self.gate_errors.get(provider) {
+            Some(e) => format!("disabled (enabled.template failed: {})", e.value()),
+            None => "disabled (enabled.template rendered false)".into(),
+        })
+    }
+
+    /// The last error of `provider`'s check, if its last render failed.
+    pub fn gate_error(&self, provider: &str) -> Option<String> {
+        self.gate_errors.get(provider).map(|e| e.value().clone())
+    }
+
+    /// This registry with `provider`, which has an `enabled.template`,
+    /// switched on or off, shared over `cache`: `None` when it has no check or
+    /// is already so. Everything else is this registry's, its runtime state
+    /// shared or copied, so a reload to it changes only what the switch
+    /// touches ([`Self::retired_by`]).
+    pub fn switched(&self, provider: &str, on: bool, cache: &Arc<Cache>) -> Option<Arc<Self>> {
+        if !self.gates.contains_key(provider) || self.lines.is_switched_off(provider) != on {
+            return None;
+        }
+        let roots = self
+            .roots
+            .iter()
+            .map(|e| {
+                let kept = e.value();
+                let copy = KeptRoot {
+                    found: kept.found.clone(),
+                    walked: kept.walked.clone(),
+                    unclaimed_since: kept.unclaimed_since,
+                };
+                (e.key().clone(), copy)
+            })
+            .collect();
+        let next = Self {
+            sources: self.sources.clone(),
+            providers: self.providers.clone(),
+            declared_sources: self.declared_sources.clone(),
+            sentinel_sources: self.sentinel_sources.clone(),
+            static_names: Arc::clone(&self.static_names),
+            roots,
+            root_errors: self.root_errors.clone(),
+            failures: Arc::clone(&self.failures),
+            logs: Arc::clone(&self.logs),
+            reader: Arc::new(RegistryReader::default()),
+            lines: Arc::new(self.lines.switched(provider, !on)),
+            config_sources: self.config_sources.clone(),
+            rendered_roots: self.rendered_roots.clone(),
+            data_calls: self.data_calls.clone(),
+            runs: Arc::clone(&self.runs),
+            callees: self.callees.clone(),
+            plugins: self.plugins.clone(),
+            definitions: self.definitions.clone(),
+            retirements: Arc::clone(&self.retirements),
+            born: std::sync::atomic::AtomicU64::new(self.epoch()),
+            home: self.home.clone(),
+            gates: self.gates.clone(),
+            gate_errors: Arc::clone(&self.gate_errors),
+            vars: Arc::clone(&self.vars),
+            excised: Arc::clone(&self.excised),
+            scoped: self.scoped.clone(),
+            config: self.config.clone(),
+            base: self.base.clone(),
+            overlays_built: Default::default(),
+        };
+        Some(next.share(cache))
     }
 
     /// What each of `data_lines`, a `(table, data line)` per config Source,
@@ -1243,7 +1765,6 @@ impl ProviderRegistry {
         &self,
         config: &Config,
         seed: &crate::daemon::seed::Seed,
-        vars: &HashMap<String, String>,
         data_lines: &[(String, String)],
     ) -> Vec<String> {
         let Some(plugins) = &self.plugins else {
@@ -1264,7 +1785,7 @@ impl ProviderRegistry {
             templates: &templates,
             ..Default::default()
         };
-        let probe = load_probe(vars, plugins);
+        let probe = load_probe(plugins);
         data_lines
             .iter()
             .flat_map(|(who, data)| data_warnings(&probe, who, data, &known))
@@ -1284,15 +1805,20 @@ impl ProviderRegistry {
     ///   so a `put` racing the reload is not lost, and the namespace of a
     ///   provider that has gone but still holds puts.
     /// - What each surviving Source's instances were last known to call.
+    /// - A provider an `enabled.template` switched off, when this load's
+    ///   render of its check failed.
     ///
     /// The kept roots are not carried over: roots may have changed, and this
     /// registry renders them afresh. Its `comb.<p>` reader is its own, bound
     /// to it here.
     pub fn adopt(mut self, previous: &Self, cache: &Arc<Cache>) -> Arc<Self> {
-        if let (Some(mine), Some(theirs)) = (&self.plugins, &previous.plugins) {
+        if let (Some(mine), Some(theirs)) = (&self.plugins, &previous.plugins)
+            && !Arc::ptr_eq(mine, theirs)
+        {
             mine.adopt_loaded(theirs);
         }
         self.failures = Arc::clone(&previous.failures);
+        self.logs = Arc::clone(&previous.logs);
         // A run under way at a reload is the one a caller on this registry
         // finds, as one on the last would.
         self.runs = Arc::clone(&previous.runs);
@@ -1311,7 +1837,55 @@ impl ProviderRegistry {
         for name in cache.names_with_puts() {
             self.register_static(&name);
         }
+        // A check that failed at this load leaves its provider as it was.
+        let failed: Vec<String> = self.gate_errors.iter().map(|e| e.key().clone()).collect();
+        for name in failed {
+            if previous.is_switched_off(&name) {
+                self.lines = Arc::new(self.lines.switched(&name, true));
+            }
+        }
         self.share(cache)
+    }
+
+    /// [`Self::definition`] of the user's own Source, apart from what project files define:
+    /// a change to it is a change everywhere, where a project file's is a change beneath it
+    /// ([`Self::rescoped`]).
+    fn base_definition(&self, provider: &str, source: &str) -> Option<&str> {
+        let key = (provider.to_string(), source.to_string());
+        match self.scoped.get(&key) {
+            Some(scoped) => scoped.base_definition(),
+            None => self.definitions.get(&key).map(String::as_str),
+        }
+    }
+
+    /// The scopes whose definition of a Source `next` changes (adds, edits, trusts or
+    /// drops), as (provider, source, scope directory): the instances at and below each run
+    /// again, or go where nothing defines the Source any more.
+    pub fn rescoped(&self, next: &Self) -> Vec<(String, String, String)> {
+        let scopes = |r: &Self, key: &(String, String)| -> Vec<(String, String)> {
+            r.scoped
+                .get(key)
+                .map(|s| s.scopes().map(|(d, def)| (d.to_string(), def)).collect())
+                .unwrap_or_default()
+        };
+        let mut keys: HashSet<&(String, String)> = self.scoped.keys().collect();
+        keys.extend(next.scoped.keys());
+        let mut out = Vec::new();
+        for key in keys {
+            let (was, now) = (scopes(self, key), scopes(next, key));
+            for (dir, _) in was.iter().filter(|e| !now.contains(e)) {
+                out.push((key.0.clone(), key.1.clone(), dir.clone()));
+            }
+            for (dir, _) in now.iter().filter(|e| !was.contains(e)) {
+                if !out
+                    .iter()
+                    .any(|(p, s, d)| (p, s) == (&key.0, &key.1) && d == dir)
+                {
+                    out.push((key.0.clone(), key.1.clone(), dir.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// What a config Source is made of apart from its schedule (see the
@@ -1326,14 +1900,20 @@ impl ProviderRegistry {
     /// `result` and `return`. Naming one that does not is a load error, naming
     /// what is missing. So is a ring of Sources that call each other: every
     /// call is named in a line, so the ring is known before anything runs.
-    fn check_calls(&self, providers: &toml::Table) -> Vec<String> {
-        // A Source whose table is there but did not build has its own error.
+    fn check_calls(
+        &self,
+        providers: &toml::Table,
+        excised: &[crate::config::excise::Excision],
+    ) -> Vec<String> {
+        // A Source whose table is there but did not build has its own error,
+        // and so has one excised: a call to it fails where it is made.
         let declared = |provider: &str, source: &str| {
             providers
                 .get(provider)
                 .and_then(|p| p.get("sources"))
                 .and_then(|s| s.get(source))
                 .is_some()
+                || excised.iter().any(|x| x.is_source(provider, source))
         };
         let missing = |provider: &str, source: &str| -> Option<String> {
             if declared(provider, source) {
@@ -1406,7 +1986,7 @@ fn engine_defaults(config: &Config) -> EngineDefaults {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{FailbackConfig, FieldSchema, InvalidationStrategy, SourceResult};
+    use crate::provider::{FailbackConfig, FieldSchema, Schedule, SourceResult};
 
     /// `f` where a Source's run executes: on a blocking thread of a runtime,
     /// so a call it makes can start and wait for another run.
@@ -1448,18 +2028,13 @@ mod tests {
                 .into_iter()
                 .map(|n| FieldSchema { name: n.into() })
                 .collect(),
-            invalidation: InvalidationStrategy::Poll {
-                interval_secs: 30,
-                count: 2,
+            schedule: Schedule {
+                failback: FailbackConfig {
+                    reattempts: 3,
+                    interval_secs: 30,
+                },
+                ..Schedule::poll(30, 2)
             },
-            failback: FailbackConfig {
-                reattempts: 3,
-                interval_secs: 30,
-            },
-            decay: None,
-            budget: crate::scheduler::lifecycle::DEFAULT_BUDGET,
-            timeout: crate::scheduler::lifecycle::DEFAULT_TIMEOUT,
-            nearest: false,
         }
     }
 
@@ -1530,14 +2105,21 @@ mod tests {
         ProviderRegistry::with_config(&config, &std::env::vars().collect()).unwrap()
     }
 
-    fn invalidation(reg: &ProviderRegistry, provider: &str, source: &str) -> InvalidationStrategy {
-        reg.provider_sources(provider)
+    /// What invalidates `provider.source`: its schedule's poll and watches.
+    fn invalidation(reg: &ProviderRegistry, provider: &str, source: &str) -> Schedule {
+        let s = &reg
+            .provider_sources(provider)
             .unwrap()
             .iter()
             .find(|s| s.name == source)
             .unwrap_or_else(|| panic!("{provider}.{source} is registered"))
-            .invalidation
-            .clone()
+            .schedule;
+        Schedule {
+            poll: s.poll,
+            watch: s.watch.clone(),
+            watch_abs: s.watch_abs.clone(),
+            ..Schedule::default()
+        }
     }
 
     #[test]
@@ -1566,18 +2148,12 @@ result.x = "{{ data }}"
         );
         assert_eq!(
             invalidation(&reg, "git", "extra"),
-            InvalidationStrategy::Poll {
-                interval_secs: 7,
-                count: 2
-            },
+            Schedule::poll(7, 2),
             "git's own `_` beats the abstract one"
         );
         assert_eq!(
             invalidation(&reg, "demo", "s"),
-            InvalidationStrategy::Poll {
-                interval_secs: 60,
-                count: 12
-            },
+            Schedule::poll(60, 12),
             "another provider's `_` does not reach it"
         );
         assert_eq!(reg.sources_for_key("git", "extra"), vec!["extra"]);
@@ -1590,14 +2166,14 @@ result.x = "{{ data }}"
         );
         let meta = &reg.provider_sources("demo").unwrap()[0];
         assert_eq!(
-            meta.invalidation,
-            InvalidationStrategy::Poll {
-                interval_secs: 60,
-                count: 12
-            }
+            meta.schedule.invalidation(),
+            Schedule::poll(60, 12).invalidation()
         );
         assert_eq!(
-            (meta.failback.reattempts, meta.failback.interval_secs),
+            (
+                meta.schedule.failback.reattempts,
+                meta.schedule.failback.interval_secs
+            ),
             (3, 1)
         );
         assert_eq!(
@@ -1627,7 +2203,7 @@ result.x = "{{ data }}"
         std::fs::write(p.join(".marker"), "").unwrap();
         let (p_str, sub_str) = (p.to_str().unwrap(), sub.to_str().unwrap());
         let reg = registry_from(
-            "[daemon.providers.demo.sources.s]\nroot = \"{{ lup('.marker') | dirname }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\n",
+            "[daemon.providers.demo.sources.s]\nroot = \"{{ _.lup('.marker') | dirname }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\n",
         );
         let at = |d: &str| Ok(Found::At(d.to_string()));
 
@@ -1671,7 +2247,7 @@ result.x = "{{ data }}"
         age(&base);
         let sub_str = sub.to_str().unwrap();
         let reg = registry_from(
-            "[daemon.providers.demo.sources.s]\nroot = \"{{ lup('.root') | dirname }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\nreturn = \"{{ result | nearest }}\"\n",
+            "[daemon.providers.demo.sources.s]\nroot = \"{{ _.lup('.root') | dirname }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\nreturn = \"{{ result | nearest }}\"\n",
         );
 
         assert_eq!(reg.instance_root("demo", "s", sub_str), Ok(Found::Nothing));
@@ -1700,6 +2276,10 @@ result.x = "{{ data }}"
         std::fs::create_dir_all(&sub).unwrap();
         let (base_str, sub_str) = (base.to_str().unwrap(), sub.to_str().unwrap());
         std::fs::write(sub.join("root.txt"), base_str).unwrap();
+        // Stamps of a walk just made are racy, and a racy one is looked up
+        // again whatever changed: a fast load would see that, not the keep.
+        age(&sub);
+        age(&base);
         let reg = registry_from(
             "[daemon.providers.demo.sources.s]\nroot = \"{{ 'root.txt' | read }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\n",
         );
@@ -1744,7 +2324,7 @@ result.x = "{{ data }}"
             b.to_str().unwrap(),
             c.to_str().unwrap(),
         );
-        let root = "root = \"{{ lup('.root') | dirname }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\n";
+        let root = "root = \"{{ _.lup('.root') | dirname }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\n";
         let reg = registry_from(&format!(
             "[daemon.providers.casc.sources.s]\n{root}\n\
              [daemon.providers.near.sources.s]\n{root}return = \"{{{{ result | nearest }}}}\"\n"
@@ -1771,7 +2351,7 @@ result.x = "{{ data }}"
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let reg = registry_from(
-            "[daemon.providers.demo.sources.s]\nroot = \"{{ exec('false') }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\n",
+            "[daemon.providers.demo.sources.s]\nroot = \"{{ _.exec('false') }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\n",
         );
         let ask = |name: &str| {
             let d = base.join(name);
@@ -1788,6 +2368,31 @@ result.x = "{{ data }}"
             reg.root_errors.len(),
             1,
             "the lapsed answers for a and b went when c's was kept"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_root_error_that_has_not_lapsed_survives_the_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let reg = registry_from(
+            "[daemon.providers.demo.sources.s]\nroot = \"{{ _.exec('false') }}\"\ndata = \"{{ 1 }}\"\nresult.x = \"{{ data }}\"\n",
+        );
+        let ask = |name: &str| {
+            let d = base.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            reg.instance_root("demo", "s", d.to_str().unwrap())
+        };
+
+        assert!(ask("a").is_err());
+        tokio::time::advance(ROOT_RETRY_TTL / 2).await;
+        assert!(ask("b").is_err());
+        tokio::time::advance(ROOT_RETRY_TTL / 2).await;
+        assert!(ask("c").is_err());
+        assert_eq!(
+            reg.root_errors.len(),
+            2,
+            "a's lapsed and went; b's has half its time left and stays, with c's"
         );
     }
 
@@ -1811,12 +2416,12 @@ result.x = "{{ data }}"
              [daemon.providers.mise.sources.tools]\nreturn = \"{{ result | poll('15s') | nearest }}\"\n",
         );
         assert!(
-            !source_meta(&reg, "git", "diff").nearest,
+            !source_meta(&reg, "git", "diff").schedule.nearest,
             "the shipped git.diff says nearest, and this line replaces it"
         );
-        assert!(source_meta(&reg, "mise", "tools").nearest);
+        assert!(source_meta(&reg, "mise", "tools").schedule.nearest);
         assert!(
-            source_meta(&reg, "git", "head").nearest,
+            source_meta(&reg, "git", "head").schedule.nearest,
             "a Source with no return keeps what it declares"
         );
     }
@@ -1829,15 +2434,22 @@ result.x = "{{ data }}"
             for sm in metas {
                 let source = reg.source(&provider, &sm.name).unwrap();
                 if source.has_root() {
-                    rooted.push((provider.clone(), sm.name.clone(), sm.nearest));
+                    rooted.push((provider.clone(), sm.name.clone(), sm.schedule.nearest));
                 } else {
-                    assert!(!sm.nearest, "{provider}.{}: no root to be nearest", sm.name);
+                    assert!(
+                        !sm.schedule.nearest,
+                        "{provider}.{}: no root to be nearest",
+                        sm.name
+                    );
                 }
             }
         }
         assert!(!rooted.is_empty());
         for (provider, source, nearest) in rooted {
-            let want = matches!(provider.as_str(), "git" | "direnv" | "python" | "terraform");
+            let want = matches!(
+                provider.as_str(),
+                "git" | "direnv" | "mise" | "python" | "terraform" | "tools"
+            );
             assert_eq!(nearest, want, "{provider}.{source}");
         }
     }
@@ -1859,7 +2471,7 @@ result.x = "{{ data }}"
         let dir = tempfile::tempdir().unwrap();
         let runs = dir.path().join("runs");
         let reg = registry_from(&format!(
-            "[daemon.providers.demo.sources.s]\nroot = \"{{{{ exec('echo x >> {}; false') }}}}\"\ndata = \"{{{{ 1 }}}}\"\nresult.x = \"{{{{ data }}}}\"\n",
+            "[daemon.providers.demo.sources.s]\nroot = \"{{{{ _.exec('echo x >> {}; false') }}}}\"\ndata = \"{{{{ 1 }}}}\"\nresult.x = \"{{{{ data }}}}\"\n",
             runs.display()
         ));
         let first = reg.instance_root("demo", "s", "/tmp").unwrap_err();
@@ -1918,17 +2530,14 @@ return = "{{ result | poll('15s') }}"
         );
         assert_eq!(
             invalidation(&reg, "git", "diff"),
-            InvalidationStrategy::Poll {
-                interval_secs: 15,
-                count: 8
-            },
+            Schedule::poll(15, 8),
             "the line replaces the schedule whole"
         );
         // The Source the scheduler holds says the same, and still runs.
         let held = reg.source("git", "diff").unwrap();
         assert_eq!(
-            held.metadata().invalidation,
-            invalidation(&reg, "git", "diff")
+            held.metadata().schedule.invalidation(),
+            invalidation(&reg, "git", "diff").invalidation()
         );
         // The others keep theirs.
         let stock = ProviderRegistry::shipped(&std::env::vars().collect());
@@ -1956,14 +2565,20 @@ return = "{{ result | poll('15s') }}"
                 source_meta(&reg, provider, source),
                 source_meta(&stock, provider, source),
             );
-            assert_eq!(got.invalidation, want.invalidation, "{provider}.{source}");
-            assert_eq!(got.failback, want.failback, "{provider}.{source}");
-            assert_eq!(got.decay, want.decay, "{provider}.{source}");
+            assert_eq!(got.schedule, want.schedule, "{provider}.{source}");
+            assert_eq!(
+                got.schedule.failback, want.schedule.failback,
+                "{provider}.{source}"
+            );
+            assert_eq!(
+                got.schedule.decay, want.schedule.decay,
+                "{provider}.{source}"
+            );
         }
-        assert!(matches!(
-            invalidation(&reg, "git", "refs"),
-            InvalidationStrategy::Watch { .. }
-        ));
+        assert!(
+            invalidation(&reg, "git", "refs").poll.is_none(),
+            "watch-driven"
+        );
     }
 
     #[test]
@@ -1982,19 +2597,23 @@ return = "{{ result | poll('15s') }}"
                 .iter()
                 .find(|s| s.name == "diff")
                 .unwrap()
+                .schedule
                 .failback,
-            diff.failback,
+            diff.schedule.failback,
             "the shipped git.diff names a failback"
         );
         assert_eq!(
-            (diff.failback.reattempts, diff.failback.interval_secs),
+            (
+                diff.schedule.failback.reattempts,
+                diff.schedule.failback.interval_secs
+            ),
             (
                 crate::scheduler::lifecycle::DEFAULT_FAILBACK_COUNT,
                 crate::scheduler::lifecycle::DEFAULT_FAILBACK_INTERVAL_SECS
             )
         );
-        assert_eq!(diff.budget, std::time::Duration::from_millis(30));
-        assert_eq!(diff.timeout, std::time::Duration::from_secs(4));
+        assert_eq!(diff.schedule.budget, std::time::Duration::from_millis(30));
+        assert_eq!(diff.schedule.timeout, std::time::Duration::from_secs(4));
         // Its own line wins when it names them.
         let reg = registry_from(
             "[daemon.providers.git.sources.diff]\n\
@@ -2002,19 +2621,22 @@ return = "{{ result | poll('15s') }}"
         );
         let diff = source_meta(&reg, "git", "diff");
         assert_eq!(
-            (diff.failback.reattempts, diff.failback.interval_secs),
+            (
+                diff.schedule.failback.reattempts,
+                diff.schedule.failback.interval_secs
+            ),
             (5, 2)
         );
-        assert_eq!(diff.budget, std::time::Duration::from_millis(7));
+        assert_eq!(diff.schedule.budget, std::time::Duration::from_millis(7));
         // And the budget reaches a Source whose line names none.
         let reg = registry_from("[daemon]\nbudget = \"30ms\"\n");
         assert_eq!(
-            source_meta(&reg, "git", "lineage").budget,
+            source_meta(&reg, "git", "lineage").schedule.budget,
             std::time::Duration::from_millis(30)
         );
         // git's others name their own, to have the next prompt right.
         assert_eq!(
-            source_meta(&reg, "git", "refs").budget,
+            source_meta(&reg, "git", "refs").schedule.budget,
             std::time::Duration::from_millis(100)
         );
     }
@@ -2033,15 +2655,15 @@ return = "{{ result | super }}"
         );
         let diff = source_meta(&reg, "git", "diff");
         assert_eq!(
-            diff.invalidation,
-            InvalidationStrategy::Poll {
-                interval_secs: 60,
-                count: 12
-            },
+            diff.schedule.invalidation(),
+            Schedule::poll(60, 12).invalidation(),
             "the abstract `_`, two levels up"
         );
         assert_eq!(
-            (diff.failback.reattempts, diff.failback.interval_secs),
+            (
+                diff.schedule.failback.reattempts,
+                diff.schedule.failback.interval_secs
+            ),
             (7, 3),
             "git's `_`, one level up, beats the abstract failback('1s', 3)"
         );
@@ -2050,18 +2672,12 @@ return = "{{ result | super }}"
             "[daemon.providers.git.sources.diff]\n\
              return = \"{{ result | poll('9s', 2) | super }}\"\n",
         );
-        assert_eq!(
-            invalidation(&reg, "git", "diff"),
-            InvalidationStrategy::Poll {
-                interval_secs: 9,
-                count: 2
-            }
-        );
+        assert_eq!(invalidation(&reg, "git", "diff"), Schedule::poll(9, 2));
         // A sibling without a return of its own is untouched by the `_` lines.
-        assert!(matches!(
-            invalidation(&reg, "git", "refs"),
-            InvalidationStrategy::Watch { .. }
-        ));
+        assert!(
+            invalidation(&reg, "git", "refs").poll.is_none(),
+            "watch-driven"
+        );
     }
 
     /// The shipped providers are layers, as any other file's are.
@@ -2134,12 +2750,18 @@ result.y = "{{ data }}"
         );
     }
 
+    /// A registry layered over the user's shares its Sources, and so their reader: what they
+    /// read through is the registry last put in force, never one let go.
     #[test]
-    #[should_panic(expected = "bound once")]
-    fn a_second_bind_is_refused() {
+    fn a_layered_registry_binds_its_base_sources_reader() {
         let cache = Arc::new(Cache::new());
-        let registry = ProviderRegistry::shipped(&std::env::vars().collect()).share(&cache);
-        registry.bind(&cache);
+        let base = ProviderRegistry::shipped(&std::env::vars().collect()).share(&cache);
+        let (layered, warnings) = base.with_projects(&[]);
+        assert!(warnings.is_empty());
+        let layered = layered.share(&cache);
+        let (bound, _) = base.reader.bound().expect("bound");
+        assert!(Arc::ptr_eq(&bound.upgrade().unwrap(), &layered));
+        assert!(Arc::ptr_eq(layered.base.as_ref().unwrap(), &base));
     }
 
     #[test]
@@ -2245,6 +2867,52 @@ result.y = "{{ data }}"
     }
 
     #[test]
+    fn an_enabled_template_is_checked_and_rendered_at_load() {
+        let load = |text: &str| {
+            let config = crate::config_tests::with_shipped_defaults(text);
+            let mut vars: HashMap<String, String> = std::env::vars().collect();
+            vars.insert("GATE".into(), "1".into());
+            vars.remove("NOPE");
+            ProviderRegistry::load(&config, &vars)
+        };
+        let errors =
+            load("[daemon.providers.git]\nenabled.template = \"{{ _.exec('true') }}\"\n").errors;
+        assert_eq!(
+            errors,
+            vec![
+                "config(/user.toml): [daemon.providers.git] enabled.template: exec is not \
+                 available in a check: it may read files and the clock, and runs nothing"
+            ]
+        );
+        let cache = Arc::new(Cache::new());
+        let on = load("[daemon.providers.git]\nenabled.template = \"{{ env.GATE }}\"\n");
+        assert!(on.errors.is_empty(), "{:?}", on.errors);
+        let on = on.registry.share(&cache);
+        assert!(!on.is_disabled("git"));
+        assert_eq!(on.disabled_reason("git"), None);
+        let off = load("[daemon.providers.git]\nenabled.template = \"{{ env.NOPE }}\"\n").registry;
+        assert!(off.is_disabled("git"));
+        assert_eq!(
+            off.disabled_reason("git").as_deref(),
+            Some("disabled (enabled.template rendered false)")
+        );
+        // A switch is a copy with that one provider the other way.
+        let switched = on
+            .switched("git", false, &cache)
+            .expect("on, so it switches off");
+        assert!(switched.is_disabled("git") && !on.is_disabled("git"));
+        assert!(on.switched("git", true, &cache).is_none(), "already on");
+        assert!(on.switched("hostname", false, &cache).is_none(), "no check");
+        let failing = load("[daemon.providers.git]\nenabled.template = \"{{ _.fail('no') }}\"\n");
+        assert!(failing.errors.is_empty(), "{:?}", failing.errors);
+        assert!(
+            !failing.registry.is_disabled("git"),
+            "a failed check leaves it on"
+        );
+        assert!(failing.registry.gate_error("git").is_some());
+    }
+
+    #[test]
     fn a_call_to_an_unknown_provider_or_source_is_a_load_error() {
         let config = crate::config::Config::from_toml(
             "[daemon.providers.p.sources.s]\n\
@@ -2252,7 +2920,7 @@ result.y = "{{ data }}"
              ~ sources.gone() }}\"\n\
              result.a = \"{{ data }}\"\n\
              [daemon.providers.q]\n\
-             result = \"{{ merge(sources) | merge(daemon.providers.nope.sources.t()) \
+             result = \"{{ _.merge(sources) | merge(daemon.providers.nope.sources.t()) \
              | merge(sources.nope()) }}\"\n\
              return = \"{{ result | merge(daemon.providers.p.sources.zap()) }}\"\n",
         );
@@ -2332,7 +3000,7 @@ result.y = "{{ data }}"
         age(dir.path());
         let config = crate::config::Config::from_toml(&format!(
             "[daemon.providers.p.sources.s]\n\
-             root = \"{{{{ exec(['sh', '-c', 'echo r >> {}; echo {}']) | trim }}}}\"\n\
+             root = \"{{{{ _.exec(['sh', '-c', 'echo r >> {}; echo {}']) | trim }}}}\"\n\
              data = \"{{{{ 1 }}}}\"\n\
              result.a = \"{{{{ data }}}}\"\n\
              return = \"{{{{ result | nearest }}}}\"\n",
@@ -2388,7 +3056,7 @@ result.y = "{{ data }}"
         let go = dir.path().join("go");
         let config = crate::config::Config::from_toml(&format!(
             "[daemon.providers.p.sources.t]\n\
-             data = \"{{{{ exec(['sh', '-c', 'while [ ! -e {} ]; do sleep 0.01; done; echo run >> {}; exit 3']) }}}}\"\n\
+             data = \"{{{{ _.exec(['sh', '-c', 'while [ ! -e {} ]; do sleep 0.01; done; echo run >> {}; exit 3']) }}}}\"\n\
              result.v = \"{{{{ data }}}}\"\n",
             go.display(),
             count.display()
@@ -2465,7 +3133,7 @@ result.y = "{{ data }}"
              data = \"{{{{ 2 }}}}\"\n\
              result.vc = \"{{{{ data }}}}\"\n\
              [daemon.providers.p.sources.a]\n\
-             data = \"{{{{ sources.b().vb if 'b' in exec(['cat', '{}']) else sources.c().vc }}}}\"\n\
+             data = \"{{{{ sources.b().vb if 'b' in _.exec(['cat', '{}']) else sources.c().vc }}}}\"\n\
              result.va = \"{{{{ data }}}}\"\n",
             flag.display()
         ));
@@ -2483,7 +3151,7 @@ result.y = "{{ data }}"
         std::fs::write(&flag, "b").unwrap();
         let (registry, _cache) = calling_registry(&flag);
         let at = dir.path().to_str().unwrap();
-        let root = crate::query::address_of(at);
+        let root = crate::query::Dir::canonical(at, registry.home()).into_address();
         let a = registry.source("p", "a").unwrap();
 
         execute(&a, at).unwrap();
@@ -2503,7 +3171,7 @@ result.y = "{{ data }}"
         std::fs::write(&flag, "b").unwrap();
         let (registry, _cache) = calling_registry(&flag);
         let at = dir.path().to_str().unwrap();
-        let root = crate::query::address_of(at);
+        let root = crate::query::Dir::canonical(at, registry.home()).into_address();
         let a = registry.source("p", "a").unwrap();
         execute(&a, at).unwrap();
         assert_eq!(demanded_with(&registry, "a", &root), ["p.a", "p.b"]);
@@ -2521,7 +3189,7 @@ result.y = "{{ data }}"
         std::fs::write(&flag, "b").unwrap();
         let (registry, _cache) = calling_registry(&flag);
         let at = dir.path().to_str().unwrap();
-        let root = crate::query::address_of(at);
+        let root = crate::query::Dir::canonical(at, registry.home()).into_address();
         execute(&registry.source("p", "a").unwrap(), at).unwrap();
         assert_eq!(registry.callers_of().len(), 1);
 

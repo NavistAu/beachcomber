@@ -9,7 +9,7 @@
 //! the JSON. Where a value depends on the machine (the hostname, the load) it
 //! asserts the shape and the type.
 //!
-//! [`served`] is the same shipped registry behind a server with no scheduler,
+//! [`served`] is the same shipped registry behind a server with an idle scheduler,
 //! whose Sources see only the variables a test gives them: nothing watches
 //! and nothing polls, so a read that answers a changed file found the change
 //! itself (the record's stat inputs), and a test of what a file's lines make
@@ -27,9 +27,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod agents;
 mod asdf;
 mod aws;
 mod battery;
+mod containers;
 mod direnv;
 mod gcloud;
 mod git;
@@ -38,9 +40,11 @@ mod kubecontext;
 mod load;
 mod mise;
 mod network;
+mod packages;
 mod python;
 mod sudo;
 mod terraform;
+mod tools;
 mod uname;
 mod uptime;
 mod user;
@@ -130,8 +134,8 @@ impl Scenario {
     }
 }
 
-/// The shipped defaults, with `conf` over them, served by a [`served`] with no
-/// scheduler or a [`served_watching`] with one on the host's own file watcher.
+/// The shipped defaults, with `conf` over them, served by a [`served`] with an
+/// idle scheduler (one that runs nothing) or a [`served_watching`] with one on the host's own file watcher.
 pub struct Served {
     /// The Sources' `HOME`, and this process's: a temp directory, canonical.
     pub home: PathBuf,
@@ -151,9 +155,10 @@ pub fn served(vars: &[(&str, &str)], conf: &str) -> Served {
 }
 
 /// [`served`] with a scheduler on the host's own file watcher (FSEvents,
-/// inotify), not the polling one: what a read does with a file event.
-pub fn served_watching() -> Served {
-    serve(&[], "", true)
+/// inotify), not the polling one: what a read does with a file event. `conf`
+/// is a layer over the shipped file, as [`served`] takes it.
+pub fn served_watching(conf: &str) -> Served {
+    serve(&[], conf, true)
 }
 
 fn serve(vars: &[(&str, &str)], conf: &str, watching: bool) -> Served {
@@ -185,7 +190,7 @@ fn serve(vars: &[(&str, &str)], conf: &str, watching: bool) -> Served {
     {
         let _enter = runtime.enter();
         let registry = load.registry.share(&cache);
-        let handle = watching.then(|| {
+        let handle = if watching {
             let (handle, scheduler) = beachcomber::scheduler::Scheduler::new(
                 cache.clone(),
                 registry.clone(),
@@ -194,7 +199,9 @@ fn serve(vars: &[(&str, &str)], conf: &str, watching: bool) -> Served {
             );
             tokio::spawn(async move { scheduler.run().await });
             handle
-        });
+        } else {
+            crate::common::scheduler::idle()
+        };
         Server::new(sock.clone(), cache.clone(), registry, handle, watchers)
             .spawn()
             .expect("serve");
@@ -309,6 +316,18 @@ pub fn schedule(provider: &str, source: &str) -> (beachcomber::provider::SourceM
 /// Give `path`, a file or a directory, an mtime well in the past, so a stamp
 /// of it is not racy (a directory an entry was made in a moment ago is) and a
 /// rewrite within the same second is a change.
+/// The poll and watch of a schedule alone (what `invalidation` was), the rest
+/// at its default: failback, nearest, decay, budget and timeout are asserted
+/// on their own.
+pub fn trigger(s: &beachcomber::provider::Schedule) -> beachcomber::provider::Schedule {
+    beachcomber::provider::Schedule {
+        poll: s.poll,
+        watch: s.watch.clone(),
+        watch_abs: s.watch_abs.clone(),
+        ..Default::default()
+    }
+}
+
 pub fn age(path: &Path) {
     std::fs::File::open(path)
         .unwrap()

@@ -243,8 +243,7 @@ impl libbeachcomber::resolve::Fetch for OneTemplate {
 }
 
 #[test]
-fn every_shipped_template_is_a_single_tag_that_compiles() {
-    use libbeachcomber::eval::{Form, classify};
+fn every_shipped_template_compiles() {
     use libbeachcomber::resolve::{Inputs, ResolveError, Slot, resolve};
 
     let env = HashMap::new();
@@ -282,16 +281,35 @@ fn every_shipped_template_is_a_single_tag_that_compiles() {
                 "{name}: the table names the file's provider"
             );
             let table = table.as_table().unwrap();
-            assert_eq!(
-                table.keys().collect::<Vec<_>>(),
-                ["template"],
-                "{name}: a client provider holds only its template"
+            assert!(
+                table
+                    .keys()
+                    .all(|k| k == "template" || k == "var" || k == "macro")
+                    && table.contains_key("template"),
+                "{name}: a client provider holds its template, its vars and macros"
             );
-            for (field, leaf) in table["template"].as_table().unwrap() {
+            // A template may nest (`template.style.glyph.full`): every leaf.
+            fn leaves<'a>(
+                at: String,
+                v: &'a toml::Value,
+                out: &mut Vec<(String, &'a toml::Value)>,
+            ) {
+                match v.as_table() {
+                    Some(t) => t
+                        .iter()
+                        .for_each(|(k, v)| leaves(format!("{at}.{k}"), v, out)),
+                    None => out.push((at, v)),
+                }
+            }
+            let mut found = Vec::new();
+            leaves("template".into(), &table["template"], &mut found);
+            if let Some(vars) = table.get("var") {
+                leaves("var".into(), vars, &mut found);
+            }
+            for (field, leaf) in found {
                 let src = leaf
                     .as_str()
                     .unwrap_or_else(|| panic!("{name}: {field} is not a string"));
-                assert_eq!(classify(src), Form::SingleTag, "{name}: {field} = {src}");
                 // Compiling is the question; a runtime failure (here, every
                 // exec() call, since exec is off) is a different answer from a
                 // template that does not compile.
@@ -303,7 +321,7 @@ fn every_shipped_template_is_a_single_tag_that_compiles() {
             }
         }
     }
-    assert_eq!(checked, 14, "every shipped template is covered");
+    assert_eq!(checked, 54, "every shipped template and var is covered");
 }
 
 /// A shipped Source is documented where it is written: the line under its
@@ -363,7 +381,7 @@ fn the_shipped_comb_file_holds_the_abstract_provider_the_decay_and_the_abstract_
         providers["template"].as_str(),
         Some("{{ client.providers[_.name].template }}")
     );
-    assert_eq!(providers["result"].as_str(), Some("{{ merge(sources) }}"));
+    assert_eq!(providers["result"].as_str(), Some("{{ _.merge(sources) }}"));
     assert_eq!(
         providers["return"].as_str(),
         Some("{{ result | facet('template', template) }}")
@@ -418,16 +436,20 @@ fn shipped_layers_parse_and_load_with_no_errors() {
         "gcloud",
         "gcloud_configs",
         "git",
+        "gpg",
         "hostname",
+        "kerberos",
         "kubecontext",
         "load",
         "mise",
         "network",
         "op",
         "python",
+        "ssh",
         "sudo",
         "talos",
         "terraform",
+        "tools",
         "uname",
         "uptime",
         "user",
@@ -460,6 +482,7 @@ fn the_shipped_cache_prototype_is_the_decay_default() {
     let rows: Vec<_> = cache
         .list_rows()
         .into_iter()
+        .map(|(_, r)| r)
         .filter(|r| r.provider == "*:cache" && r.field == "_")
         .collect();
     assert_eq!(
@@ -468,12 +491,19 @@ fn the_shipped_cache_prototype_is_the_decay_default() {
         "00-comb.toml seeds the *:cache `_` prototype: {rows:?}"
     );
     assert!(
-        rows[0].source.starts_with("config:") && rows[0].source.ends_with("defaults/00-comb.toml"),
+        rows[0].source.starts_with("config(") && rows[0].source.ends_with("defaults/00-comb.toml)"),
         "stored with the defaults file's label, got {}",
         rows[0].source
     );
     assert_eq!(rows[0].value, json!({"decay": 4}));
-    assert_eq!(cache.resolve_decay("hostname", None), 4);
+    assert_eq!(
+        cache.resolve_decay(
+            "hostname",
+            &beachcomber::query::Dir::Global,
+            &beachcomber::query::Home::default()
+        ),
+        4
+    );
 }
 
 // ── the daemon seeds them as the lowest layer ────────────────────────────────
@@ -669,7 +699,7 @@ fn comb_check_config_probes_without_creating_the_defaults_directory() {
     std::fs::create_dir_all(cfg_dir.join("conf.d")).unwrap();
     std::fs::write(
         cfg_dir.join("config.toml"),
-        "[daemon]\nlog_level = \"info\"\n",
+        "schema.version = 2\n[daemon]\nlog_level = \"info\"\n",
     )
     .unwrap();
 

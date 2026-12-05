@@ -19,19 +19,23 @@ pub mod engine;
 pub mod env;
 pub mod eval;
 pub mod fs;
-// `exec()` spawn engine, backing the `exec()` jinja function registered in
-// `engine::build_engine_env`.
+pub mod io;
+// `_.exec()` spawn engine, backing the `_.exec()` jinja function registered in
+// `engine::engine_env`.
 mod exec;
 pub mod key;
 mod lazy;
 pub mod library;
+pub mod merge;
 pub mod path;
+pub mod proc;
 pub mod protocol;
 pub mod render;
 pub mod resolve;
 pub mod socket;
 pub mod spawn;
 pub mod term;
+pub mod toml_text;
 pub mod validity;
 pub mod virtual_fields;
 pub mod watch;
@@ -78,7 +82,11 @@ pub fn connect_with_retry_for(path: &Path, budget: Duration) -> std::io::Result<
     let mut delay = Duration::from_millis(5);
     loop {
         match UnixStream::connect(path) {
-            Ok(s) => return Ok(s),
+            Ok(s) => {
+                use std::os::unix::io::AsRawFd;
+                crate::socket::verify_peer_uid(s.as_raw_fd())?;
+                return Ok(s);
+            }
             Err(e) => {
                 if !matches!(
                     e.kind(),
@@ -177,6 +185,28 @@ pub struct VersionMismatch {
 impl std::fmt::Display for VersionMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "client is {}, daemon is {}", self.ours, self.theirs)
+    }
+}
+
+/// A `MAJOR.MINOR` version's major; `None` when it is not one.
+fn major(version: &str) -> Option<u32> {
+    version.split('.').next()?.parse().ok()
+}
+
+/// The daemon's `protocol_version`, when its major is not
+/// [`protocol::PROTOCOL_VERSION`]'s (or it is not a version): a daemon this
+/// client cannot talk to. A minor difference talks.
+fn incompatible(hello: &HelloInfo) -> Option<String> {
+    let theirs = major(&hello.protocol_version);
+    (theirs.is_none() || theirs != major(protocol::PROTOCOL_VERSION))
+        .then(|| hello.protocol_version.clone())
+}
+
+/// The refusal of a daemon that speaks `theirs`.
+fn refusal(theirs: &str) -> CombError {
+    CombError::ProtocolMismatch {
+        ours: protocol::PROTOCOL_VERSION.to_string(),
+        theirs: theirs.to_string(),
     }
 }
 
@@ -365,6 +395,10 @@ pub enum CombError {
     ServerError(String),
     /// Operation timed out.
     Timeout,
+    /// The daemon speaks a protocol whose major is not this client's: it
+    /// cannot be talked to. `theirs` is its `protocol_version`, `ours`
+    /// [`protocol::PROTOCOL_VERSION`].
+    ProtocolMismatch { ours: String, theirs: String },
 }
 
 impl std::fmt::Display for CombError {
@@ -376,6 +410,20 @@ impl std::fmt::Display for CombError {
             CombError::ParseError(s) => write!(f, "parse error: {}", s),
             CombError::ServerError(s) => write!(f, "server error: {}", s),
             CombError::Timeout => write!(f, "operation timed out"),
+            CombError::ProtocolMismatch { ours, theirs } => {
+                let what = match (major(theirs), major(ours)) {
+                    (Some(t), Some(o)) if t < o => {
+                        "restart the daemon (comb kill; the next query starts this release's)"
+                    }
+                    (Some(_), Some(_)) => "upgrade this client to one that speaks it",
+                    _ => "restart the daemon, or upgrade this client",
+                };
+                write!(
+                    f,
+                    "the daemon speaks protocol {theirs} and this client {ours}, which cannot \
+                     talk: {what}"
+                )
+            }
         }
     }
 }
@@ -403,6 +451,7 @@ impl CombError {
             CombError::ParseError(_) => kind::PARSE_ERROR,
             CombError::ServerError(_) => kind::SERVER_ERROR,
             CombError::Timeout => kind::TIMEOUT,
+            CombError::ProtocolMismatch { .. } => kind::PROTOCOL_MISMATCH,
         }
     }
 }
@@ -417,6 +466,7 @@ pub mod kind {
     pub const PARSE_ERROR: &str = "parse_error";
     pub const SERVER_ERROR: &str = "server_error";
     pub const TIMEOUT: &str = "timeout";
+    pub const PROTOCOL_MISMATCH: &str = "protocol_mismatch";
 }
 
 /// An I/O failure on a request. A read or write that ran out the client's
@@ -438,9 +488,9 @@ pub struct ClientConfig {
     pub timeout: Duration,
     /// Whether to attempt starting the daemon if it's not running.
     pub auto_start: bool,
-    /// Whether templates this client resolves may call `exec()`. Off by
+    /// Whether templates this client resolves may call `_.exec()`. Off by
     /// default: an embedding caller does not spawn processes on the user's
-    /// behalf unless it says so (canon `field_resolution.md` invariant 15).
+    /// behalf unless it says so.
     pub exec: bool,
 }
 
@@ -468,6 +518,9 @@ pub struct Client {
     /// connection. Checked once — later connections reuse this rather than
     /// probing again, so it is never a per-op cost.
     version_mismatch: OnceLock<Option<VersionMismatch>>,
+    /// The daemon's protocol version, when that same `hello` showed it
+    /// cannot be talked to ([`incompatible`]): every op is refused.
+    refused: OnceLock<Option<String>>,
 }
 
 impl Client {
@@ -478,6 +531,7 @@ impl Client {
             socket_path_override: None,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             version_mismatch: OnceLock::new(),
+            refused: OnceLock::new(),
         }
     }
 
@@ -488,6 +542,7 @@ impl Client {
             socket_path_override: None,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             version_mismatch: OnceLock::new(),
+            refused: OnceLock::new(),
         }
     }
 
@@ -497,7 +552,7 @@ impl Client {
         self.version_mismatch.get().cloned().flatten()
     }
 
-    /// Whether templates this client resolves may call `exec()`
+    /// Whether templates this client resolves may call `_.exec()`
     /// ([`ClientConfig::exec`]).
     pub fn allow_exec(&self) -> bool {
         self.config.exec
@@ -508,17 +563,40 @@ impl Client {
     }
 
     /// One request on a fresh connection, answered: the reply's envelope.
-    /// The first call also probes for version skew, with a trailing `hello`
-    /// *after* the caller's own exchange — never before it — so it is checked
-    /// once per `Client`, not per op, and a probe failure leaves the skew
-    /// unknown rather than failing the op.
+    /// The first call also sends a `hello`, on the same connection and before
+    /// the caller's own exchange, so it is checked once per `Client`, not per
+    /// op, and a daemon whose protocol major is not ours is refused before it
+    /// acts on anything. A probe that fails leaves both unknown, and the op
+    /// goes on a fresh connection.
     fn call(&self, request: &Request) -> Result<Response, CombError> {
         let mut conn = self.open()?;
-        let line = conn.exchange(request)?;
-        if self.version_mismatch.get().is_none() {
-            let _ = self.version_mismatch.set(conn.skew());
+        if self.version_mismatch.get().is_none() && !self.probe(&mut conn) {
+            conn = self.open()?;
         }
+        self.refuse()?;
+        let line = conn.exchange(request)?;
         envelope(&line, self.skew_ref())
+    }
+
+    /// `hello` on `conn`, once per `Client`: what it shows is kept. Whether
+    /// it answered.
+    fn probe(&self, conn: &mut Conn) -> bool {
+        let info = conn.hello().ok();
+        self.note(info.as_ref());
+        info.is_some()
+    }
+
+    fn note(&self, info: Option<&HelloInfo>) {
+        let _ = self.version_mismatch.set(info.and_then(detect_skew));
+        let _ = self.refused.set(info.and_then(incompatible));
+    }
+
+    /// The refusal of a daemon this client cannot talk to, once known.
+    fn refuse(&self) -> Result<(), CombError> {
+        match self.refused.get() {
+            Some(Some(theirs)) => Err(refusal(theirs)),
+            _ => Ok(()),
+        }
     }
 
     /// Override the socket path (bypassing auto-discovery). Primarily
@@ -569,7 +647,7 @@ impl Client {
         force: bool,
         wait: Wait,
     ) -> Result<resolve::Got, CombError> {
-        self.call(&get_request(key, path, force, wait)?)
+        self.call(&get_request(key, path, force, wait, None)?)
             .map(parse_node)
     }
 
@@ -585,8 +663,21 @@ impl Client {
         path: Option<&str>,
         persist: bool,
     ) -> Result<(), CombError> {
+        self.put_logged(key, data, ttl, path, persist).map(|_| ())
+    }
+
+    /// [`Client::put`], with the warnings the daemon gave about it (what the
+    /// put replaced, or stopped keeping across a restart).
+    pub fn put_logged(
+        &self,
+        key: &str,
+        data: serde_json::Value,
+        ttl: Option<&str>,
+        path: Option<&str>,
+        persist: bool,
+    ) -> Result<Vec<protocol::LogLine>, CombError> {
         self.call(&put_request(key, data, ttl, path, persist)?)
-            .map(|_| ())
+            .map(|response| response.log)
     }
 
     /// Trigger recomputation of a provider. Fire-and-forget.
@@ -626,7 +717,12 @@ impl Client {
             connect_timeout: self.connect_timeout,
             timeout: self.config.timeout,
         };
-        let stream = WatchStream::new(self.open()?.reader.into_inner(), Some(probe))?;
+        let mut conn = self.open()?;
+        if self.version_mismatch.get().is_none() && !self.probe(&mut conn) {
+            conn = self.open()?;
+        }
+        self.refuse()?;
+        let stream = WatchStream::new(conn.reader.into_inner(), Some(probe))?;
         stream.send(&watch_request(key, path)?)?;
         Ok(stream)
     }
@@ -643,11 +739,11 @@ impl Client {
     }
 
     /// Ask the daemon for its protocol and build versions.
+    /// It answers whatever the daemon speaks: the refusal is every other
+    /// op's.
     pub fn hello(&self) -> Result<HelloInfo, CombError> {
         let info = self.open()?.hello()?;
-        if self.version_mismatch.get().is_none() {
-            let _ = self.version_mismatch.set(detect_skew(&info));
-        }
+        self.note(Some(&info));
         Ok(info)
     }
 
@@ -742,7 +838,7 @@ impl resolve::Fetch for Session {
         wait: Wait,
     ) -> Result<Option<resolve::Got>, resolve::FetchError> {
         fetched(
-            get_request(key, path, force, wait)
+            get_request(key, path, force, wait, self.log)
                 .and_then(|request| self.call(&request))
                 .map(parse_node),
         )
@@ -854,11 +950,19 @@ pub struct Session {
     /// after this session's first op. Checked once per connection, not
     /// per op.
     version_mismatch: Option<VersionMismatch>,
+    /// The daemon's protocol version, when the probe showed this client
+    /// cannot talk to it: every op is refused.
+    refused: Option<String>,
     /// The directory [`Session::set_context`] set, sent with every request
     /// that names no path.
     context: Option<String>,
-    /// Whether templates this session resolves may call `exec()`.
+    /// Whether templates this session resolves may call `_.exec()`.
     allow_exec: bool,
+    /// The least level of log line each `get` asks for ([`Session::set_log`]).
+    log: Option<protocol::Level>,
+    /// An exchange failed (a timeout, a hang-up): whatever answer may still
+    /// come is not the next request's, so the session is not to be kept.
+    broken: bool,
 }
 
 impl Session {
@@ -868,8 +972,43 @@ impl Session {
             allow_exec,
             skew_checked: false,
             version_mismatch: None,
+            refused: None,
             context: None,
+            log: None,
+            broken: false,
         }
+    }
+
+    /// Ask every later `get` on this session for the log lines behind its
+    /// answer, at `level` and above ([`resolve::Got::log`]); `None`, the
+    /// default, asks for none.
+    pub fn set_log(&mut self, level: Option<protocol::Level>) {
+        self.log = level;
+    }
+
+    /// Whether the connection is still open and in step: nothing waiting to
+    /// be read (a daemon never writes unasked, so anything there is a hang-up
+    /// or an answer left over) and no hang-up. For a caller that keeps a
+    /// session between requests and must not send one down a dead socket.
+    pub fn is_open(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        if self.broken || !self.conn.reader.buffer().is_empty() {
+            return false;
+        }
+        // A peek that does not wait: nothing there (EAGAIN) is open and in
+        // step; a byte is an answer left over, and 0 a hang-up. Cheaper than a
+        // zero-timeout poll on macOS by an order of magnitude.
+        let mut byte = 0u8;
+        // SAFETY: a one-byte buffer, peeked, never blocking.
+        let n = unsafe {
+            libc::recv(
+                self.conn.reader.get_ref().as_raw_fd(),
+                (&raw mut byte).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
     }
 
     /// Version skew detected against the daemon on this session's
@@ -880,14 +1019,22 @@ impl Session {
     }
 
     /// One request on this connection, answered: the reply's envelope. The
-    /// first call probes for version skew after the caller's own exchange,
-    /// as [`Client`]'s does, once per connection.
+    /// first call sends a `hello` before it, as [`Client`]'s does, once per
+    /// connection: a daemon whose protocol major is not ours is refused.
     fn call(&mut self, request: &Request) -> Result<Response, CombError> {
-        let line = self.conn.exchange(request)?;
         if !self.skew_checked {
             self.skew_checked = true;
-            self.version_mismatch = self.conn.skew();
+            let info = self.conn.hello().ok();
+            self.version_mismatch = info.as_ref().and_then(detect_skew);
+            self.refused = info.as_ref().and_then(incompatible);
         }
+        if let Some(theirs) = &self.refused {
+            return Err(refusal(theirs));
+        }
+        let line = self
+            .conn
+            .exchange(request)
+            .inspect_err(|_| self.broken = true)?;
         envelope(&line, self.version_mismatch.as_ref())
     }
 
@@ -981,6 +1128,7 @@ impl Session {
         if !self.skew_checked {
             self.skew_checked = true;
             self.version_mismatch = detect_skew(&info);
+            self.refused = incompatible(&info);
         }
         Ok(info)
     }
@@ -995,12 +1143,14 @@ fn get_request(
     path: Option<&str>,
     force: bool,
     wait: Wait,
+    log: Option<protocol::Level>,
 ) -> Result<Request, CombError> {
     Ok(Request::Get {
         key: key.to_string(),
         path: wire_path(path)?,
         force,
         wait,
+        log,
     })
 }
 
@@ -1034,6 +1184,7 @@ fn memo_request(write: &resolve::MemoWrite) -> Result<Request, CombError> {
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
         ttl: write.ttl.map(|d| format!("{}s", d.as_secs())),
+        log: write.log.clone(),
     })
 }
 
@@ -1075,7 +1226,9 @@ fn get_here(
 ) -> Result<Option<serde_json::Value>, resolve::ResolveError> {
     let transport = |e| resolve::ResolveError::Fetch(resolve::FetchError::Transport(e));
     let dir = wire_path(path).map_err(transport)?;
-    let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    // Read per call, and only if a render needs it: a long-lived Session sees
+    // the environment as it is at each call, as it always has.
+    let env = crate::env::Lazy::default();
     let inputs = resolve::Inputs {
         cwd: dir.as_deref().unwrap_or(""),
         env: &env,
@@ -1131,6 +1284,9 @@ fn parse_node(resp: Response) -> resolve::Got {
         rest: resp.rest,
         memo: resp.memo,
         age_ms: resp.age_ms,
+        var: resp.var,
+        var_memo: resp.var_memo,
+        log: resp.log,
     }
 }
 
@@ -1169,6 +1325,32 @@ fn parse_introspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The env is read per call, never cached across calls: a long-lived
+    /// session sees a variable set after it opened.
+    #[test]
+    fn each_read_sees_the_environment_as_it_is_then() {
+        struct NoDaemon;
+        impl resolve::Fetch for NoDaemon {
+            fn get(
+                &mut self,
+                _: &str,
+                _: Option<&str>,
+                _: bool,
+                _: Wait,
+            ) -> Result<Option<resolve::Got>, resolve::FetchError> {
+                unreachable!("env.* is never fetched")
+            }
+            fn memo(&mut self, _: &resolve::MemoWrite) -> Result<(), resolve::FetchError> {
+                unreachable!()
+            }
+        }
+        let read = || get_here("env.BC_LAZY_ENV_PROBE", None, false, &mut NoDaemon).unwrap();
+        assert_eq!(read(), None);
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("BC_LAZY_ENV_PROBE", "later") };
+        assert_eq!(read(), Some(serde_json::json!("later")));
+    }
 
     /// A `get` response line read as a client reads it.
     fn node_of(line: &str) -> Result<resolve::Got, CombError> {
@@ -1242,6 +1424,7 @@ mod tests {
                 rest: None,
                 memo: None,
                 age_ms: Some(30),
+                ..Got::default()
             }
         );
         assert_eq!(
@@ -1254,6 +1437,7 @@ mod tests {
                 rest: None,
                 memo: None,
                 age_ms: Some(812),
+                ..Got::default()
             }
         );
         assert_eq!(
@@ -1264,6 +1448,7 @@ mod tests {
                 rest: None,
                 memo: None,
                 age_ms: Some(812),
+                ..Got::default()
             }
         );
         assert_eq!(

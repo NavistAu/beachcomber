@@ -8,12 +8,15 @@
 //! the re-execution alone.
 
 use crate::cli::exit::Outcome;
-use crate::config::Config;
 
 /// `path` is what `main.rs` already settled: `None` for `--global`, otherwise
 /// an absolute path — the one given, or the current directory.
-pub fn run_refresh(config: &Config, key: &str, path: Option<&str>) -> Outcome {
-    let socket_path = match crate::cli::connect::connect(config) {
+pub fn run_refresh(
+    daemon: &crate::cli::connect::Daemon<'_>,
+    key: &str,
+    path: Option<&str>,
+) -> Outcome {
+    let socket_path = match crate::cli::connect::connect(daemon) {
         Ok(socket) => socket,
         Err(outcome) => return outcome,
     };

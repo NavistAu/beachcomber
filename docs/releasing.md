@@ -43,7 +43,7 @@ Verify docs reflect the new version's features:
 
 - `README.md` — CLI reference, protocol ops, feature descriptions
 - `CLAUDE.md` — protocol ops list, architecture notes
-- `docs/architecture.md` — design decisions
+- `website/docs/internals/architecture.md` — design decisions
 - `docs/roadmap.md` — mark shipped items as `[x]`
 - `website/docs/reference/cli-commands.md` — new subcommands
 - `website/docs/reference/protocol-reference.md` — new protocol ops
@@ -64,6 +64,7 @@ gh pr create --base main --head develop --title "Release vX.Y.Z" --fill
 - Benchmark
 - SDK tests: C, Go, Lua, Node.js, Python, Ruby
 - Installer validation: npm, PyPI
+- Audit: `cargo audit` against `Cargo.lock` (blocking; `audit.yml`). The npm audit job there is advisory only
 
 Do not merge until CI is fully green. **Merging the PR is the release** — there is nothing to do by hand afterwards (see step 5).
 

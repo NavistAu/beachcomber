@@ -234,7 +234,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
   end)
 
   -- ── exec option (ffi transport) ───────────────────────────────────────────
-  -- An exec() call with no daemon-backed ref never touches the socket, so
+  -- An _.exec() call with no daemon-backed ref never touches the socket, so
   -- whether `opts.exec` reached bc_client_new is observable against a dead
   -- socket with autostart off. Needs LuaJIT and a built libbeachcomber
   -- ($BEACHCOMBER_LIB, or the workspace's own debug build).
@@ -274,7 +274,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     test("exec is disabled by default", function()
       local c, cerr = exec_client(nil)
       assert_nil(cerr)
-      local value, err = c:eval("{{ exec(['printf', 'x']) }}", { cwd = "/tmp" })
+      local value, err = c:eval("{{ _.exec(['printf', 'x']) }}", { cwd = "/tmp" })
       assert_nil(value)
       assert_eq(err.kind, "server_error")
       assert_true(tostring(err.message):find("exec() is disabled in this context", 1, true) ~= nil, tostring(err.message))
@@ -283,7 +283,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     test("exec = true reaches bc_client_new", function()
       local c, cerr = exec_client(true)
       assert_nil(cerr)
-      local value, err = c:eval("{{ exec(['printf', 'x']) }}", { cwd = "/tmp" })
+      local value, err = c:eval("{{ _.exec(['printf', 'x']) }}", { cwd = "/tmp" })
       assert_nil(err)
       assert_eq(value, "x")
     end)
@@ -332,6 +332,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
     "get takes force and a wait duration, and refuses one that is not",
     "a session's get with no cwd reads at its directory",
     "get with no cwd and no context reads the global entry",
+    "io puts the input and reads with it bound, on a client and a session",
   }
   if not has_ffi then
     for _, name in ipairs(live_tests) do skip(name, "no ffi (PUC Lua)") end
@@ -431,6 +432,17 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
         local value, err = c:get("revctx.v")
         assert_nil(err)
         assert_eq(value, "global")
+      end)
+
+      test(live_tests[9], function()
+        assert_true(c:put("iov:template", { n = "{{ input.n }}" }))
+        assert_eq(c:io("sess.{session_id}", "iov.n", { session_id = "s1", n = 5 }), 5)
+        local v, err = c:io("sess.{session_id}", "iov.n", { n = 1 })
+        assert_nil(v)
+        assert_eq(err.kind, "parse_error")
+        local s = c:session()
+        assert_eq(s:io("sess.{session_id}", "iov.n", '{"session_id":"s2","n":7}', { ttl = "1h" }), 7)
+        s:close()
       end)
 
       c:close()

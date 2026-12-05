@@ -51,7 +51,7 @@ client = Beachcomber::Client.new(socket_path: '/custom/path', timeout_ms: 500, c
 | `timeout_ms:` | 250 | How long one read or write on the socket may take; at least 1. |
 | `connect_timeout_ms:` | 1500 | How long connecting keeps retrying before it gives up; 0 is one attempt. |
 | `autostart:` | on | Start a daemon when none answers an auto-discovered socket. |
-| `exec:` | off | Whether a template this client renders may call `exec()`. |
+| `exec:` | off | Whether a template this client renders may call `_.exec()`. |
 
 The defaults are the library's (`bc_client_new`): this SDK passes on the
 options you give and adds none of its own.
@@ -76,6 +76,7 @@ Opens a fresh socket connection for each call. Simple and stateless.
 | `status` | Daemon cache status as typed rows. Returns `Array<CacheRow>`. |
 | `hello` | Handshake. Returns a `HelloInfo`. |
 | `introspect(subject, duration_secs: nil)` | Inspect a daemon subsystem. Returns an `IntrospectResponse`. |
+| `io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)` | `comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a Hash or JSON text. Returns what `get` returns. |
 | `session { \|s\| }` | Open a persistent connection (see below). |
 | `close` | Free the client's handle. Idempotent; an operation on a closed client raises `IOError`. |
 
@@ -89,10 +90,10 @@ template as stored, `p:put.x` and `p:source.x` those layers' values.
 
 `template` (and each stored template) accepts a single `{{ expr }}` tag, or
 literal text/several tags — the former keeps the expression's natural type,
-the latter is always a string (a source with no tags at all is its literal
+the latter is a string, absent when its tags print only whitespace (a source with no tags at all is its literal
 text).
 
-`exec()` inside a template runs only on a client created with
+`_.exec()` inside a template runs only on a client created with
 `Beachcomber::Client.new(exec: true)`; it is off by default, and a
 template that calls it then fails with `exec() is disabled in this
 context`.
@@ -116,6 +117,7 @@ end
 | `set_context(path)` | Set this session's directory: a `get` with no `cwd`, and a `put` or `refresh` with no `path`, address it. |
 | `get(key, cwd: nil, env: nil, force: false, wait: nil)` | `Client#get` on this connection; `cwd: nil` is the session's directory, else the global entry. |
 | `put(key, data, ttl: nil, path: nil, persist: false)` | `Client#put` on this connection; `path: nil` is the session's directory. |
+| `io(put_key, get_key, input, cwd: nil, ...)` | `Client#io` on this connection; `cwd: nil` is the session's directory. |
 | `refresh(key, path: nil)` | `Client#refresh` on this connection; `path: nil` is the session's directory. |
 | `close` | Close the connection (called automatically by `Client#session`). |
 
@@ -162,6 +164,7 @@ loaded).
 | `ParseError` | `parse_error` | A request, a response or a template could not be read. |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render. |
 | `TimeoutError` | `timeout` | A read or write ran out `timeout_ms`, or `next_event` ran out its `timeout_ms`. |
+| `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library. |
 | `BusyError` | `busy` | A session or watch is in use by another caller. |
 | `PanicError` | `panic` | The library panicked; the panic was caught at the boundary. |
 | `LibraryNotFoundError` | `library_not_found` | No `libbeachcomber` was found where discovery looks. |

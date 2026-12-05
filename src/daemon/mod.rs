@@ -1,5 +1,6 @@
 pub mod config_watch;
 pub mod defaults;
+mod gate;
 pub mod lifecycle;
 pub mod seed;
 
@@ -39,7 +40,7 @@ async fn replay_persisted_puts(
         let replayed = crate::server::put(
             cache,
             &registry,
-            Some(scheduler),
+            scheduler,
             &entry.key,
             &entry.data,
             ttl.as_deref(),
@@ -62,7 +63,7 @@ async fn replay_persisted_puts(
 // ---------------------------------------------------------------------------
 
 /// Resolves once the daemon's socket is bound and connectable. If the daemon
-/// refuses to start (config validation, bind failure) the sender is dropped and
+/// refuses to start (a configuration it cannot run on, a bind failure) the sender is dropped and
 /// awaiting this yields `Err`, so a caller never waits on a daemon that is not
 /// coming.
 pub type DaemonReady = tokio::sync::oneshot::Receiver<()>;
@@ -71,14 +72,6 @@ pub type DaemonReady = tokio::sync::oneshot::Receiver<()>;
 /// as it stands: the env file is not loaded here, since nothing may set the
 /// environment once threads run. A caller that wants it calls
 /// [`Config::load_env_file`] before starting its runtime, as `comb daemon` does.
-pub fn start_in_process(
-    socket_path: PathBuf,
-    config: Config,
-) -> (tokio::task::JoinHandle<()>, DaemonReady) {
-    let cancel = CancellationToken::new();
-    start_in_process_with_cancel(socket_path, config, cancel)
-}
-
 pub fn start_in_process_with_cancel(
     socket_path: PathBuf,
     config: Config,
@@ -87,8 +80,7 @@ pub fn start_in_process_with_cancel(
     start_in_process_with_reaper(socket_path, config, cancel, None)
 }
 
-/// Daemon-path variant: also attaches reaper health for introspect surfacing
-/// (canon singleton.md invariant 13).
+/// Daemon-path variant: also attaches reaper health for introspect surfacing.
 pub fn start_in_process_with_reaper(
     socket_path: PathBuf,
     config: Config,
@@ -195,14 +187,20 @@ async fn run_daemon_with_cancel(
     // before its runtime started (an embedder does the same, or goes without).
     let vars: std::collections::HashMap<String, String> = std::env::vars().collect();
     let load = ProviderRegistry::load(&config, &vars);
-    // Every error the configuration has, at once.
-    if !load.errors.is_empty() {
-        refuse_to_start(&load.errors);
+    let refused = load.config.refusals();
+    if !refused.is_empty() {
+        refuse_to_start(&refused);
         return;
+    }
+    // Every error the configuration has, at once, and what each took out.
+    for line in excision_report(load.config.excised()) {
+        tracing::error!("{line}");
     }
     for w in &load.warnings {
         warn!("{w}");
     }
+    // What runs is the configuration less what its errors excised.
+    let config = load.config.clone();
     let registry = load.registry.share(&cache);
 
     let (handle, mut scheduler) = Scheduler::new(
@@ -218,6 +216,13 @@ async fn run_daemon_with_cancel(
     // `[client]` key cancels `cancel` and the daemon restarts. The seed is
     // the one the load planned.
     let registry = RegistryHandle::new(registry);
+    // The project files reads find: none for a daemon whose configuration is in memory.
+    let projects = Arc::new(if config.config_file().is_some() {
+        crate::project::Projects::new(crate::trust::registry_path())
+    } else {
+        crate::project::Projects::off()
+    });
+    projects.wire(&cache, &registry, &handle, polling_watch);
     seed::spawn_config_seeding(
         &cache,
         &registry,
@@ -226,15 +231,18 @@ async fn run_daemon_with_cancel(
         &cancel,
         polling_watch,
         &handle,
+        &projects,
     );
 
     match polling_watch {
         // Daemon path: probe fs-event delivery before trusting the native
-        // backend (canon provider_source.md §"Watch backend health").
+        // backend.
         None => scheduler.self_test_watch_backend(),
         Some(interval) => scheduler.use_polling_watcher(interval),
     }
     let heartbeat = scheduler.heartbeat();
+    // The providers' `enabled.template` checks, polled beside the scheduler.
+    let gate_task = gate::spawn_gate_poll(registry.clone(), handle.clone(), cancel.clone());
 
     let scheduler_handle = handle.clone();
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
@@ -250,10 +258,11 @@ async fn run_daemon_with_cancel(
         socket_path,
         cache,
         registry,
-        Some(handle),
+        handle,
         watchers,
         config.clone(),
-    );
+    )
+    .with_projects(projects);
     if let Some(health) = reaper {
         server = server.with_reaper_health(health);
     }
@@ -268,14 +277,19 @@ async fn run_daemon_with_cancel(
         let _ = ready.send(());
     }
 
+    let mut scheduler_task = scheduler_task;
+    let mut scheduler_done = false;
     tokio::select! {
         result = async { server.serve(bound?).await } => {
             if let Err(e) = result {
                 tracing::error!("Server error: {}", e);
             }
-            // Server returned (bind failure or accept-loop error): the
-            // scheduler goes too (the cancel token has no remaining observer
-            // once this select ends).
+            cancel.cancel();
+        }
+        _ = &mut scheduler_task => {
+            info!("Scheduler exited; shutting down daemon");
+            scheduler_done = true;
+            cancel.cancel();
         }
         _ = cancel.cancelled() => {
             info!("Shutdown signal received");
@@ -285,7 +299,8 @@ async fn run_daemon_with_cancel(
     if let Some(task) = watchdog_task {
         task.abort();
     }
-    if stop_scheduler(&scheduler_handle, scheduler_task).await {
+    gate_task.abort();
+    if scheduler_done || stop_scheduler(&scheduler_handle, scheduler_task).await {
         info!("Daemon shut down cleanly");
     } else {
         warn!("the scheduler did not stop within {SCHEDULER_STOP:?}; leaving it");
@@ -346,15 +361,45 @@ pub fn spawn_signal_thread(
     Ok(())
 }
 
-/// What a daemon refusing its configuration says: one line per error, then
-/// the verdict. The same lines whether it refuses before its logger is built
-/// (`comb daemon`, on stderr) or after it (in the log).
+/// The errors `config` cannot be started over: what the daemon finds once its
+/// providers are loaded ([`ProviderRegistry::load`]), which a file-level
+/// [`Config::refusals`] does not see. The daemon and a client about to spawn
+/// one both ask this, so they agree.
+pub fn refusals(config: &Config) -> Vec<String> {
+    let vars: std::collections::HashMap<String, String> = std::env::vars().collect();
+    ProviderRegistry::load(config, &vars).config.refusals()
+}
+
+/// What a daemon refusing its configuration says: one line per error it
+/// cannot start over ([`Config::refusals`]), then the verdict. The same lines
+/// whether it refuses before its logger is built (`comb daemon`, on stderr)
+/// or after it (in the log).
 pub fn refusal(errors: &[String]) -> Vec<String> {
     let mut lines: Vec<String> = errors.iter().map(|e| format!("error: {e}")).collect();
     lines.push(format!(
-        "error: daemon: refusing to start: the configuration has {} error(s)",
+        "error: daemon: refusing to start: the configuration has {} error(s) it cannot run without",
         errors.len()
     ));
+    lines
+}
+
+/// What a daemon starting or reloading on a configuration with errors says:
+/// one line per error and what it took out, then the count. Nothing when
+/// there is no error.
+pub fn excision_report(excised: &[crate::config::excise::Excision]) -> Vec<String> {
+    if excised.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = excised.iter().map(|x| x.line()).collect();
+    let kept = excised.iter().filter(|x| x.kept).count();
+    let mut verdict = format!(
+        "config: {} error(s): running without what they name, the rest in force",
+        excised.len()
+    );
+    if kept > 0 {
+        verdict.push_str(&format!(" ({kept} kept at their last good definition)"));
+    }
+    lines.push(verdict);
     lines
 }
 
@@ -416,6 +461,21 @@ fn spawn_watchdog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a client asks before it spawns is what the daemon's own load
+    /// finds: an error that names no file, which only refuses, is in it
+    /// whether the file-level pass or the provider load found it.
+    #[test]
+    fn a_client_sees_the_refusal_the_daemons_load_makes() {
+        crate::config::excise::allow_fallback();
+        let mut config = Config::from_toml("[client.providers.t]\ntemplate.ok = \"{{ 'x' }}\"\n");
+        assert!(refusals(&config).is_empty());
+        config.excise(&["config: found only by the provider load".to_string()]);
+        assert_eq!(
+            refusals(&config),
+            ["config: found only by the provider load"]
+        );
+    }
 
     /// No runtime but the signal thread's own exists here, as none is left
     /// for it in a daemon whose workers are stuck. nextest gives each test its

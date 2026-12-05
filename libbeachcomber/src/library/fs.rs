@@ -6,38 +6,32 @@
 //! those files by a later read. A client's render keeps no account.
 
 use super::{UNDEFINED, is_absent};
-use crate::engine::{EngineCtx, op_error};
+use crate::engine::{EngineCtx, ctx, op_error};
 use crate::fs::{Touch, Touched};
-use minijinja::value::{Kwargs, Value as MjValue};
+use minijinja::value::{Kwargs, Serde, Value as MjValue};
 use minijinja::{Environment, Error};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-pub(super) fn add_read(env: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
-    env.add_filter("read", move |path: MjValue| read(&ctx, &path));
+pub(super) fn add_read(env: &mut Environment<'_>) {
+    env.add_filter("read", |path: MjValue| read(&ctx(), &path));
 }
 
-pub(super) fn add_stat(env: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
-    env.add_filter("stat", move |path: MjValue| stat(&ctx, &path));
+pub(super) fn add_stat(env: &mut Environment<'_>) {
+    env.add_filter("stat", |path: MjValue| stat(&ctx(), &path));
 }
 
-pub(super) fn add_realpath(env: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
-    env.add_filter("realpath", move |path: MjValue| realpath(&ctx, &path));
+pub(super) fn add_realpath(env: &mut Environment<'_>) {
+    env.add_filter("realpath", |path: MjValue| realpath(&ctx(), &path));
 }
 
-pub(super) fn add_glob(env: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
-    env.add_filter("glob", move |pattern: MjValue| glob(&ctx, &pattern));
+pub(super) fn add_glob(env: &mut Environment<'_>) {
+    env.add_filter("glob", |pattern: MjValue| glob(&ctx(), &pattern));
 }
 
-pub(super) fn add_lup(env: &mut Environment<'_>, ctx: &Arc<EngineCtx>) {
-    let ctx = ctx.clone();
-    env.add_function("lup", move |name: String, kwargs: Kwargs| {
-        lup(&ctx, &name, kwargs)
+pub(super) fn add_lup(env: &mut Environment<'_>) {
+    env.add_function("lup", |name: String, kwargs: Kwargs| {
+        lup(&ctx(), &name, kwargs)
     });
 }
 
@@ -52,11 +46,36 @@ fn read(ctx: &EngineCtx, path: &MjValue) -> Result<MjValue, Error> {
     };
     let full = resolve_path(ctx, p).map_err(|e| op_error(format!("read(): {e}")))?;
     ctx.touch(&full);
-    match std::fs::read_to_string(&full) {
-        Ok(text) => Ok(MjValue::from(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UNDEFINED),
-        Err(e) => Err(op_error(format!("read(): {}: {e}", full.display()))),
+    let mut file = match std::fs::File::open(&full) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(UNDEFINED),
+        Err(e) => return Err(op_error(format!("read(): {}: {e}", full.display()))),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| op_error(format!("read(): {}: {e}", full.display())))?;
+    if !meta.is_file() {
+        return Err(op_error(format!(
+            "read(): {}: not a regular file",
+            full.display()
+        )));
     }
+    let limit = crate::engine::max_read_bytes();
+    let mut buf = Vec::new();
+    use std::io::Read;
+    (&mut file)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| op_error(format!("read(): {}: {e}", full.display())))?;
+    if buf.len() as u64 > limit {
+        return Err(op_error(format!(
+            "read(): {}: exceeds max_read_bytes ({limit} bytes)",
+            full.display()
+        )));
+    }
+    let text =
+        String::from_utf8(buf).map_err(|e| op_error(format!("read(): {}: {e}", full.display())))?;
+    Ok(MjValue::from(text))
 }
 
 /// `pattern | glob`: the paths a shell would expand `pattern` to, sorted.
@@ -85,7 +104,7 @@ fn glob(ctx: &EngineCtx, pattern: &MjValue) -> Result<MjValue, Error> {
     let Some(p) = pattern.as_str() else {
         return Err(op_error("glob(): the pattern must be a string"));
     };
-    let expanded = crate::path::expand_tilde(p, ctx.env.get("HOME").map(String::as_str))
+    let expanded = crate::path::expand_tilde(p, ctx.var("HOME"))
         .map_err(|e| op_error(format!("glob(): {e}")))?;
     let expanded = expanded.to_string_lossy().into_owned();
     let absolute = expanded.starts_with('/');
@@ -134,7 +153,7 @@ fn glob(ctx: &EngineCtx, pattern: &MjValue) -> Result<MjValue, Error> {
         .collect();
     out.sort();
     out.dedup();
-    Ok(MjValue::from_serialize(out))
+    Ok(MjValue::from(Serde(out)))
 }
 
 /// One component of a glob pattern.
@@ -176,6 +195,10 @@ fn walk(
     found: &mut Vec<PathBuf>,
     touched: Option<&Touched>,
 ) {
+    let limit = crate::engine::max_glob_entries();
+    if found.len() >= limit {
+        return;
+    }
     let Some((part, rest)) = parts.split_first() else {
         if !rel.as_os_str().is_empty() {
             found.push(rel.to_path_buf());
@@ -218,6 +241,9 @@ fn walk(
                     .into_iter()
                     .filter(|(n, _)| !n.starts_with('.'))
                 {
+                    if found.len() >= limit {
+                        return;
+                    }
                     found.push(rel.join(name));
                 }
             } else {
@@ -255,7 +281,7 @@ fn stat(ctx: &EngineCtx, path: &MjValue) -> Result<MjValue, Error> {
             } else {
                 MjValue::from(s.mtime())
             };
-            Ok(MjValue::from_iter([
+            Ok(MjValue::from_pairs([
                 ("size", MjValue::from(s.size)),
                 ("mtime", mtime),
                 ("kind", MjValue::from(s.kind.name())),
@@ -303,14 +329,14 @@ fn realpath(ctx: &EngineCtx, path: &MjValue) -> Result<MjValue, Error> {
 /// `p` as the render reads it: a leading `~` is `ctx.env["HOME"]`
 /// ([`crate::path::expand_tilde`]), and a relative path is against `ctx.cwd`.
 pub(super) fn resolve_path(ctx: &EngineCtx, p: &str) -> Result<PathBuf, crate::path::PathError> {
-    let expanded = crate::path::expand_tilde(p, ctx.env.get("HOME").map(String::as_str))?;
+    let expanded = crate::path::expand_tilde(p, ctx.var("HOME"))?;
     Ok(match &ctx.cwd {
         Some(cwd) => cwd.join(expanded),
         None => expanded,
     })
 }
 
-/// `lup(name, all=false, files=false, dirs=false, follow=true, git=false,
+/// `_.lup(name, all=false, files=false, dirs=false, follow=true, git=false,
 /// root=false)`: liblup's walk from `ctx.cwd`. The nearest path called
 /// `name` at or above it, as an absolute string, or `none`; with `all`, a list
 /// of every one, nearest first. The walk stops at `ctx.env["HOME"]` when the
@@ -363,7 +389,7 @@ fn lup(ctx: &EngineCtx, name: &str, kwargs: Kwargs) -> Result<MjValue, Error> {
     } else if root {
         liblup::Boundary::Root
     } else {
-        liblup::Boundary::Home(ctx.env.get("HOME").map(String::as_bytes))
+        liblup::Boundary::Home(ctx.var("HOME").map(str::as_bytes))
     };
     // Stamped before the walk probes them; what it did not reach is let go.
     let ahead = ctx
@@ -398,6 +424,27 @@ fn lup(ctx: &EngineCtx, name: &str, kwargs: Kwargs) -> Result<MjValue, Error> {
     } else {
         paths.next().unwrap_or(UNDEFINED)
     })
+}
+
+/// `_.lup(name, all=true, files=true)` from `start` for a caller outside a render: every file
+/// called `name` at or above `start` (a directory, resolved), nearest first, stopping at `home`
+/// when `start` is under it, else at `/`. How the daemon finds a read's project files
+/// (`.comb.toml`), by the walk a template's `lup` takes.
+pub fn lup_files(name: &str, start: &Path, home: Option<&str>) -> Vec<PathBuf> {
+    let mut query = liblup::Query::new(name.as_bytes());
+    query.all = true;
+    query.kind_filter = Some(liblup::KindFilter::Files);
+    let boundary = liblup::Boundary::Home(home.map(str::as_bytes));
+    match liblup::lookup(&query, start.as_os_str().as_bytes(), boundary) {
+        Ok(hits) => hits
+            .into_iter()
+            .filter_map(|hit| match hit {
+                liblup::Hit::Path(p) => Some(PathBuf::from(std::ffi::OsString::from_vec(p))),
+                liblup::Hit::Contents(_) => None,
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The paths a `lup` walk from `start` may probe, stamped before it probes
@@ -509,7 +556,7 @@ mod tests {
             allow_exec: ctx.allow_exec,
             now: ctx.now,
             touched: Some(touched.clone()),
-            memo: None,
+            ..Default::default()
         };
         (Arc::new(ctx), touched)
     }
@@ -555,7 +602,7 @@ mod tests {
     fn lup_stamps_a_hit_for_its_presence() {
         let (_d, root, ctx) = repo();
         let (ctx, touched) = recording(ctx);
-        eval_in(ctx, "lup('.git') ~ (lup('HEAD', all=true) | length)").unwrap();
+        eval_in(ctx, "_.lup('.git') ~ (_.lup('HEAD', all=true) | length)").unwrap();
         let hit = touched
             .touches()
             .into_iter()
@@ -574,27 +621,27 @@ mod tests {
             dirs.iter().map(|d| root.join(d).join(name)).collect()
         };
         assert_eq!(
-            read_by(ctx.clone(), "lup('.git')"),
+            read_by(ctx.clone(), "_.lup('.git')"),
             at(&["a/b/c", "a/b", "a"], ".git"),
             "to the hit"
         );
         assert_eq!(
-            read_by(ctx.clone(), "lup('.nothing')"),
+            read_by(ctx.clone(), "_.lup('.nothing')"),
             at(&["a/b/c", "a/b", "a", ""], ".nothing"),
             "to the boundary, HOME"
         );
         assert_eq!(
-            read_by(ctx.clone(), "lup('HEAD', all=true)"),
+            read_by(ctx.clone(), "_.lup('HEAD', all=true)"),
             at(&["a/b/c", "a/b", "a", ""], "HEAD"),
         );
         let mut git = at(&["a/b/c", "a/b", "a"], ".git");
         git.extend(at(&["a/b/c", "a/b", "a"], "x"));
         assert_eq!(
-            read_by(ctx.clone(), "lup('x', git=true)"),
+            read_by(ctx.clone(), "_.lup('x', git=true)"),
             git,
             "the walk to the repository's root, then the name to it"
         );
-        let to_slash = read_by(ctx, "lup('.nothing', root=true)");
+        let to_slash = read_by(ctx, "_.lup('.nothing', root=true)");
         assert_eq!(to_slash.last().unwrap(), std::path::Path::new("/.nothing"));
         assert_eq!(to_slash.len(), root.join("a/b/c").ancestors().count());
     }
@@ -627,7 +674,7 @@ mod tests {
         assert!(EngineCtx::default().touched.is_none());
         let (_d, _root, ctx) = repo();
         for expr in [
-            "lup('.git')",
+            "_.lup('.git')",
             "('nope' | read) is undefined",
             "'~/a' | realpath",
         ] {
@@ -645,7 +692,7 @@ mod tests {
         let (_dir, root, ctx) = tree();
         let g = |expr: &str| eval_in(ctx.clone(), expr).unwrap();
         assert_eq!(g("'*.tf' | glob | join(',')"), "a.tf,b.tf");
-        assert_eq!(g("'*.tf' | glob | length > 0"), "true");
+        assert_eq!(g("'*.tf' | glob | length > 0"), "True");
         assert_eq!(g("'sub/*.tf' | glob | join(',')"), "sub/d.tf");
         assert_eq!(g("'./*.txt' | glob | join(',')"), "c.txt",);
         let abs = format!("{}/*.tf", root.display());
@@ -704,7 +751,7 @@ mod tests {
             "0",
             "a file has no children"
         );
-        assert_eq!(g("('*.nope' | glob) == []"), "true");
+        assert_eq!(g("('*.nope' | glob) == []"), "True");
     }
 
     #[test]
@@ -721,8 +768,8 @@ mod tests {
     fn glob_of_nothing_is_undefined_and_a_bad_pattern_is_an_error() {
         let (_dir, _root, ctx) = tree();
         let g = |expr: &str| eval_in(ctx.clone(), expr);
-        assert_eq!(g("(none | glob) is undefined").unwrap(), "true");
-        assert_eq!(g("(nope | glob) is undefined").unwrap(), "true");
+        assert_eq!(g("(none | glob) is undefined").unwrap(), "True");
+        assert_eq!(g("(nope | glob) is undefined").unwrap(), "True");
         let e = g("'[' | glob").unwrap_err();
         assert!(e.contains("glob(): invalid pattern \"[\""), "{e}");
         let e = g("'***/x' | glob").unwrap_err();
@@ -783,11 +830,11 @@ mod tests {
     fn stat_of_what_is_not_there_is_undefined() {
         let (_dir, _root, ctx) = repo();
         let s = |expr: &str| eval_in(ctx.clone(), expr).unwrap();
-        assert_eq!(s("('nope' | stat) is undefined"), "true");
-        assert_eq!(s("('~/a/.git/HEAD/under' | stat) is undefined"), "true");
-        assert_eq!(s("('' | stat) is undefined"), "true");
-        assert_eq!(s("(none | stat) is undefined"), "true");
-        assert_eq!(s("(missing | stat) is undefined"), "true");
+        assert_eq!(s("('nope' | stat) is undefined"), "True");
+        assert_eq!(s("('~/a/.git/HEAD/under' | stat) is undefined"), "True");
+        assert_eq!(s("('' | stat) is undefined"), "True");
+        assert_eq!(s("(none | stat) is undefined"), "True");
+        assert_eq!(s("(missing | stat) is undefined"), "True");
         assert_eq!(s("('nope' | stat | default('gone'))"), "gone");
     }
 
@@ -868,13 +915,13 @@ mod tests {
     fn realpath_of_what_is_not_there_is_undefined() {
         let (_dir, _root, ctx) = repo();
         let real = |expr: &str| eval_in(ctx.clone(), expr).unwrap();
-        assert_eq!(real("('nope' | realpath) is undefined"), "true");
+        assert_eq!(real("('nope' | realpath) is undefined"), "True");
         assert_eq!(
             real("('~/a/.git/HEAD/under' | realpath) is undefined"),
-            "true"
+            "True"
         );
-        assert_eq!(real("('' | realpath) is undefined"), "true");
-        assert_eq!(real("(none | realpath) is undefined"), "true");
+        assert_eq!(real("('' | realpath) is undefined"), "True");
+        assert_eq!(real("(none | realpath) is undefined"), "True");
     }
 
     #[test]
@@ -931,7 +978,7 @@ mod tests {
         let (_d, _root, ctx) = repo();
         assert_eq!(
             eval_in(ctx.clone(), "('nope' | read) is undefined").unwrap(),
-            "true"
+            "True"
         );
         assert_eq!(
             eval_in(ctx, "('nope' | read) or 'fallback'").unwrap(),
@@ -958,17 +1005,20 @@ mod tests {
     fn lup_finds_the_nearest_path_at_or_above_cwd() {
         let (_d, root, ctx) = repo();
         let want = root.join("a/.git");
-        assert_eq!(eval_in(ctx, "lup('.git')").unwrap(), want.to_str().unwrap());
+        assert_eq!(
+            eval_in(ctx, "_.lup('.git')").unwrap(),
+            want.to_str().unwrap()
+        );
     }
 
     #[test]
     fn lup_miss_is_undefined() {
         let (_d, _root, ctx) = repo();
         assert_eq!(
-            eval_in(ctx, "lup('.nothing-here') is undefined").unwrap(),
-            "true"
+            eval_in(ctx, "_.lup('.nothing-here') is undefined").unwrap(),
+            "True"
         );
-        assert_eq!(eval("lup('.git') is undefined").unwrap(), "true");
+        assert_eq!(eval("_.lup('.git') is undefined").unwrap(), "True");
     }
 
     #[test]
@@ -978,7 +1028,7 @@ mod tests {
         let cwd = root.join("a/b/c");
         let home = root.join("a/b");
         let ctx = ctx_with(&[("HOME", home.to_str().unwrap())], Some(&cwd));
-        assert_eq!(eval_in(ctx, "lup('.git') is undefined").unwrap(), "true");
+        assert_eq!(eval_in(ctx, "_.lup('.git') is undefined").unwrap(), "True");
     }
 
     #[test]
@@ -987,11 +1037,11 @@ mod tests {
         std::fs::write(root.join("a/b/.env"), "").unwrap();
         std::fs::write(root.join(".env"), "").unwrap();
         let want = format!(
-            "[{:?}, {:?}]",
+            "['{}', '{}']",
             root.join("a/b/.env").to_str().unwrap(),
             root.join(".env").to_str().unwrap()
         );
-        assert_eq!(eval_in(ctx, "lup('.env', all=true)").unwrap(), want);
+        assert_eq!(eval_in(ctx, "_.lup('.env', all=true)").unwrap(), want);
     }
 
     #[test]
@@ -999,11 +1049,11 @@ mod tests {
         let (_d, root, ctx) = repo();
         std::fs::write(root.join("a/b/.git"), "gitdir: elsewhere\n").unwrap();
         assert_eq!(
-            eval_in(ctx.clone(), "lup('.git')").unwrap(),
+            eval_in(ctx.clone(), "_.lup('.git')").unwrap(),
             root.join("a/b/.git").to_str().unwrap()
         );
         assert_eq!(
-            eval_in(ctx, "lup('.git', dirs=true)").unwrap(),
+            eval_in(ctx, "_.lup('.git', dirs=true)").unwrap(),
             root.join("a/.git").to_str().unwrap()
         );
     }
@@ -1013,12 +1063,12 @@ mod tests {
         let (_d, root, ctx) = repo();
         std::fs::write(root.join(".env"), "").unwrap();
         assert_eq!(
-            eval_in(ctx.clone(), "lup('.env')").unwrap(),
+            eval_in(ctx.clone(), "_.lup('.env')").unwrap(),
             root.join(".env").to_str().unwrap()
         );
         assert_eq!(
-            eval_in(ctx, "lup('.env', git=true) is undefined").unwrap(),
-            "true"
+            eval_in(ctx, "_.lup('.env', git=true) is undefined").unwrap(),
+            "True"
         );
     }
 
@@ -1027,8 +1077,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with(&[], Some(dir.path()));
         assert_eq!(
-            eval_in(ctx, "lup('.env', git=true) is undefined").unwrap(),
-            "true"
+            eval_in(ctx, "_.lup('.env', git=true) is undefined").unwrap(),
+            "True"
         );
     }
 
@@ -1039,7 +1089,7 @@ mod tests {
         std::os::unix::fs::symlink(root.join("a/b/c"), &link).unwrap();
         let ctx = ctx_with(&[("HOME", root.to_str().unwrap())], Some(&link));
         assert_eq!(
-            eval_in(ctx, "lup('.git')").unwrap(),
+            eval_in(ctx, "_.lup('.git')").unwrap(),
             root.join("a/.git").to_str().unwrap()
         );
     }
@@ -1047,11 +1097,11 @@ mod tests {
     #[test]
     fn lup_exclusive_options_are_errors() {
         let (_d, _root, ctx) = repo();
-        let err = eval_in(ctx.clone(), "lup('.git', files=true, dirs=true)").unwrap_err();
+        let err = eval_in(ctx.clone(), "_.lup('.git', files=true, dirs=true)").unwrap_err();
         assert!(err.contains("files= and dirs="), "unexpected error: {err}");
-        let err = eval_in(ctx.clone(), "lup('.git', git=true, root=true)").unwrap_err();
+        let err = eval_in(ctx.clone(), "_.lup('.git', git=true, root=true)").unwrap_err();
         assert!(err.contains("git= and root="), "unexpected error: {err}");
-        let err = eval_in(ctx, "lup('.git', all='yes')").unwrap_err();
+        let err = eval_in(ctx, "_.lup('.git', all='yes')").unwrap_err();
         assert!(err.contains("all= must be"), "unexpected error: {err}");
     }
 
@@ -1059,7 +1109,7 @@ mod tests {
     fn root_line_from_the_spec() {
         let (_d, root, ctx) = repo();
         assert_eq!(
-            eval_in(ctx, "lup('.git') | dirname").unwrap(),
+            eval_in(ctx, "_.lup('.git') | dirname").unwrap(),
             root.join("a").to_str().unwrap()
         );
     }
@@ -1068,7 +1118,7 @@ mod tests {
     fn head_line_from_the_spec() {
         let (_d, _root, ctx) = repo();
         assert_eq!(
-            eval_in(ctx, "lup('.git/HEAD') | read | trim").unwrap(),
+            eval_in(ctx, "_.lup('.git/HEAD') | read | trim").unwrap(),
             "ref: refs/heads/main"
         );
     }

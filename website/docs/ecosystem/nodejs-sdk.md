@@ -39,7 +39,7 @@ console.log(branch); // e.g. "main"
 const client = new Client();
 const client = new Client({ socketPath: '/custom/path' });
 const client = new Client({ socketPath: '/custom/path', timeoutMs: 2000, connectTimeoutMs: 0 });
-const client = new Client({ exec: true }); // templates this client renders may call exec()
+const client = new Client({ exec: true }); // templates this client renders may call _.exec()
 ```
 
 Each option is passed to the library's `bc_client_new` as it is given; the
@@ -52,7 +52,7 @@ default.
 | `timeoutMs` | 250 | How long one read or write on the socket may take. 0 is refused. |
 | `connectTimeoutMs` | 1500 | How long connecting keeps retrying a socket nobody answers yet; 0 is a single attempt. |
 | `autostart` | on | Start a daemon when none serves the auto-discovered socket. |
-| `exec` | off | Whether a template this client renders may call `exec()`; a template that calls it without the option fails with `exec() is disabled in this context`. |
+| `exec` | off | Whether a template this client renders may call `_.exec()`; a template that calls it without the option fails with `exec() is disabled in this context`. |
 
 Over the subprocess transport `timeoutMs` bounds each spawned `comb`, and
 `connectTimeoutMs` is refused with `UnsupportedError`: `comb` has
@@ -96,6 +96,10 @@ Handshake — returns a `HelloInfo` with daemon and protocol version strings.
 
 Write a value into the cache as static data. Omit `data` or pass `null` to clear the entry. `opts` are `ttl`, `path` and `persist` (keep the put across a daemon restart, best effort).
 
+#### `client.io(putKey, getKey, input, opts?)`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is an object or JSON text; `opts` are `get`'s (`cwd`, `env`, `force`, `wait`) and `ttl` and `persist`. Resolves to what `get` resolves to. The subprocess transport runs `comb io`. `session.io` is the same on the session's connection.
+
 #### `client.introspect(subject, opts?)`
 
 Inspect a daemon subsystem (`"daemon"` | `"providers"` | `"config"` | `"cache"` | `"lifecycle"` | `"watches"` | `"timers"` | `"demand"` | `"procs"`). The response is `{ subject, daemon, other }`: `daemon` is the typed `DaemonHealth` (its `reaper` `null` when the daemon has none) for the `daemon` subject and `null` otherwise; `other` is any other subject's JSON, `null` for `daemon`.
@@ -106,7 +110,7 @@ Subscribe to a key's value — what `get(key, opts)` answers for it — and rece
 
 #### `client.eval(templateStr, opts?)`
 
-Render a template that is stored nowhere — the same value `comb eval` prints. Every ref resolves exactly as it would inside a stored template, so `eval('{{ p.f }}')` and `get('p.f')` agree. `opts` is `{ cwd?, env? }`, read as `get` reads them: no `cwd` is the global entry. `templateStr` accepts a single `{{ expr }}` tag (keeps the expression's natural type), or literal text/several tags (always a string — a source with no tags at all is its literal text). FFI transport only.
+Render a template that is stored nowhere — the same value `comb eval` prints. Every ref resolves exactly as it would inside a stored template, so `eval('{{ p.f }}')` and `get('p.f')` agree. `opts` is `{ cwd?, env? }`, read as `get` reads them: no `cwd` is the global entry. `templateStr` accepts a single `{{ expr }}` tag (keeps the expression's natural type), or literal text/several tags (a string, absent when its tags print only whitespace — a source with no tags at all is its literal text). FFI transport only.
 
 ```typescript
 const value = await client.eval('{{ myapp.workspace }}', {
@@ -142,6 +146,7 @@ One class per error kind, each extending `CombError` (which extends `Error`) and
 | `ParseError` | `parse_error` | A request, a response or a template could not be read |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render |
 | `TimeoutError` | `timeout` | A read or write ran out `timeoutMs`, or `nextEvent` ran out its timeout |
+| `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library |
 | `BusyError` | `busy` | A session or watch is in use by another caller |
 | `PanicError` | `panic` | The native library panicked (caught at the FFI boundary) |
 | `LibraryNotFoundError` | `library_not_found` | No `libbeachcomber` was found (FFI), or no `comb` to spawn (subprocess) |
@@ -150,7 +155,7 @@ One class per error kind, each extending `CombError` (which extends `Error`) and
 
 ## Wire protocol reference
 
-All operations follow the wire contract defined in [docs/protocol-spec.md](https://github.com/NavistAu/beachcomber/blob/main/docs/protocol-spec.md).
+All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.md).
 
 ## Library discovery
 

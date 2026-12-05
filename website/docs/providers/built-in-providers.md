@@ -44,8 +44,14 @@ Every example below is a real run, with personal details replaced.
 | [`gcloud`](#gcloud), [`gcloud_configs`](#gcloud_configs) | Project and account in effect; every configuration | global | — |
 | [`kubecontext`](#kubecontext) | kubectl context and namespace | global | `kubectl` |
 | [`talos`](#talos) | talosctl context | global | `talosctl` |
+| [`docker`](#docker), [`podman`](#podman) | Context, whether the engine answers, running containers | global | `docker` / `podman` |
+| [`containers`](#containers) | Whichever engine is running, for themes written for everyone | global | either |
+| [`brew`](#brew), [`apt`](#apt), [`dnf`](#dnf), [`pacman`](#pacman), [`apk`](#apk) | Outdated packages, from what the manager already knows | global | the manager |
 | [`conda`](#conda) | Active conda environment | global | — |
 | [`op`](#op) | Whether a 1Password service-account token is set | global | — |
+| [`ssh`](#ssh) | Whether your ssh agent answers, and the keys it holds | global | `ssh-add` |
+| [`gpg`](#gpg) | Whether gpg-agent runs, and how many keys have a cached passphrase | global | `gpg-connect-agent` |
+| [`kerberos`](#kerberos) | Whether you hold a valid Kerberos ticket | global | `klist` |
 
 "Needs" is what must be installed for the namespace to have values. A tool the daemon runs (`git`, `mise`) must be on
 the daemon's `PATH`, which is the `PATH` of the shell that started it. A tool a template runs (`kubectl`, `talosctl`)
@@ -163,35 +169,35 @@ backstop.
 
 ```shell-session
 $ comb g git
-ahead=1
-behind=0
-branch=feature/login
-branch_default=main
-branch_parent=main
-commit=21520f4
-commit_summary=Fix login redirect
-conflicted=0
-detached=false
-dirty=true
-last_commit_age_secs=5
-last_commit_timestamp=1793740680
-lines_added=1
-lines_added_default=2
-lines_added_parent=2
-lines_removed=0
-lines_removed_default=0
-lines_removed_parent=0
-lines_staged_added=1
-lines_staged_removed=0
-push_ahead=1
-push_behind=0
-staged=1
-stash=1
-state=clean
-tag=v0.1.0
-unstaged=1
-untracked=1
-upstream=origin/feature/login
+ahead                  1
+behind                 0
+branch                 feature/login
+branch_default         main
+branch_parent          main
+commit                 21520f4
+commit_summary         Fix login redirect
+conflicted             0
+detached               false
+dirty                  true
+last_commit_age_secs   5
+last_commit_timestamp  1793740680
+lines_added            1
+lines_added_default    2
+lines_added_parent     2
+lines_removed          0
+lines_removed_default  0
+lines_removed_parent   0
+lines_staged_added     1
+lines_staged_removed   0
+push_ahead             1
+push_behind            0
+staged                 1
+stash                  1
+state                  clean
+tag                    v0.1.0
+unstaged               1
+untracked              1
+upstream               origin/feature/login
 ```
 
 **Branch and commit**
@@ -285,22 +291,88 @@ $ comb g.j python
 
 ### mise
 
-The tools [mise](https://mise.jdx.dev) has in effect: each tool's version as `mise ls --current` reports it, run at
-the nearest directory with a `mise.toml` or `.mise.toml`, else at `~`. That answer already includes mise's global
-tools and its parent configs. A tool the project does not set comes from `~`. Reruns when either file, or mise's global
-config directory, changes. Needs `mise` on the daemon's `PATH`.
+The tools [mise](https://mise.jdx.dev) sets for a directory. At a project, the nearest directory with a `mise.toml` or
+`.mise.toml`, it holds only the tools that project's own mise files set, as `mise ls --current` reports them there. Its
+overrides: a tool from your global config is not in it. Anywhere else it reads `~`, which holds every tool mise
+resolves there, the global ones. The nearest instance answers alone, so a project never shows the global tools beside
+its own. Reruns when a mise file there, or mise's global config directory, changes. Needs `mise` on the daemon's
+`PATH`; without it the provider is off.
 
 ```shell-session
 $ comb g.j mise
 {
-  "node": "22.22.1",
-  "python": "3.13.3",
+  "cargo:cargo-nextest": "0.9.140",
   "rust": "1.95.0"
 }
 ```
 
-There is one field per tool, named as mise names it: `comb g mise.node`. A name holding a `.` or `/` (such as
-`go:golang.org/x/tools/gopls`) is quoted in brackets: `comb g 'mise["go:golang.org/x/tools/gopls"]'`.
+There is one field per tool, named as mise names it: `comb g mise.rust`. A name holding a `.` or `/` (such as
+`go:golang.org/x/tools/gopls`) is quoted in brackets: `comb g 'mise["go:golang.org/x/tools/gopls"]'`. For the tools a
+prompt should show, read [`tools`](#tools).
+
+### tools
+
+The languages a project uses and the versions of their tools, for a prompt. The project is the nearest directory,
+walking up, holding a marker; its markers name its languages, and each language brings its tools:
+
+| Marker | Language | Tools |
+|---|---|---|
+| `Cargo.toml` | rust | rust, cargo |
+| `package.json` | node | node, npm |
+| `go.mod` | go | go |
+| `pyproject.toml`, `requirements.txt`, `setup.py` | python | python, and uv with a `uv.lock` |
+| `Gemfile` | ruby | ruby |
+| `composer.json` | php | php |
+| `pom.xml`, `build.gradle`, `build.gradle.kts` | java | java |
+
+A nested project is its own: in a repository's `website/` holding a `package.json`, `tools` is node's, not the
+repository's rust. A tool's version is mise's at the project, from the project's file or the global one; cargo, which
+mise installs with rust, is mise's rust. A tool mise does not list is the one on the daemon's `PATH`, by its version
+command (`npm --version`). A tool with no version found is left out. Reruns when a marker, `uv.lock` or a mise file
+changes, and every 10 minutes while read.
+
+| Field | Value |
+|---|---|
+| `langs` | the languages, in the table's order |
+| `list` | each tool: `name`, `lang`, `parent` (the language's first tool, for the others), `version`, `minor` (major.minor), `major`, `via` (`mise` or `path`) |
+| `versions` | `{tool: version}` |
+
+`tools.prompt` is the one to put in a prompt. It shows one of the styles under `tools.style`, the emoji style with
+major.minor versions by default. `comb get tools.style` shows every style at once:
+
+| Template | Each tool as |
+|---|---|
+| `style.glyph.<part>` | its Nerd Fonts glyph and version |
+| `style.colour.<part>` | its glyph in its colour, and version |
+| `style.emoji.<part>` | its emoji, else its glyph in colour (node has no emoji), and version |
+| `style.label.<part>` | its name and version |
+
+`<part>` is `full` (the whole version), `minor` (major.minor) or `major`. To change the prompt, point it at another
+style. A put takes effect on the next read, and without `--global` holds for one directory and below:
+
+```shell-session
+$ comb put --global tools:template.prompt '"{{ tools.style.label.full }}"'
+```
+
+A tool that comes with its language, such as cargo with rust, is shown only when its version differs from the
+language's. Each is absent where there are no tools. The glyphs, colours and emoji are the vars `glyph`, `colour` and
+`emoji`, maps by tool name; a var in your config replaces one. The colours are GitHub's language colours lightened to
+7:1 contrast on a `#151515` background:
+
+```toml
+[client.providers.tools]
+var.colour = "{{ {'rust': '#ffb380', 'node': '#9fdf8a'} }}"
+```
+
+Every style is one macro, `tools:macro.show`, for a style of your own:
+`{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'colour', 'minor', glyph, colour, emoji) or none }}`.
+
+```shell-session
+$ comb g tools.prompt
+🦀 1.95
+$ comb g tools.style.label.minor website
+node 24.22 npm 11.19
+```
 
 ### asdf
 
@@ -368,11 +440,11 @@ The AWS profile and region in effect in your shell.
 
 ```shell-session
 $ comb g aws
-profile=default
-region=us-east-1
+profile  default
+region   us-east-1
 $ AWS_PROFILE=work-prod comb g aws
-profile=work-prod
-region=eu-west-1
+profile  work-prod
+region   eu-west-1
 ```
 
 ### aws_profiles
@@ -452,7 +524,72 @@ The [talosctl](https://www.talos.dev) context in effect, from `talosctl config i
 
 `kubecontext` and `talos` run a command, so they render only where a template may run commands: `comb get`,
 `comb eval`, `comb watch` and `comb status`, and an SDK client created with its `exec` option on (off by default).
-Elsewhere the field is the error `exec() is disabled in this context`.
+Elsewhere the field is the error `exec() is disabled in this context`. Each starts by checking the tool is on your
+shell's `PATH` (`'kubectl' | which`) and is absent without it, spawning nothing.
+
+## Containers
+
+### docker
+
+Read in your shell, as `kubecontext` is, because the answer follows `$DOCKER_CONTEXT`, `$DOCKER_HOST` and
+`$DOCKER_CONFIG`, which the daemon would see only as they were when it started. Each command runs once per read and is
+remembered for 30 seconds. Needs `docker` on your shell's `PATH`; every field is absent without it.
+
+| Field | Meaning | Example |
+|---|---|---|
+| `context` | `docker context show` | `orbstack` |
+| `running` | `docker ps -q` answered (2 second limit); `false` when the engine is down | `true` |
+| `count` | Running containers; absent unless `running` | `3` |
+
+A `ps` that hangs past the limit fails the read of `count` and `running`, as any failed command in a template does.
+
+### podman
+
+The same fields, from `podman`, using only its own CLI. `context` is `$CONTAINER_CONNECTION`, else the default of
+`podman system connection list` (a Podman machine on macOS has one); absent when there is none, as with the local
+socket on Linux. Written from Podman's documentation and not run against a real install.
+
+### containers
+
+A template over both, for themes and plugins written for everyone: `engine` (`podman` or `docker`, the first that is
+running, podman first; absent when none is), `running` (absent when neither tool is installed) and `count` (summed;
+absent unless one is running).
+
+## Package managers
+
+`brew`, `apt`, `dnf`, `pacman` and `apk` each answer from what the manager already knows: nothing is fetched and
+nothing needs `sudo`. Each is off where its tool is not on the daemon's `PATH` (`enabled.template`), and polled hourly.
+`brew`, `apt` and `apk` also run again when their package lists or installed-package database change.
+
+| Field | Meaning | Example |
+|---|---|---|
+| `count` | Outdated packages | `4` |
+| `packages` | Their names: `'openssl' in apt.packages` | `["openssl", "curl"]` |
+| `checked` | When the package lists were last refreshed, epoch seconds from their files' mtimes; absent when none is found | `1794328194` |
+
+| Provider | Command | Lists dated by |
+|---|---|---|
+| `brew` | `brew outdated --quiet` with `HOMEBREW_NO_AUTO_UPDATE=1` (brew would otherwise update itself first) | `<brew --repository>/.git/FETCH_HEAD` |
+| `apt` | `apt list --upgradable` | newest `Packages`/`Release` file in `/var/lib/apt/lists` |
+| `dnf` | `dnf check-update --cacheonly` (exit 100 means updates) | newest `repomd.xml` in dnf's cache |
+| `pacman` | `checkupdates --nosync` (pacman-contrib) | `sync/*.db` of its own copy, `${CHECKUPDATES_DB:-${TMPDIR:-/tmp}/checkup-db-$UID}` |
+| `apk` | `apk version -l '<'` | `APKINDEX.*` in `/var/cache/apk` or `/etc/apk/cache` |
+
+A manager that fails (no cache yet, a lock) has no fields, not a count of 0.
+
+Refreshing the lists is an action that uses the network, so it is opt-in: `brew`, `dnf` and `pacman` each have an
+`update` Source that ships **disabled** (`enabled = false`), and runs daily when you switch it on in your configuration:
+
+```toml
+[daemon.providers.brew.sources.refresh]
+enabled = true
+```
+
+`brew.refresh` runs `brew update --quiet`, `dnf.refresh` `dnf makecache --refresh` (as the daemon's user, so it fills
+that user's own cache), `pacman.refresh` a plain `checkupdates`, which syncs the copy `pacman` reads. Each adds one
+field to its provider, `at`, when it last ran. `apt` and `apk` have none, because `apt update` and `apk update` need
+root. `apt`, `apk`, `dnf` and `pacman` are not run against a real system by the tests, which use stand-in commands
+printing recorded output.
 
 ## Shell environment
 
@@ -467,3 +604,44 @@ Elsewhere the field is the error `exec() is disabled in this context`.
 | Field | Meaning | Example |
 |---|---|---|
 | `service_account` | Whether `$OP_SERVICE_ACCOUNT_TOKEN` is set in your shell. Never the token, and nothing about whether it is valid | `false` |
+
+### ssh
+
+Your shell's ssh agent, from `ssh-add -l`, run once per read. Rendered in your shell, so it asks the agent at your
+`$SSH_AUTH_SOCK`. The answer is remembered for 30 seconds per socket. The provider is on only where `ssh-add` is on the daemon's `PATH`, and a
+read runs a command, so it renders where `kubecontext` does (see above).
+
+| Field | Meaning | Example |
+|---|---|---|
+| `agent` | Whether an agent answers at `$SSH_AUTH_SOCK` | `true` |
+| `keys` | How many keys it holds, `0` when it holds none; absent when there is no agent | `2` |
+| `identities` | Each key's comment, the text between its fingerprint and its `(TYPE)`; `[]` when it holds none; absent when there is no agent | `["josh@laptop"]` |
+| `forwarded` | Whether `$SSH_AUTH_SOCK` is the socket sshd makes for a forwarded agent, `/tmp/ssh-*/agent.*`. A guess from the path | `false` |
+
+Not shipped: `authorized_keys` and `known_hosts` counts. They say who can log in, not what your prompt should show; write
+a [custom provider](../custom-providers/from-a-command.md) if you want them.
+
+### gpg
+
+Your gpg-agent, from `gpg-connect-agent --no-autostart 'keyinfo --list' /bye`, run once per read. It never starts an
+agent. Remembered for
+30 seconds per `$GNUPGHOME`. On only where `gpg-connect-agent` is on the daemon's `PATH`. Meant as a warning rather than
+a display: colour a prompt when `gpg.cached` is `0`, or have a shell plugin say that the next `git commit` will ask for
+a passphrase. It names no key.
+
+| Field | Meaning | Example |
+|---|---|---|
+| `agent` | Whether gpg-agent is running | `true` |
+| `keys` | How many keys it holds secrets for; absent when it is not running | `2` |
+| `cached` | How many of those have their passphrase cached; absent when it is not running | `0` |
+
+### kerberos
+
+Whether your shell holds a valid Kerberos ticket, from `klist`: on an enrolled machine, a command that wants Kerberos
+fails when it does not. One command per read (`klist -s`, then `klist`), remembered for 30 seconds per `$KRB5CCNAME`. On only where `klist` is on the daemon's `PATH`.
+It reads MIT Kerberos and macOS's Heimdal alike. There is no expiry field: `ticket` already says whether it has passed.
+
+| Field | Meaning | Example |
+|---|---|---|
+| `ticket` | Whether the credential cache holds a valid ticket, the exit status of `klist -s` | `true` |
+| `principal` | The cache's principal (MIT's `Default principal:`, Heimdal's `Principal:`); absent when there is no cache | `josh@EXAMPLE.COM` |

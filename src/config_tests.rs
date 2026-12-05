@@ -354,11 +354,47 @@ fn a_client_template_is_linted_where_it_is_loaded() {
     assert!(
         load.warnings[0].starts_with(
             "config(/user.toml): [client.providers.p] template.typo: unknown name 'gti' (no \
-             provider has it, so it is absent unless a put makes it; this line sees env, comb, "
+             provider has it, so it is absent unless a put makes it; this line sees env, comb, input, "
         ),
         "{:#?}",
         load.warnings
     );
+}
+
+/// A `root` line may call `exec`, `execa`, `url` or `plugin`, but every new directory
+/// read runs it, so the load warns and still loads; `_.lup()` does not warn.
+#[test]
+fn a_root_line_that_calls_exec_warns_and_still_loads() {
+    let source = |root: &str| {
+        let config = Config::from_layers(vec![(
+            PathBuf::from("/user.toml"),
+            toml::from_str(&format!(
+                "[daemon.providers.demo.sources.s]\nroot = \"{root}\"\ndata = \"{{{{ 1 }}}}\"\n\
+                 result.x = \"{{{{ data }}}}\"\n"
+            ))
+            .unwrap(),
+        )]);
+        ProviderRegistry::load(&config, &std::env::vars().collect())
+    };
+    let load = source("{{ _.exec('git', 'rev-parse') }}");
+    assert!(load.errors.is_empty(), "{:#?}", load.errors);
+    assert!(load.registry.is_registered("demo"));
+    assert_eq!(
+        load.warnings,
+        vec![
+            "config(/user.toml): [daemon.providers.demo.sources.s] root: _.exec() runs for every \
+             new directory read; find the root with _.lup() instead"
+        ]
+    );
+    let load = source("{{ 'git rev-parse' | execa() }}");
+    assert_eq!(load.warnings.len(), 1, "{:#?}", load.warnings);
+    assert!(
+        load.warnings[0].contains("root: _.execa() runs"),
+        "{:#?}",
+        load.warnings
+    );
+    let load = source("{{ _.lup('.git') | dirname }}");
+    assert!(load.warnings.is_empty(), "{:#?}", load.warnings);
 }
 
 /// A `data` line's own words win over a provider of the same name: there
@@ -434,13 +470,9 @@ template.branch = "{{ git.branch }}"
     )
     .settings();
     assert!(
-        settings["client"].get("providers").is_none(),
-        "[client.providers] is not a setting"
-    );
-    assert_eq!(
-        settings["client"]["bogus"].as_integer(),
-        Some(1),
-        "any other [client] key is, so a change to it restarts"
+        settings.get("client").is_none(),
+        "[client.providers] is not a setting, and any other [client] key is an error, \
+         excised"
     );
     assert!(
         settings.get("providers").is_none(),
@@ -461,11 +493,11 @@ fn config_label_writes_home_as_tilde() {
     unsafe { std::env::set_var("HOME", &home) };
 
     assert_eq!(
-        Config::config_label(&home.join(".config/beachcomber/conf.d/10-mine.toml")),
+        Config::config_label(&home.join(".config/beachcomber/conf.d/10-mine.toml")).to_string(),
         "config:~/.config/beachcomber/conf.d/10-mine.toml"
     );
     assert_eq!(
-        Config::config_label(std::path::Path::new("/etc/beachcomber/config.toml")),
+        Config::config_label(std::path::Path::new("/etc/beachcomber/config.toml")).to_string(),
         "config:/etc/beachcomber/config.toml",
         "a path outside $HOME is written in full"
     );
@@ -530,8 +562,9 @@ fn every_refusal_says_what_it_refuses() {
             invalid("*", "daemon", STAR),
         ),
         (
-            "[client.providers._]\n".to_string(),
-            invalid("_", "client", "'_' is reserved: it names a prototype table"),
+            "[client.providers._]\ntemplate.x = \"1\"\n".to_string(),
+            "unknown key 'template' in [client.providers._] (the prototype holds only var)"
+                .to_string(),
         ),
         (
             "[client.providers.env]\n".to_string(),
@@ -708,15 +741,47 @@ fn a_non_string_template_leaf_is_an_error() {
 
 #[test]
 fn enabled_must_be_a_bool() {
-    for bad in ["\"no\"", "0", "[true]", "{ a = 1 }"] {
+    for bad in ["\"no\"", "0", "[true]"] {
         let errors = seeded_errors(&format!("[daemon.providers.git]\nenabled = {bad}\n"));
         assert_eq!(errors.len(), 1, "{bad}: {errors:?}");
         assert!(
-            errors[0].starts_with("[daemon.providers.git] enabled must be true or false, not "),
+            errors[0].starts_with(
+                "[daemon.providers.git] enabled must be true or false, or a table of template \
+                 and poll, not "
+            ),
             "{bad}: {errors:?}"
         );
     }
-    for good in ["true", "false"] {
+    for (bad, error) in [
+        (
+            "{ a = 1 }",
+            "unknown key 'a' in [daemon.providers.git.enabled]",
+        ),
+        (
+            "{ template = 1 }",
+            "[daemon.providers.git] enabled.template must be a string (a jinja line), not integer",
+        ),
+        (
+            "{ poll = \"1500ms\" }",
+            "[daemon.providers.git] enabled.poll: must be a whole number of seconds",
+        ),
+        (
+            "{ poll = \"0s\" }",
+            "[daemon.providers.git] enabled.poll: must be at least 1s",
+        ),
+    ] {
+        assert_eq!(
+            seeded_errors(&format!("[daemon.providers.git]\nenabled = {bad}\n")),
+            vec![error.to_string()],
+            "{bad}"
+        );
+    }
+    for good in [
+        "true",
+        "false",
+        "{ template = \"{{ 1 }}\" }",
+        "{ template = \"{{ 1 }}\", poll = \"10s\" }",
+    ] {
         assert_eq!(
             seeded_errors(&format!("[daemon.providers.git]\nenabled = {good}\n")),
             Vec::<String>::new()
@@ -735,6 +800,86 @@ fn enabled_on_the_abstract_provider_is_an_error() {
                     .to_string()
             ],
             "{value}"
+        );
+    }
+}
+
+#[test]
+fn only_enabled_poll_is_on_the_abstract_provider() {
+    assert_eq!(
+        seeded_errors("[daemon.providers._]\nenabled.poll = \"10s\"\n"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        seeded_errors("[daemon.providers._]\nenabled.template = \"{{ 1 }}\"\n"),
+        vec![
+            "[daemon.providers._] enabled.template: the abstract provider applies to every \
+             provider: name the provider, [daemon.providers.<p>] enabled.template = \"{{ … }}\""
+                .to_string()
+        ]
+    );
+}
+
+/// A Source's `enabled` has the provider's shape, and on a Source prototype
+/// (`<p>.sources._`, `_.sources._`) only `enabled.poll`.
+#[test]
+fn a_sources_enabled_is_shaped_as_a_providers() {
+    let at = "[daemon.providers.git.sources.diff]";
+    for good in [
+        "true",
+        "false",
+        "{ template = \"{{ 1 }}\", poll = \"10s\" }",
+    ] {
+        assert_eq!(
+            seeded_errors(&format!("{at}\nenabled = {good}\n")),
+            Vec::<String>::new(),
+            "{good}"
+        );
+    }
+    for (bad, error) in [
+        (
+            "0",
+            format!(
+                "{at} enabled must be true or false, or a table of template and poll, not integer"
+            ),
+        ),
+        (
+            "{ a = 1 }",
+            "unknown key 'a' in [daemon.providers.git.sources.diff.enabled]".into(),
+        ),
+        (
+            "{ template = 1 }",
+            format!("{at} enabled.template must be a string (a jinja line), not integer"),
+        ),
+        (
+            "{ poll = \"0s\" }",
+            format!("{at} enabled.poll: must be at least 1s"),
+        ),
+    ] {
+        assert_eq!(
+            seeded_errors(&format!("{at}\nenabled = {bad}\n")),
+            vec![error],
+            "{bad}"
+        );
+    }
+    for proto in [
+        "[daemon.providers.git.sources._]",
+        "[daemon.providers._.sources._]",
+    ] {
+        assert_eq!(
+            seeded_errors(&format!("{proto}\nenabled.poll = \"10s\"\n")),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            seeded_errors(&format!("{proto}\nenabled = false\n")),
+            vec![format!(
+                "{proto} enabled: the abstract Source applies to every Source: name the Source, \
+                 [daemon.providers.<p>.sources.<s>] enabled = false"
+            )]
+        );
+        assert_eq!(
+            seeded_errors(&format!("{proto}\nenabled.template = \"{{{{ 1 }}}}\"\n")).len(),
+            1
         );
     }
 }
@@ -804,8 +949,13 @@ fn an_old_colon_table_is_an_unknown_table() {
 fn provider_names_hold_no_colon_star_or_nothing_and_the_prototype_is_not_a_client_provider() {
     let errors = seeded_errors("[client.providers.\"a:b\"]\ntemplate.x = \"1\"\n");
     assert!(errors.iter().any(|e| e.contains("'a:b'")), "{errors:?}");
+    // The client prototype holds vars and nothing else.
     let errors = seeded_errors("[client.providers._]\ntemplate.x = \"1\"\n");
-    assert!(errors.iter().any(|e| e.contains("'_'")), "{errors:?}");
+    assert!(
+        errors.iter().any(|e| e.contains("'template'")),
+        "{errors:?}"
+    );
+    assert!(seeded_errors("[client.providers._]\nvar.x = \"{{ 1 }}\"\n").is_empty());
     let errors = seeded_errors("[daemon.providers.\"*\"]\n");
     assert!(errors.iter().any(|e| e.contains("'*'")), "{errors:?}");
     assert!(seeded_errors("[daemon.providers._.cache._]\ndecay = 4\n").is_empty());
@@ -1026,7 +1176,7 @@ fn the_default_result_forbids_two_sources_declaring_one_field() {
 #[test]
 fn an_explicit_merge_has_chosen_an_order_and_may_share_a_field() {
     let user = format!(
-        "[daemon.providers.demo]\nresult = \"{{{{ merge(sources.a(), sources.b()) }}}}\"\n{SHARED_FIELD}"
+        "[daemon.providers.demo]\nresult = \"{{{{ _.merge(sources.a(), sources.b()) }}}}\"\n{SHARED_FIELD}"
     );
     assert_eq!(source_errors(&user), Vec::<String>::new());
     let registry = shipped_registry(&user);
@@ -1038,7 +1188,7 @@ fn a_schedule_decorator_on_a_provider_line_is_a_load_error() {
     for (key, line) in [
         ("return", "{{ result | poll('5s') }}"),
         ("return", "{{ result | watch('/etc/hosts') }}"),
-        ("result", "{{ merge(sources) | ttl(5) }}"),
+        ("result", "{{ _.merge(sources) | ttl(5) }}"),
     ] {
         let user = format!("[daemon.providers.demo]\n{key} = \"{line}\"\n");
         let errors = source_errors(&user);
@@ -1081,7 +1231,7 @@ result.x = "{{ data }}"
     assert_eq!(config.daemon().budget(), Duration::from_millis(20));
     let registry = ProviderRegistry::with_config(&config, &std::env::vars().collect()).unwrap();
     let source = &registry.provider_sources("budget").unwrap()[0];
-    assert_eq!(source.budget, Duration::from_millis(20));
+    assert_eq!(source.schedule.budget, Duration::from_millis(20));
 }
 
 /// Every spelling the one-tree config removed, at every level it could appear.
@@ -1141,9 +1291,9 @@ fn every_removed_form_is_an_error() {
             ),
             ("[client.providers.x]", "[client.providers.x]"),
         ] {
-            // `enabled` is a provider's own key now; where it is not, it is
-            // still the removed one.
-            if key == "enabled" && header == "[daemon.providers.git]" {
+            // `enabled` is a provider's and a Source's own key now; where it
+            // is not, it is still the removed one.
+            if key == "enabled" && header.starts_with("[daemon.providers.") {
                 continue;
             }
             assert_eq!(
@@ -1181,21 +1331,20 @@ fn an_unknown_key_in_bare_daemon_is_an_error() {
     for (bad, want) in [
         (
             "timeout = \"x\"",
-            "[daemon] timeout must be a duration of at least 1ms (\"10s\", \"500ms\"), got \"x\"",
+            "[daemon] timeout: invalid duration `x`: whole numbers each with a unit, d, h, m, s \
+             or ms, largest first; a bare number is seconds (\"250ms\", \"30s\", \"1m30s\", \
+             \"2d3h\", \"60\")",
         ),
-        (
-            "timeout = 0",
-            "[daemon] timeout must be a duration of at least 1ms (\"10s\", \"500ms\"), got 0",
-        ),
+        ("timeout = 0", "[daemon] timeout: must be at least 1ms"),
         (
             "idle_shutdown = -1",
-            "[daemon] idle_shutdown must be a duration of whole seconds, at least 1s (\"30s\", \
-             \"2m\"), got -1",
+            "[daemon] idle_shutdown: invalid duration `-1`: whole numbers each with a unit, d, \
+             h, m, s or ms, largest first; a bare number is seconds (\"250ms\", \"30s\", \
+             \"1m30s\", \"2d3h\", \"60\")",
         ),
         (
             "idle_shutdown = \"0s\"",
-            "[daemon] idle_shutdown must be a duration of whole seconds, at least 1s (\"30s\", \
-             \"2m\"), got \"0s\"",
+            "[daemon] idle_shutdown: must be at least 1s",
         ),
         (
             "provider_timeout_secs = 5",
@@ -1232,6 +1381,57 @@ fn an_unknown_key_in_bare_daemon_is_an_error() {
     );
 }
 
+#[test]
+fn daemon_limits_table_is_validated_and_loaded() {
+    let valid = "\
+[daemon.limits]
+max_read_bytes = 8388608
+max_request_bytes = 33554432
+max_connections = 512
+max_glob_entries = 20000
+template_fuel = 1000000
+max_http_bytes = 20971520
+";
+    assert_eq!(seeded_errors(valid), Vec::<String>::new());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let main = write(tmp.path(), "config.toml", valid);
+    let config = Config::load_from(&main);
+    assert!(config.errors().is_empty(), "{:?}", config.errors());
+    assert_eq!(config.daemon().max_read_bytes(), 8_388_608);
+    assert_eq!(config.daemon().max_request_bytes(), 33_554_432);
+    assert_eq!(config.daemon().max_connections(), 512);
+    assert_eq!(config.daemon().max_glob_entries(), 20_000);
+    assert_eq!(config.daemon().template_fuel(), 1_000_000);
+    assert_eq!(config.daemon().max_http_bytes(), 20_971_520);
+
+    for (bad, want) in [
+        ("[daemon]\nlimits = 3\n", "[daemon.limits] must be a table"),
+        (
+            "[daemon.limits]\nmax_read_bytes = 512\n",
+            "[daemon.limits] max_read_bytes must be at least 1024, got 512",
+        ),
+        (
+            "[daemon.limits]\nmax_connections = 0\n",
+            "[daemon.limits] max_connections must be at least 1, got 0",
+        ),
+        (
+            "[daemon.limits]\ntemplate_fuel = 999\n",
+            "[daemon.limits] template_fuel must be at least 1000, got 999",
+        ),
+        (
+            "[daemon.limits]\nmax_http_bytes = \"10mb\"\n",
+            "[daemon.limits] max_http_bytes must be an integer, not string",
+        ),
+        (
+            "[daemon.limits]\nunknown_cap = 42\n",
+            "unknown key 'unknown_cap' in [daemon.limits]",
+        ),
+    ] {
+        assert_eq!(seeded_errors(bad), vec![want.to_string()]);
+    }
+}
+
 /// A mistyped setting is an error the user sees, not a silent default: at
 /// load, through the layers the `Config` was composed from.
 #[test]
@@ -1246,7 +1446,7 @@ fn a_type_error_is_a_load_error_not_the_default_config() {
     let errors = config.errors();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        errors[0].contains("config.toml): [daemon] timeout must be"),
+        errors[0].contains("config.toml): [daemon] timeout: invalid duration"),
         "{errors:?}"
     );
     assert_eq!(
@@ -1310,7 +1510,7 @@ fn budget_defaults_to_50ms_and_takes_ms() {
         let errors = seeded_errors(&format!("[daemon]\nbudget = {bad}\n"));
         assert_eq!(errors.len(), 1, "{bad}: {errors:?}");
         assert!(
-            errors[0].starts_with("[daemon] budget must be a duration of at least 1ms"),
+            errors[0].starts_with("[daemon] budget: "),
             "{bad}: {errors:?}"
         );
     }
@@ -1355,9 +1555,7 @@ fn the_watchdog_keys_are_whole_seconds_of_at_least_one() {
         let errors = seeded_errors(&format!("[daemon]\n{key} = {bad}\n"));
         assert_eq!(errors.len(), 1, "{key} = {bad}: {errors:?}");
         assert!(
-            errors[0].starts_with(&format!(
-                "[daemon] {key} must be a duration of whole seconds, at least 1s"
-            )),
+            errors[0].starts_with(&format!("[daemon] {key}: ")),
             "{errors:?}"
         );
     }
@@ -1413,6 +1611,19 @@ fn the_watchdog_keys_are_whole_seconds_of_at_least_one() {
         "[daemon]\nwatchdog_interval = \"30s\"\nwatchdog_threshold = \"30s\"\n",
     );
     assert!(config.errors().is_empty());
+}
+
+#[test]
+fn an_unreadable_watchdog_interval_is_not_also_reported_as_missing() {
+    let errors =
+        in_memory("[daemon]\nwatchdog_interval = \"soon\"\nwatchdog_threshold = \"90s\"\n")
+            .errors();
+    assert!(
+        errors
+            .iter()
+            .all(|e| !e.contains("is set without watchdog_interval")),
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -1531,21 +1742,21 @@ fn a_source_with_no_return_anywhere_is_watch_only_with_the_engine_defaults() {
     );
     let registry = ProviderRegistry::with_config(&config, &std::env::vars().collect()).unwrap();
     let meta = &registry.provider_sources("demo").unwrap()[0];
+    assert_eq!((meta.schedule.poll, meta.schedule.watches()), (None, false));
     assert_eq!(
-        meta.invalidation,
-        crate::provider::InvalidationStrategy::Watch {
-            patterns: vec![],
-            abs_paths: vec![]
-        }
-    );
-    assert_eq!(
-        (meta.failback.reattempts, meta.failback.interval_secs),
+        (
+            meta.schedule.failback.reattempts,
+            meta.schedule.failback.interval_secs
+        ),
         (
             crate::scheduler::lifecycle::DEFAULT_FAILBACK_COUNT,
             crate::scheduler::lifecycle::DEFAULT_FAILBACK_INTERVAL_SECS
         )
     );
-    assert_eq!(meta.budget, crate::scheduler::lifecycle::DEFAULT_BUDGET);
+    assert_eq!(
+        meta.schedule.budget,
+        crate::scheduler::lifecycle::DEFAULT_BUDGET
+    );
 }
 
 #[test]
@@ -1558,11 +1769,15 @@ fn a_wrong_type_in_a_prototype_is_the_file_checks_alone() {
         file[0].contains("[daemon.providers.demo.sources._]"),
         "{file:?}"
     );
+    // The build does not report it a second time. The prototype is excised,
+    // and with it the data line the Source inherits: the Source is excised
+    // for that, after it.
     assert_eq!(
         source_errors(user),
-        vec![format!("config(/user.toml): {}", file[0])],
-        "reported once, by the file check: the build does not report it a second time, \
-         naming the Source's table"
+        vec![
+            "config(/user.toml): [daemon.providers.demo.sources.s] has no data line".into(),
+            format!("config(/user.toml): {}", file[0]),
+        ],
     );
 }
 
@@ -1693,6 +1908,61 @@ BEACHCOMBER_TEST_NUM=42
             assert_eq!(std::env::var("BEACHCOMBER_TEST_NUM").unwrap(), "42");
         },
     );
+}
+
+/// Lines `set_var` would panic on, or quote stripping would slice badly, are
+/// skipped; the rest of the file still loads.
+#[test]
+fn env_file_skips_unusable_lines() {
+    let tmp = TempDir::new().unwrap();
+    let env_path = tmp.path().join("env");
+    std::fs::write(
+        &env_path,
+        "=novalue\nBEACHCOMBER_TEST_NUL_K\0EY=v\nBEACHCOMBER_TEST_NUL_V=a\0b\nBEACHCOMBER_TEST_LONE=\"\nBEACHCOMBER_TEST_OK=1\n",
+    )
+    .unwrap();
+    let config = Config::from_toml(&format!(
+        "[daemon]\nenv_file = {}\n",
+        toml::Value::String(env_path.to_string_lossy().to_string())
+    ));
+    temp_env::with_vars(
+        [
+            ("BEACHCOMBER_TEST_LONE", None::<&str>),
+            ("BEACHCOMBER_TEST_OK", None::<&str>),
+        ],
+        || {
+            // The lone quote is kept as is; only the three bad lines are dropped.
+            assert_eq!(load_env(&config), 2);
+            assert_eq!(std::env::var("BEACHCOMBER_TEST_LONE").unwrap(), "\"");
+            assert_eq!(std::env::var("BEACHCOMBER_TEST_OK").unwrap(), "1");
+        },
+    );
+}
+
+/// Each line the env file leaves out is a problem, with its number and why;
+/// so is a file `[daemon] env_file` names that cannot be read. The `env`
+/// beside the config file is optional: its absence is none.
+#[test]
+fn env_file_problems_name_each_line_left_out() {
+    let tmp = TempDir::new().unwrap();
+    let env_path = tmp.path().join("env");
+    std::fs::write(&env_path, "# ok\nA=1\nexport B\n=novalue\nC\0D=v\n\nE=2\n").unwrap();
+    let named = |path: &std::path::Path| {
+        Config::from_toml(&format!(
+            "[daemon]\nenv_file = {}\n",
+            toml::Value::String(path.to_string_lossy().to_string())
+        ))
+    };
+    let problems = named(&env_path).env_file_problems();
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    for (problem, want) in problems
+        .iter()
+        .zip([":3: no '='", ":4: empty key", ":5: NUL byte"])
+    {
+        assert!(problem.ends_with(&format!("{want}: skipped")), "{problem}");
+    }
+    assert!(named(&tmp.path().join("gone")).env_file_problems()[0].contains("gone"));
+    assert!(Config::from_toml("").env_file_problems().is_empty());
 }
 
 /// The variables a daemon started on this configuration has: this process's,
@@ -1963,4 +2233,32 @@ fn a_toml_parse_error_keeps_its_reason() {
     assert!(errors[0].contains("line 4"), "{errors:?}");
     assert!(errors[0].contains(&reason), "{errors:?}");
     assert!(!errors[0].contains('\n'), "one line: {errors:?}");
+}
+
+/// A var is a string under a jinja identifier other than `_`, `comb` or
+/// `env`; `template.var` is the vars' node, so no field is called it.
+#[test]
+fn var_names_are_identifiers_and_template_var_is_reserved() {
+    assert!(seeded_errors("[client.providers.p]\nvar.ok_1 = \"{{ 1 }}\"\n").is_empty());
+    for name in ["_", "comb", "env", "1x", "a-b", "none"] {
+        let errors = seeded_errors(&format!(
+            "[client.providers.p]\nvar.\"{name}\" = \"{{{{ 1 }}}}\"\n"
+        ));
+        assert_eq!(errors.len(), 1, "{name}: {errors:?}");
+        assert!(
+            errors[0].starts_with(&format!("[client.providers.p] var.{name}: ")),
+            "{errors:?}"
+        );
+    }
+    assert_eq!(
+        seeded_errors("[client.providers.p]\nvar.x = 1\n"),
+        ["[client.providers.p] var.x: must be a string (a value expression)"]
+    );
+    assert_eq!(
+        seeded_errors("[client.providers.p]\ntemplate.var = \"{{ 1 }}\"\n"),
+        [
+            "[client.providers.p] template.var is reserved: a binding the templates share is \
+          var.<name>"
+        ]
+    );
 }

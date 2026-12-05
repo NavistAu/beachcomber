@@ -22,7 +22,7 @@
  * on stdout, or `null` for a miss. Exit 2 is an error, reported as
  * `error: <who>: <why>`: an `error: <key>: ` line is the daemon's refusal of
  * `key` or the resolver's own error (a template that does not compile, a
- * cycle, a failed `exec()`), and an `error: <key>.<leaf>: ` line is a leaf
+ * cycle, a failed `_.exec()`), and an `error: <key>.<leaf>: ` line is a leaf
  * of a group failing. A wait `comb` cannot read is its usage error, which is
  * the library's `parse_error` in the library's words, as over FFI; a wait
  * that is not a string is the `parse_error` the ABI gives one.
@@ -32,7 +32,7 @@
  * The spawned `comb` is made to render as the FFI tier does:
  *
  * - **Environment.** A call's `env` map is the spawned `comb`'s whole
- *   environment, so `env.*` and an `exec()` child see exactly the map. With
+ *   environment, so `env.*` and an `_.exec()` child see exactly the map. With
  *   no map, the spawn inherits this process's environment, which is what the
  *   FFI tier renders with too.
  * - **Socket.** `--socket <p>` whenever the client has a `socketPath` or this
@@ -41,7 +41,7 @@
  * - **Colour.** `--color never` when the render's environment sets a
  *   non-empty `NO_COLOR`, else `--color always` (the template filters would
  *   otherwise draw nothing into a pipe): the rule `EngineCtx::colour` has.
- * - **`exec()`.** `--no-exec` unless the client was made with `exec: true`.
+ * - **`_.exec()`.** `--no-exec` unless the client was made with `exec: true`.
  *
  * `eval` is one spawn of `comb eval -f json [--path P | --global] --
  * <template>`, spawned as `get` is. Exit 0 is an answer: the value on
@@ -102,6 +102,7 @@ interface SubprocessClientHandle {
   socketPath: string | undefined;
   timeoutMs: number | undefined;
   exec: boolean;
+  autostart: boolean | undefined;
 }
 
 interface SubprocessSessionHandle {
@@ -161,10 +162,13 @@ function renderVars(envJson: string | undefined): NodeJS.ProcessEnv {
   return envJson === undefined ? process.env : (JSON.parse(envJson) as Record<string, string>);
 }
 
-/** `--socket`: the client's option, else this process's `$BEACHCOMBER_SOCKET`. */
+/** `--socket` and `--no-autostart` global flags. */
 function socketArgs(handle: SubprocessClientHandle): string[] {
   const socket = handle.socketPath || process.env['BEACHCOMBER_SOCKET'];
-  return socket ? ['--socket', socket] : [];
+  const args: string[] = [];
+  if (socket) args.push('--socket', socket);
+  if (handle.autostart === false) args.push('--no-autostart');
+  return args;
 }
 
 /** `--no-exec` unless the client was made with `exec: true`. */
@@ -181,10 +185,12 @@ function runComb(
   handle: SubprocessClientHandle,
   args: string[],
   vars: NodeJS.ProcessEnv = process.env,
+  input?: string,
 ): { code: number | null; stdout: string; stderr: string } {
   const combBin = handle.combBin;
   const result = spawnSync(combBin, [...socketArgs(handle), ...args], {
     env: vars,
+    input,
     timeout: handle.timeoutMs,
     encoding: 'utf8',
   });
@@ -201,8 +207,20 @@ function runComb(
   return { code: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
 
+/** What `comb` says of a daemon whose protocol major is not its own. */
+const PROTOCOL_REFUSAL = 'the daemon speaks protocol ';
+
+/** The CLI refused a daemon of another protocol major: the kind the FFI tier gives it. */
+function protocolRefusal(stderr: string): ErrEnvelope | undefined {
+  const line = stderr.split('\n').find((l) => l.includes(PROTOCOL_REFUSAL) && l.includes('which cannot talk'));
+  if (line === undefined) return undefined;
+  return { ok: false, error: { kind: 'protocol_mismatch', message: line.slice(line.indexOf(PROTOCOL_REFUSAL)) } };
+}
+
 /** Best-effort error kind classification from a CLI failure's stderr text. */
 function envelopeFromFailure(stderr: string): ErrEnvelope {
+  const refused = protocolRefusal(stderr);
+  if (refused !== undefined) return refused;
   const text = stderr.trim() || 'comb exited with a non-zero status';
   const kind = /connection refused|no such file or directory|daemon is not running/i.test(text)
     ? 'daemon_not_running'
@@ -245,13 +263,21 @@ function cliGet(
     };
   }
   const vars = renderVars(envJson);
-  const args = [...colourArgs(vars), ...execArgs(handle), 'get', '-f', 'json', key, ...pathArgs(path_)];
+  const args = [...colourArgs(vars), ...execArgs(handle), 'get', '-f', 'json', ...pathArgs(path_)];
   if (force) args.push('--force');
   // `=` keeps a wait that starts with `-` the flag's value.
   if (wait !== undefined) args.push(`--wait=${wait}`);
+  args.push('--', key);
   const { code, stdout, stderr } = runComb(handle, args, vars);
+  return getEnvelope(key, code, stdout, stderr);
+}
+
+/** `bc_get`'s envelope from the outcome of one `comb get -f json` or `comb io -f json` of `key`. */
+function getEnvelope(key: string, code: number | null, stdout: string, stderr: string): Envelope {
 
   if (code !== 0) {
+    const mismatch = protocolRefusal(stderr);
+    if (mismatch !== undefined) return mismatch;
     const refused = waitRefusal(stderr);
     if (refused !== undefined) return refused;
     const lines = stderr.split('\n');
@@ -264,7 +290,7 @@ function cliGet(
       return { ok: false, error: { kind: 'server_error', message: own } };
     }
     // A leaf of a group failed. The daemon answered, so this is a server
-    // error whatever the words say — a failed `exec()` names a missing file,
+    // error whatever the words say — a failed `_.exec()` names a missing file,
     // which must not read as the daemon being unreachable.
     const leaf = lines.find(
       (line) => line.startsWith(`error: ${key}.`) || line.startsWith(`error: ${key}[`),
@@ -277,6 +303,35 @@ function cliGet(
   }
   const trimmed = stdout.trim();
   return { ok: true, data: trimmed === '' ? null : JSON.parse(trimmed) };
+}
+
+/**
+ * `bc_io`'s envelope from one `comb io <put key> <get key> -f json`, the
+ * input on its stdin. A placeholder the input cannot fill is the library's
+ * parse_error, which `comb` prints as `error: <key>: <why>`.
+ */
+function cliIo(
+  handle: SubprocessClientHandle,
+  putKey: string,
+  getKey: string,
+  input: string,
+  path_: string | undefined,
+  envJson: string | undefined,
+  options: { force: boolean; wait: string | undefined; ttl: string | undefined; persist: boolean },
+): Envelope {
+  const vars = renderVars(envJson);
+  const args = [...colourArgs(vars), ...execArgs(handle), 'io', '-f', 'json', ...pathArgs(path_)];
+  if (options.force) args.push('--force');
+  if (options.wait !== undefined) args.push(`--wait=${options.wait}`);
+  if (options.ttl !== undefined) args.push(`--ttl=${options.ttl}`);
+  if (options.persist) args.push('--persist');
+  args.push('--', putKey, getKey);
+  const { code, stdout, stderr } = runComb(handle, args, vars, input);
+  const placeholder = /^error: .*(input has no field|input field .* is not a string or number|needs input, and there is none)/m.exec(stderr);
+  if (code !== 0 && placeholder !== null) {
+    return { ok: false, error: { kind: 'parse_error', message: placeholder[0].slice('error: '.length) } };
+  }
+  return getEnvelope(getKey, code, stdout, stderr);
 }
 
 /**
@@ -293,6 +348,8 @@ function cliEval(
   const args = [...colourArgs(vars), ...execArgs(handle), 'eval', '-f', 'json', ...pathArgs(path_), '--', template];
   const { code, stdout, stderr } = runComb(handle, args, vars);
   if (code !== 0) {
+    const mismatch = protocolRefusal(stderr);
+    if (mismatch !== undefined) return mismatch;
     const text = stderr.trim();
     // The CLI failed before answering at all: no daemon, a bad argument.
     if (text === '' || text.startsWith('error: daemon:')) return envelopeFromFailure(stderr);
@@ -313,10 +370,10 @@ function cliPut(
   path_: string | undefined,
   persist: boolean,
 ): Envelope {
-  const args = ['put', key, jsonData];
+  const args = ['put', ...pathArgs(path_)];
   if (ttl !== undefined) args.push('--ttl', ttl);
   if (persist) args.push('--persist');
-  args.push(...pathArgs(path_));
+  args.push('--', key, jsonData);
   const { code, stderr } = runComb(handle, args);
   if (code !== 0) return envelopeFromFailure(stderr);
   return { ok: true, data: null };
@@ -330,9 +387,11 @@ function cliPut(
  * daemon at all.
  */
 function cliRefresh(handle: SubprocessClientHandle, key: string, path_: string | undefined): Envelope {
-  const args = ['refresh', key, ...pathArgs(path_)];
+  const args = ['refresh', ...pathArgs(path_), '--', key];
   const { code, stderr } = runComb(handle, args);
   if (code !== 0) {
+    const mismatch = protocolRefusal(stderr);
+    if (mismatch !== undefined) return mismatch;
     const trimmed = stderr.trim();
     // The daemon's own refusal is the CLI's only stderr line. Anything else
     // — nothing printed, or `error: daemon: …` — means the CLI never reached
@@ -375,8 +434,9 @@ function cliOpenWatch(
     'watch',
     '-f',
     'json',
-    key,
     ...pathArgs(path_),
+    '--',
+    key,
   ];
   const child = spawn(handle.combBin, args, { env: vars, stdio: ['ignore', 'pipe', 'pipe'] });
   const w: SubprocessWatchHandle = {
@@ -401,7 +461,9 @@ function cliOpenWatch(
   });
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
-    w.stderr += chunk;
+    if (w.stderr.length < 65536) {
+      w.stderr += chunk.slice(0, 65536 - w.stderr.length);
+    }
   });
   child.on('error', (err: NodeJS.ErrnoException) => {
     w.spawnError = err;
@@ -472,6 +534,8 @@ function arrival(w: SubprocessWatchHandle, timeoutMs: number): Promise<boolean> 
  */
 function watchFailure(w: SubprocessWatchHandle): Error {
   const identity = `subprocess:${w.combBin}`;
+  const mismatch = protocolRefusal(w.stderr);
+  if (mismatch !== undefined) return errorFromEnvelope(mismatch.error, identity);
   const prefix = `error: ${w.key}: `;
   const own = w.stderr
     .split('\n')
@@ -510,6 +574,7 @@ export function createSubprocessTransport(): Transport {
         socketPath: options.socketPath,
         timeoutMs: options.timeoutMs,
         exec: options.exec === true,
+        autostart: options.autostart,
       };
     },
     freeClient() {
@@ -521,6 +586,9 @@ export function createSubprocessTransport(): Transport {
     },
     async put(handle, key, jsonData, ttl, path_, persist) {
       return cliPut(handle as SubprocessClientHandle, key, jsonData, ttl, path_, persist);
+    },
+    async io(handle, putKey, getKey, input, cwd, envJson, options) {
+      return cliIo(handle as SubprocessClientHandle, putKey, getKey, input, cwd, envJson, options);
     },
     async refresh(handle, key, path_) {
       return cliRefresh(handle as SubprocessClientHandle, key, path_);
@@ -551,6 +619,10 @@ export function createSubprocessTransport(): Transport {
     async sessionPut(session, key, jsonData, ttl, path_, persist) {
       const s = session as SubprocessSessionHandle;
       return cliPut(s.client, key, jsonData, ttl, path_ ?? s.contextPath, persist);
+    },
+    async sessionIo(session, putKey, getKey, input, cwd, envJson, options) {
+      const s = session as SubprocessSessionHandle;
+      return cliIo(s.client, putKey, getKey, input, cwd ?? s.contextPath, envJson, options);
     },
     async sessionRefresh(session, key, path_) {
       const s = session as SubprocessSessionHandle;

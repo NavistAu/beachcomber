@@ -10,51 +10,44 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PidFileRecord {
     pub pid: u32,
     /// Human-readable version string (e.g. `0.5.1` or `0.5.1+sha.abc12345`).
     /// Advisory only — NOT used for supersession identity. Two dev builds at the
-    /// same cargo version both show `0.5.1` here but will differ in `binary_hash`.
+    /// same cargo version both show `0.5.1` here but will differ in `binary_id`.
     pub version: String,
     pub binary: PathBuf,
-    /// SHA256 of the binary file content at daemon startup. This IS the build
-    /// identity used by `decide_supersession`. Same hash = same build = no-op;
-    /// different hash = different build = supersede.
-    pub binary_hash: String,
+    /// [`binary_id`] of the binary at daemon startup. This IS the build
+    /// identity used by `decide_supersession`. Same id = same build = no-op;
+    /// different id = different build = supersede. Older daemons wrote a
+    /// SHA-256 here as `binary_id`; it never matches an id, so they supersede.
+    #[serde(alias = "binary_hash")]
+    pub binary_id: String,
     pub started_unix_ms: u64,
 }
 
-/// Compute SHA256 of `current_exe()` content. This is the canonical build
-/// identity for singleton comparison — independent of the cargo version string
-/// and git state, changes every time the binary is rebuilt.
-pub fn hash_current_binary() -> std::io::Result<String> {
-    let path = std::env::current_exe()?;
-    hash_binary(&path)
+/// The build identity of `current_exe()`: [`binary_id`] of its path.
+pub fn current_binary_id() -> std::io::Result<String> {
+    binary_id(&std::env::current_exe()?)
 }
 
-/// Compute SHA256 of the file at `path`, hex-encoded. ~50ms for a typical
-/// multi-MB binary.
-pub fn hash_binary(path: &Path) -> std::io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let digest = hasher.finalize();
-    let mut s = String::with_capacity(digest.len() * 2);
-    for b in digest.iter() {
-        use std::fmt::Write;
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    Ok(s)
+/// A build identity for the file at `path`, from its metadata alone: device,
+/// inode, size and modification time. A rebuild or reinstall writes a new
+/// file, so its identity changes; reading it costs one `stat`, where hashing
+/// the content cost tens of milliseconds on every daemon start.
+pub fn binary_id(path: &Path) -> std::io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path)?;
+    Ok(format!(
+        "{:x}-{:x}-{:x}-{}.{:09}",
+        m.dev(),
+        m.ino(),
+        m.size(),
+        m.mtime(),
+        m.mtime_nsec()
+    ))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -76,42 +69,64 @@ impl SingletonLock {
     pub fn acquire(
         pid_path: &Path,
         version: &str,
-        binary_hash: &str,
+        binary_id: &str,
     ) -> Result<Self, SingletonLockError> {
         if let Some(parent) = pid_path.parent() {
-            std::fs::create_dir_all(parent)?;
+            libbeachcomber::socket::ensure_private_dir(parent)?;
+        }
+
+        let mut file = loop {
+            let mut opts = OpenOptions::new();
+            opts.read(true).write(true).create(true).truncate(false);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let mut perms = std::fs::metadata(parent)?.permissions();
-                perms.set_mode(0o700);
-                std::fs::set_permissions(parent, perms)?;
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
             }
-        }
+            let f = opts.open(pid_path)?;
 
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(pid_path)?;
-
-        let fd = file.as_raw_fd();
-        let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
-            let errno = std::io::Error::last_os_error();
-            if errno.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                let existing = Self::read_record(pid_path).ok();
-                return Err(SingletonLockError::AlreadyHeld { existing });
+            let fd = f.as_raw_fd();
+            let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                let errno = std::io::Error::last_os_error();
+                if errno.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                    // The holder may be between `set_len(0)` and `write_all`; retry briefly.
+                    let mut existing = Self::read_record(pid_path).ok();
+                    for _ in 0..5 {
+                        if existing.is_some() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                        existing = Self::read_record(pid_path).ok();
+                    }
+                    return Err(SingletonLockError::AlreadyHeld { existing });
+                }
+                return Err(SingletonLockError::Io(errno));
             }
-            return Err(SingletonLockError::Io(errno));
-        }
+            // Guard against the flock+unlink race: verify the locked fd still
+            // points to the inode currently at `pid_path`.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let fd_meta = f.metadata()?;
+                match std::fs::symlink_metadata(pid_path) {
+                    Ok(path_meta)
+                        if path_meta.dev() == fd_meta.dev() && path_meta.ino() == fd_meta.ino() =>
+                    {
+                        break f;
+                    }
+                    _ => continue,
+                }
+            }
+            #[cfg(not(unix))]
+            break f;
+        };
 
         let record = PidFileRecord {
             pid: std::process::id(),
             version: version.into(),
             binary: std::env::current_exe().unwrap_or_default(),
-            binary_hash: binary_hash.into(),
+            binary_id: binary_id.into(),
             started_unix_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
@@ -150,24 +165,24 @@ pub enum SupersessionDecision {
     Supersede { existing_pid: u32 },
 }
 
-/// Given the existing singleton's record, our own binary hash, and whether the
+/// Given the existing singleton's record, our own binary id, and whether the
 /// existing owner is actually serving its socket, decide whether to supersede
 /// (kill and take over) or exit silently (existing daemon is fine).
 ///
-/// Compares on `binary_hash` — the SHA256 of the binary file content at daemon
+/// Compares on `binary_id` — the identity of the binary file at daemon
 /// startup — and the owner's serving state:
-/// - Different hash → supersede (rebuilt binary), regardless of serving state.
-/// - Same hash **and serving** → exit silently; the existing daemon is healthy.
-/// - Same hash but **not serving** → supersede; the owner is wedged between flock
+/// - Different id → supersede (rebuilt binary), regardless of serving state.
+/// - Same id **and serving** → exit silently; the existing daemon is healthy.
+/// - Same id but **not serving** → supersede; the owner is wedged between flock
 ///   and bind (or its socket was deleted), so a healthy daemon must rebind.
 ///
-/// See `docs/canon/singleton.md` §"Same-build serving probe".
+/// See `website/docs/internals/architecture.md` §7.
 pub fn decide_supersession(
     existing: &PidFileRecord,
-    our_binary_hash: &str,
+    our_binary_id: &str,
     owner_serving: bool,
 ) -> SupersessionDecision {
-    if existing.binary_hash == our_binary_hash && owner_serving {
+    if existing.binary_id == our_binary_id && owner_serving {
         SupersessionDecision::ExitSilent
     } else {
         SupersessionDecision::Supersede {
@@ -220,7 +235,7 @@ pub fn acquire_or_supersede(
     pid_path: &Path,
     socket_path: &Path,
     our_version: &str,
-    our_binary_hash: &str,
+    our_binary_id: &str,
 ) -> Result<Option<SingletonLock>, SingletonLockError> {
     acquire_or_supersede_with(
         &crate::boundaries::socket::RealSocketProbe,
@@ -228,7 +243,7 @@ pub fn acquire_or_supersede(
         pid_path,
         socket_path,
         our_version,
-        our_binary_hash,
+        our_binary_id,
     )
 }
 
@@ -242,9 +257,9 @@ pub fn acquire_or_supersede_with(
     pid_path: &Path,
     socket_path: &Path,
     our_version: &str,
-    our_binary_hash: &str,
+    our_binary_id: &str,
 ) -> Result<Option<SingletonLock>, SingletonLockError> {
-    match SingletonLock::acquire(pid_path, our_version, our_binary_hash) {
+    match SingletonLock::acquire(pid_path, our_version, our_binary_id) {
         Ok(lock) => Ok(Some(lock)),
         Err(SingletonLockError::AlreadyHeld {
             existing: Some(rec),
@@ -252,19 +267,19 @@ pub fn acquire_or_supersede_with(
             // Same-build contention: probe the socket before concluding the owner
             // is fine. A different-build owner is superseded regardless, so skip
             // the (up-to-`probe_grace`) probe in that case.
-            let owner_serving = if rec.binary_hash == our_binary_hash {
+            let owner_serving = if rec.binary_id == our_binary_id {
                 probe_until_serving(probe, socket_path, probe_grace, PROBE_STEP)
             } else {
                 false
             };
-            match decide_supersession(&rec, our_binary_hash, owner_serving) {
+            match decide_supersession(&rec, our_binary_id, owner_serving) {
                 SupersessionDecision::ExitSilent => Ok(None),
                 SupersessionDecision::Supersede { existing_pid } => {
                     supersede_existing(existing_pid, Duration::from_secs(1))?;
                     // Retry acquire briefly; old daemon may take a moment to release.
                     let deadline = Instant::now() + Duration::from_secs(2);
                     loop {
-                        match SingletonLock::acquire(pid_path, our_version, our_binary_hash) {
+                        match SingletonLock::acquire(pid_path, our_version, our_binary_id) {
                             Ok(lock) => return Ok(Some(lock)),
                             Err(SingletonLockError::AlreadyHeld { .. })
                                 if Instant::now() < deadline =>
@@ -286,15 +301,15 @@ pub fn acquire_or_supersede_with(
 }
 
 // ---------------------------------------------------------------------------
-// Orphan reaping — canonical daemon only. See docs/canon/singleton.md
-// §"Orphan reaping".
+// Orphan reaping — canonical daemon only. See
+// `website/docs/internals/architecture.md` §7.
 // ---------------------------------------------------------------------------
 
-/// Grace age below which a candidate is never reaped (canon: 60s).
+/// Grace age below which a candidate is never reaped.
 pub const REAP_GRACE_AGE_SECS: u64 = 60;
 
-/// Outcome of one reap sweep. Feeds the canon-mandated per-sweep summary log
-/// and the reaper health counters (canon singleton.md invariant 13): a sweep
+/// Outcome of one reap sweep. Feeds the per-sweep summary log
+/// and the reaper health counters: a sweep
 /// that found nothing eligible must be distinguishable from a sweep that
 /// could not see anything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -312,10 +327,9 @@ pub struct SweepReport {
     /// Kill attempts failing for any other reason.
     pub kill_failed: u32,
     /// Reaper visibility self-test at this sweep: PID 1 present in the raw
-    /// enumeration (canon §"Reaper visibility self-test").
+    /// enumeration.
     pub pid1_visible: bool,
-    /// Reaped orphans whose corpse files (socket + pid files) were removed
-    /// (canon §"Corpse cleanup", invariant 14).
+    /// Reaped orphans whose corpse files (socket + pid files) were removed.
     pub corpses_unlinked: u32,
 }
 
@@ -329,8 +343,8 @@ impl SweepReport {
 }
 
 /// Shared reaper health state — written by the canonical daemon's reap loop,
-/// read by the server's introspect handler. Backs canon singleton.md
-/// invariant 13 ("reaper capability is never silently degraded"): the
+/// read by the server's introspect handler. Backs the rule that reaper
+/// capability is never silently degraded: the
 /// visibility self-test verdict and OS-denied kill counts are observable via
 /// `comb check daemon`, `comb status`, and introspect `reaper`.
 #[derive(Debug, Default)]
@@ -361,9 +375,9 @@ impl ReaperHealth {
 }
 
 /// Run one reap sweep with injected boundaries. For each uid-owned process,
-/// `decide_reap` applies the canon exemption rules; orphans are killed via
+/// `decide_reap` applies the exemption rules; orphans are killed via
 /// `kill` (SIGTERM → 1s grace → SIGKILL in production). Evaluates the
-/// visibility self-test and logs the canon-mandated per-sweep summary at
+/// visibility self-test and logs the per-sweep summary at
 /// debug level. Returns the full report.
 pub fn reap_sweep_with(
     table: &dyn crate::boundaries::proc_table::ProcessTable,
@@ -392,7 +406,7 @@ pub fn reap_sweep_with(
                             "reaped orphan daemon"
                         );
                         report.reaped.push(candidate.pid);
-                        // Corpse cleanup (canon §"Corpse cleanup"): remove the
+                        // Corpse cleanup: remove the
                         // dead orphan's socket + pid files so existence-probing
                         // clients cannot re-latch onto the path.
                         if !socket.as_os_str().is_empty() && cleanup(&socket) {
@@ -435,7 +449,7 @@ pub fn reap_sweep_with(
 /// Remove a reaped orphan's corpse files: the socket itself and the sibling
 /// `pid` file. Probes first and NEVER unlinks a serving
 /// socket — a racing respawn that re-bound the path between kill and cleanup
-/// keeps its socket (canon §"Corpse cleanup", invariant 14). Returns true if
+/// keeps its socket. Returns true if
 /// anything was removed.
 pub fn cleanup_orphan_corpse(
     probe: &dyn crate::boundaries::socket::SocketProbe,
@@ -494,7 +508,7 @@ pub fn spawn_binary_self_watch<F: FnOnce() + Send + 'static>(on_change: F) -> st
     Ok(())
 }
 
-/// Self-watch poll interval (canon: 5s). The poll is the guarantee; the
+/// Self-watch poll interval. The poll is the guarantee; the
 /// fs-event watch is only the fast path.
 pub const SELF_WATCH_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -520,7 +534,7 @@ pub fn spawn_binary_self_watch_with<F: FnOnce() + Send + 'static>(
             .unwrap_or(0);
 
         // Watcher setup failure is a degradation, not a defeat: the poll
-        // below runs regardless (canon §"Self-supervision").
+        // below runs regardless.
         let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
         let watcher = if fs_events {
             match (notify::recommended_watcher(tx), exe.parent()) {
@@ -601,7 +615,7 @@ pub fn spawn_binary_self_watch_with<F: FnOnce() + Send + 'static>(
                     }
                     if Instant::now() >= next_poll {
                         next_poll = Instant::now() + poll_interval;
-                        if matches!(binary_newer_than(&exe, start_unix_ms), Ok(true)) {
+                        if binary_changed(&exe, start_unix_ms) {
                             tracing::info!(
                                 "daemon binary changed (mtime poll); initiating graceful shutdown"
                             );
@@ -624,14 +638,25 @@ pub fn spawn_binary_self_watch_with<F: FnOnce() + Send + 'static>(
     });
 }
 
-/// Block until `exe`'s mtime is newer than `start_unix_ms`, checking every
-/// `poll_interval`. Stat failures (e.g. deleted binary) are not a change.
+/// Block until `exe` has changed (see [`binary_changed`]), checking every
+/// `poll_interval`.
 fn poll_until_changed(exe: &Path, poll_interval: Duration, start_unix_ms: u64) {
     loop {
         std::thread::sleep(poll_interval);
-        if matches!(binary_newer_than(exe, start_unix_ms), Ok(true)) {
+        if binary_changed(exe, start_unix_ms) {
             return;
         }
+    }
+}
+
+/// The self-watch's test: `exe`'s mtime is newer than the process start, or
+/// `exe` is gone. Homebrew, Nix and mise install each version under its own
+/// directory and delete the old one, so the old path vanishes rather than
+/// changing. Other stat failures (permissions, say) are not a change.
+fn binary_changed(exe: &Path, start_unix_ms: u64) -> bool {
+    match binary_newer_than(exe, start_unix_ms) {
+        Ok(newer) => newer,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
@@ -655,7 +680,9 @@ pub fn binary_newer_than(binary: &Path, process_start_unix_ms: u64) -> std::io::
 pub fn supersede_existing(pid: u32, grace: Duration) -> std::io::Result<()> {
     let pid_t = pid as libc::pid_t;
 
-    if pid <= 1 || pid == std::process::id() {
+    // Above i32::MAX the cast is negative: kill() would signal a whole
+    // process group, or every process the user owns (-1).
+    if pid <= 1 || pid > i32::MAX as u32 || pid == std::process::id() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("refusing to kill pid {pid}"),

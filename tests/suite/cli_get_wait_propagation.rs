@@ -13,9 +13,8 @@
 
 use crate::common::daemon::isolate;
 use beachcomber::cache::Cache;
-use beachcomber::cache::Schedule;
+use beachcomber::provider::Schedule;
 use beachcomber::provider::Value;
-use beachcomber::server::Server;
 use libbeachcomber::resolve::Fetch;
 use libbeachcomber::{Client, ClientConfig, Wait};
 use std::collections::HashMap;
@@ -44,7 +43,14 @@ async fn setup_stale() -> (TempDir, std::path::PathBuf) {
     let mut fields = HashMap::new();
     fields.insert("name".to_string(), Value::String("stale-seed".to_string()));
     fields.insert("short".to_string(), Value::String("stale".to_string()));
-    cache.put_source("hostname", None, "host", fields, Schedule::poll(0, 1));
+    cache.put_source(
+        "hostname",
+        None,
+        "host",
+        fields,
+        &Schedule::poll(0, 1),
+        None,
+    );
 
     // The entry must reach elapsed().as_secs() > 0 to count as stale, i.e. a
     // full second of clock. Both tests run on a paused clock (`start_paused`):
@@ -56,7 +62,7 @@ async fn setup_stale() -> (TempDir, std::path::PathBuf) {
     tokio::time::advance(std::time::Duration::from_secs(2)).await;
     tokio::time::resume();
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     // `spawn` binds the socket synchronously — it is connectable on return.
     server.spawn().expect("server binds socket");
     (tmp, sock)

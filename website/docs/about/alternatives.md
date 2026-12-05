@@ -67,7 +67,7 @@ All of these are independently computing the same answers to the same questions.
 
 **What beachcomber does that watchman doesn't:** Watchman knows files changed; it doesn't know what a git branch is, what battery percentage means, or how to assemble prompt data. It's plumbing, not porcelain. beachcomber caches interpreted state and serves it to consumers.
 
-**Integration potential:** beachcomber could use watchman as a filesystem event backend instead of raw FSEvents/inotify. The tradeoff: watchman is a heavy dependency (C++ daemon, 88MB+ baseline memory) with its own failure modes. beachcomber already uses the `notify` crate which talks to FSEvents/inotify directly — simpler and lighter.
+**Integration potential:** beachcomber could use watchman as a filesystem event backend instead of raw FSEvents/inotify. The tradeoff: watchman is a heavy dependency (C++ daemon, 88MB+ baseline memory) with its own failure modes. beachcomber talks to FSEvents directly on macOS and inotify via `notify` on Linux — simpler and lighter.
 
 **Relationship:** Complementary, not competitive. Different layers of the stack. beachcomber operates at a higher abstraction level.
 
@@ -101,15 +101,16 @@ All of these are independently computing the same answers to the same questions.
 
 **Daemon proposal:** A detailed daemon design exists (nickwb's gist, 2020) with Unix socket architecture, targeting 16ms render budget. A proof-of-concept repo exists. Neither has shipped. The daemon would be architecturally similar to beachcomber.
 
-**Relationship to beachcomber:** Starship is the highest-value integration target. It's the most popular prompt but has no caching and no daemon. beachcomber is exactly the missing piece — starship could query beachcomber's socket for git/battery/hostname instead of computing everything from scratch on every prompt. Today's workaround: starship invokes gitoxide every time. With beachcomber: starship reads pre-cached state in 15µs.
+**Relationship to beachcomber:** Starship is the highest-value integration target. It's the most popular prompt but has no caching and no daemon. beachcomber is exactly the missing piece — starship could query beachcomber's socket for git/battery/hostname instead of computing everything from scratch on every prompt. Today's workaround: starship invokes gitoxide every time. With beachcomber: starship reads pre-cached state, and the cost does not grow with the repository.
 
 **Key numbers:**
 
 | | Starship (no cache) | beachcomber + Starship |
 |---|---|---|
-| Git status per prompt | 1-5ms (small repo), 200ms+ (large) | 15µs (cache read) |
-| Battery per prompt | 5-10ms (subprocess) | 15µs (cache read) |
-| Total prompt cost | 5-50ms | `<100µs` |
+| Git status per prompt | 1-5ms (small repo), 200ms+ (large) | about 36 µs on a kept-open session; one `comb` process (about 4.4 ms, mostly start) from a `[custom]` module |
+| Battery per prompt | 5-10ms (subprocess) | the same cache read |
+
+The beachcomber figures were measured on an Apple M2 Max MacBook Pro (12 cores, 32 GB, arm64) ([Performance](../internals/performance.md#round-5-the-warm-read)).
 
 ---
 

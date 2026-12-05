@@ -86,9 +86,8 @@ fn parse_options<T: serde::de::DeserializeOwned + Default>(
 /// # Safety
 /// `options_json` must be NULL or a valid pointer to a NUL-terminated string.
 unsafe fn build_client(options_json: *const c_char) -> Result<libbeachcomber::Client, FfiError> {
-    let raw = (!options_json.is_null())
-        .then(|| unsafe { CStr::from_ptr(options_json) }.to_string_lossy());
-    let options: ClientOptions = parse_options(raw.as_deref())?;
+    let raw = unsafe { optional_str(options_json) }?;
+    let options: ClientOptions = parse_options(raw)?;
 
     if options.timeout_ms == Some(0) {
         return Err(FfiError::new(
@@ -126,7 +125,7 @@ unsafe fn build_client(options_json: *const c_char) -> Result<libbeachcomber::Cl
 /// | `timeout_ms`         | 250                         | how long one read or write may take; at least 1 |
 /// | `connect_timeout_ms` | 1500                        | how long connecting keeps retrying; 0 is one attempt |
 /// | `autostart`          | `true`                      | start a daemon when none answers an auto-discovered socket |
-/// | `exec`               | `false`                     | whether a template this client renders (`bc_get`, `bc_eval`) may call `exec()` |
+/// | `exec`               | `false`                     | whether a template this client renders (`bc_get`, `bc_eval`) may call `_.exec()` |
 ///
 /// These defaults are the only ones: an SDK passes on what its caller gave
 /// and adds none of its own. A key not in this table is refused. Never
@@ -138,7 +137,10 @@ unsafe fn build_client(options_json: *const c_char) -> Result<libbeachcomber::Cl
 /// `options_json` must be NULL or a valid pointer to a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bc_client_new(options_json: *const c_char) -> *mut BcClient {
-    let state = unsafe { build_client(options_json) }.map(Arc::new);
+    let state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        unsafe { build_client(options_json) }.map(Arc::new)
+    }))
+    .unwrap_or_else(|_| Err(FfiError::new(kind::PANIC, "panic in bc_client_new")));
     Box::into_raw(Box::new(BcClient { state }))
 }
 
@@ -176,6 +178,12 @@ struct GetOptions {
 /// `client` must be a valid, non-null pointer previously returned by
 /// [`bc_client_new`], not yet freed.
 unsafe fn client_ref<'a>(client: *mut BcClient) -> Result<&'a libbeachcomber::Client, FfiError> {
+    if client.is_null() {
+        return Err(FfiError::new(
+            kind::PARSE_ERROR,
+            "required argument 'client' is NULL",
+        ));
+    }
     let handle = unsafe { &*client };
     handle
         .state
@@ -191,6 +199,12 @@ unsafe fn client_ref<'a>(client: *mut BcClient) -> Result<&'a libbeachcomber::Cl
 /// `client` must be a valid, non-null pointer previously returned by
 /// [`bc_client_new`], not yet freed.
 unsafe fn client_arc(client: *mut BcClient) -> Result<Arc<libbeachcomber::Client>, FfiError> {
+    if client.is_null() {
+        return Err(FfiError::new(
+            kind::PARSE_ERROR,
+            "required argument 'client' is NULL",
+        ));
+    }
     let handle = unsafe { &*client };
     handle.state.as_ref().map(Arc::clone).map_err(|e| e.clone())
 }
@@ -229,6 +243,7 @@ unsafe fn optional_str<'a>(ptr: *const c_char) -> Result<Option<&'a str>, FfiErr
 
 /// Recognised keys of `bc_introspect`'s `options_json` argument.
 #[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct IntrospectOptions {
     duration_secs: Option<u64>,
 }
@@ -351,11 +366,17 @@ pub unsafe extern "C" fn bc_hello(client: *mut BcClient) -> *mut c_char {
 /// supplied": the call renders with the calling process's environment, as
 /// `comb` does ([`libbeachcomber::env::process`]). Values must be strings.
 fn parse_env_json(json: Option<&str>) -> Result<HashMap<String, String>, FfiError> {
-    match json {
-        None => Ok(libbeachcomber::env::process()),
-        Some(s) => serde_json::from_str(s)
-            .map_err(|e| FfiError::new(kind::PARSE_ERROR, format!("malformed env_json: {e}"))),
-    }
+    Ok(given_env(json)?.unwrap_or_else(libbeachcomber::env::process))
+}
+
+/// [`parse_env_json`] without reading the process environment: `None` for
+/// NULL, so a read can read it only if it renders ([`libbeachcomber::env::Lazy`]).
+fn given_env(json: Option<&str>) -> Result<Option<HashMap<String, String>>, FfiError> {
+    json.map(|s| {
+        serde_json::from_str(s)
+            .map_err(|e| FfiError::new(kind::PARSE_ERROR, format!("malformed env_json: {e}")))
+    })
+    .transpose()
 }
 
 /// The directory a resolution addresses: NULL is the global entry, as
@@ -380,7 +401,9 @@ unsafe fn resolution_dir(cwd: *const c_char) -> Result<(String, Slot), FfiError>
 struct ReadInputs {
     cwd: String,
     slot: Slot,
-    env: HashMap<String, String>,
+    /// The caller's `env_json`; `None` reads the process's, if needed.
+    env: Option<HashMap<String, String>>,
+    process_env: libbeachcomber::env::Lazy,
     options: GetOptions,
 }
 
@@ -396,7 +419,8 @@ impl ReadInputs {
         Ok(Self {
             cwd,
             slot,
-            env: parse_env_json(unsafe { optional_str(env_json) }?)?,
+            env: given_env(unsafe { optional_str(env_json) }?)?,
+            process_env: Default::default(),
             options,
         })
     }
@@ -404,7 +428,10 @@ impl ReadInputs {
     fn inputs(&self, allow_exec: bool) -> Inputs<'_> {
         Inputs {
             cwd: &self.cwd,
-            env: &self.env,
+            env: match &self.env {
+                Some(env) => env,
+                None => &self.process_env,
+            },
             slot: self.slot.clone(),
             force: self.options.force.unwrap_or_default(),
             wait: self.options.wait.unwrap_or_default(),
@@ -457,7 +484,7 @@ fn get_value(
 /// deadline is the client's `timeout_ms` plus the `wait`; `"forever"` has
 /// none. A key not in this table, or a `wait` that is neither, is a
 /// `parse_error`.
-/// `exec()` inside a template runs only on a client created with
+/// `_.exec()` inside a template runs only on a client created with
 /// `{"exec":true}`; otherwise it fails with `exec() is disabled in this
 /// context`.
 ///
@@ -492,7 +519,7 @@ pub unsafe extern "C" fn bc_get(
 /// value is `none` or undefined is absent: `data: null`, as a miss is for
 /// [`bc_get`].
 ///
-/// `cwd`, `env_json` and `exec()` behave as for [`bc_get`].
+/// `cwd`, `env_json` and `_.exec()` behave as for [`bc_get`].
 ///
 /// # Safety
 /// `client` must be a valid pointer from [`bc_client_new`]; `template_str`
@@ -529,7 +556,7 @@ pub unsafe extern "C" fn bc_eval(
 /// reason short of allocation failure.
 pub struct BcSession {
     state: Mutex<Result<libbeachcomber::Session, FfiError>>,
-    /// Whether the client it was opened on allows `exec()` ([`bc_get`]).
+    /// Whether the client it was opened on allows `_.exec()` ([`bc_get`]).
     allow_exec: bool,
 }
 
@@ -546,6 +573,12 @@ pub struct BcSession {
 unsafe fn session_lock<'a>(
     session: *mut BcSession,
 ) -> Result<std::sync::MutexGuard<'a, Result<libbeachcomber::Session, FfiError>>, FfiError> {
+    if session.is_null() {
+        return Err(FfiError::new(
+            kind::PARSE_ERROR,
+            "required argument 'session' is NULL",
+        ));
+    }
     let handle = unsafe { &*session };
     match handle.state.try_lock() {
         Ok(guard) => Ok(guard),
@@ -567,9 +600,18 @@ unsafe fn session_lock<'a>(
 /// [`bc_client_new`], not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bc_session_open(client: *mut BcClient) -> *mut BcSession {
-    let client = unsafe { client_ref(client) };
-    let allow_exec = client.as_ref().is_ok_and(|c| c.allow_exec());
-    let state = client.and_then(|c| c.session().map_err(FfiError::from));
+    let (state, allow_exec) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let client = unsafe { client_ref(client) };
+        let allow_exec = client.as_ref().is_ok_and(|c| c.allow_exec());
+        let state = client.and_then(|c| c.session().map_err(FfiError::from));
+        (state, allow_exec)
+    }))
+    .unwrap_or_else(|_| {
+        (
+            Err(FfiError::new(kind::PANIC, "panic in bc_session_open")),
+            false,
+        )
+    });
     Box::into_raw(Box::new(BcSession {
         state: Mutex::new(state),
         allow_exec,
@@ -608,8 +650,8 @@ pub unsafe extern "C" fn bc_session_get(
     call_ffi(move || {
         let key = unsafe { required_str(key, "key") }?;
         let options = parse_options(unsafe { optional_str(options_json) }?)?;
-        let allow_exec = unsafe { &*session }.allow_exec;
         let mut guard = unsafe { session_lock(session) }?;
+        let allow_exec = unsafe { &*session }.allow_exec;
         let sess = guard.as_mut().map_err(|e| e.clone())?;
         let dir = match (cwd.is_null(), sess.context()) {
             (true, Some(dir)) => (dir.to_string(), Slot::Path(dir.to_string())),
@@ -648,6 +690,130 @@ pub unsafe extern "C" fn bc_session_put(
         let sess = guard.as_mut().map_err(|e| e.clone())?;
         sess.put(key, data, ttl, path, persist)?;
         Ok(serde_json::Value::Null)
+    })
+}
+
+/// The keys of `bc_io`'s and `bc_session_io`'s `options_json` argument:
+/// `bc_get`'s `force` and `wait`, and the put's `ttl` and `persist`.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct IoOptions {
+    force: Option<bool>,
+    wait: Option<Wait>,
+    /// `comb put --ttl`.
+    ttl: Option<String>,
+    /// `comb put --persist`.
+    persist: Option<bool>,
+}
+
+/// `bc_io` and `bc_session_io`: `libbeachcomber::io::io` on `sess`.
+///
+/// # Safety
+/// The pointers must be NULL or NUL-terminated, `put_key`, `get_key` and
+/// `json_input` non-null.
+unsafe fn io_on(
+    sess: &mut libbeachcomber::Session,
+    allow_exec: bool,
+    dir: (String, Slot),
+    args: [*const c_char; 5],
+) -> Result<serde_json::Value, FfiError> {
+    let [put_key, get_key, json_input, env_json, options_json] = args;
+    let put_key = unsafe { required_str(put_key, "put_key") }?;
+    let get_key = unsafe { required_str(get_key, "get_key") }?;
+    let text = unsafe { required_str(json_input, "json_input") }?;
+    let o: IoOptions = parse_options(unsafe { optional_str(options_json) }?)?;
+    let path = match &dir.1 {
+        Slot::Path(p) => Some(p.clone()),
+        _ => None,
+    };
+    let put = libbeachcomber::io::Put {
+        ttl: o.ttl.as_deref(),
+        persist: o.persist.unwrap_or_default(),
+        path: path.as_deref(),
+    };
+    let get = GetOptions {
+        force: o.force,
+        wait: o.wait,
+    };
+    let read = unsafe { ReadInputs::new(dir, env_json, get) }?;
+    let value = libbeachcomber::io::io(sess, text, put_key, get_key, put, &read.inputs(allow_exec))
+        .map_err(|e| match e {
+            libbeachcomber::io::IoError::Prepare(m) => FfiError::new(kind::PARSE_ERROR, m),
+            libbeachcomber::io::IoError::Resolve(e) => e.into(),
+        })?;
+    Ok(value.unwrap_or(serde_json::Value::Null))
+}
+
+/// `comb io`: put `json_input` (a JSON object) at `put_key`, then read
+/// `get_key` on the same connection with the input bound as `input` in every
+/// template. `{field}` in either key is filled from the input's top-level
+/// string or number `field`; a missing one is an error and stores nothing.
+/// Input that is not a JSON object stores nothing and the read goes on.
+/// `cwd` and `env_json` are as for [`bc_get`] and address the put as well
+/// (NULL: the global entry); `options_json` takes [`bc_get`]'s `force` and
+/// `wait` and the put's `ttl` and `persist`. Answers what `bc_get` answers.
+///
+/// # Safety
+/// `client` must be a valid pointer from [`bc_client_new`]; `put_key`,
+/// `get_key` and `json_input` must be non-null and NUL-terminated; `cwd`,
+/// `env_json` and `options_json` must be NULL or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bc_io(
+    client: *mut BcClient,
+    put_key: *const c_char,
+    get_key: *const c_char,
+    json_input: *const c_char,
+    cwd: *const c_char,
+    env_json: *const c_char,
+    options_json: *const c_char,
+) -> *mut c_char {
+    call_ffi(move || {
+        let c = unsafe { client_ref(client) }?;
+        let mut sess = c.session()?;
+        let dir = unsafe { resolution_dir(cwd) }?;
+        unsafe {
+            io_on(
+                &mut sess,
+                c.allow_exec(),
+                dir,
+                [put_key, get_key, json_input, env_json, options_json],
+            )
+        }
+    })
+}
+
+/// [`bc_io`] on this session's persistent connection; a NULL `cwd` is the
+/// session's directory ([`bc_session_set_context`]), as for [`bc_session_get`].
+///
+/// # Safety
+/// `session` must be a valid pointer from [`bc_session_open`]; the rest as
+/// for [`bc_io`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bc_session_io(
+    session: *mut BcSession,
+    put_key: *const c_char,
+    get_key: *const c_char,
+    json_input: *const c_char,
+    cwd: *const c_char,
+    env_json: *const c_char,
+    options_json: *const c_char,
+) -> *mut c_char {
+    call_ffi(move || {
+        let mut guard = unsafe { session_lock(session) }?;
+        let allow_exec = unsafe { &*session }.allow_exec;
+        let sess = guard.as_mut().map_err(|e| e.clone())?;
+        let dir = match (cwd.is_null(), sess.context()) {
+            (true, Some(dir)) => (dir.to_string(), Slot::Path(dir.to_string())),
+            _ => unsafe { resolution_dir(cwd) }?,
+        };
+        unsafe {
+            io_on(
+                sess,
+                allow_exec,
+                dir,
+                [put_key, get_key, json_input, env_json, options_json],
+            )
+        }
     })
 }
 
@@ -731,7 +897,7 @@ pub struct BcWatch {
 /// both the directory every subscription is opened at and the one every
 /// re-resolution runs in, and NULL watches the global entry. `env_json` is
 /// nullable: NULL renders with the calling process's environment, as `comb` does.
-/// `exec()` inside a template runs only on a client created with
+/// `_.exec()` inside a template runs only on a client created with
 /// `{"exec":true}`.
 ///
 /// Returns NULL only when the process is out of memory or of file
@@ -751,7 +917,7 @@ pub unsafe extern "C" fn bc_watch_open(
     cwd: *const c_char,
     env_json: *const c_char,
 ) -> *mut BcWatch {
-    let state = (|| {
+    let state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let c = unsafe { client_arc(client) }?;
         let key = unsafe { required_str(key, "key") }?;
         let (cwd, slot) = unsafe { resolution_dir(cwd) }?;
@@ -768,7 +934,8 @@ pub unsafe extern "C" fn bc_watch_open(
             now: std::time::SystemTime::now(),
         };
         ResolvedWatch::open_owned(c, key, &inputs).map_err(FfiError::from)
-    })();
+    }))
+    .unwrap_or_else(|_| Err(FfiError::new(kind::PANIC, "panic in bc_watch_open")));
     // A watch that never opened has no wait to end, but a cancel still
     // changes what every later `bc_watch_next` answers, so it has a handle of
     // its own.
@@ -822,6 +989,12 @@ pub unsafe extern "C" fn bc_watch_open(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bc_watch_next(w: *mut BcWatch, timeout_ms: i32) -> *mut c_char {
     call_watch_next(move || {
+        if w.is_null() {
+            return Err(FfiError::new(
+                kind::PARSE_ERROR,
+                "required argument 'watch' is NULL",
+            ));
+        }
         let handle = unsafe { &*w };
         if handle.cancel.is_cancelled() {
             return Ok(WatchOutcome::Cancelled);

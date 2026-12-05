@@ -1,6 +1,6 @@
 # Maintainer: NavistAu <github@navistau.io>
 pkgname=beachcomber
-pkgver=0.10.1
+pkgver=0.11.0
 pkgrel=1
 pkgdesc="Daemon that caches shell environment state for instant prompt rendering"
 arch=('x86_64' 'aarch64')
@@ -21,7 +21,7 @@ build() {
     cd "$pkgname-$pkgver"
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
-    cargo build --frozen --release
+    cargo build --frozen --release -p beachcomber -p libbeachcomber-ffi
 }
 
 check() {
@@ -34,5 +34,7 @@ check() {
 package() {
     cd "$pkgname-$pkgver"
     install -Dm755 "target/release/comb" "$pkgdir/usr/bin/comb"
+    install -Dm644 "target/release/libbeachcomber.so" "$pkgdir/usr/lib/libbeachcomber.so"
+    install -Dm644 "libbeachcomber-ffi/include/beachcomber.h" "$pkgdir/usr/include/beachcomber.h"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

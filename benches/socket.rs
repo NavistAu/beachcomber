@@ -55,7 +55,7 @@ impl TestServer {
             sock_clone,
             cache,
             registry,
-            Some(handle),
+            handle,
             Arc::new(WatcherRegistry::new()),
         );
         rt.spawn(async move { server.run().await.unwrap() });
@@ -91,7 +91,7 @@ fn bench_socket_roundtrip_cold(c: &mut Criterion) {
                     now: std::time::SystemTime::now(),
                 };
                 let value = resolve("hostname.name", &inputs, &mut session).unwrap();
-                criterion::black_box(value);
+                std::hint::black_box(value);
             }
         })
     });
@@ -111,7 +111,7 @@ fn bench_socket_roundtrip_text(c: &mut Criterion) {
                     value.as_ref(),
                     libbeachcomber::render::Format::Text,
                 );
-                criterion::black_box(text);
+                std::hint::black_box(text);
             }
         })
     });
@@ -127,7 +127,7 @@ fn bench_socket_refresh(c: &mut Criterion) {
             async move {
                 let client = Client::new(sock);
                 let resp = client.refresh("hostname", None).unwrap();
-                criterion::black_box(resp);
+                std::hint::black_box(resp);
             }
         })
     });
@@ -153,7 +153,7 @@ fn bench_sequential_gets(c: &mut Criterion) {
                     writer.write_all(req).await.unwrap();
                     let mut line = String::new();
                     reader.read_line(&mut line).await.unwrap();
-                    criterion::black_box(&line);
+                    std::hint::black_box(&line);
                     line.clear();
                 }
             }
@@ -172,15 +172,47 @@ fn bench_socket_session_gets(c: &mut Criterion) {
                 let mut session = lib_client(sock).session().unwrap();
                 for _ in 0..10 {
                     let resp = session.get("hostname.name", None).unwrap();
-                    criterion::black_box(resp);
+                    std::hint::black_box(resp);
                 }
             }
         })
     });
 }
 
+/// The read a prompt makes: a kept-open `Session` reading a path-scoped key
+/// (`git.branch` in a repository) against a warm daemon. Client resolution,
+/// the daemon's path handling and the climb are all in it, so a slowdown in
+/// any of them shows here.
+fn bench_session_get_at_path(c: &mut Criterion) {
+    let server = TestServer::new();
+    let repo = server._tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(init.success(), "git init");
+    let mut session = lib_client(server.sock.clone()).session().unwrap();
+    session.set_context(repo.to_str().unwrap()).unwrap();
+    // Warm: the first read runs the provider (cold miss).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while session.get("git.branch", None).unwrap().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "git.branch never warmed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    c.bench_function("session_get_git_branch_at_path", |b| {
+        b.iter(|| std::hint::black_box(session.get("git.branch", None).unwrap()))
+    });
+}
+
 criterion_group!(
     benches,
+    bench_session_get_at_path,
     bench_socket_roundtrip_cold,
     bench_socket_roundtrip_text,
     bench_socket_refresh,

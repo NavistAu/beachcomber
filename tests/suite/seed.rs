@@ -7,7 +7,7 @@
 //! assumption `tests/suite/path_chain.rs` makes.
 
 use crate::common::daemon::isolate;
-use beachcomber::cache::{Cache, Layers};
+use beachcomber::cache::{Cache, Layers, Origin};
 use beachcomber::config::Config;
 use beachcomber::provider::Value as CacheValue;
 use beachcomber::provider::registry::ProviderRegistry;
@@ -45,9 +45,10 @@ impl Env {
 
         let cfg_dir = cfg.path().join("beachcomber");
         std::fs::create_dir_all(cfg_dir.join("conf.d")).unwrap();
-        std::fs::write(cfg_dir.join("config.toml"), main).unwrap();
+        use crate::common::config::stamped;
+        std::fs::write(cfg_dir.join("config.toml"), stamped(main)).unwrap();
         for (name, body) in drop_ins {
-            std::fs::write(cfg_dir.join("conf.d").join(name), body).unwrap();
+            std::fs::write(cfg_dir.join("conf.d").join(name), stamped(body)).unwrap();
         }
 
         // The daemon writes its managed defaults before it composes its
@@ -121,11 +122,10 @@ impl Env {
     }
 }
 
-/// Rewrite a config file and stamp its mtime into the future, so the watch's
-/// poll sees the change whatever the clock's granularity.
+/// Rewrite a config file in one rename, stamped into the future, so the watch's
+/// poll sees the change whatever the clock's granularity, and sees it once.
 pub(crate) fn rewrite(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    crate::common::mtime::touch_future(path);
+    crate::common::mtime::write_ahead(path, &crate::common::config::stamped(body));
 }
 
 pub(crate) async fn send_recv(
@@ -379,19 +379,25 @@ async fn a_leaf_named_path_in_a_template_is_data() {
     assert_eq!(data(&mut s, "git:template.path").await, json!("x"));
 }
 
-/// `Config::load` falls back to the default configuration when the composed
-/// file does not deserialize; `client` must not be able to reach that, nor let
-/// the seeding write what was never checked. This is the one test of the wiring
-/// from a refusal to the daemon not starting; the refusals themselves are
-/// `every_refusal_says_what_it_refuses` in `config_tests.rs`.
+/// A `[client]` that is no table is excised, and a decay out of range with
+/// it: the daemon starts on the rest, seeding nothing that was not checked.
+/// The errors themselves are `every_refusal_says_what_it_refuses` in
+/// `config_tests.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_that_is_not_a_table_stops_the_daemon_starting() {
+async fn a_client_that_is_not_a_table_is_excised_and_the_daemon_starts() {
     let e = Env::new(
         "client = \"oops\"\n\n[daemon.providers.git.cache._]\ndecay = 0\n",
         &[],
     );
+    // Without `[client]` the shipped template-only providers that carry an
+    // `enabled` (`ssh`, `gpg`, `kerberos`) have nothing to switch: a
+    // consequence, named in their own files, not what this is about.
+    let errors: Vec<String> = startup_errors()
+        .into_iter()
+        .filter(|e| !e.contains("defaults/"))
+        .collect();
     assert_eq!(
-        startup_errors(),
+        errors,
         vec![
             format!("{}: [client] must be a table", e.label("config.toml")),
             format!(
@@ -400,8 +406,19 @@ async fn a_client_that_is_not_a_table_stops_the_daemon_starting() {
             ),
         ]
     );
-    let (_h, ready) = e.start();
-    assert!(ready.await.is_err());
+    let _h = e.serve().await;
+    let mut s = e.connect().await;
+    assert_eq!(
+        data(&mut s, "git:cache._.decay").await,
+        serde_json::Value::Null,
+        "the decay is not seeded"
+    );
+    assert!(
+        data(&mut s, "git:template.last_commit_age_secs")
+            .await
+            .is_string(),
+        "the shipped files' templates stand: only config.toml's `client` is excised"
+    );
 }
 
 /// Decay is capped at 16, a conservative bound: 2^16 times the base lifespan is
@@ -511,9 +528,20 @@ async fn a_provider_decay_table_seeds_its_own_cache_facet() {
     );
     let load = ProviderRegistry::load(&config, &std::env::vars().collect());
     beachcomber::daemon::seed::seed_facets(&cache, &load.registry, load.seed);
-    assert_eq!(cache.resolve_decay("git", None), 2);
     assert_eq!(
-        cache.resolve_decay("hostname", None),
+        cache.resolve_decay(
+            "git",
+            &beachcomber::query::Dir::Global,
+            &beachcomber::query::Home::default()
+        ),
+        2
+    );
+    assert_eq!(
+        cache.resolve_decay(
+            "hostname",
+            &beachcomber::query::Dir::Global,
+            &beachcomber::query::Home::default()
+        ),
         beachcomber::scheduler::lifecycle::DEFAULT_DECAY,
         "a provider with no table of its own takes the default"
     );
@@ -683,16 +711,11 @@ fn a_reload_keeps_the_age_of_records_it_did_not_change() {
     let stamp = |namespace: &str, file: &str| {
         let entry = cache.get_entry(namespace, None).expect(namespace);
         let found = entry
-            .sources
+            .configs
             .iter()
-            .find(|(label, _)| label.ends_with(file))
+            .find(|(seeded, _)| seeded.ends_with(file))
             .map(|(_, records)| records.last_refreshed);
-        found.unwrap_or_else(|| {
-            panic!(
-                "no {file} records in {namespace}: {:?}",
-                entry.sources.keys()
-            )
-        })
+        found.unwrap_or_else(|| panic!("no {file} records in {namespace}: {:?}", entry.configs))
     };
     let untouched = stamp("other:template", "config.toml");
     let edited = stamp("scanline:template", "10-mine.toml");
@@ -705,7 +728,13 @@ fn a_reload_keeps_the_age_of_records_it_did_not_change() {
     reload(&cache, &handle, &sink, &mut last, layers());
 
     let title = cache
-        .read_merged("scanline:template", None, &[], &registry, Layers::All)
+        .read_merged(
+            "scanline:template",
+            &beachcomber::query::Dir::Global,
+            &[],
+            &registry,
+            Layers::All,
+        )
         .and_then(|read| read.fields.get("title").cloned());
     assert_eq!(
         title,
@@ -783,11 +812,12 @@ fn reload(
     beachcomber::daemon::seed::reload_providers(cache, handle, sink, last, loaded);
 }
 
-/// An invalid edit changes nothing: a reload refuses the layers when called
-/// directly, which is settled once the call returns. (The watch's gate
-/// reports no such edit at all; `config_watch.rs` tests that.)
+/// An edit with an error costs what the error names: the unknown key is
+/// excised, the edit's fine leaves applied, settled once the call returns.
+/// (A reload through the watch keeps a broken unit's last good definition;
+/// `config_watch.rs` tests that.)
 #[test]
-fn an_invalid_edit_is_rejected_and_the_next_valid_one_applied() {
+fn an_edit_with_an_error_applies_all_but_what_the_error_names() {
     let tmp = TempDir::new().unwrap();
     let cfg = tmp.path().join("config.toml");
     std::fs::write(&cfg, "").unwrap();
@@ -806,7 +836,13 @@ fn an_invalid_edit_is_rejected_and_the_next_valid_one_applied() {
     beachcomber::daemon::seed::seed_facets(&cache, &registry, load.seed);
     let leaf = |name: &str| {
         cache
-            .read_merged("scanline:template", None, &[], &registry, Layers::All)
+            .read_merged(
+                "scanline:template",
+                &beachcomber::query::Dir::Global,
+                &[],
+                &registry,
+                Layers::All,
+            )
             .and_then(|read| read.fields.get(name).cloned())
     };
     assert_eq!(leaf("title"), Some(CacheValue::String("t1".into())));
@@ -836,22 +872,28 @@ fn an_invalid_edit_is_rejected_and_the_next_valid_one_applied() {
         },
     );
 
-    std::fs::write(&drop_in, RESEED_INVALID).unwrap();
-    crate::common::mtime::touch_future(&drop_in);
+    // Each edit is written beside and renamed in: the watch must never read
+    // a file truncated and not yet rewritten, an empty and valid layer.
+    let edit = |body: &str| {
+        let part = tmp.path().join("10-mine.toml.part");
+        std::fs::write(&part, body).unwrap();
+        std::fs::rename(&part, &drop_in).unwrap();
+        crate::common::mtime::touch_future(&drop_in);
+    };
+    edit(RESEED_INVALID);
     reload(&cache, &handle, &sink, &mut last, layers());
     assert_eq!(
         leaf("title"),
-        Some(CacheValue::String("t1".into())),
-        "an invalid edit applies nothing — not even the leaves of it that are fine"
+        Some(CacheValue::String("t2".into())),
+        "the leaves of it that are fine apply"
     );
     assert_eq!(
         leaf("version"),
         Some(CacheValue::String("v1".into())),
-        "and leaves the rest of the previous seed alone"
+        "and the rest of the seed stands"
     );
 
-    std::fs::write(&drop_in, RESEED_V2).unwrap();
-    crate::common::mtime::touch_future(&drop_in);
+    edit(RESEED_V2);
     rx.recv_timeout(Duration::from_secs(3))
         .expect("a valid edit after the invalid one is reported");
     assert_eq!(
@@ -964,9 +1006,8 @@ fn removing_a_put_template_shows_the_seeded_one() {
         .reseed_static(
             "p:template",
             None,
-            "config:",
             vec![(
-                "config:/x/10.toml".to_string(),
+                beachcomber::cache::Origin::Config("/x/10.toml".into()),
                 template_tree("seeded", "t"),
             )],
         )
@@ -975,7 +1016,7 @@ fn removing_a_put_template_shows_the_seeded_one() {
         .write_static(
             "p:template",
             None,
-            "put",
+            &beachcomber::cache::Origin::Put,
             "version",
             CacheValue::String("mine".into()),
             None,
@@ -983,7 +1024,13 @@ fn removing_a_put_template_shows_the_seeded_one() {
         .unwrap();
     let version = || {
         cache
-            .read_merged("p:template", None, &[], &registry, Layers::All)
+            .read_merged(
+                "p:template",
+                &beachcomber::query::Dir::Global,
+                &[],
+                &registry,
+                Layers::All,
+            )
             .and_then(|r| r.fields.get("version").cloned())
     };
     assert_eq!(version(), Some(CacheValue::String("mine".into())));
@@ -1001,7 +1048,7 @@ fn a_reseed_keeps_a_put_template_on_top() {
         .write_static(
             "p:template",
             None,
-            "put",
+            &beachcomber::cache::Origin::Put,
             "version",
             CacheValue::String("mine".into()),
             None,
@@ -1011,15 +1058,20 @@ fn a_reseed_keeps_a_put_template_on_top() {
         .reseed_static(
             "p:template",
             None,
-            "config:",
             vec![(
-                "config:/x/10.toml".to_string(),
+                beachcomber::cache::Origin::Config("/x/10.toml".into()),
                 template_tree("seeded", "t"),
             )],
         )
         .unwrap();
     let read = cache
-        .read_merged("p:template", None, &[], &registry, Layers::All)
+        .read_merged(
+            "p:template",
+            &beachcomber::query::Dir::Global,
+            &[],
+            &registry,
+            Layers::All,
+        )
         .unwrap();
     assert_eq!(
         read.fields.get("version"),
@@ -1032,7 +1084,13 @@ fn a_reseed_keeps_a_put_template_on_top() {
     // The seed is stored beneath the put, not skipped.
     cache.remove_put("p:template", None, "version");
     let read = cache
-        .read_merged("p:template", None, &[], &registry, Layers::All)
+        .read_merged(
+            "p:template",
+            &beachcomber::query::Dir::Global,
+            &[],
+            &registry,
+            Layers::All,
+        )
         .unwrap();
     assert_eq!(
         read.fields.get("version"),
@@ -1060,14 +1118,13 @@ fn a_re_seed_never_shows_a_gap_to_a_concurrent_read() {
     let cache = Arc::new(Cache::new());
     let registry = Arc::new(crate::common::registry::with_shipped_defaults());
     registry.register_static("scanline:template");
-    let label = "config:/x/10-mine.toml".to_string();
+    let label = beachcomber::cache::Origin::Config("/x/10-mine.toml".into());
 
     const SWAPS: u64 = 500;
     cache
         .reseed_static(
             "scanline:template",
             None,
-            "config:",
             vec![(label.clone(), template_tree("v1", "t1"))],
         )
         .unwrap();
@@ -1080,7 +1137,13 @@ fn a_re_seed_never_shows_a_gap_to_a_concurrent_read() {
             let mut reads = 0u64;
             while !stop.load(Ordering::Relaxed) {
                 let read = cache
-                    .read_merged("scanline:template", None, &[], &registry, Layers::All)
+                    .read_merged(
+                        "scanline:template",
+                        &beachcomber::query::Dir::Global,
+                        &[],
+                        &registry,
+                        Layers::All,
+                    )
                     .expect("the namespace is never empty");
                 assert!(
                     read.fields.contains_key("version"),
@@ -1108,10 +1171,12 @@ fn a_re_seed_never_shows_a_gap_to_a_concurrent_read() {
             .reseed_static(
                 "scanline:template",
                 None,
-                "config:",
                 vec![(label.clone(), template_tree("v1", &format!("t{i}")))],
             )
             .unwrap();
+        if i % 16 == 0 {
+            std::thread::yield_now();
+        }
     }
     stop.store(true, Ordering::Relaxed);
     let reads = reader.join().unwrap();
@@ -1131,9 +1196,10 @@ fn a_re_seed_never_shows_a_gap_to_a_concurrent_read() {
 fn every_file_keeps_its_record_and_the_last_file_answers() {
     let cache = Cache::new();
     let registry = crate::common::registry::with_shipped_defaults();
-    let defaults = "config:/c/defaults/aws.toml";
-    let main = "config:/c/config.toml";
-    let drop_in = "config:/c/conf.d/10-mine.toml";
+    let config = |file: &str| Origin::Config(file.into());
+    let defaults = config("/c/defaults/aws.toml");
+    let main = config("/c/config.toml");
+    let drop_in = config("/c/conf.d/10-mine.toml");
     let tree = |v: &str| {
         CacheValue::Object(HashMap::from([(
             "profile".to_string(),
@@ -1144,26 +1210,36 @@ fn every_file_keeps_its_record_and_the_last_file_answers() {
         .reseed_static(
             "aws:template",
             None,
-            "config:",
             vec![
-                (defaults.into(), tree("from-defaults")),
-                (main.into(), tree("from-main")),
-                (drop_in.into(), tree("from-drop-in")),
+                (defaults.clone(), tree("from-defaults")),
+                (main.clone(), tree("from-main")),
+                (drop_in.clone(), tree("from-drop-in")),
             ],
         )
         .unwrap();
 
     let read = cache
-        .read_merged("aws:template", None, &[], &registry, Layers::All)
+        .read_merged(
+            "aws:template",
+            &beachcomber::query::Dir::Global,
+            &[],
+            &registry,
+            Layers::All,
+        )
         .unwrap();
     assert_eq!(
         read.fields["profile"],
         CacheValue::String("from-drop-in".into())
     );
-    assert_eq!(&*read.records["profile"].source, drop_in);
+    assert_eq!(read.records["profile"].source, drop_in);
 
     let labels: Vec<String> = cache
-        .layer_stacks("aws", None, &[])
+        .layer_stacks(
+            "aws",
+            &beachcomber::query::Dir::Global,
+            &[],
+            &beachcomber::query::Home::from_env(),
+        )
         .into_iter()
         .filter(|(tail, _)| tail == "profile")
         .map(|(_, record)| record.label)
@@ -1189,11 +1265,17 @@ fn every_file_keeps_its_record_and_the_last_file_answers() {
         .reseed_static(
             "*:cache",
             None,
-            "config:",
-            vec![(defaults.into(), decay(4)), (main.into(), decay(6))],
+            vec![(defaults, decay(4)), (main, decay(6))],
         )
         .unwrap();
-    assert_eq!(cache.resolve_decay("git", None), 6);
+    assert_eq!(
+        cache.resolve_decay(
+            "git",
+            &beachcomber::query::Dir::Global,
+            &beachcomber::query::Home::default()
+        ),
+        6
+    );
 }
 
 #[test]
@@ -1204,13 +1286,12 @@ fn a_refused_write_leaves_the_previous_seed_untouched() {
     // have landed, nor the previous seed have gone.
     let cache = Cache::new();
     let registry = crate::common::registry::with_shipped_defaults();
-    let old = "config:/x/old.toml".to_string();
+    let old = beachcomber::cache::Origin::Config("/x/old.toml".into());
 
     cache
         .reseed_static(
             "hostname",
             None,
-            "config:",
             vec![(
                 old.clone(),
                 CacheValue::Object(HashMap::from([(
@@ -1225,17 +1306,16 @@ fn a_refused_write_leaves_the_previous_seed_untouched() {
         .reseed_static(
             "hostname",
             None,
-            "config:",
             vec![
                 (
-                    "config:/x/new.toml".to_string(),
+                    beachcomber::cache::Origin::Config("/x/new.toml".into()),
                     CacheValue::Object(HashMap::from([(
                         "other".to_string(),
                         CacheValue::String("new".into()),
                     )])),
                 ),
                 (
-                    "config:/x/new.toml".to_string(),
+                    beachcomber::cache::Origin::Config("/x/new.toml".into()),
                     CacheValue::String("boom".into()),
                 ),
             ],
@@ -1244,7 +1324,13 @@ fn a_refused_write_leaves_the_previous_seed_untouched() {
     assert!(format!("{err}").contains("must be an object"), "{err}");
 
     let read = cache
-        .read_merged("hostname", None, &[], &registry, Layers::All)
+        .read_merged(
+            "hostname",
+            &beachcomber::query::Dir::Global,
+            &[],
+            &registry,
+            Layers::All,
+        )
         .expect("the previous seed is still there");
     assert_eq!(
         read.fields.get("note"),

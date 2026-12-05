@@ -6,6 +6,7 @@ use beachcomber::cli::commands::kill::run_kill;
 use beachcomber::cli::commands::put::run_put;
 use beachcomber::cli::commands::refresh::run_refresh;
 use beachcomber::cli::commands::watch::run_watch;
+use beachcomber::cli::connect::Daemon;
 use beachcomber::cli::exit::Outcome;
 use beachcomber::cli::output_format::{
     EVAL, Format, GET, STATUS, WATCH, eval_format, get_format, rewrite_suffix, status_format,
@@ -51,6 +52,7 @@ fn status_after_help() -> String {
         \x20 TTL    {star} 3..0    {star} Active:       ENTRY is within first TTL.PollLifetime\n\
         \x20                 # Number:        ENTRY is Idle, Polls halve each lifetime, # lifetimes until Eviction\n\
         \x20        {warn} #3                      Failing \u{2014} 3 failures in a row; POLL shows the Retry countdown\n\
+        \x20        {warn} stop                    Stopped by _.log.fatal \u{2014} no Retry until an input changes, a reload or a refresh\n\
         \x20        60s{times}12      PollLifetime: Current lifetime, ie 720s with 12 VALUE Refreshes\n\
         \x20                      PollRate:   Every 60s\n\
         \x20                      PollCount:  12 times\n\
@@ -67,7 +69,7 @@ fn status_after_help() -> String {
     help
 }
 
-#[derive(Parser)]
+#[derive(Parser, Clone)]
 #[command(
     name = "comb",
     version = env!("BEACHCOMBER_VERSION"),
@@ -78,7 +80,7 @@ fn status_after_help() -> String {
         from the same fast source instead of independently forking processes.\n\n\
         https://beachcomber.sh\n\
         MIT License — Copyright NavistAu",
-    after_help = "Format suffixes are the short spelling of -f on get, watch and status: comb g.j (json), \
+    after_help = "Format suffixes are the short spelling of -f on get, watch, status and eval: comb g.j (json), \
         g.s (sh), g.c / g.C (csv, CSV with a header row), g.t / g.T (tsv, TSV with a header row), \
         g.f TEMPLATE (a template)."
 )]
@@ -96,10 +98,13 @@ struct Cli {
     /// Wins over NO_COLOR, for comb's own output and the template filters alike
     #[arg(long, global = true, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
     color: ColorChoice,
-    /// Render templates with `exec()` off: a template that calls it fails,
+    /// Render templates with `_.exec()` off: a template that calls it fails,
     /// naming why, and nothing is spawned
     #[arg(long, global = true)]
     no_exec: bool,
+    /// Do not auto-start the daemon if it is not already running
+    #[arg(long, global = true)]
+    no_autostart: bool,
     /// ASCII glyphs only (no Unicode box drawing, marks or ellipsis)
     #[arg(long, global = true)]
     ascii: bool,
@@ -107,11 +112,17 @@ struct Cli {
     /// `$BEACHCOMBER_SOCKET`, which it matches
     #[arg(long, global = true, value_name = "PATH")]
     socket: Option<PathBuf>,
+    /// `get`: say how each value was read, on stderr, through the same `-f`.
+    /// `-v` its age, source and layer with error and warn lines; `-vv` adds
+    /// where it answered from, what it hid and info lines; `-vvv` the rest of
+    /// its `:cache` and debug lines
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
     #[command(subcommand)]
     command: Commands,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Clone)]
 enum Commands {
     /// Run the daemon (usually auto-launched via socket activation)
     #[command(visible_alias = "d")]
@@ -156,6 +167,38 @@ enum Commands {
         /// budget, and a cold read or --force waits for the run
         #[arg(long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
         wait: Option<beachcomber::protocol::Wait>,
+        /// Read stdin as a JSON object, put it at PUT_KEY, then read: `comb io PUT_KEY KEY`
+        /// spelled as a get. Global unless --path names a directory
+        #[arg(long, value_name = "PUT_KEY")]
+        stdin: Option<String>,
+        #[command(flatten)]
+        opts: PutOpts,
+    },
+    /// Put stdin, then read a render of it, in one call: `comb io <put key> <get key>`
+    ///
+    /// Reads stdin (a JSON object, at most 1 MB, to EOF within 1s) and puts it at the put key,
+    /// then reads the get key as `comb get` does, with the input bound as `input` in templates
+    /// (`{{ input.session_id }}`). Either key may hold `{field}`, filled from the input's top-level
+    /// fields: `comb io claude_statusline.{session_id} claude.statusline`. Input that is not a JSON
+    /// object stores nothing (`-v` says why) and the read goes on. Global unless --path says
+    /// otherwise, for the put and the read alike. The same as `comb get <get key> --stdin <put key>`.
+    Io {
+        /// Node to put the input at; `{field}` is filled from the input
+        put_key: String,
+        /// Key to read afterwards, as `comb get` reads it; `{field}` is filled from the input
+        key: String,
+        #[command(flatten)]
+        path: PathArgs,
+        #[arg(short, long, default_value = "text", value_parser = get_format, help = GET.help())]
+        format: Format,
+        /// Re-execute every source the key demands, as `comb get --force`
+        #[arg(long)]
+        force: bool,
+        /// How long to wait for a run the read needs, as `comb get --wait`
+        #[arg(long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
+        wait: Option<beachcomber::protocol::Wait>,
+        #[command(flatten)]
+        opts: PutOpts,
     },
     /// Show daemon status
     #[command(visible_alias = "s", after_help = status_after_help())]
@@ -179,7 +222,7 @@ enum Commands {
         /// Disable value truncation
         #[arg(long)]
         no_trunc: bool,
-        /// Maximum width for VALUE in human format: integer or 'auto' (terminal width). Default 120.
+        /// Maximum width for VALUE in human format: integer or 'auto' (the default): the terminal width, or 120 when stdout is not a terminal.
         #[arg(long)]
         max_width: Option<String>,
         /// Object destructuring depth: 0 unlimited, 1 top-level fields only, 2 one level down.
@@ -197,7 +240,7 @@ enum Commands {
     Put {
         /// Node to write (e.g., "myapp" or "myapp.deploy.status")
         key: String,
-        /// JSON data (an object at the root, any JSON below it); `null` removes the node's put, dropping the entry when none remain; provider records are untouched
+        /// JSON data (an object at the root, any JSON below it), or `-` to read it from stdin (at most 1 MB, to EOF within 1s); `null` removes the node's put, dropping the entry when none remain; provider records are untouched
         data: String,
         /// Directory to address, the same as --path; it starts with /, ~ or .
         #[arg(
@@ -206,12 +249,8 @@ enum Commands {
             value_parser = trailing_dir
         )]
         at: Option<String>,
-        /// Expire the node: kept for this long (e.g., "30s", "5m") and one decay step more (twice as long), then removed; the next put renews it. Whole seconds, at least 1s; not with null data
-        #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
-        ttl: Option<std::time::Duration>,
-        /// Keep the put across a daemon restart, best effort: in the cache directory, which may be cleared
-        #[arg(long)]
-        persist: bool,
+        #[command(flatten)]
+        opts: PutOpts,
         #[command(flatten)]
         path: PathArgs,
     },
@@ -264,9 +303,24 @@ enum Commands {
         #[arg(short, long, default_value = "text", value_parser = eval_format, help = EVAL.help())]
         format: Format,
     },
-    /// Detect installed tools and show integration snippets
+    /// Detect installed tools and show integration snippets; with a shell,
+    /// print the wrapper to `eval` in its rc file (`eval "$(comb init zsh)"`)
     #[command(visible_alias = "i")]
-    Init,
+    Init {
+        #[arg(value_parser = ["bash", "zsh", "fish"])]
+        shell: Option<String>,
+        /// Add the wrapper's init line to the shell's rc file (the shell named,
+        /// else `$SHELL`'s): ~/.zshrc, ~/.bashrc (~/.bash_profile on macOS),
+        /// or fish's config.fish. Once: a file that has it is left alone
+        #[arg(long)]
+        install: bool,
+    },
+    /// The shared resolver shells' `comb` wrapper talks to (internal)
+    #[command(hide = true)]
+    Resolver {
+        #[command(subcommand)]
+        command: ResolverCommand,
+    },
     /// Run health checks
     #[command(visible_alias = "c")]
     Check {
@@ -282,6 +336,38 @@ enum Commands {
         connect_timeout: std::time::Duration,
         #[command(subcommand)]
         check_cmd: Option<CheckCommands>,
+    },
+    /// Migrate config files to this comb's schema, printing a diff of each.
+    /// The daemon migrates the files migration is on for when it loads config;
+    /// this migrates the files named even where `schema.migrate = false`
+    Migrate {
+        /// The files to migrate (default: config.toml and every conf.d/*.toml
+        /// migration is on for)
+        #[arg(value_name = "FILE")]
+        files: Vec<PathBuf>,
+        /// Print the diffs and write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Review a project file (.comb.toml) or a plugin library and approve it by its content.
+    /// Untrusted, a project file applies its read-only parts with its acting calls off, and a
+    /// plugin does not load. Asks on a terminal; refuses without one
+    Trust {
+        /// The file to review
+        #[arg(value_name = "PATH", required_unless_present = "list")]
+        path: Option<PathBuf>,
+        /// List every approval and whether it still holds
+        #[arg(long, conflicts_with = "path")]
+        list: bool,
+        /// Show a plugin's sha256 whole
+        #[arg(long)]
+        no_trunc: bool,
+    },
+    /// Withdraw the approval of a project file or plugin library
+    Untrust {
+        /// The file
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
     },
     /// Stop the running daemon (it will socket-activate on the next query)
     #[command(visible_alias = "k")]
@@ -313,12 +399,16 @@ fn cli_path(global: bool, requested: Option<String>) -> Result<Option<String>, O
     }
     // A `~` the shell left alone (it was quoted) means what it would have
     // expanded to; a relative path is the caller's.
-    libbeachcomber::path::normalise_here(requested.as_deref())
-        .map(Some)
-        .map_err(|e| {
-            beachcomber::cli::report::error_named(e);
-            Outcome::Error
-        })
+    libbeachcomber::path::normalise(
+        requested.as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+        beachcomber::cli::current_dir,
+    )
+    .map(Some)
+    .map_err(|e| {
+        beachcomber::cli::report::error_named(e);
+        Outcome::Error
+    })
 }
 
 /// A trailing `[PATH]`: a directory only when it starts with `/`, `~` or
@@ -339,7 +429,18 @@ fn trailing_dir(arg: &str) -> Result<String, String> {
 /// `-p/--path` / `--global`, shared by every command that addresses a
 /// directory — get, put, refresh, watch and eval — beside the trailing
 /// `[PATH]` each takes, so all five say the same thing in the same words.
-#[derive(clap::Args)]
+/// The options of a put, on `put` and on the put `io` and `get --stdin` make.
+#[derive(clap::Args, Clone)]
+struct PutOpts {
+    /// Expire the node: current for this long (e.g., "30s", "5m"), then kept as long again, then removed; reads do not renew it, the next put does. Whole seconds, at least 1s; not with null data
+    #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
+    ttl: Option<std::time::Duration>,
+    /// Keep the put across a daemon restart, best effort: in the cache directory, which may be cleared
+    #[arg(long)]
+    persist: bool,
+}
+
+#[derive(clap::Args, Clone)]
 struct PathArgs {
     /// Directory to address (default: the current directory)
     #[arg(short = 'p', long, value_name = "PATH")]
@@ -368,8 +469,70 @@ fn main() -> ExitCode {
     let cli = Cli::parse_from(args);
     cli.color.apply_to_env();
     beachcomber::cli::set_no_exec(cli.no_exec);
+    beachcomber::cli::set_no_autostart(cli.no_autostart);
     let strict = cli.strict;
     run(cli).code(strict)
+}
+
+/// What the resolver runs for a shell's `comb <args>`: `main`, for `get` and
+/// `eval` only. `None` hands it back to the binary: another command, an
+/// argument that is not UTF-8 (`main` would refuse it), a usage error (the
+/// binary prints it exactly), or `-v`.
+fn answer(args: Vec<std::ffi::OsString>) -> Option<u8> {
+    let args: Vec<String> = std::iter::once(Some("comb".to_string()))
+        .chain(args.into_iter().map(|a| a.into_string().ok()))
+        .collect::<Option<_>>()?;
+    let cli = parsed(args)?;
+    // `-v` installs a process-wide tracing filter the first time, which a
+    // worker would keep for every later request.
+    if !matches!(
+        cli.command,
+        Commands::Get { stdin: None, .. } | Commands::Eval { .. }
+    ) || cli.verbose > 0
+    {
+        return None;
+    }
+    cli.color.apply_to_env();
+    beachcomber::cli::set_no_exec(cli.no_exec);
+    beachcomber::cli::set_no_autostart(cli.no_autostart);
+    let strict = cli.strict;
+    beachcomber::cli::set_strict(strict);
+    Some(run(cli).status(strict))
+}
+
+/// `args` parsed, as `main` parses them, remembered: a prompt asks the same
+/// few things every time. Parsing reads no file and one variable,
+/// `BEACHCOMBER_STRICT` (`--strict`'s), so those are the key. `None`: a
+/// usage error, or a suffix `main` refuses.
+fn parsed(args: Vec<String>) -> Option<Cli> {
+    type Key = (Vec<String>, Option<std::ffi::OsString>);
+    static SEEN: std::sync::Mutex<Option<std::collections::HashMap<Key, Cli>>> =
+        std::sync::Mutex::new(None);
+    let key = (args, std::env::var_os("BEACHCOMBER_STRICT"));
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let seen = seen.get_or_insert_with(Default::default);
+    if let Some(cli) = seen.get(&key) {
+        return Some(cli.clone());
+    }
+    let cli = Cli::try_parse_from(rewrite_suffix(key.0.clone()).ok()?).ok()?;
+    if seen.len() >= 256 {
+        seen.clear();
+    }
+    seen.insert(key, cli.clone());
+    Some(cli)
+}
+
+#[derive(Subcommand, Clone)]
+enum ResolverCommand {
+    /// Serve shells (started by `attach`)
+    Serve,
+    /// Attach shell `--pid`: print its request, response and lock FIFOs
+    Attach {
+        #[arg(long)]
+        pid: i32,
+    },
 }
 
 /// Run the command `cli` names.
@@ -390,8 +553,33 @@ fn run(cli: Cli) -> Outcome {
             return Outcome::Error;
         }
     }
-    let mut config = Config::load();
-    config.set_socket_flag(cli.socket);
+    // `migrate` reads no config: it is what migrates it.
+    if let Commands::Migrate { files, dry_run } = &cli.command {
+        return beachcomber::cli::commands::migrate::run_migrate(files, *dry_run);
+    }
+    // A command that only talks to a running daemon needs the socket from
+    // the configuration, and the rest only when it must start or restart one
+    // ([`Daemon`]); only `daemon` and `check` load it whole. Loading does not
+    // write: only the daemon migrates config files (and `comb migrate`).
+    let mut loaded = std::cell::OnceCell::new();
+    let socket_flag = cli.socket.clone();
+    let (cli_verbose, cli_color, cli_ascii) = (cli.verbose, cli.color, cli.ascii);
+    let migrates = matches!(cli.command, Commands::Daemon { .. });
+    let load = || {
+        loaded.get_or_init(|| {
+            let mut config = if migrates {
+                Config::load_for_daemon()
+            } else {
+                Config::load()
+            };
+            config.set_socket_flag(socket_flag.clone());
+            config
+        })
+    };
+    let daemon = || Daemon {
+        socket: Config::socket_only(socket_flag.as_deref()),
+        config: &load,
+    };
 
     match cli.command {
         Commands::Daemon {
@@ -400,38 +588,54 @@ fn run(cli: Cli) -> Outcome {
             no_reap: _,
             ready_fd,
         } => {
-            let socket_path = config.resolve_socket_path();
+            let socket_path = load().resolve_socket_path();
+            let config = loaded.take().expect("loaded above");
             run_daemon(socket_path, config, exit_with_parent, ready_fd)
         }
         Commands::Get {
             keys,
-            path: PathArgs { path, global },
+            path,
             format,
             force,
             wait,
-        } => {
-            let (keys, resolved_path) = split_keys_and_path(keys, path);
-            // `--global` addresses $HOME, which the daemon keys as the pathless
-            // global entry, so it is sent as "no path" — and it cannot be
-            // combined with a path, whether that came from `--path` (clap
-            // refuses it) or from a trailing positional.
-            if global && resolved_path.is_some() {
-                beachcomber::cli::report::error("--global", "cannot be combined with a path");
-                return Outcome::Error;
-            }
-            let effective_path = match cli_path(global, resolved_path) {
-                Ok(p) => p,
-                Err(code) => return code,
-            };
-            run_get(
-                &config,
-                &keys,
-                effective_path.as_deref(),
-                format,
-                force,
-                wait.unwrap_or_default(),
-            )
-        }
+            stdin,
+            opts,
+        } => read(
+            &daemon(),
+            stdin.as_deref(),
+            opts,
+            keys,
+            path,
+            format,
+            force,
+            wait,
+            style,
+            cli_verbose,
+            cli_color,
+            cli_ascii,
+        ),
+        Commands::Io {
+            put_key,
+            key,
+            path,
+            format,
+            force,
+            wait,
+            opts,
+        } => read(
+            &daemon(),
+            Some(&put_key),
+            opts,
+            vec![key],
+            path,
+            format,
+            force,
+            wait,
+            style,
+            cli_verbose,
+            cli_color,
+            cli_ascii,
+        ),
         Commands::Status {
             format,
             filter,
@@ -442,7 +646,7 @@ fn run(cli: Cli) -> Outcome {
             depth,
             tree,
         } => beachcomber::cli::commands::status::run_status(
-            &config,
+            &daemon(),
             &format,
             &filter,
             all,
@@ -457,8 +661,7 @@ fn run(cli: Cli) -> Outcome {
             key,
             data,
             at,
-            ttl,
-            persist,
+            opts: PutOpts { ttl, persist },
             path: PathArgs { path, global },
         } => {
             let effective_path = match cli_path(global, path.or(at)) {
@@ -466,7 +669,7 @@ fn run(cli: Cli) -> Outcome {
                 Err(code) => return code,
             };
             run_put(
-                &config,
+                &daemon(),
                 &key,
                 &data,
                 ttl,
@@ -483,7 +686,7 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_refresh(&config, &key, effective_path.as_deref())
+            run_refresh(&daemon(), &key, effective_path.as_deref())
         }
         Commands::Watch {
             key,
@@ -495,7 +698,7 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_watch(&config, &key, effective_path.as_deref(), format)
+            run_watch(&daemon(), &key, effective_path.as_deref(), format, style)
         }
         Commands::Eval {
             template,
@@ -509,13 +712,109 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            beachcomber::cli::commands::eval::run_eval(&config, &template, path.as_deref(), format)
+            beachcomber::cli::commands::eval::run_eval(
+                &daemon(),
+                &template,
+                path.as_deref(),
+                format,
+                style,
+            )
         }
-        Commands::Init => run_init(),
+        Commands::Init {
+            shell,
+            install: true,
+        } => beachcomber::cli::commands::init::run_install(shell.as_deref()),
+        Commands::Init { shell: None, .. } => run_init(),
+        Commands::Init {
+            shell: Some(shell), ..
+        } => {
+            print!("{}", beachcomber::cli::commands::init::wrapper(&shell));
+            Outcome::Done
+        }
+        Commands::Resolver { command } => {
+            let socket = daemon().socket.0;
+            let done = match command {
+                ResolverCommand::Serve => beachcomber::cli::resolver::serve(&socket, answer),
+                ResolverCommand::Attach { pid } => {
+                    beachcomber::cli::resolver::attach(&socket, pid).map(|paths| print!("{paths}"))
+                }
+            };
+            match done {
+                Ok(()) => Outcome::Done,
+                Err(e) => {
+                    beachcomber::cli::report::error("resolver", e);
+                    Outcome::Error
+                }
+            }
+        }
         Commands::Check {
             connect_timeout,
             check_cmd,
-        } => run_check(&config, check_cmd, connect_timeout, style),
-        Commands::Kill { timeout } => run_kill(&config.resolve_socket_path(), timeout),
+        } => run_check(load(), check_cmd, connect_timeout, style),
+        Commands::Kill { timeout } => run_kill(&daemon().socket.0, timeout),
+        Commands::Trust {
+            path,
+            list,
+            no_trunc,
+        } => beachcomber::cli::commands::trust::run_trust(path, list, no_trunc, load(), style),
+        Commands::Untrust { path } => beachcomber::cli::commands::trust::run_untrust(&path),
+        Commands::Migrate { .. } => unreachable!("run before the config is loaded"),
     }
+}
+
+/// `comb get` and `comb io`: the path rules both share, then the read.
+/// `put_key` is the `io` spelling, whichever way it was written.
+#[allow(clippy::too_many_arguments)]
+fn read(
+    daemon: &Daemon<'_>,
+    put_key: Option<&str>,
+    PutOpts { ttl, persist }: PutOpts,
+    keys: Vec<String>,
+    PathArgs { path, global }: PathArgs,
+    format: Format,
+    force: bool,
+    wait: Option<beachcomber::protocol::Wait>,
+    style: Style,
+    verbose: u8,
+    color: ColorChoice,
+    ascii: bool,
+) -> Outcome {
+    if put_key.is_none() && (ttl.is_some() || persist) {
+        let flag = if ttl.is_some() { "--ttl" } else { "--persist" };
+        beachcomber::cli::report::error(flag, "only the put of --stdin takes it");
+        return Outcome::Error;
+    }
+    let (keys, resolved_path) = split_keys_and_path(keys, path);
+    // `--global` addresses $HOME, which the daemon keys as the pathless
+    // global entry, so it is sent as "no path" — and it cannot be
+    // combined with a path, whether that came from `--path` (clap
+    // refuses it) or from a trailing positional.
+    if global && resolved_path.is_some() {
+        beachcomber::cli::report::error("--global", "cannot be combined with a path");
+        return Outcome::Error;
+    }
+    // The input of `io` is about a session or a host, not a directory.
+    let global = global || (put_key.is_some() && resolved_path.is_none());
+    let effective_path = match cli_path(global, resolved_path) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    run_get(
+        daemon,
+        put_key.map(|k| (k, ttl, persist)),
+        &keys,
+        effective_path.as_deref(),
+        format,
+        force,
+        wait.unwrap_or_default(),
+        style,
+        verbose,
+        Style::new(
+            color,
+            beachcomber::cli::style::no_color(std::env::var_os("NO_COLOR").as_deref()),
+            std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            ascii,
+        )
+        .color,
+    )
 }

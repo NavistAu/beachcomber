@@ -50,6 +50,28 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
+/// The bench keeps its state and cache in a directory of its own, as a test
+/// process does (`isolate_state_dirs` in `src/lib.rs`): a config loaded from a
+/// file records itself in `migrated.json`, which would otherwise be the
+/// developer's.
+#[ctor::ctor(unsafe)]
+fn isolate_state_dirs() {
+    let dir = std::env::temp_dir().join(format!("beachcomber-bench-{}", std::process::id()));
+    // SAFETY: a constructor runs before `main`, while the process has one
+    // thread; the exit handler only removes the directory.
+    unsafe {
+        std::env::set_var("XDG_STATE_HOME", dir.join("state"));
+        std::env::set_var("XDG_CACHE_HOME", dir.join("cache"));
+        libc::atexit(remove_state_dirs);
+    }
+}
+
+extern "C" fn remove_state_dirs() {
+    let _ = std::fs::remove_dir_all(
+        std::env::temp_dir().join(format!("beachcomber-bench-{}", std::process::id())),
+    );
+}
+
 /// How many fresh daemons `second_get_after_cold` starts.
 const FRESH_DAEMONS: usize = 12;
 
@@ -61,7 +83,7 @@ const WATCHED: [&str; 8] = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7"];
 fn rooted(name: &str, marker: &str, ret: &str) -> String {
     format!(
         "[daemon.providers.{name}.sources.s]\n\
-         root = \"{{{{ lup('{marker}') | dirname }}}}\"\n\
+         root = \"{{{{ _.lup('{marker}') | dirname }}}}\"\n\
          data = \"{{{{ 1 }}}}\"\n\
          result.n = \"{{{{ data }}}}\"\n\
          return = \"{{{{ result | {ret} }}}}\"\n"
@@ -297,7 +319,7 @@ fn bench_warm_gets(c: &mut Criterion) {
     let mut group = c.benchmark_group("warm_get");
     for (name, key, path) in cases {
         group.bench_function(name, |b| {
-            b.iter(|| criterion::black_box(conn.get(key, path)));
+            b.iter(|| std::hint::black_box(conn.get(key, path)));
         });
     }
     group.finish();
@@ -323,13 +345,13 @@ fn bench_stat_pass(c: &mut Criterion) {
         .collect();
     let mut group = c.benchmark_group("stat_pass");
     group.bench_function("lstat", |b| {
-        b.iter(|| criterion::black_box(std::fs::symlink_metadata(&files[0]).is_ok()));
+        b.iter(|| std::hint::black_box(std::fs::symlink_metadata(&files[0]).is_ok()));
     });
     for n in [1, 4, 10] {
         let validity = beachcomber::cache::Validity::take(files[..n].to_vec()).unwrap();
         assert_eq!(validity.check(), libbeachcomber::validity::Check::Valid);
         group.bench_function(n.to_string(), |b| {
-            b.iter(|| criterion::black_box(validity.check()));
+            b.iter(|| std::hint::black_box(validity.check()));
         });
     }
     group.finish();
@@ -349,7 +371,7 @@ fn warm_get_percentiles() {
     for _ in 0..ROUNDS {
         for (i, (_, key, path)) in cases.iter().enumerate() {
             let t0 = Instant::now();
-            criterion::black_box(conn.get(key, path));
+            std::hint::black_box(conn.get(key, path));
             samples[i].push(t0.elapsed());
         }
     }
@@ -491,7 +513,7 @@ fn second_get_after_cold() {
     let fixture = Fixture::new();
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     println!(
-        "second_get_after_cold: p9.n (root = lup(...), watch('state.json')), {FRESH_DAEMONS} fresh daemons"
+        "second_get_after_cold: p9.n (root = _.lup(...), watch('state.json')), {FRESH_DAEMONS} fresh daemons"
     );
     println!(
         "  daemon   cold get   2nd get   3rd get   then introspect watches (asks the scheduler loop)"
@@ -555,7 +577,7 @@ fn budget_accuracy() {
     let sock = dir.path().join("s");
     let layer: toml::Value = toml::from_str(
         "[daemon.providers.slow.sources.s]\n\
-         data = \"{{ exec('sleep 0.3; echo 1') | trim }}\"\n\
+         data = \"{{ _.exec('sleep 0.3; echo 1') | trim }}\"\n\
          result.v = \"{{ data }}\"\n\
          return = \"{{ result | poll('1s') }}\"\n",
     )
@@ -573,7 +595,11 @@ fn budget_accuracy() {
         )
         .expect("the bench lines load")
         .share(&cache);
-        beachcomber::server::Server::new(sock.clone(), cache, registry, None, watchers)
+        // Drained and ignored: a read with no scheduler to help it.
+        let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let scheduler = beachcomber::scheduler::SchedulerHandle::new(tx);
+        beachcomber::server::Server::new(sock.clone(), cache, registry, scheduler, watchers)
             .spawn()
             .expect("bind the bench socket");
     }

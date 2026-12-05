@@ -1,12 +1,11 @@
 //! A warm read checks its record's stat inputs (phase 4 §2.2–§2.4).
 //!
-//! The server here runs with no scheduler, so nothing watches and nothing
-//! polls: a read that answers the new value found the change itself.
+//! The server here runs an idle scheduler (one that runs nothing), so nothing
+//! watches and nothing polls: a read that answers the new value found the change itself.
 
 use crate::common::git::GitRepoFixture;
 use beachcomber::cache::Cache;
 use beachcomber::provider::registry::ProviderRegistry;
-use beachcomber::server::Server;
 use beachcomber::watcher_registry::WatcherRegistry;
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
@@ -16,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 /// An in-process server of the shipped defaults,
-/// with `toml` over them, and no scheduler.
+/// with `toml` over them, and an idle scheduler.
 struct Served {
     sock: PathBuf,
     cache: Arc<Cache>,
@@ -34,7 +33,7 @@ fn serve(toml: &str) -> Served {
     let registry = load.registry.share(&cache);
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("s");
-    Server::new(sock.clone(), cache.clone(), registry, None, watchers)
+    crate::common::scheduler::idle_server(sock.clone(), cache.clone(), registry, watchers)
         .spawn()
         .unwrap();
     Served {
@@ -249,7 +248,7 @@ async fn a_source_that_only_polls_is_checked_for_its_lifetime_only() {
     std::fs::write(&state, "1").unwrap();
     let s = serve(&format!(
         "[daemon.providers.w.sources.s]\n\
-         data = \"{{{{ exec(['cat', '{}']) }}}}\"\n\
+         data = \"{{{{ _.exec(['cat', '{}']) }}}}\"\n\
          result.v = \"{{{{ data }}}}\"\n\
          return = \"{{{{ result | poll('60s') }}}}\"\n",
         state.display()
@@ -319,8 +318,8 @@ async fn a_racy_same_size_write_is_caught_after_the_window() {
 /// directory holding `.rmark`, whose value is the nearest `state.json` above
 /// its root: the files it checks are the ones its lines read.
 const READS_NEAREST: &str = "[daemon.providers.r.sources.s]\n\
-     root = \"{{ lup('.rmark') | dirname }}\"\n\
-     data = \"{{ lup('state.json') | read }}\"\n\
+     root = \"{{ _.lup('.rmark') | dirname }}\"\n\
+     data = \"{{ _.lup('state.json') | read }}\"\n\
      result.v = \"{{ data }}\"\n\
      return = \"{{ result | poll('10m') }}\"\n";
 
@@ -433,4 +432,63 @@ async fn the_hash_is_shown_in_cache_and_refuses_a_put() {
     let again = s.get("w:cache.v", None).await;
     assert_ne!(again["data"]["hash"], json!(hash), "a new run, a new hash");
     assert_eq!(s.get("w.v", None).await["data"], json!("22"));
+}
+
+// ── a Source is as fresh as the Sources it read ─────────────────────────────
+
+/// `w.s`, the value of `state`, read by `c.s`, read in turn by `a.s`.
+fn reading_chain(state: &Path) -> String {
+    config_source(state, &format!("watch('{}')", state.display()))
+        + "[daemon.providers.c.sources.s]\n\
+           data = \"{{ daemon.providers.w.sources.s().v }}\"\n\
+           result.v = \"{{ data }}\"\n\
+           [daemon.providers.a.sources.s]\n\
+           data = \"{{ daemon.providers.c.sources.s().v }}\"\n\
+           result.v = \"{{ data }}\"\n"
+}
+
+/// A change to a file the callee reads is seen by a read of its caller, and
+/// of the caller's caller; while nothing changes, reads of them run nothing.
+#[tokio::test]
+async fn a_change_a_called_source_sees_runs_its_callers_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    std::fs::write(&state, "1").unwrap();
+    age(&state);
+    let s = serve(&reading_chain(&state));
+    assert_eq!(s.get("a.v", None).await["data"], json!("1"));
+    let written = (s.written("a", "s"), s.written("c", "s"));
+    for _ in 0..50 {
+        assert_eq!(s.get("a.v", None).await["data"], json!("1"));
+    }
+    assert_eq!(
+        (s.written("a", "s"), s.written("c", "s")),
+        written,
+        "50 reads ran them 0 times"
+    );
+    std::fs::write(&state, "2").unwrap();
+    assert_eq!(s.get("c.v", None).await["data"], json!("2"), "the caller");
+    assert_eq!(s.get("a.v", None).await["data"], json!("2"), "its caller");
+}
+
+/// A callee run again for a read of its own, with a new value, leaves its
+/// callers' records behind: the next read of them runs them again. A run
+/// that gives the same value does not.
+#[tokio::test]
+async fn a_called_source_rewritten_runs_its_callers_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    std::fs::write(&state, "1").unwrap();
+    age(&state);
+    let s = serve(&reading_chain(&state));
+    assert_eq!(s.get("a.v", None).await["data"], json!("1"));
+    std::fs::write(&state, "1").unwrap();
+    age(&state);
+    s.get("w.v", None).await;
+    let written = s.written("a", "s");
+    assert_eq!(s.get("a.v", None).await["data"], json!("1"));
+    assert_eq!(s.written("a", "s"), written, "the same value runs nothing");
+    std::fs::write(&state, "3").unwrap();
+    assert_eq!(s.get("w.v", None).await["data"], json!("3"));
+    assert_eq!(s.get("a.v", None).await["data"], json!("3"));
 }

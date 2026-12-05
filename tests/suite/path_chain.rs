@@ -1,5 +1,5 @@
 //! `$HOME` is the global path, and a read resolves static records up the
-//! directory chain (canon `field_resolution.md` §"Path resolution").
+//! directory chain.
 //!
 //! The chain for a path `P` is `P`, each ancestor below `$HOME` (or every one
 //! up to `/` when `P` is outside `$HOME`), then the global entry — which is
@@ -10,21 +10,22 @@
 //! directory, and the one at `~`. A read asks the nearest instance first and
 //! walks up the instances, root by root, only while the key is missing.
 //!
-//! Each test owns its `$HOME`: nextest runs every test in its own process, so
-//! `set_var("HOME", …)` here is process-local. That assumption is nextest's,
-//! not cargo's — under `NEXTEST=1 cargo test` these share one process and one
-//! `$HOME`, and `query::home_dir`'s `OnceLock` freezes whichever won the race.
+//! Each test owns its `$HOME`. Its registry is given it
+//! (`ProviderRegistry::with_home`), and it is set in the process environment
+//! too, which a config Source's `env` reads: nextest runs every test in its own
+//! process, so `set_var("HOME", …)` here is process-local. That assumption is
+//! nextest's, not cargo's — under `NEXTEST=1 cargo test` these share one
+//! process and one environment.
 
 use crate::common::daemon::isolate;
 use crate::common::git::GitRepoFixture;
 use beachcomber::cache::Cache;
-use beachcomber::cache::Schedule;
 use beachcomber::config::Config;
 use beachcomber::protocol::Response;
+use beachcomber::provider::Schedule;
 use beachcomber::provider::registry::ProviderRegistry;
 use beachcomber::provider::{
-    FailbackConfig, FieldSchema, InvalidationStrategy, ProviderMetadata, Source, SourceMetadata,
-    SourceResult, Value,
+    FailbackConfig, FieldSchema, ProviderMetadata, Source, SourceMetadata, SourceResult, Value,
 };
 use beachcomber::scheduler::{Scheduler, SchedulerHandle};
 use beachcomber::server::Server;
@@ -103,7 +104,11 @@ impl Fixture {
         let sock = sock_dir.path().join("test.sock");
         let watchers = Arc::new(beachcomber::watcher_registry::WatcherRegistry::new());
         let cache = Arc::new(Cache::with_watchers(watchers.clone()));
-        let registry = Arc::new(build());
+        // The registry is given this `$HOME`: one built before it was set
+        // holds the one it was built under.
+        let registry = Arc::new(
+            build().with_home(beachcomber::query::Home::of(Some(&home.to_string_lossy()))),
+        );
         let scheduler = scheduled.then(|| {
             let (handle, mut scheduler) = Scheduler::new(
                 cache.clone(),
@@ -119,7 +124,9 @@ impl Fixture {
             sock.clone(),
             cache.clone(),
             registry,
-            scheduler.clone(),
+            scheduler
+                .clone()
+                .unwrap_or_else(crate::common::scheduler::idle),
             watchers,
         );
         server.spawn().unwrap();
@@ -348,18 +355,13 @@ fn source_meta(name: &str, field: &str) -> SourceMetadata {
     SourceMetadata {
         name: name.into(),
         fields: vec![FieldSchema { name: field.into() }],
-        invalidation: InvalidationStrategy::Poll {
-            interval_secs: 60,
-            count: 2,
+        schedule: Schedule {
+            failback: FailbackConfig {
+                reattempts: 3,
+                interval_secs: 30,
+            },
+            ..Schedule::poll(60, 2)
         },
-        failback: FailbackConfig {
-            reattempts: 3,
-            interval_secs: 30,
-        },
-        decay: None,
-        budget: beachcomber::scheduler::lifecycle::DEFAULT_BUDGET,
-        timeout: beachcomber::scheduler::lifecycle::DEFAULT_TIMEOUT,
-        nearest: false,
     }
 }
 
@@ -403,7 +405,7 @@ struct MixedProvider;
 impl MixedProvider {
     fn metadata(&self) -> ProviderMetadata {
         let mut near = source_meta("near", "nf");
-        near.nearest = true;
+        near.schedule.nearest = true;
         ProviderMetadata {
             name: "mix".to_string(),
             sources: vec![near, source_meta("casc", "cf")],
@@ -435,14 +437,16 @@ async fn a_nearest_sources_outer_records_do_not_surface_through_a_cascading_sibl
         Some(&outer),
         "near",
         fields(vec![("nf", Value::String("outer-near".into()))]),
-        Schedule::default(),
+        &Schedule::default(),
+        None,
     );
     f.cache.put_source(
         "mix",
         Some(&outer),
         "casc",
         fields(vec![("cf", Value::String("outer-casc".into()))]),
-        Schedule::default(),
+        &Schedule::default(),
+        None,
     );
 
     let mut s = f.connect().await;
@@ -575,7 +579,8 @@ async fn a_cold_source_runs_even_when_its_sibling_is_warm() {
         None,
         "glob",
         fields(vec![("gv", Value::Int(0))]),
-        Schedule::default(),
+        &Schedule::default(),
+        None,
     );
 
     let mut s = f.connect().await;
@@ -802,7 +807,8 @@ async fn a_provider_record_is_read_at_its_sources_instances() {
             ("v", Value::String("global-v".into())),
             ("gv", Value::String("G".into())),
         ]),
-        Schedule::default(),
+        &Schedule::default(),
+        None,
     );
     f.cache.put_source(
         "p",
@@ -812,11 +818,18 @@ async fn a_provider_record_is_read_at_its_sources_instances() {
             ("v", Value::String("project-v".into())),
             ("pv", Value::String("P".into())),
         ]),
-        Schedule::default(),
+        &Schedule::default(),
+        None,
     );
     // The rooted source's instance at `~`: it has been asked once already.
-    f.cache
-        .put_source("p", None, "proj", fields(vec![]), Schedule::default());
+    f.cache.put_source(
+        "p",
+        None,
+        "proj",
+        fields(vec![]),
+        &Schedule::default(),
+        None,
+    );
 
     let mut s = f.connect().await;
 
@@ -854,14 +867,16 @@ async fn sources_sharing_the_global_entry_merge_in_a_fixed_order() {
         None,
         "proj",
         fields(vec![("v", Value::String("from-proj".into()))]),
-        Schedule::default(),
+        &Schedule::default(),
+        None,
     );
     f.cache.put_source(
         "p",
         None,
         "glob",
         fields(vec![("v", Value::String("from-glob".into()))]),
-        Schedule::default(),
+        &Schedule::default(),
+        None,
     );
 
     let mut s = f.connect().await;
@@ -894,7 +909,8 @@ async fn a_static_record_merges_into_a_provider_produced_object() {
             "gv",
             Value::Object(fields(vec![("y", Value::Int(2))])),
         )]),
-        Schedule::default(),
+        &Schedule::default(),
+        None,
     );
 
     let mut s = f.connect().await;
@@ -1130,10 +1146,7 @@ struct WalkSource(SourceMetadata);
 impl WalkSource {
     fn meta() -> SourceMetadata {
         SourceMetadata {
-            invalidation: InvalidationStrategy::Watch {
-                patterns: vec![".values".into()],
-                abs_paths: vec![],
-            },
+            schedule: Schedule::watch(vec![".values".into()], vec![]),
             ..source_meta("s", "<k>")
         }
     }
@@ -1840,7 +1853,7 @@ async fn watch_follows_the_whole_chain() {
 // ── refresh reaches the scheduler's execute path ─────────────────────────────
 
 /// A real daemon — scheduler included, so `refresh` reaches
-/// `Scheduler::execute_source` rather than the server's scheduler-less no-op —
+/// `Scheduler::execute_source` —
 /// with `$HOME` a fresh temp root.
 async fn daemon_at_a_temp_home() -> (TempDir, TempDir, PathBuf, PathBuf) {
     let home_dir = TempDir::new().unwrap();
@@ -2074,8 +2087,8 @@ fn marker_fixture(nearest: bool) -> Fixture {
         || {
             let layer: toml::Value = toml::from_str(&format!(
                 "[daemon.providers.m.sources.s]\n\
-                 root = \"{{{{ lup('.marker') | dirname }}}}\"\n\
-                 data = \"{{{{ exec('pwd') | trim }}}}\"\n\
+                 root = \"{{{{ _.lup('.marker') | dirname }}}}\"\n\
+                 data = \"{{{{ _.exec('pwd') | trim }}}}\"\n\
                  result.at = \"{{{{ data }}}}\"\n{}",
                 if nearest {
                     "return = \"{{ result | nearest }}\"\n"

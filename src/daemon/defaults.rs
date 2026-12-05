@@ -30,16 +30,30 @@ pub const MARKER_PREFIX: &str = "# Managed by comb ";
 /// (file name, embedded body) for every shipped default, lexical by name.
 pub const SHIPPED: &[(&str, &str)] = &[
     ("00-comb.toml", include_str!("../../defaults/00-comb.toml")),
+    ("apk.toml", include_str!("../../defaults/apk.toml")),
+    ("apt.toml", include_str!("../../defaults/apt.toml")),
     ("asdf.toml", include_str!("../../defaults/asdf.toml")),
     ("aws.toml", include_str!("../../defaults/aws.toml")),
     ("battery.toml", include_str!("../../defaults/battery.toml")),
+    ("brew.toml", include_str!("../../defaults/brew.toml")),
     ("conda.toml", include_str!("../../defaults/conda.toml")),
+    (
+        "containers.toml",
+        include_str!("../../defaults/containers.toml"),
+    ),
     ("direnv.toml", include_str!("../../defaults/direnv.toml")),
+    ("dnf.toml", include_str!("../../defaults/dnf.toml")),
+    ("docker.toml", include_str!("../../defaults/docker.toml")),
     ("gcloud.toml", include_str!("../../defaults/gcloud.toml")),
     ("git.toml", include_str!("../../defaults/git.toml")),
+    ("gpg.toml", include_str!("../../defaults/gpg.toml")),
     (
         "hostname.toml",
         include_str!("../../defaults/hostname.toml"),
+    ),
+    (
+        "kerberos.toml",
+        include_str!("../../defaults/kerberos.toml"),
     ),
     (
         "kubecontext.toml",
@@ -49,13 +63,17 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("mise.toml", include_str!("../../defaults/mise.toml")),
     ("network.toml", include_str!("../../defaults/network.toml")),
     ("op.toml", include_str!("../../defaults/op.toml")),
+    ("pacman.toml", include_str!("../../defaults/pacman.toml")),
+    ("podman.toml", include_str!("../../defaults/podman.toml")),
     ("python.toml", include_str!("../../defaults/python.toml")),
+    ("ssh.toml", include_str!("../../defaults/ssh.toml")),
     ("sudo.toml", include_str!("../../defaults/sudo.toml")),
     ("talos.toml", include_str!("../../defaults/talos.toml")),
     (
         "terraform.toml",
         include_str!("../../defaults/terraform.toml"),
     ),
+    ("tools.toml", include_str!("../../defaults/tools.toml")),
     ("uname.toml", include_str!("../../defaults/uname.toml")),
     ("uptime.toml", include_str!("../../defaults/uptime.toml")),
     ("user.toml", include_str!("../../defaults/user.toml")),
@@ -84,10 +102,41 @@ pub fn comb_layer() -> (PathBuf, toml::Value) {
 
 /// The shipped file `name`, its body `text`, as a layer.
 fn layer(name: &str, text: &str) -> (PathBuf, toml::Value) {
-    (
-        PathBuf::from("/defaults").join(name),
-        toml::from_str(text).unwrap_or_else(|e| panic!("defaults/{name} does not parse: {e}")),
-    )
+    let parsed = SHIPPED
+        .iter()
+        .position(|(n, t)| *n == name && *t == text)
+        .map(|i| parsed_shipped()[i].clone())
+        .unwrap_or_else(|| {
+            toml::from_str(text).unwrap_or_else(|e| panic!("defaults/{name} does not parse: {e}"))
+        });
+    (PathBuf::from("/defaults").join(name), parsed)
+}
+
+/// Every [`SHIPPED`] body parsed, once per process: every load reads them,
+/// and a clone costs a fraction of a parse.
+fn parsed_shipped() -> &'static [toml::Value] {
+    static PARSED: std::sync::OnceLock<Vec<toml::Value>> = std::sync::OnceLock::new();
+    PARSED.get_or_init(|| {
+        SHIPPED
+            .iter()
+            .map(|(name, text)| {
+                toml::from_str(text)
+                    .unwrap_or_else(|e| panic!("defaults/{name} does not parse: {e}"))
+            })
+            .collect()
+    })
+}
+
+/// `content`, the text of the defaults file `name`, parsed, when it is the
+/// shipped file exactly as this version writes it: the parse kept from the
+/// first load. `None` for any other text, which the caller parses.
+pub fn parsed_as_written(name: &str, content: &str) -> Option<toml::Value> {
+    let i = SHIPPED.iter().position(|(n, _)| *n == name)?;
+    let body = content
+        .strip_prefix(MARKER_PREFIX)?
+        .strip_prefix(VERSION)?
+        .strip_prefix('\n')?;
+    (body == SHIPPED[i].1).then(|| parsed_shipped()[i].clone())
 }
 
 /// What one run of [`write_managed_defaults`] did.
@@ -222,11 +271,15 @@ pub fn plan(dir: &Path, version: &str) -> Plan {
 
 /// Bring `dir` to the shipped set for `version`, creating it if absent: carry
 /// out [`plan`]. Each file is written to `<name>.tmp` and renamed over
-/// `<name>`, so a reader never sees a half-written default. Any io error
+/// `<name>`, so a reader never sees a half-written default; a directory not
+/// there yet is written whole beside it and renamed into place. Any io error
 /// propagates; the caller decides — the daemon refuses to start on one.
 pub fn write_managed_defaults(dir: &Path, version: &str) -> std::io::Result<Report> {
-    std::fs::create_dir_all(dir)?;
     let plan = plan(dir, version);
+    if !dir.exists() && write_fresh(dir, &plan).is_ok() {
+        return Ok(report(plan));
+    }
+    std::fs::create_dir_all(dir)?;
     for file in &plan.files {
         let Some(text) = &file.write else { continue };
         let tmp = dir.join(format!("{}.tmp", file.name));
@@ -236,11 +289,36 @@ pub fn write_managed_defaults(dir: &Path, version: &str) -> std::io::Result<Repo
     for name in &plan.retired {
         std::fs::remove_file(dir.join(name))?;
     }
-    Ok(Report {
-        dir: dir.to_path_buf(),
+    Ok(report(plan))
+}
+
+/// A first start: every file written into a directory beside `dir` and that
+/// renamed into place, one rename for the set rather than one per file. An
+/// error (another process made `dir` first, say) leaves `dir` to the
+/// per-file path.
+fn write_fresh(dir: &Path, plan: &Plan) -> std::io::Result<()> {
+    let parent = dir.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(".defaults.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir(&tmp)?;
+    let written = plan.files.iter().try_for_each(|file| match &file.write {
+        Some(text) => std::fs::write(tmp.join(&file.name), text),
+        None => Ok(()),
+    });
+    let renamed = written.and_then(|()| std::fs::rename(&tmp, dir));
+    if renamed.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    renamed
+}
+
+fn report(plan: Plan) -> Report {
+    Report {
+        dir: plan.dir.clone(),
         written: plan.stale(),
         unmanaged: plan.unmanaged(),
         deleted: plan.retired,
         files: SHIPPED.len(),
-    })
+    }
 }

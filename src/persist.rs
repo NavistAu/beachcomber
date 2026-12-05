@@ -29,6 +29,18 @@ pub struct Persisted {
     /// When a ttl'd put expires, in milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<u64>,
+    /// The config schema `data` was put at ([`crate::config::migrate`]): a
+    /// `:template` put's templates are migrated from it on replay. Absent is 1.
+    #[serde(default = "schema_one", skip_serializing_if = "is_schema_one")]
+    pub schema: i64,
+}
+
+fn schema_one() -> i64 {
+    1
+}
+
+fn is_schema_one(schema: &i64) -> bool {
+    *schema == 1
 }
 
 impl Persisted {
@@ -42,9 +54,39 @@ impl Persisted {
         })
     }
 
+    /// This entry at the current config schema: a `:template` or `:macro` put's strings
+    /// through [`crate::config::migrate::template`]; any other data as it is.
+    pub fn migrated(mut self) -> Self {
+        let current = crate::config::migrate::current();
+        if self.schema >= current {
+            return self;
+        }
+        let head = libbeachcomber::key::head_of(&self.key);
+        if matches!(
+            libbeachcomber::key::parse_facet(head),
+            Ok(Some(
+                libbeachcomber::key::Facet::Template | libbeachcomber::key::Facet::Macro
+            ))
+        ) {
+            migrate_strings(&mut self.data, self.schema);
+        }
+        self.schema = current;
+        self
+    }
+
     /// Whether this entry's address is `key` at `path`, or lies below it.
     fn at_or_below(&self, key: &str, path: Option<&str>) -> bool {
         self.path.as_deref() == path && libbeachcomber::key::within(&self.key, key)
+    }
+}
+
+/// Every string in `data`, a template at schema `from`, migrated.
+fn migrate_strings(data: &mut serde_json::Value, from: i64) {
+    match data {
+        serde_json::Value::String(s) => *s = crate::config::migrate::template(s, from),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| migrate_strings(v, from)),
+        serde_json::Value::Object(map) => map.values_mut().for_each(|v| migrate_strings(v, from)),
+        _ => {}
     }
 }
 
@@ -63,7 +105,8 @@ pub fn now_ms() -> u64 {
 
 impl PutStore {
     /// A store writing to `file`, empty, and the entries `file` holds that
-    /// have not expired, in the order they were put. The caller replays them
+    /// have not expired, in the order they were put, each at the current
+    /// config schema ([`Persisted::migrated`]). The caller replays them
     /// through the put path, which records each again.
     pub fn open(file: PathBuf) -> (Self, Vec<Persisted>) {
         let entries = match std::fs::read(&file) {
@@ -84,6 +127,7 @@ impl PutStore {
         let live = entries
             .into_iter()
             .filter(|e| e.remaining_secs(now) != Some(None))
+            .map(Persisted::migrated)
             .collect();
         let store = Self {
             file,
@@ -95,15 +139,43 @@ impl PutStore {
     /// A put to `key` at `path` landed: it replaces what stood there, so every
     /// entry at or below the address goes, and `kept` (a persisted put's
     /// entry) takes its place. The file is written when anything changed.
-    pub fn record(&self, key: &str, path: Option<&str>, kept: Option<Persisted>) {
+    /// The keys of the entries that went, which `kept` does not replace.
+    pub fn record(&self, key: &str, path: Option<&str>, kept: Option<Persisted>) -> Vec<String> {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        // An equal put renews: the one entry at the address says what `kept`
+        // says. Only an expiry that moved is written, since a restart
+        // replays the ttl left from it.
+        if let Some(k) = &kept {
+            let at: Vec<usize> = (0..entries.len())
+                .filter(|&i| entries[i].at_or_below(key, path))
+                .collect();
+            if let [i] = at[..]
+                && entries[i].key == k.key
+                && entries[i].data == k.data
+                && entries[i].schema == k.schema
+            {
+                if entries[i].expires != k.expires {
+                    entries[i].expires = k.expires;
+                    self.write(&entries);
+                }
+                return Vec::new();
+            }
+        }
         let before = entries.len();
-        entries.retain(|e| !e.at_or_below(key, path));
+        let mut dropped = Vec::new();
+        entries.retain(|e| {
+            let goes = e.at_or_below(key, path);
+            if goes && kept.as_ref().is_none_or(|k| k.key != e.key) {
+                dropped.push(e.key.clone());
+            }
+            !goes
+        });
         let changed = entries.len() != before || kept.is_some();
         entries.extend(kept);
         if changed {
             self.write(&entries);
         }
+        dropped
     }
 
     /// The put at `key` at `path` expired: its entry goes, and only its own.
@@ -150,6 +222,7 @@ mod tests {
             path: path.map(str::to_string),
             data: serde_json::json!(1),
             expires: None,
+            schema: crate::config::migrate::current(),
         }
     }
 
@@ -182,6 +255,41 @@ mod tests {
         assert_eq!(read(&file), Vec::<Persisted>::new());
     }
 
+    /// A template or macro put stored at schema 1 is read at the current
+    /// schema, its calls through `_`; any other put's data is as it was.
+    #[test]
+    fn a_stored_template_put_is_migrated_on_load() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("puts.json");
+        let old = |key: &str, data: serde_json::Value| Persisted {
+            data,
+            schema: 1,
+            ..entry(key, None)
+        };
+        let stored = [
+            old("p:template", serde_json::json!({"f": "{{ now() }}"})),
+            old(
+                "p:macro.m",
+                serde_json::json!("{% macro m() %}{{ lup('x') }}{% endmacro %}"),
+            ),
+            old("p", serde_json::json!({"f": "{{ now() }}"})),
+        ];
+        std::fs::write(&file, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let (_, entries) = PutStore::open(file);
+        let data: Vec<_> = entries.iter().map(|e| (e.schema, e.data.clone())).collect();
+        assert_eq!(
+            data,
+            [
+                (2, serde_json::json!({"f": "{{ _.now() }}"})),
+                (
+                    2,
+                    serde_json::json!("{% macro m() %}{{ _.lup('x') }}{% endmacro %}")
+                ),
+                (2, serde_json::json!({"f": "{{ now() }}"})),
+            ]
+        );
+    }
+
     #[test]
     fn open_drops_expired_entries_and_ignores_an_invalid_file() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -205,5 +313,29 @@ mod tests {
         assert!(entries.is_empty());
         store.record("ns", None, Some(entry("ns", None)));
         assert_eq!(read(&file), vec![entry("ns", None)]);
+    }
+    /// An equal persisted put does not rewrite the file; one whose expiry
+    /// moved does, so a restart replays the right ttl.
+    #[test]
+    fn an_equal_record_rewrites_only_a_moved_expiry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("puts.json");
+        let (store, _) = PutStore::open(file.clone());
+        store.record("ns.a", None, Some(entry("ns.a", None)));
+        std::fs::remove_file(&file).unwrap();
+        store.record("ns.a", None, Some(entry("ns.a", None)));
+        assert!(!file.exists(), "nothing changed, nothing written");
+        let moved = Persisted {
+            expires: Some(now_ms() + 5000),
+            ..entry("ns.a", None)
+        };
+        store.record("ns.a", None, Some(moved.clone()));
+        assert_eq!(read(&file), vec![moved]);
+        let other = Persisted {
+            data: serde_json::json!(2),
+            ..entry("ns.a", None)
+        };
+        store.record("ns.a", None, Some(other.clone()));
+        assert_eq!(read(&file), vec![other]);
     }
 }

@@ -22,6 +22,8 @@ const CONFIG: &str = r#"
 template.f = "{{ 'kubectl x || echo prod' | watch('~/state') | ttl('1h') | cache() | exec() }}"
 template.gone = "{{ 'kubectl y || true' | cache() | exec() or none }}"
 template.kube = "{{ 'kubectl config current-context 2>/dev/null || true' | watch((env.KUBECONFIG or '~/.kube/config') | split(':')) | ttl('10m') | cache(env.KUBECONFIG) | exec() or none }}"
+[client.providers.q]
+template.f = "{{ 'kubectl q || echo q' | cache() | exec() }}"
 "#;
 
 struct Cached {
@@ -98,7 +100,7 @@ fn a_cached_leaf_runs_its_command_once() {
     let record = c.json("p:cache.f");
     assert_eq!(record["source"], "memo", "{record}");
     assert_eq!(record["watch"], json!([c.home.join("state")]), "{record}");
-    assert_eq!(record["poll"]["count"], 1, "{record}");
+    assert_eq!(record["poll"]["count"], 0, "{record}");
     assert_eq!(record["decay"], 1, "{record}");
     let hash = record["hash"].as_str().unwrap();
     assert!(
@@ -252,11 +254,6 @@ fn a_kubeconfig_pipeline_runs_once_per_config() {
 #[test]
 fn force_reaches_a_template_a_put_made() {
     let c = cached();
-    c.ok(&[
-        "put",
-        "q:template.f",
-        r#""{{ 'kubectl q || echo q' | cache() | exec() }}""#,
-    ]);
     c.ok(&["get", "q.f"]);
     assert_eq!(c.ok(&["get", "--force", "q.f"]), "q");
     assert_eq!(c.runs("q"), 2);
@@ -282,7 +279,16 @@ async fn wait_zero_on_a_stale_memo_runs_nothing() {
     let watchers = std::sync::Arc::new(beachcomber::watcher_registry::WatcherRegistry::new());
     let cache = std::sync::Arc::new(beachcomber::cache::Cache::with_watchers(watchers.clone()));
     let registry = std::sync::Arc::new(crate::common::registry::with_shipped_defaults());
-    beachcomber::server::Server::new(sock.clone(), cache, registry, None, watchers)
+    let cfg = beachcomber::config::Config::from_layers(vec![(
+        home.join("config.toml"),
+        toml::from_str(
+            "[client.providers.p]\ntemplate.f = \"{{ 'kubectl w || echo fresh' | ttl('1s') | cache() | exec() }}\"\n",
+        )
+        .unwrap(),
+    )]);
+    let seed = beachcomber::daemon::seed::plan(&cfg, &registry);
+    beachcomber::daemon::seed::seed_facets(&cache, &registry, seed);
+    crate::common::scheduler::server(sock.clone(), cache, registry, watchers)
         .spawn()
         .expect("the server binds its socket");
     // A `comb` on a thread of its own, so this runtime's one thread serves it.
@@ -305,13 +311,6 @@ async fn wait_zero_on_a_stale_memo_runs_nothing() {
             .lines()
             .count()
     };
-    comb(&[
-        "put",
-        "p:template.f",
-        r#""{{ 'kubectl w || echo fresh' | ttl('1s') | cache() | exec() }}""#,
-    ])
-    .await
-    .unwrap();
     assert_eq!(comb(&["get", "p.f"]).await.unwrap(), "fresh");
     assert_eq!(runs(), 1);
 

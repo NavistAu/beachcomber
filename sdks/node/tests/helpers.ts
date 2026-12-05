@@ -83,11 +83,16 @@ export interface TestDaemon {
 }
 
 /** Spawn a fresh `comb daemon` on a private temp socket. */
-export async function spawnDaemon(): Promise<TestDaemon> {
+export async function spawnDaemon(configToml?: string): Promise<TestDaemon> {
   if (!COMB_BIN) {
     throw new Error('comb binary not found — call daemonAvailable() first');
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beachcomber-node-test-'));
+  if (configToml) {
+    const cfgDir = path.join(tmpDir, 'beachcomber');
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(path.join(cfgDir, 'config.toml'), configToml);
+  }
   const sockPath = path.join(tmpDir, 'comb.sock');
 
   // The daemon writes its managed defaults under $XDG_CONFIG_HOME on start

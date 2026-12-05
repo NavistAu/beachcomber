@@ -1,6 +1,6 @@
 use beachcomber::cache::Cache;
-use beachcomber::cache::Schedule;
 use beachcomber::protocol::Response;
+use beachcomber::provider::Schedule;
 use beachcomber::provider::Value;
 use beachcomber::provider::registry::ProviderRegistry;
 use beachcomber::server::Server;
@@ -35,9 +35,16 @@ async fn server_handles_get_global_provider() {
         Value::String("testhost.local".to_string()),
     );
     fields.insert("short".to_string(), Value::String("testhost".to_string()));
-    cache.put_source("hostname", None, "host", fields, Schedule::poll(60, 1));
+    cache.put_source(
+        "hostname",
+        None,
+        "host",
+        fields,
+        &Schedule::poll(60, 1),
+        None,
+    );
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -70,9 +77,16 @@ async fn server_handles_get_single_field() {
         Value::String("testhost.local".to_string()),
     );
     fields.insert("short".to_string(), Value::String("testhost".to_string()));
-    cache.put_source("hostname", None, "host", fields, Schedule::poll(60, 1));
+    cache.put_source(
+        "hostname",
+        None,
+        "host",
+        fields,
+        &Schedule::poll(60, 1),
+        None,
+    );
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -98,7 +112,7 @@ async fn server_handles_cache_miss_with_sync_execution() {
     let (_tmp, sock, cache, registry, watchers) = setup();
 
     // No cache populated — the server should execute the provider inline
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -139,7 +153,7 @@ async fn server_handles_cache_miss_provider_returns_none() {
     let home = tempfile::TempDir::new().unwrap();
     unsafe { std::env::set_var("HOME", home.path()) };
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -174,7 +188,7 @@ async fn server_handles_cache_miss_static_namespace() {
     // Register a static namespace name but don't populate cache
     registry.register_static("mystatic");
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -202,7 +216,7 @@ async fn server_handles_cache_miss_static_namespace() {
 async fn server_handles_unknown_provider() {
     let (_tmp, sock, cache, registry, watchers) = setup();
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -227,7 +241,7 @@ async fn server_handles_unknown_provider() {
 async fn server_handles_refresh() {
     let (_tmp, sock, cache, registry, watchers) = setup();
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -253,7 +267,7 @@ async fn daemon_introspect_includes_uptime_and_request_counters() {
     // Request::Introspect{daemon} in T27.
     let (_tmp, sock, cache, registry, watchers) = setup();
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -330,16 +344,19 @@ async fn nested_key_walks_into_object_field() {
     );
     let mut fields = HashMap::new();
     fields.insert("project".to_string(), Value::Object(tools_map));
-    cache.put_source(
-        "myproj",
-        None,
-        beachcomber::cache::PUT_SOURCE,
-        fields,
-        Schedule::default(),
-    );
+    cache
+        .write_static(
+            "myproj",
+            None,
+            &beachcomber::cache::Origin::Put,
+            "",
+            Value::Object(fields),
+            None,
+        )
+        .unwrap();
     registry.register_static("myproj");
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -371,16 +388,19 @@ async fn nested_key_missing_subkey_is_a_miss() {
     tools_map.insert("rust".to_string(), Value::String("1.94.0".to_string()));
     let mut fields = HashMap::new();
     fields.insert("project".to_string(), Value::Object(tools_map));
-    cache.put_source(
-        "myproj",
-        None,
-        beachcomber::cache::PUT_SOURCE,
-        fields,
-        Schedule::default(),
-    );
+    cache
+        .write_static(
+            "myproj",
+            None,
+            &beachcomber::cache::Origin::Put,
+            "",
+            Value::Object(fields),
+            None,
+        )
+        .unwrap();
     registry.register_static("myproj");
 
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -425,7 +445,7 @@ async fn a_put_answered_get_runs_no_source_and_sends_no_demand() {
         .write_static(
             "hostname",
             None,
-            "put",
+            &beachcomber::cache::Origin::Put,
             "name",
             Value::String("x".to_string()),
             None,
@@ -436,7 +456,7 @@ async fn a_put_answered_get_runs_no_source_and_sends_no_demand() {
         sock.clone(),
         cache.clone(),
         registry,
-        Some(beachcomber::scheduler::SchedulerHandle::new(tx)),
+        beachcomber::scheduler::SchedulerHandle::new(tx),
         watchers,
     );
     let handle = server.spawn().unwrap();
@@ -460,7 +480,7 @@ async fn a_get_of_a_field_the_put_does_not_cover_runs_and_demands_the_source() {
         .write_static(
             "hostname",
             None,
-            "put",
+            &beachcomber::cache::Origin::Put,
             "name",
             Value::String("x".to_string()),
             None,
@@ -471,7 +491,7 @@ async fn a_get_of_a_field_the_put_does_not_cover_runs_and_demands_the_source() {
         sock.clone(),
         cache.clone(),
         registry,
-        Some(beachcomber::scheduler::SchedulerHandle::new(tx)),
+        beachcomber::scheduler::SchedulerHandle::new(tx),
         watchers,
     );
     let handle = server.spawn().unwrap();
@@ -491,7 +511,7 @@ async fn a_get_of_a_field_the_put_does_not_cover_runs_and_demands_the_source() {
 #[tokio::test]
 async fn a_path_that_is_not_absolute_is_refused_on_every_op() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     for path in ["rel/x", "", "~/x"] {
@@ -527,7 +547,7 @@ async fn a_path_that_is_not_absolute_is_refused_on_every_op() {
 #[tokio::test]
 async fn a_request_field_the_op_does_not_take_is_refused() {
     let (_tmp, sock, cache, registry, watchers) = setup();
-    let server = Server::new(sock.clone(), cache, registry, None, watchers);
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
     let handle = server.spawn().unwrap();
 
     for request in [
@@ -556,5 +576,51 @@ async fn a_request_field_the_op_does_not_take_is_refused() {
         );
     }
 
+    handle.abort();
+}
+
+/// `status` rows come back sorted by provider, path, source, field — not in
+/// the cache's hash order — so two calls agree and a sort's ties are stable.
+#[tokio::test]
+async fn status_rows_are_sorted_by_provider_path_source_field() {
+    let (_tmp, sock, cache, registry, watchers) = setup();
+    for provider in ["zz", "aa", "mm"] {
+        for path in [None, Some("/b"), Some("/a")] {
+            for source in [
+                beachcomber::cache::Origin::Put,
+                beachcomber::cache::Origin::Config("/c/x.toml".into()),
+            ] {
+                for field in ["y", "x"] {
+                    cache
+                        .write_static(provider, path, &source, field, Value::Int(1), None)
+                        .unwrap();
+                }
+            }
+        }
+    }
+    let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
+    let handle = server.spawn().unwrap();
+
+    let mut stream = UnixStream::connect(&sock).await.unwrap();
+    stream.write_all(b"{\"op\": \"status\"}\n").await.unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).await.unwrap();
+    let resp: Response = serde_json::from_str(&line).unwrap();
+    let key = |r: &serde_json::Value| {
+        let s = |k: &str| r[k].as_str().map(str::to_string);
+        (s("provider"), s("path"), s("source"), s("field"))
+    };
+    let got: Vec<_> = resp
+        .data
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(key)
+        .collect();
+    assert_eq!(got.len(), 36, "{got:?}");
+    let mut sorted = got.clone();
+    sorted.sort();
+    assert_eq!(got, sorted);
     handle.abort();
 }

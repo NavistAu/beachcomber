@@ -3,7 +3,7 @@
 //! sets it.
 
 use super::{age, scenario, schedule, served};
-use beachcomber::provider::{FailbackConfig, InvalidationStrategy};
+use beachcomber::provider::{FailbackConfig, Schedule};
 use serde_json::json;
 use std::path::Path;
 
@@ -142,7 +142,12 @@ fn asdf_python_version_falls_through_to_asdf() {
     // a second, and answer from its own config).
     // SAFETY: nextest runs each test in its own process, and the daemon that
     // reads this `PATH` has not started.
-    unsafe { std::env::set_var("PATH", "/usr/bin:/bin") };
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            crate::common::daemon::system_bin().display().to_string(),
+        )
+    };
     let s = scenario();
     tool_versions(&s.project, "python 3.11.9\n");
     assert_eq!(s.get("python.version", &s.project), Some(json!("3.11.9")));
@@ -156,19 +161,16 @@ fn asdf_keeps_its_schedule() {
     let (meta, rooted) = schedule("asdf", "tools");
     assert!(rooted);
     assert_eq!(
-        meta.invalidation,
-        InvalidationStrategy::Watch {
-            patterns: vec![".tool-versions".into()],
-            abs_paths: vec![],
-        }
+        super::trigger(&meta.schedule),
+        Schedule::watch(vec![".tool-versions".into()], vec![])
     );
     assert_eq!(
-        meta.failback,
+        meta.schedule.failback,
         FailbackConfig {
             reattempts: 3,
             interval_secs: 60
         }
     );
-    assert!(!meta.nearest, "the instances cascade");
-    assert_eq!(meta.decay, None, "the provider's decay prototype");
+    assert!(!meta.schedule.nearest, "the instances cascade");
+    assert_eq!(meta.schedule.decay, None, "the provider's decay prototype");
 }

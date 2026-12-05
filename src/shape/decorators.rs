@@ -10,10 +10,10 @@
 //! that names anything but a literal, `_.name` or an expression over those
 //! cannot render.
 
-use crate::provider::{FailbackConfig, InvalidationStrategy, expand_abs_path};
+use crate::provider::{FailbackConfig, Poll, Schedule, expand_abs_path};
 use crate::scheduler::lifecycle::DEFAULT_POLL_COUNT;
-use libbeachcomber::engine::build_pure_engine_env;
 use libbeachcomber::engine::op_error;
+use libbeachcomber::engine::pure_engine_env;
 use minijinja::value::{Kwargs, Object, ObjectRepr, Rest, Value as MjValue, ValueKind};
 use minijinja::{Environment, Error, ErrorKind, UndefinedBehavior};
 use std::collections::HashMap;
@@ -64,23 +64,6 @@ impl Object for Sentinel {
     fn render(self: &Arc<Self>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
-}
-
-/// What a Source's return chain says about its schedule, with the engine's
-/// defaults filled in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Recorded {
-    pub invalidation: InvalidationStrategy,
-    pub failback: FailbackConfig,
-    pub budget: Duration,
-    /// How long one run may take before it is cut off.
-    pub timeout: Duration,
-    /// `Some(1)` for a `ttl(...)` Source; otherwise the provider's `_.decay`
-    /// decides.
-    pub decay: Option<u8>,
-    /// `| nearest`: the nearest instance answers alone. Not saying it is
-    /// cascade.
-    pub nearest: bool,
 }
 
 /// What a Source gets for a decorator its chain does not name: every Source
@@ -165,7 +148,8 @@ impl std::error::Error for ReturnError {}
 /// A later call of a decorator in one line replaces an earlier one, whole.
 /// Across `| super` a Source's own setting beats its prototype's: a decorator
 /// a nearer line set is kept and the farther line's call of it is dropped.
-/// `ttl` is `poll` with a count of 1 and a decay of 1: the two share one slot.
+/// `ttl` is `poll` with a count of 0 (never polled) and a decay of 1: the two
+/// share one slot.
 ///
 /// `vars` are the variables a path argument expands from: the only part of a
 /// decorator's arguments that reads anything outside the line (the rest are
@@ -177,7 +161,7 @@ pub fn record_return(
     defaults: &EngineDefaults,
     vars: &Arc<HashMap<String, String>>,
     env: &Environment<'static>,
-) -> Result<Recorded, ReturnError> {
+) -> Result<Schedule, ReturnError> {
     if lines.is_empty() {
         return Err(ReturnError {
             level: 0,
@@ -218,7 +202,7 @@ pub fn record_return(
 }
 
 /// The nearest line's call of each decorator.
-fn merge(levels: &[Line], defaults: &EngineDefaults) -> Result<Recorded, ReturnError> {
+fn merge(levels: &[Line], defaults: &EngineDefaults) -> Result<Schedule, ReturnError> {
     if let Some(level) = levels
         .iter()
         .position(|l| l.poll.is_some() && l.ttl.is_some())
@@ -228,42 +212,30 @@ fn merge(levels: &[Line], defaults: &EngineDefaults) -> Result<Recorded, ReturnE
             message: "ttl() and poll() cannot be combined".into(),
         });
     }
-    // `ttl` is sugar for `poll(n, 1)` plus decay 1: one slot, the nearest
-    // line's call winning.
+    // `ttl(n)` is a poll of interval n and count 0, which nothing else can
+    // write: live for n, never polled, then one decay step of n. It shares
+    // `poll`'s slot, the nearest line's call winning.
     let (schedule, decay) = match levels
         .iter()
         .find(|l| l.poll.is_some() || l.ttl.is_some())
         .map(|l| (l.ttl, l.poll))
     {
-        Some((Some(secs), _)) => (Some((secs, 1)), Some(1)),
+        Some((Some(secs), _)) => (Some((secs, 0)), Some(1)),
         Some((None, poll)) => (poll, None),
         None => (None, None),
     };
-    let watch = levels.iter().find_map(|l| l.watch.clone());
-    let invalidation = match (watch, schedule) {
-        (None, Some((interval_secs, count))) => InvalidationStrategy::Poll {
+    let (watch, watch_abs) = levels
+        .iter()
+        .find_map(|l| l.watch.clone())
+        .unwrap_or_default();
+    Ok(Schedule {
+        poll: schedule.map(|(interval_secs, count)| Poll {
             interval_secs,
             count,
-        },
-        (Some((patterns, abs_paths)), None) => InvalidationStrategy::Watch {
-            patterns,
-            abs_paths,
-        },
-        (Some((patterns, abs_paths)), Some((interval_secs, count))) => {
-            InvalidationStrategy::WatchAndPoll {
-                patterns,
-                abs_paths,
-                interval_secs,
-                count,
-            }
-        }
-        (None, None) => InvalidationStrategy::Watch {
-            patterns: vec![],
-            abs_paths: vec![],
-        },
-    };
-    Ok(Recorded {
-        invalidation,
+        }),
+        watch,
+        watch_abs,
+        decay,
         failback: levels
             .iter()
             .find_map(|l| l.failback)
@@ -276,7 +248,6 @@ fn merge(levels: &[Line], defaults: &EngineDefaults) -> Result<Recorded, ReturnE
             .iter()
             .find_map(|l| l.timeout)
             .unwrap_or(defaults.timeout),
-        decay,
         nearest: levels.iter().any(|l| l.nearest),
     })
 }
@@ -286,7 +257,7 @@ fn merge(levels: &[Line], defaults: &EngineDefaults) -> Result<Recorded, ReturnE
 /// decorators to the copy; copying shares what it holds, so one is built per
 /// load ([`crate::shape::build`]) and handed to every [`record_return`].
 pub fn return_env() -> Environment<'static> {
-    let mut jinja = build_pure_engine_env(Default::default());
+    let mut jinja = pure_engine_env();
     jinja.set_undefined_behavior(UndefinedBehavior::Strict);
     jinja
 }
@@ -296,8 +267,11 @@ fn context(render: &Render, printed: &Arc<AtomicUsize>) -> MjValue {
     let sentinel = MjValue::from_object(Sentinel {
         printed: printed.clone(),
     });
-    let underscore = MjValue::from_serialize(serde_json::json!({"name": render.name}));
-    MjValue::from_iter([("result", sentinel), ("_", underscore)])
+    let underscore = libbeachcomber::library::underscore_with(
+        &render.base,
+        &[("name", MjValue::from(render.name.as_str()))],
+    );
+    MjValue::from_pairs([("result", sentinel), ("_", underscore)])
 }
 
 /// Render `render.lines[level]`, its `super` rendering the next line. Every
@@ -404,7 +378,10 @@ fn record(
             arity(args.len() == 1, "a duration")?;
             let duration = duration_of(name, &args[0])?;
             if duration.is_zero() {
-                return Err(format!("{name}(): must be at least 1ms"));
+                return Err(format!(
+                    "{name}(): {}",
+                    libbeachcomber::duration::refuse_below("1ms")
+                ));
             }
             if name == "budget" {
                 line.budget = Some(duration);
@@ -436,7 +413,7 @@ fn duration_of(name: &str, value: &MjValue) -> Result<Duration, String> {
                 "budget" | "timeout" => {
                     format!("{name}(): a number is whole seconds; write '50ms' for less")
                 }
-                _ => format!("{name}(): interval must be a whole number of seconds"),
+                _ => format!("{name}(): {}", libbeachcomber::duration::refuse_fraction()),
             }),
         ValueKind::String => {
             let text = value.as_str().unwrap_or_default();
@@ -451,18 +428,12 @@ fn duration_of(name: &str, value: &MjValue) -> Result<Duration, String> {
 /// An interval: whole seconds, from 1 s to a year.
 fn interval_of(name: &str, value: &MjValue) -> Result<u64, String> {
     let duration = duration_of(name, value)?;
-    if duration.is_zero() {
-        return Err(format!("{name}(): interval must be at least 1s"));
+    let secs =
+        libbeachcomber::duration::whole_seconds(duration).map_err(|e| format!("{name}(): {e}"))?;
+    if secs > MAX_INTERVAL_SECS {
+        return Err(format!("{name}(): interval must be at most 1 year"));
     }
-    if duration.subsec_nanos() != 0 {
-        return Err(format!("{name}(): interval must be whole seconds"));
-    }
-    match duration.as_secs() {
-        secs if secs > MAX_INTERVAL_SECS => {
-            Err(format!("{name}(): interval must be at most 1 year"))
-        }
-        secs => Ok(secs),
-    }
+    Ok(secs)
 }
 
 fn count_of(name: &str, value: &MjValue) -> Result<u32, String> {
@@ -613,43 +584,68 @@ mod tests {
         )
     }
 
-    fn record(lines: &[&str]) -> Result<Recorded, String> {
+    fn record(lines: &[&str]) -> Result<Schedule, String> {
         record_return(lines, "status", &defaults(), &test_vars(), &return_env())
             .map_err(|e| e.message)
     }
 
-    fn rec(line: &str) -> Recorded {
+    fn rec(line: &str) -> Schedule {
         record(&[line]).unwrap_or_else(|e| panic!("{line}: {e}"))
     }
 
-    fn poll(interval_secs: u64, count: u32) -> InvalidationStrategy {
-        InvalidationStrategy::Poll {
-            interval_secs,
-            count,
+    /// What invalidates `s`: its poll and its watches, nothing else.
+    fn inv(s: &Schedule) -> Schedule {
+        Schedule {
+            poll: s.poll,
+            watch: s.watch.clone(),
+            watch_abs: s.watch_abs.clone(),
+            ..Schedule::default()
         }
     }
 
-    fn watch(patterns: &[&str], abs: &[&str]) -> InvalidationStrategy {
-        InvalidationStrategy::Watch {
-            patterns: patterns.iter().map(|s| s.to_string()).collect(),
-            abs_paths: abs.iter().map(|s| s.to_string()).collect(),
-        }
+    fn poll(interval_secs: u64, count: u32) -> Schedule {
+        Schedule::poll(interval_secs, count)
+    }
+
+    fn watch(patterns: &[&str], abs: &[&str]) -> Schedule {
+        Schedule::watch(
+            patterns.iter().map(|s| s.to_string()).collect(),
+            abs.iter().map(|s| s.to_string()).collect(),
+        )
+    }
+
+    /// A line's context is a map of its names, not a list of pairs.
+    #[test]
+    fn a_line_renders_over_a_map_of_result_and_underscore() {
+        let render = Render {
+            base: return_env(),
+            lines: vec![],
+            name: "status".into(),
+            vars: test_vars(),
+            recorded: Mutex::default(),
+            failure: Mutex::default(),
+        };
+        let ctx = context(&render, &Arc::default());
+        assert_eq!(ctx.kind(), ValueKind::Map);
+        let name = ctx.get_attr("_").and_then(|u| u.get_attr("name")).unwrap();
+        assert_eq!(name.as_str(), Some("status"));
+        assert!(!ctx.get_attr("result").unwrap().is_undefined());
     }
 
     #[test]
     fn poll_only_is_poll_with_default_count() {
         let r = rec("{{ result | poll('60s') }}");
-        assert_eq!(r.invalidation, poll(60, DEFAULT_POLL_COUNT));
+        assert_eq!(inv(&r), poll(60, DEFAULT_POLL_COUNT));
         assert_eq!(r.decay, None);
-        assert_eq!(rec("{{ result | poll(30, 4) }}").invalidation, poll(30, 4));
-        assert_eq!(rec("{{ result | poll('2m') }}").invalidation, poll(120, 12));
+        assert_eq!(inv(&rec("{{ result | poll(30, 4) }}")), poll(30, 4));
+        assert_eq!(inv(&rec("{{ result | poll('2m') }}")), poll(120, 12));
     }
 
     #[test]
     fn watch_relative_and_absolute_split() {
         let r = rec("{{ result | watch('.git/index', '/etc/hosts', 'Cargo.toml') }}");
         assert_eq!(
-            r.invalidation,
+            inv(&r),
             watch(&[".git/index", "Cargo.toml"], &["/etc/hosts"])
         );
     }
@@ -657,10 +653,8 @@ mod tests {
     #[test]
     fn absolute_watch_entries_expand_from_the_given_variables() {
         let r = rec("{{ result | watch('~/a', '$HOME/b', '$XDG_CONFIG_HOME/c') }}");
-        let InvalidationStrategy::Watch { abs_paths, .. } = r.invalidation else {
-            panic!("watch only");
-        };
-        assert_eq!(abs_paths, ["/home/t/a", "/home/t/b", "/xdg/c"]);
+        assert!(r.poll.is_none(), "watch only");
+        assert_eq!(r.watch_abs, ["/home/t/a", "/home/t/b", "/xdg/c"]);
     }
 
     #[test]
@@ -684,7 +678,7 @@ mod tests {
     #[test]
     fn watch_of_a_tree() {
         let r = rec("{{ result | watch('.git/index', '.', '!.git') }}");
-        assert_eq!(r.invalidation, watch(&[".git/index", ".", "!.git"], &[]));
+        assert_eq!(inv(&r), watch(&[".git/index", ".", "!.git"], &[]));
     }
 
     #[test]
@@ -698,29 +692,31 @@ mod tests {
     fn watch_and_poll_is_watch_and_poll() {
         let r = rec("{{ result | watch('.git/index') | poll('60s', 12) }}");
         assert_eq!(
-            r.invalidation,
-            InvalidationStrategy::WatchAndPoll {
-                patterns: vec![".git/index".into()],
-                abs_paths: vec![],
-                interval_secs: 60,
-                count: 12,
+            inv(&r),
+            Schedule {
+                poll: Some(Poll {
+                    interval_secs: 60,
+                    count: 12
+                }),
+                ..Schedule::watch(vec![".git/index".into()], vec![])
             }
         );
     }
 
     #[test]
-    fn ttl_is_poll_n_1_decay_1() {
+    fn ttl_is_poll_n_0_decay_1() {
         let r = rec("{{ result | ttl('30s') }}");
-        assert_eq!(r.invalidation, poll(30, 1));
+        assert_eq!(inv(&r), poll(30, 0));
         assert_eq!(r.decay, Some(1));
         let r = rec("{{ result | ttl(5) | watch('a') }}");
         assert_eq!(
-            r.invalidation,
-            InvalidationStrategy::WatchAndPoll {
-                patterns: vec!["a".into()],
-                abs_paths: vec![],
-                interval_secs: 5,
-                count: 1,
+            inv(&r),
+            Schedule {
+                poll: Some(Poll {
+                    interval_secs: 5,
+                    count: 0
+                }),
+                ..Schedule::watch(vec!["a".into()], vec![])
             }
         );
         assert_eq!(r.decay, Some(1));
@@ -735,7 +731,7 @@ mod tests {
     #[test]
     fn no_schedule_decorator_is_watch_only() {
         let r = rec("{{ result | failback('5s', 2) }}");
-        assert_eq!(r.invalidation, watch(&[], &[]));
+        assert_eq!(inv(&r), watch(&[], &[]));
         assert_eq!(r.decay, None);
     }
 
@@ -873,12 +869,13 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            r.invalidation,
-            InvalidationStrategy::WatchAndPoll {
-                patterns: vec![".git/index".into()],
-                abs_paths: vec![],
-                interval_secs: 60,
-                count: 12,
+            inv(&r),
+            Schedule {
+                poll: Some(Poll {
+                    interval_secs: 60,
+                    count: 12
+                }),
+                ..Schedule::watch(vec![".git/index".into()], vec![])
             }
         );
         assert_eq!(
@@ -906,14 +903,14 @@ mod tests {
         .unwrap();
         assert_eq!(r.failback.reattempts, 4);
         assert_eq!(r.budget, Duration::from_millis(70));
-        assert!(matches!(
-            r.invalidation,
-            InvalidationStrategy::WatchAndPoll {
+        assert!(r.watches(), "watch and poll");
+        assert_eq!(
+            r.poll,
+            Some(Poll {
                 interval_secs: 9,
-                count: 2,
-                ..
-            }
-        ));
+                count: 2
+            })
+        );
     }
 
     #[test]
@@ -926,7 +923,7 @@ mod tests {
             &return_env(),
         )
         .unwrap();
-        assert_eq!(r.invalidation, watch(&["deploy.pid"], &[]));
+        assert_eq!(inv(&r), watch(&["deploy.pid"], &[]));
     }
 
     #[test]
@@ -939,9 +936,9 @@ mod tests {
             ("{{ result | ttl(sources) }}", "ttl"),
             ("{{ result | poll(result) }}", "poll"),
             ("{{ result | watch('.' ~ data.path) }}", "watch"),
-            ("{{ result | poll(exec('echo 60')) }}", "poll"),
+            ("{{ result | poll(_.exec('echo 60')) }}", "poll"),
             ("{{ result | watch(read('/etc/hosts')) }}", "watch"),
-            ("{{ result | watch(lup('.git')) }}", "watch"),
+            ("{{ result | watch(_.lup('.git')) }}", "watch"),
             ("{{ result | watch('x' ~ result) }}", "watch"),
             ("{{ result | poll(result | upper) }}", "poll"),
             ("{{ result | watch([result]) }}", "watch"),
@@ -962,12 +959,13 @@ mod tests {
     #[test]
     fn literal_expressions_and_underscore_name_are_constants() {
         assert_eq!(
-            rec("{{ result | watch('a' ~ 'b') | poll(2 * 30) }}").invalidation,
-            InvalidationStrategy::WatchAndPoll {
-                patterns: vec!["ab".into()],
-                abs_paths: vec![],
-                interval_secs: 60,
-                count: 12,
+            inv(&rec("{{ result | watch('a' ~ 'b') | poll(2 * 30) }}")),
+            Schedule {
+                poll: Some(Poll {
+                    interval_secs: 60,
+                    count: 12
+                }),
+                ..Schedule::watch(vec!["ab".into()], vec![])
             }
         );
         let r = record_return(
@@ -978,15 +976,15 @@ mod tests {
             &return_env(),
         )
         .unwrap();
-        assert_eq!(r.invalidation, watch(&[".build.lock"], &[]));
+        assert_eq!(inv(&r), watch(&[".build.lock"], &[]));
     }
 
     #[test]
     fn a_later_duplicate_decorator_replaces_an_earlier_one() {
         let poll_30 = ("{{ result | poll('10s') | poll('30s', 4) }}", poll(30, 4));
-        assert_eq!(rec(poll_30.0).invalidation, poll_30.1);
+        assert_eq!(inv(&rec(poll_30.0)), poll_30.1);
         assert_eq!(
-            rec("{{ result | watch('a') | watch('b') }}").invalidation,
+            inv(&rec("{{ result | watch('a') | watch('b') }}")),
             watch(&["b"], &[])
         );
         assert_eq!(
@@ -1009,17 +1007,13 @@ mod tests {
             "{{ result | poll('60s', 12) }}",
         ])
         .unwrap();
-        assert_eq!(r.invalidation, poll(15, 12));
+        assert_eq!(inv(&r), poll(15, 12));
         let r = record(&[
             "{{ result | poll('15s', 3) | super }}",
             "{{ result | poll('60s', 12) }}",
         ])
         .unwrap();
-        assert_eq!(
-            r.invalidation,
-            poll(15, 3),
-            "the prototype's count is dropped too"
-        );
+        assert_eq!(inv(&r), poll(15, 3), "the prototype's count is dropped too");
         // Within one line a later duplicate still replaces an earlier one,
         // wherever super sits.
         let r = record(&[
@@ -1027,14 +1021,14 @@ mod tests {
             "{{ result | watch('w') }}",
         ])
         .unwrap();
-        assert!(matches!(
-            r.invalidation,
-            InvalidationStrategy::WatchAndPoll {
+        assert!(r.watches(), "watch and poll");
+        assert_eq!(
+            r.poll,
+            Some(Poll {
                 interval_secs: 20,
-                count: 2,
-                ..
-            }
-        ));
+                count: 2
+            })
+        );
     }
 
     #[test]
@@ -1091,14 +1085,14 @@ mod tests {
             "{{ result | poll('60s', 12) }}",
         ])
         .unwrap();
-        assert_eq!(r.invalidation, poll(5, 1));
+        assert_eq!(inv(&r), poll(5, 0));
         assert_eq!(r.decay, Some(1));
         let r = record(&[
             "{{ result | poll('15s') | super }}",
             "{{ result | ttl('5s') }}",
         ])
         .unwrap();
-        assert_eq!(r.invalidation, poll(15, DEFAULT_POLL_COUNT));
+        assert_eq!(inv(&r), poll(15, DEFAULT_POLL_COUNT));
         assert_eq!(r.decay, None);
         let e = record(&[
             "{{ result | ttl('5s') | poll('60s') | super }}",
@@ -1133,7 +1127,7 @@ mod tests {
         ] {
             assert_eq!(
                 record(&[line]).unwrap_err(),
-                format!("{decorator}(): interval must be whole seconds"),
+                format!("{decorator}(): must be a whole number of seconds"),
                 "{line}"
             );
         }
@@ -1256,13 +1250,13 @@ mod tests {
         for line in ["{{ result | poll(0) }}", "{{ result | poll(-5) }}"] {
             assert_eq!(
                 record(&[line]).unwrap_err(),
-                "poll(): interval must be at least 1s",
+                "poll(): must be at least 1s",
                 "{line}"
             );
         }
         assert_eq!(
             record(&["{{ result | poll(1.5) }}"]).unwrap_err(),
-            "poll(): interval must be a whole number of seconds"
+            "poll(): must be a whole number of seconds"
         );
     }
 
@@ -1305,7 +1299,7 @@ mod tests {
     #[test]
     fn super_inside_a_string_is_not_super() {
         let r = rec("{{ result | watch('a|super') }}");
-        assert_eq!(r.invalidation, watch(&["a|super"], &[]));
+        assert_eq!(inv(&r), watch(&["a|super"], &[]));
     }
 
     #[test]
@@ -1396,7 +1390,7 @@ mod tests {
     fn a_return_line_renders_on_the_pure_library() {
         let r =
             rec("{% set d = '/a/b/c.txt' | dirname | basename | upper %}{{ result | poll('2s') }}");
-        assert_eq!(r.invalidation, poll(2, 12));
+        assert_eq!(inv(&r), poll(2, 12));
         let colour = "{% set c = 'x' | fg('#ff0000') | bold %}{{ result | poll('2s') }}";
         assert!(record(&[colour]).is_ok());
         let e = record(&["{% set d = 'x' | read %}{{ result | poll('2s') }}"]).unwrap_err();
@@ -1406,11 +1400,11 @@ mod tests {
     #[test]
     fn a_return_line_cannot_read_the_clock() {
         for call in [
-            "now()",
+            "_.now()",
             "1 | strftime('%F')",
             "'x' | fromiso",
             "1 | ago",
-            "spinner('ab')",
+            "_.spinner('ab')",
         ] {
             let e = record(&[&format!(
                 "{{% set t = {call} %}}{{{{ result | poll('2s') }}}}"

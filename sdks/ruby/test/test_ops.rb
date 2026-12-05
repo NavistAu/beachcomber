@@ -13,12 +13,14 @@ class TestOps < Minitest::Test
   # --- hello ---
 
   def test_hello_sends_correct_op
+    @server.serve_hello
     @server.enqueue('{"ok":true,"data":{"protocol_version":"1","daemon_version":"0.5.0"}}')
     @client.hello
     assert_equal 'hello', @server.requests.last['op']
   end
 
   def test_hello_returns_hello_info
+    @server.serve_hello
     @server.enqueue('{"ok":true,"data":{"protocol_version":"1","daemon_version":"0.5.0"}}')
     info = @client.hello
     assert_instance_of Beachcomber::HelloInfo, info
@@ -30,6 +32,7 @@ class TestOps < Minitest::Test
   # daemon_version must both be present (libbeachcomber::parse_hello_response),
   # unlike the pre-ABI Ruby client which defaulted missing fields to "".
   def test_hello_missing_data_fields_raises_parse_error
+    @server.serve_hello
     @server.enqueue('{"ok":true,"data":{}}')
     assert_raises(Beachcomber::ParseError) { @client.hello }
   end
@@ -230,6 +233,33 @@ class TestOps < Minitest::Test
     req = @server.requests.last
     refute req.key?('force')
     refute req.key?('wait')
+  end
+
+  # --- io ---
+
+  def test_io_puts_the_input_then_reads_with_it_bound
+    @server.enqueue('{"ok":true}')
+    @server.enqueue('{"ok":true,"template":"{{ input.n }}"}')
+    value = @client.io('sess.{session_id}', 'view.n', { 'session_id' => 's1', 'n' => 5 }, ttl: 60, persist: true)
+    assert_equal 5, value
+    put = @server.requests[-2]
+    assert_equal 'put',       put['op']
+    assert_equal 'sess.s1',   put['key']
+    assert_equal '60',        put['ttl']
+    assert_equal true,        put['persist']
+    assert_equal 'view.n',    @server.requests.last['key']
+  end
+
+  def test_io_with_a_missing_placeholder_is_a_parse_error
+    assert_raises(Beachcomber::ParseError) { @client.io('sess.{session_id}', 'view.n', { 'n' => 1 }) }
+  end
+
+  def test_session_io_takes_json_text_and_a_bad_one_stores_nothing
+    @server.enqueue('{"ok":true,"template":"{{ 1 }}"}')
+    @client.session do |s|
+      assert_equal 1, s.io('sess.x', 'view.n', 'nope')
+    end
+    assert_equal 'get', @server.requests.last['op']
   end
 
   # --- watch ---

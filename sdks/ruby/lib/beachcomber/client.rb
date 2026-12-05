@@ -19,6 +19,22 @@ module Beachcomber
       json_or_nil(options.empty? ? nil : options)
     end
 
+    # The +options_json+ +bc_io+ and +bc_session_io+ take: +get_options+'s,
+    # and the put's +ttl+ and +persist+.
+    def io_options(force, wait, ttl, persist)
+      options = {}
+      options['force'] = true if force
+      options['wait'] = wait unless wait.nil?
+      options['ttl'] = ttl.to_s unless ttl.nil?
+      options['persist'] = true if persist
+      json_or_nil(options.empty? ? nil : options)
+    end
+
+    # The input as the ABI takes it: JSON text as given, else the object as JSON.
+    def io_input(input)
+      input.is_a?(String) ? input : JSON.generate(input)
+    end
+
     def json_or_nil(value)
       value ? JSON.generate(value) : nil
     end
@@ -78,6 +94,12 @@ module Beachcomber
     def initialize(handle)
       @handle = handle
       @closed = false
+      @mutex = Mutex.new
+      ObjectSpace.define_finalizer(self, self.class.finalizer(handle))
+    end
+
+    def self.finalizer(handle)
+      proc { Beachcomber::FFI.close_session(handle) }
     end
 
     # Sets this session's directory: every later {#get} that names no +cwd+,
@@ -114,6 +136,21 @@ module Beachcomber
       nil
     end
 
+    # {Client#io}: put +input+, a JSON object, at +put_key+, then read
+    # +get_key+ on this session's connection with the input bound as +input+ in templates
+    # (+comb io+). +input+ is a Hash or JSON text. <tt>{field}</tt> in either key
+    # is filled from the input's top-level string or number +field+; a missing
+    # one is a {ParseError} and stores nothing. Input that is not a JSON
+    # object stores nothing and the read goes on. +cwd+ addresses the put as
+    # well as the read (none: this session's directory); +ttl+ and +persist+ are {#put}'s, +force+
+    # and +wait+ {#get}'s.
+    #
+    # @return [Object, nil] what {#get} returns
+    def io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)
+      Beachcomber::FFI.call!(:bc_session_io, handle!, put_key, get_key, io_input(input), cwd, json_or_nil(env),
+                             io_options(force, wait, ttl, persist))
+    end
+
     # {Client#put} on this session's connection; +path: nil+ is this
     # session's directory.
     #
@@ -128,13 +165,18 @@ module Beachcomber
       nil
     end
 
-    # Closes the underlying connection. Idempotent.
+    # Closes the underlying connection. Idempotent and thread-safe.
     def close
-      return if @closed
+      handle = @mutex.synchronize do
+        return if @closed
 
-      @closed = true
-      Beachcomber::FFI.close_session(@handle)
-      @handle = nil
+        @closed = true
+        h = @handle
+        @handle = nil
+        ObjectSpace.undefine_finalizer(self)
+        h
+      end
+      Beachcomber::FFI.close_session(handle) if handle
     end
 
     private
@@ -168,7 +210,7 @@ module Beachcomber
     #   library's discovery.
     # @param timeout_ms [Integer, nil] how long one read or write on the
     #   socket may take, in milliseconds; at least 1. nil is the library's
-    #   default (100).
+    #   default (250).
     # @param connect_timeout_ms [Integer, nil] how long connecting keeps
     #   retrying before it gives up, in milliseconds; 0 is one attempt. nil
     #   is the library's default (1500).
@@ -177,7 +219,7 @@ module Beachcomber
     #   autostarts when the socket path is auto-discovered — never for an
     #   explicit socket_path.
     # @param exec [Boolean, nil] whether a template this client renders
-    #   ({#get}, {#eval}) may call +exec()+; nil is the library's default
+    #   ({#get}, {#eval}) may call +_.exec()+; nil is the library's default
     #   (off), and a template that calls it then fails with
     #   "exec() is disabled in this context".
     def initialize(socket_path: nil, timeout_ms: nil, connect_timeout_ms: nil, autostart: nil, exec: nil)
@@ -186,6 +228,7 @@ module Beachcomber
         autostart: autostart, exec: exec,
       )
       @handle = Beachcomber::FFI.new_client(options)
+      @mutex = Mutex.new
       ObjectSpace.define_finalizer(self, self.class.finalizer(@handle))
     end
 
@@ -277,6 +320,21 @@ module Beachcomber
       nil
     end
 
+    # The operation +comb io+ is: put +input+, a JSON object, at +put_key+, then read
+    # +get_key+ on a connection of its own with the input bound as +input+ in templates
+    # (+comb io+). +input+ is a Hash or JSON text. <tt>{field}</tt> in either key
+    # is filled from the input's top-level string or number +field+; a missing
+    # one is a {ParseError} and stores nothing. Input that is not a JSON
+    # object stores nothing and the read goes on. +cwd+ addresses the put as
+    # well as the read (none: the global entry); +ttl+ and +persist+ are {#put}'s, +force+
+    # and +wait+ {#get}'s.
+    #
+    # @return [Object, nil] what {#get} returns
+    def io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)
+      Beachcomber::FFI.call!(:bc_io, handle!, put_key, get_key, io_input(input), cwd, json_or_nil(env),
+                             io_options(force, wait, ttl, persist))
+    end
+
     # Forces the daemon to recompute a provider/key.
     #
     # @param key [String]
@@ -327,11 +385,15 @@ module Beachcomber
     # Frees the client's handle. Idempotent; a later operation fails. The
     # finalizer frees it when a client is never closed.
     def close
-      return if @handle.nil?
+      handle = @mutex.synchronize do
+        return if @handle.nil?
 
-      ObjectSpace.undefine_finalizer(self)
-      Beachcomber::FFI.free_client(@handle)
-      @handle = nil
+        h = @handle
+        @handle = nil
+        ObjectSpace.undefine_finalizer(self)
+        h
+      end
+      Beachcomber::FFI.free_client(handle) if handle
     end
 
     private

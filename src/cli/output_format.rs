@@ -14,7 +14,7 @@ use libbeachcomber::render::Format as ValueFormat;
 /// A named output format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
-    /// A value as bare text, an object as sorted `address=value` lines.
+    /// A value as bare text, an object as an aligned tree.
     Text,
     /// Rows as a coloured, aligned table.
     Human,
@@ -172,11 +172,6 @@ pub const ORIGINS: Formats = Formats {
 };
 
 impl Formats {
-    /// The default format.
-    pub fn default_preset(&self) -> Preset {
-        self.presets[0]
-    }
-
     /// Read a `-f` value.
     pub fn parse(&self, value: &str) -> Result<Format, String> {
         if self.templates && is_template(value) {
@@ -288,8 +283,13 @@ pub fn render_template(
     slots: &[(&str, Option<serde_json::Value>)],
     inputs: &libbeachcomber::resolve::Inputs<'_>,
     fetch: &mut dyn libbeachcomber::resolve::Fetch,
+    input: Option<&serde_json::Value>,
 ) -> Result<String, String> {
-    libbeachcomber::resolve::eval_with(template, "-f", inputs, fetch, &template_locals(slots))
+    let mut locals = template_locals(slots);
+    if let Some(input) = input {
+        locals.insert("input".into(), input.clone());
+    }
+    libbeachcomber::resolve::eval_with(template, "-f", inputs, fetch, &locals)
         .map(|v| libbeachcomber::render::render_value("", v.as_ref(), ValueFormat::Text))
         .map_err(|e| e.to_string())
 }
@@ -336,7 +336,7 @@ pub fn rewrite_suffix(mut args: Vec<String>) -> Result<Vec<String>, String> {
     }
     let Some(formats) = formats_of(&command) else {
         return Err(format!(
-            "comb {command} takes no format: a format suffix applies to get, watch and status"
+            "comb {command} takes no format: a format suffix applies to get, watch, status and eval"
         ));
     };
     let value = if suffix == "f" {

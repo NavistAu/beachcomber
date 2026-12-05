@@ -114,12 +114,27 @@ fn bc_get_of_kubecontext_without_exec_is_the_disabled_error() {
     let daemon = DaemonGuard::spawn_with_config_dir(config_dir.path());
     let client = client_for(&daemon.path);
     let cwd = tempfile::tempdir().expect("tempdir");
+    // `kubecontext.context` guards its exec() with `'kubectl' | which`; put a
+    // dummy executable on PATH so the guard passes even on hosts without kubectl.
+    let fake_kubectl = cwd.path().join("kubectl");
+    std::fs::write(&fake_kubectl, "#!/bin/sh\n").expect("write dummy kubectl");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_kubectl, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod dummy kubectl");
+    }
+    let env = serde_json::json!({
+        "PATH": cwd.path().to_str().unwrap(),
+        "HOME": cwd.path().to_str().unwrap(),
+    })
+    .to_string();
 
     let v = resolve(
         client,
         "kubecontext.context",
         cwd.path().to_str().unwrap(),
-        None,
+        Some(&env),
     );
     assert_eq!(error_kind(&v), "server_error", "{v}");
     assert!(
@@ -438,7 +453,12 @@ fn an_exec_child_of_a_call_with_no_env_inherits_the_process_path() {
         },
     );
 
-    let v = eval(client, r#"{{ exec('echo "$PATH"') | trim }}"#, "/tmp", None);
+    let v = eval(
+        client,
+        r#"{{ _.exec('echo "$PATH"') | trim }}"#,
+        "/tmp",
+        None,
+    );
     assert_eq!(hit(&v), &serde_json::json!(std::env::var("PATH").unwrap()));
 
     unsafe { bc_client_free(client) };

@@ -7,8 +7,8 @@ long-term support branches.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.7.x   | Yes       |
-| < 0.7   | No        |
+| 0.10.x  | Yes       |
+| < 0.10  | No        |
 
 ## Report a vulnerability
 

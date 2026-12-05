@@ -116,3 +116,51 @@ func TestDiscoverLibrary_MissingCandidate_NamesEveryLocation(t *testing.T) {
 		t.Errorf("expected only $BEACHCOMBER_LIB to be tried, got: %s", out)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Io
+// ---------------------------------------------------------------------------
+
+func TestClient_Io_PutsThenReadsWithTheInputBound(t *testing.T) {
+	c := requireClient(t)
+	if err := c.Put("view:template.n", "{{ input.n }}", "", "", false); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	v, err := c.Io("sess.{session_id}", "view.n", map[string]interface{}{"session_id": "s1", "n": 5}, "", nil)
+	if err != nil || v != float64(5) {
+		t.Fatalf("Io = %#v, %v; want 5", v, err)
+	}
+	// JSON text is taken as it is; the put is visible to the read; ttl and persist ride along.
+	if err := c.Put("view:template.stored", "{{ comb.sess.s1.n }}", "", "", false); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	v, err = c.Io("sess.{session_id}", "view.stored", `{"session_id":"s1","n":6}`, "", nil, beachcomber.Ttl("1h"), beachcomber.Persist)
+	if err != nil || v != float64(6) {
+		t.Fatalf("Io(text) = %#v, %v; want 6", v, err)
+	}
+	_, err = c.Io("sess.{session_id}", "view.n", map[string]interface{}{"n": 1}, "", nil)
+	var e *beachcomber.Error
+	if !errors.As(err, &e) || e.Kind != "parse_error" {
+		t.Fatalf("a missing placeholder field: %v, want parse_error", err)
+	}
+}
+
+func TestSession_Io(t *testing.T) {
+	c := requireClient(t)
+	if err := c.Put("view:template.n", "{{ input.n }}", "", "", false); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	sess, err := c.Session()
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+	defer sess.Close()
+	v, err := sess.Io("sess.{session_id}", "view.n", map[string]interface{}{"session_id": "s2", "n": 7}, "", nil)
+	if err != nil || v != float64(7) {
+		t.Fatalf("Session.Io = %#v, %v; want 7", v, err)
+	}
+	// Not a JSON object: nothing stored, the read goes on.
+	if v, err = sess.Io("sess.x", "view.n", "nope", "", nil); err != nil || v != nil {
+		t.Fatalf("Session.Io(bad json) = %#v, %v; want a miss", v, err)
+	}
+}

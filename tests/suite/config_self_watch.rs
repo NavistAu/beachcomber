@@ -8,7 +8,7 @@
 //! as the watcher tests in `tests/`.
 
 use crate::common::git::GitRepoFixture;
-use crate::common::mtime::touch_future;
+use crate::common::mtime::write_ahead;
 use crate::common::poll::poll_until_async;
 use crate::seed::{Env, rewrite, send_recv};
 use beachcomber::config::Config;
@@ -84,8 +84,7 @@ fn poll_restarts_on_valid_config_change_when_fs_events_are_dead() {
 
     let (_watch, rx) = watch(cfg.clone(), POLL_MS);
 
-    std::fs::write(&cfg, "[daemon]\nlog_level = \"debug\"\n").unwrap();
-    touch_future(&cfg);
+    write_ahead(&cfg, "[daemon]\nlog_level = \"debug\"\n");
 
     rx.recv_timeout(Duration::from_secs(3))
         .expect("valid config change triggered restart");
@@ -100,14 +99,18 @@ fn poll_ignores_invalid_config_change_and_keeps_running() {
     let (_watch, rx) = watch(cfg.clone(), POLL_MS);
 
     // Not valid TOML.
-    std::fs::write(&cfg, "this is not [ valid toml").unwrap();
-    touch_future(&cfg);
+    write_ahead(&cfg, "this is not [ valid toml");
 
-    // Give the poll eight intervals to notice and (wrongly) fire; it must not.
-    let result = rx.recv_timeout(SILENCE);
+    // Give the poll eight intervals to notice. The file keeps its last good
+    // layer, so the settings are as they were: a reload in place at most
+    // (what is excised changed), never a restart.
+    let mut fired = Vec::new();
+    while let Ok(kind) = rx.recv_timeout(SILENCE) {
+        fired.push(kind);
+    }
     assert!(
-        result.is_err(),
-        "daemon must not restart into a config that fails to parse"
+        fired.iter().all(|k| *k == ChangeKind::Providers) && fired.len() <= 1,
+        "daemon must not restart into a config that fails to parse: {fired:?}"
     );
 }
 
@@ -122,8 +125,7 @@ fn config_file_created_after_daemon_start_is_picked_up() {
 
     let (_watch, rx) = watch(cfg.clone(), POLL_MS);
 
-    std::fs::write(&cfg, "[daemon]\n").unwrap();
-    touch_future(&cfg);
+    write_ahead(&cfg, "[daemon]\n");
 
     rx.recv_timeout(Duration::from_secs(3))
         .expect("config file created after startup should be picked up");
@@ -157,8 +159,7 @@ fn conf_d_file_change_triggers_restart() {
 
     let (_watch, rx) = watch(cfg.clone(), POLL_MS);
 
-    std::fs::write(&drop_in, "[daemon]\nlog_level = \"trace\"\n").unwrap();
-    touch_future(&drop_in);
+    write_ahead(&drop_in, "[daemon]\nlog_level = \"trace\"\n");
 
     rx.recv_timeout(Duration::from_secs(3))
         .expect("conf.d drop-in change should trigger restart");
@@ -179,8 +180,7 @@ fn conf_d_only_change_restarts_without_a_main_config_file() {
 
     let (_watch, rx) = watch(cfg.clone(), POLL_MS);
 
-    std::fs::write(&drop_in, "[daemon]\nlog_level = \"trace\"\n").unwrap();
-    touch_future(&drop_in);
+    write_ahead(&drop_in, "[daemon]\nlog_level = \"trace\"\n");
 
     rx.recv_timeout(Duration::from_secs(3))
         .expect("conf.d change should trigger restart even when config.toml doesn't exist");
@@ -197,8 +197,7 @@ fn new_file_appearing_in_conf_d_triggers_restart() {
     let (_watch, rx) = watch(cfg.clone(), POLL_MS);
 
     let new_file = conf_d.join("02-new.toml");
-    std::fs::write(&new_file, "[daemon]\nlog_level = \"warn\"\n").unwrap();
-    touch_future(&new_file);
+    write_ahead(&new_file, "[daemon]\nlog_level = \"warn\"\n");
 
     rx.recv_timeout(Duration::from_secs(3))
         .expect("a new conf.d file should trigger restart (file-count delta)");
@@ -216,17 +215,14 @@ fn a_change_is_judged_against_the_configuration_the_daemon_loaded() {
     let cfg = tmp.path().join("config.toml");
     std::fs::write(&cfg, "[daemon]\n").unwrap();
     let running = Config::load_from(&cfg);
-    std::fs::write(&cfg, "[daemon]\nlog_level = \"debug\"\n").unwrap();
-    touch_future(&cfg);
+    write_ahead(&cfg, "[daemon]\nlog_level = \"debug\"\n");
 
     let (_watch, rx) = watch_from(&running, POLL_MS, CancellationToken::new());
 
-    std::fs::write(
+    write_ahead(
         &cfg,
         "[daemon]\nlog_level = \"debug\"\n[client.providers.p]\ntemplate.t = \"x\"\n",
-    )
-    .unwrap();
-    crate::common::mtime::set_mtime_ahead(&cfg, 4);
+    );
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(3)),
         Ok(ChangeKind::Settings),
@@ -238,20 +234,24 @@ fn a_change_is_judged_against_the_configuration_the_daemon_loaded() {
 fn the_watch_re_arms_and_reports_every_change() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = tmp.path().join("config.toml");
-    std::fs::write(&cfg, "[daemon]\n").unwrap();
+    std::fs::write(&cfg, "schema.version = 2\n[daemon]\n").unwrap();
 
     let (_watch, rx) = watch(cfg.clone(), POLL_MS);
 
-    std::fs::write(&cfg, "[daemon]\nlog_level = \"debug\"\n").unwrap();
-    touch_future(&cfg);
+    write_ahead(
+        &cfg,
+        "schema.version = 2\n[daemon]\nlog_level = \"debug\"\n",
+    );
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(3)),
         Ok(ChangeKind::Settings),
         "first change"
     );
 
-    std::fs::write(&cfg, "[daemon]\nlog_level = \"trace\"\n").unwrap();
-    touch_future(&cfg);
+    write_ahead(
+        &cfg,
+        "schema.version = 2\n[daemon]\nlog_level = \"trace\"\n",
+    );
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(3)),
         Ok(ChangeKind::Settings),
@@ -263,15 +263,16 @@ fn the_watch_re_arms_and_reports_every_change() {
 fn an_edit_is_seen_behind_another_file_stamped_into_the_future() {
     // One "newest mtime" reference point cannot see past a file whose mtime is
     // far ahead — a network mount's clock skew, an editor, a test. Per-file
-    // mtimes can: only the file that actually moved compares unequal.
+    // mtimes can: only the file that actually moved compares unequal. Each is
+    // at the current schema, so loading it rewrites nothing.
     let tmp = tempfile::tempdir().unwrap();
     let cfg = tmp.path().join("config.toml");
-    std::fs::write(&cfg, "[daemon]\n").unwrap();
+    std::fs::write(&cfg, "schema.version = 2\n[daemon]\n").unwrap();
     let conf_d = tmp.path().join("conf.d");
     std::fs::create_dir(&conf_d).unwrap();
 
     let ahead = conf_d.join("01-ahead.toml");
-    std::fs::write(&ahead, "[daemon]\n").unwrap();
+    std::fs::write(&ahead, "schema.version = 2\n[daemon]\n").unwrap();
     std::fs::OpenOptions::new()
         .write(true)
         .open(&ahead)
@@ -280,12 +281,18 @@ fn an_edit_is_seen_behind_another_file_stamped_into_the_future() {
         .unwrap();
 
     let other = conf_d.join("02-other.toml");
-    std::fs::write(&other, "[daemon]\nlog_level = \"debug\"\n").unwrap();
+    std::fs::write(
+        &other,
+        "schema.version = 2\n[daemon]\nlog_level = \"debug\"\n",
+    )
+    .unwrap();
 
     let (_watch, rx) = watch(cfg.clone(), POLL_MS);
 
-    std::fs::write(&other, "[daemon]\nlog_level = \"trace\"\n").unwrap();
-    touch_future(&other);
+    write_ahead(
+        &other,
+        "schema.version = 2\n[daemon]\nlog_level = \"trace\"\n",
+    );
 
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(3)),
@@ -310,8 +317,7 @@ fn cancelling_the_stop_token_ends_the_watch_thread() {
     let (thread, rx) = watch_until(cfg.clone(), POLL_MS, stop.clone());
 
     // Alive and reporting first, so the silence below means something.
-    std::fs::write(&cfg, "[daemon]\nlog_level = \"debug\"\n").unwrap();
-    touch_future(&cfg);
+    write_ahead(&cfg, "[daemon]\nlog_level = \"debug\"\n");
     rx.recv_timeout(Duration::from_secs(3))
         .expect("the watch reports while it is running");
 
@@ -328,8 +334,7 @@ fn cancelling_the_stop_token_ends_the_watch_thread() {
         .recv_timeout(Duration::from_secs(3))
         .expect("the watch thread exits once its stop token is cancelled");
 
-    std::fs::write(&cfg, "[daemon]\nlog_level = \"trace\"\n").unwrap();
-    touch_future(&cfg);
+    write_ahead(&cfg, "[daemon]\nlog_level = \"trace\"\n");
     assert!(
         rx.recv_timeout(SILENCE).is_err(),
         "a stopped watch must report nothing"
@@ -673,12 +678,23 @@ async fn a_reload_clears_kept_roots() {
     std::fs::create_dir_all(&proj).unwrap();
     let source = r#"
 [daemon.providers.demo.sources.s]
-root = "{{ exec('echo run >> ' ~ env.HOME ~ '/roots; echo ' ~ env.HOME ~ '/proj') | trim }}"
+root = "{{ _.exec('echo run >> ' ~ env.HOME ~ '/roots; echo ' ~ env.HOME ~ '/proj') | trim }}"
 data = "{{ 1 }}"
 result.n = "{{ data }}"
 "#;
     let lines = || std::fs::read_to_string(&counter).map_or(0, |text| text.lines().count());
-    rewrite(&live.env.drop_in("10-demo.toml"), source);
+    let drop_in = live.env.drop_in("10-demo.toml");
+    rewrite(&drop_in, source);
+    let mut reg = beachcomber::trust::load().unwrap();
+    let c = reg.closure(&drop_in).unwrap();
+    reg.approve(
+        &c,
+        beachcomber::trust::How::Api {
+            note: "test".into(),
+        },
+        true,
+    )
+    .unwrap();
     let at = proj.to_str().unwrap();
     live.until("demo.n", "demo.n", Some(at), json!(1)).await;
     // A slow machine can see the edit as two reloads, each forgetting the root
@@ -735,7 +751,7 @@ fn home() -> PathBuf {
 fn gated(poll: &str) -> String {
     format!(
         "[daemon.providers.demo.sources.s]\n\
-         data = \"{{{{ exec('while [ ! -f $HOME/go ]; do sleep 0.01; done; cat $HOME/val') | trim }}}}\"\n\
+         data = \"{{{{ _.exec('while [ ! -f $HOME/go ]; do sleep 0.01; done; cat $HOME/val') | trim }}}}\"\n\
          result.n = \"{{{{ data }}}}\"\n\
          return = \"{{{{ result | poll('{poll}') }}}}\"\n"
     )
@@ -975,7 +991,7 @@ async fn an_edited_body_serves_the_new_value_at_once() {
 fn counted(ret: &str) -> String {
     format!(
         "[daemon.providers.demo.sources.s]\n\
-         data = \"{{{{ exec('echo run >> $HOME/runs; cat $HOME/val') | trim }}}}\"\n\
+         data = \"{{{{ _.exec('echo run >> $HOME/runs; cat $HOME/val') | trim }}}}\"\n\
          result.n = \"{{{{ data }}}}\"\nreturn = \"{{{{ result | {ret} }}}}\"\n"
     )
 }
@@ -1130,7 +1146,7 @@ async fn a_removed_providers_puts_stay_reachable() {
 
 /// [`gated`], but its body leaves `$HOME/started` once it has begun.
 fn started_gated() -> String {
-    gated("10m").replace("exec('while", "exec('touch $HOME/started; while")
+    gated("10m").replace("_.exec('while", "_.exec('touch $HOME/started; while")
 }
 
 fn constant(n: u32) -> String {
@@ -1219,7 +1235,7 @@ async fn a_fixed_body_is_not_held_back_by_the_failure_backoff_of_the_old_one() {
              return = \"{{{{ result | poll('10m') | failback('10m', 1) }}}}\"\n"
         )
     };
-    let mut live = Live::start("", &[("10-demo.toml", &body("exec('exit 1')"))]).await;
+    let mut live = Live::start("", &[("10-demo.toml", &body("_.exec('exit 1')"))]).await;
     // Two failures: into backoff, where a read no longer runs it.
     live.value("demo.n", None).await;
     live.value("demo.n", None).await;
@@ -1278,8 +1294,20 @@ async fn an_evicted_sources_overtaken_run_is_not_run_again() {
     std::fs::remove_file(home().join("go")).unwrap();
     send_recv(&mut live.s, json!({"op": "refresh", "key": "demo.n"})).await;
     live.until_in_flight(1).await;
-    let counted_body = gated("10m").replace("exec('while", "exec('echo run >> $HOME/runs; while");
-    rewrite(&live.env.drop_in("10-demo.toml"), &counted_body);
+    let counted_body =
+        gated("10m").replace("_.exec('while", "_.exec('echo run >> $HOME/runs; while");
+    let drop_in = live.env.drop_in("10-demo.toml");
+    rewrite(&drop_in, &counted_body);
+    let mut reg = beachcomber::trust::load().unwrap();
+    let c = reg.closure(&drop_in).unwrap();
+    reg.approve(
+        &c,
+        beachcomber::trust::How::Api {
+            note: "test".into(),
+        },
+        true,
+    )
+    .unwrap();
     // The edit's reload is in force once the registry's template is.
     rewrite(
         &live.env.drop_in("20-z.toml"),

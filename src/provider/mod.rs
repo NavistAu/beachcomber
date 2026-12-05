@@ -1,5 +1,8 @@
 pub mod config_source;
+pub mod gate;
 pub mod registry;
+mod schedule;
+pub mod scoped;
 pub mod source_call;
 
 #[cfg(test)]
@@ -11,6 +14,8 @@ mod registry_tests;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+pub use schedule::{FailbackConfig, Poll, Schedule};
 
 /// Note: `#[serde(untagged)]` means Float values that are whole numbers (e.g., 42.0)
 /// may deserialize as Int on a round-trip. This is acceptable for shell state values
@@ -44,7 +49,7 @@ impl Value {
     /// Do not pattern-match `serde_json::Value` to build a `Value` anywhere else;
     /// four copies of that match previously existed and all four failed to
     /// recurse, so nested objects were silently stringified despite
-    /// `docs/canon/field_resolution.md` invariant 12 promising depth-independent
+    /// `website/docs/reference/protocol-reference.md` "Keys" promising depth-independent
     /// addressing.
     ///
     /// Objects become [`Value::Object`] and arrays [`Value::Array`]. Null is
@@ -110,7 +115,7 @@ impl Value {
 /// The single address walk over a provider's field map.
 ///
 /// Every caller that resolves `provider.field.sub…` against a `HashMap<String,
-/// Value>` goes through this — `ProviderResult::get_path`, the cache's
+/// Value>` goes through this — the cache's
 /// `get_field`, and the server's source-field lookup. Three copies of this walk
 /// previously existed with different depth behaviour.
 ///
@@ -120,11 +125,18 @@ impl Value {
 /// Returns `None` if a segment is absent, or if the walk lands on a scalar
 /// before the path is consumed. An array is walked by decimal index.
 pub fn lookup_path<'a>(fields: &'a HashMap<String, Value>, path: &str) -> Option<&'a Value> {
-    let segments = libbeachcomber::key::segments(path);
+    lookup_segments(fields, &libbeachcomber::key::segments(path))
+}
+
+/// [`lookup_path`] for an address already parsed into its segments.
+pub fn lookup_segments<'a, S: AsRef<str>>(
+    fields: &'a HashMap<String, Value>,
+    segments: &[S],
+) -> Option<&'a Value> {
     let (head, rest) = segments.split_first()?;
     let mut current = fields.get(head.as_ref())?;
     for segment in rest {
-        current = child(current, segment)?;
+        current = child(current, segment.as_ref())?;
     }
     Some(current)
 }
@@ -347,75 +359,25 @@ pub fn remove_path(fields: &mut HashMap<String, Value>, tail: &str) -> Option<Va
     removed
 }
 
-/// Merge `overlay` into `base`, recursing into objects present on both sides.
-/// Anything else on either side — a scalar, or an array, which is a leaf —
-/// replaces what `base` holds.
-///
-/// This is how a cache entry's source maps combine on read: the maps hold
-/// disjoint records, so merge order never decides a value — only which
-/// intermediate objects get stitched together.
-pub fn deep_merge(base: &mut HashMap<String, Value>, overlay: HashMap<String, Value>) {
-    for (k, v) in overlay {
-        match (base.get_mut(&k), v) {
-            (Some(Value::Object(existing)), Value::Object(incoming)) => {
-                deep_merge(existing, incoming);
-            }
-            (_, v) => {
-                base.insert(k, v);
-            }
+/// A [`Value`] tree's objects, for [`libbeachcomber::merge::deep_merge`].
+impl libbeachcomber::merge::Members<Value> for HashMap<String, Value> {
+    fn member_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.get_mut(key)
+    }
+    fn set_member(&mut self, key: String, value: Value) {
+        self.insert(key, value);
+    }
+    fn as_object(value: &mut Value) -> Option<&mut Self> {
+        match value {
+            Value::Object(map) => Some(map),
+            _ => None,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ProviderResult {
-    pub fields: HashMap<String, Value>,
-}
-
-impl ProviderResult {
-    pub fn new() -> Self {
-        Self {
-            fields: HashMap::new(),
+    fn into_object(value: Value) -> Result<Self, Value> {
+        match value {
+            Value::Object(map) => Ok(map),
+            other => Err(other),
         }
-    }
-
-    pub fn get(&self, key: &str) -> Option<&Value> {
-        self.fields.get(key)
-    }
-
-    /// Look up a value by a canonical address, walking into nested
-    /// `Value::Object`s ([`lookup_path`]).
-    ///
-    /// Returns `None` if any step of the walk lands on a non-Object value
-    /// before the path is consumed, or if any segment is absent.
-    ///
-    /// Example: for a ProviderResult whose `project` field is
-    /// `Value::Object({"rust": "1.94.0", "cargo-nextest": "0.9.133"})`,
-    /// `get_path("project.rust")` returns `Some(Value::String("1.94.0"))`.
-    pub fn get_path(&self, path: &str) -> Option<&Value> {
-        lookup_path(&self.fields, path)
-    }
-
-    pub fn to_json(&self) -> serde_json::Value {
-        serde_json::to_value(&self.fields).unwrap_or(serde_json::Value::Null)
-    }
-
-    pub fn to_kv_text(&self) -> String {
-        let mut lines: Vec<String> = self
-            .fields
-            .iter()
-            .map(|(k, v)| format!("{}={}", k, v.as_text()))
-            .collect();
-        lines.sort();
-        let mut out = lines.join("\n");
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out
-    }
-
-    pub fn insert(&mut self, key: impl Into<String>, value: Value) {
-        self.fields.insert(key.into(), value);
     }
 }
 
@@ -424,51 +386,12 @@ pub struct FieldSchema {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum InvalidationStrategy {
-    Poll {
-        interval_secs: u64,
-        /// Polls in the Active window: it lasts `interval_secs × count`.
-        count: u32,
-    },
-    Watch {
-        patterns: Vec<String>,
-        abs_paths: Vec<String>,
-    },
-    WatchAndPoll {
-        patterns: Vec<String>,
-        abs_paths: Vec<String>,
-        interval_secs: u64,
-        count: u32,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FailbackConfig {
-    pub reattempts: u32,
-    pub interval_secs: u64,
-}
-
-/// Returns the expected refresh interval for a provider's strategy, in whole seconds.
-/// Used to populate `CacheEntry::expected_interval_secs` on write paths so staleness
-/// reporting works correctly for sync-miss and rerun writes.
-pub fn expected_interval_secs(strategy: &InvalidationStrategy) -> Option<u64> {
-    match strategy {
-        InvalidationStrategy::Poll { interval_secs, .. } => Some(*interval_secs),
-        InvalidationStrategy::WatchAndPoll { interval_secs, .. } => Some(*interval_secs),
-        InvalidationStrategy::Watch { .. } => None,
-    }
-}
-
 /// Returns the filesystem patterns that should trigger re-execution for a provider.
 /// Trailing `/` is stripped from each pattern so ".venv/" and ".venv" are equivalent.
-pub fn watch_patterns(strategy: &InvalidationStrategy) -> Vec<String> {
-    let raw: &[String] = match strategy {
-        InvalidationStrategy::Watch { patterns, .. } => patterns,
-        InvalidationStrategy::WatchAndPoll { patterns, .. } => patterns,
-        InvalidationStrategy::Poll { .. } => return Vec::new(),
-    };
-    raw.iter()
+pub fn watch_patterns(schedule: &Schedule) -> Vec<String> {
+    schedule
+        .watch
+        .iter()
         .map(|p| p.trim_end_matches('/').to_string())
         .collect()
 }
@@ -481,26 +404,18 @@ pub fn is_tree_pattern(pattern: &str) -> bool {
 
 /// Whether a Source's `watch` covers the tree below its directory: a change
 /// there, which nothing stats, makes its record invalid for the next read.
-pub fn watches_tree(strategy: &InvalidationStrategy) -> bool {
-    match strategy {
-        InvalidationStrategy::Watch { patterns, .. }
-        | InvalidationStrategy::WatchAndPoll { patterns, .. } => patterns.iter().any(|p| p == "."),
-        InvalidationStrategy::Poll { .. } => false,
-    }
+pub fn watches_tree(schedule: &Schedule) -> bool {
+    schedule.watch.iter().any(|p| p == ".")
 }
 
 /// What is wrong with a Source of one instance (no `root`, so the one at `~`)
-/// whose schedule is `invalidation` and `nearest`, in words for `subject`
+/// whose schedule is `schedule`, in words for `subject`
 /// (`<provider>.<source>`); `None` when nothing is. The one instance has no
 /// directory a relative watch path could be resolved against, so it would
 /// watch nothing, silently; and there is no nearer instance for `nearest` to
 /// prefer.
-pub fn one_instance_problem(
-    subject: &str,
-    invalidation: &InvalidationStrategy,
-    nearest: bool,
-) -> Option<String> {
-    let relative = watch_patterns(invalidation);
+pub fn one_instance_problem(subject: &str, schedule: &Schedule) -> Option<String> {
+    let relative = watch_patterns(schedule);
     if !relative.is_empty() {
         let listed: Vec<String> = relative.iter().map(|p| format!("'{p}'")).collect();
         return Some(format!(
@@ -508,18 +423,9 @@ pub fn one_instance_problem(
             listed.join(", ")
         ));
     }
-    nearest.then(|| format!("{subject} has one instance; nearest has no effect"))
-}
-
-/// Returns the absolute filesystem paths to watch for a Source's strategy.
-/// Sources are responsible for expanding `~` / `$XDG_*` in metadata() before
-/// the value reaches this helper.
-pub fn watch_abs_paths(strategy: &InvalidationStrategy) -> Vec<String> {
-    match strategy {
-        InvalidationStrategy::Watch { abs_paths, .. } => abs_paths.clone(),
-        InvalidationStrategy::WatchAndPoll { abs_paths, .. } => abs_paths.clone(),
-        InvalidationStrategy::Poll { .. } => Vec::new(),
-    }
+    schedule
+        .nearest
+        .then(|| format!("{subject} has one instance; nearest has no effect"))
 }
 
 /// Expand a leading `~` ([`libbeachcomber::path::expand_tilde`]) and `$HOME`,
@@ -581,23 +487,7 @@ pub fn expand_abs_path(
 pub struct SourceMetadata {
     pub name: String,
     pub fields: Vec<FieldSchema>,
-    pub invalidation: InvalidationStrategy,
-    pub failback: FailbackConfig,
-    /// Decay steps before eviction, when the Source sets its own (`ttl(...)`
-    /// sets 1). `None` takes the provider's `_.decay` prototype.
-    pub decay: Option<u8>,
-    /// How long a read of a stale record waits for its run before answering
-    /// with the record: the Source's `budget(...)`, else `[daemon] budget`.
-    pub budget: std::time::Duration,
-    /// How long one `execute` may take before it is cut off: the Source's
-    /// `timeout(...)`, else `[daemon] timeout`.
-    pub timeout: std::time::Duration,
-    /// How the Source's instances combine. `false` cascades: a read takes
-    /// each leaf from the nearest instance that has it, then the next one up,
-    /// ending at `~`. `true` is `| nearest`: the nearest instance answers
-    /// alone, and no instance found is no value. Meaningless for a Source
-    /// with no root, whose one instance is at `~` either way.
-    pub nearest: bool,
+    pub schedule: Schedule,
 }
 
 /// What a Source produces on a successful execute. Disjoint with sibling
@@ -674,9 +564,13 @@ impl ProviderMetadata {
                     continue;
                 }
                 if let Some(prev) = field_owners.insert(f.name.clone(), s.name.clone()) {
+                    // Named by the later Source's table: that one is excised.
                     return Err(format!(
-                        "provider '{}' field '{}' declared by both source '{}' and source '{}'",
-                        self.name, f.name, prev, s.name
+                        "[daemon.providers.{p}.sources.{s}] result: provider '{p}' field '{f}' \
+                         declared by both source '{prev}' and source '{s}'",
+                        p = self.name,
+                        f = f.name,
+                        s = s.name,
                     ));
                 }
             }
@@ -692,8 +586,9 @@ impl ProviderMetadata {
 fn validate_source(provider: &str, s: &SourceMetadata) -> Result<(), String> {
     if s.fields.is_empty() {
         return Err(format!(
-            "provider '{}' source '{}' declares no fields",
-            provider, s.name
+            "[daemon.providers.{provider}.sources.{}] result: provider '{provider}' source '{}' \
+             declares no fields",
+            s.name, s.name
         ));
     }
     Ok(())
@@ -748,7 +643,7 @@ pub trait Source: Send + Sync {
 }
 
 /// The stat inputs a `watch(...)` declaration names for the instance at
-/// `root` (`None` is the instance at `~`), which a run stamps immediately before
+/// `root`, which a run stamps immediately before
 /// it begins; beside them, a record's inputs are the files its run's lines read,
 /// each stamped before it was read ([`crate::run::reads_here`]). Each relative entry joined to the root, and each absolute one as
 /// written. At the instance at `~`, a relative entry of one component is a
@@ -756,55 +651,58 @@ pub trait Source: Send + Sync {
 /// there. A declared directory is an input as a node, by its own mtime: an
 /// entry created, removed or renamed in it is a change, one deeper is not.
 pub fn declared_inputs(
-    strategy: &InvalidationStrategy,
-    root: Option<&str>,
+    schedule: &Schedule,
+    root: &crate::query::Dir,
+    home: &crate::query::Home,
 ) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
-    for pattern in watch_patterns(strategy) {
+    for pattern in watch_patterns(schedule) {
         if is_tree_pattern(&pattern) {
             continue;
         }
         match root {
-            Some(root) => out.push(std::path::Path::new(root).join(&pattern)),
-            None if !pattern.contains('/') => {
-                if let Some(home) = crate::query::home_dir() {
-                    out.push(home.join(&pattern));
+            crate::query::Dir::At(root) => out.push(std::path::Path::new(root).join(&pattern)),
+            crate::query::Dir::Global if !pattern.contains('/') => {
+                if let Some(home) = home.dir() {
+                    out.push(std::path::Path::new(home).join(&pattern));
                 }
             }
-            None => {}
+            crate::query::Dir::Global => {}
         }
     }
-    out.extend(
-        watch_abs_paths(strategy)
-            .into_iter()
-            .map(std::path::PathBuf::from),
-    );
+    out.extend(schedule.watch_abs.iter().map(std::path::PathBuf::from));
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use libbeachcomber::merge::deep_merge;
+
+    fn at_r() -> crate::query::Dir {
+        crate::query::Dir::At("/r".into())
+    }
+
+    fn no_home() -> crate::query::Home {
+        crate::query::Home::default()
+    }
 
     #[test]
     fn a_tree_pattern_is_no_stat_input() {
-        let strategy = InvalidationStrategy::Watch {
-            patterns: vec![".git/index".into(), ".".into(), "!.git".into()],
-            abs_paths: vec![],
-        };
+        let strategy = Schedule::watch(
+            vec![".git/index".into(), ".".into(), "!.git".into()],
+            vec![],
+        );
         assert!(watches_tree(&strategy));
         assert_eq!(
-            declared_inputs(&strategy, Some("/r")),
+            declared_inputs(&strategy, &at_r(), &no_home()),
             vec![std::path::PathBuf::from("/r/.git/index")]
         );
     }
 
     #[test]
     fn watch_patterns_strips_trailing_slash() {
-        let strategy = InvalidationStrategy::Watch {
-            patterns: vec![".venv/".into(), "pyproject.toml".into()],
-            abs_paths: vec![],
-        };
+        let strategy = Schedule::watch(vec![".venv/".into(), "pyproject.toml".into()], vec![]);
         let patterns = watch_patterns(&strategy);
         assert_eq!(
             patterns,
@@ -814,24 +712,19 @@ mod tests {
 
     #[test]
     fn watch_patterns_handles_watch_and_poll() {
-        let strategy = InvalidationStrategy::WatchAndPoll {
-            patterns: vec![".git".into()],
-            abs_paths: vec![],
-            interval_secs: 60,
-            count: 2,
+        let strategy = Schedule {
+            poll: Some(Poll {
+                interval_secs: 60,
+                count: 2,
+            }),
+            ..Schedule::watch(vec![".git".into()], vec![])
         };
         assert_eq!(watch_patterns(&strategy), vec![".git".to_string()]);
     }
 
     #[test]
     fn watch_patterns_empty_for_poll() {
-        assert!(
-            watch_patterns(&InvalidationStrategy::Poll {
-                interval_secs: 10,
-                count: 2
-            })
-            .is_empty()
-        );
+        assert!(watch_patterns(&Schedule::poll(10, 2)).is_empty());
     }
 
     fn make_source(name: &str, fields: Vec<&str>) -> SourceMetadata {
@@ -841,18 +734,13 @@ mod tests {
                 .into_iter()
                 .map(|n| FieldSchema { name: n.into() })
                 .collect(),
-            invalidation: InvalidationStrategy::Poll {
-                interval_secs: 30,
-                count: 2,
+            schedule: Schedule {
+                failback: FailbackConfig {
+                    reattempts: 3,
+                    interval_secs: 30,
+                },
+                ..Schedule::poll(30, 2)
             },
-            failback: FailbackConfig {
-                reattempts: 3,
-                interval_secs: 30,
-            },
-            decay: None,
-            budget: crate::scheduler::lifecycle::DEFAULT_BUDGET,
-            timeout: crate::scheduler::lifecycle::DEFAULT_TIMEOUT,
-            nearest: false,
         }
     }
 
@@ -885,17 +773,17 @@ mod tests {
     }
 
     #[test]
-    fn get_path_returns_scalar_from_nested_object() {
+    fn lookup_path_returns_scalar_from_nested_object() {
         let mut tools = HashMap::new();
         tools.insert("rust".to_string(), Value::String("1.94.0".to_string()));
         tools.insert(
             "cargo-nextest".to_string(),
             Value::String("0.9.133".to_string()),
         );
-        let mut result = ProviderResult::new();
-        result.insert("project", Value::Object(tools));
+        let mut result: HashMap<String, Value> = HashMap::new();
+        result.insert("project".to_string(), Value::Object(tools));
 
-        match result.get_path("project.rust") {
+        match lookup_path(&result, "project.rust") {
             Some(Value::String(s)) => assert_eq!(s, "1.94.0"),
             other => panic!("expected String('1.94.0'), got {other:?}"),
         }
@@ -905,51 +793,51 @@ mod tests {
     fn a_field_whose_name_holds_a_dot_is_a_quoted_segment() {
         // `a.b` is always the walk; the field literally named `a.b` is the
         // quoted segment `['a.b']`.
-        let mut result = ProviderResult::new();
-        result.insert("a.b", Value::String("literal".into()));
+        let mut result: HashMap<String, Value> = HashMap::new();
+        result.insert("a.b".to_string(), Value::String("literal".into()));
 
         let mut inner = HashMap::new();
         inner.insert("b".to_string(), Value::String("walked".into()));
-        result.insert("a", Value::Object(inner));
+        result.insert("a".to_string(), Value::Object(inner));
 
         assert_eq!(
-            result.get_path("a.b"),
+            lookup_path(&result, "a.b"),
             Some(&Value::String("walked".into()))
         );
         assert_eq!(
-            result.get_path("['a.b']"),
+            lookup_path(&result, "['a.b']"),
             Some(&Value::String("literal".into()))
         );
     }
 
     #[test]
-    fn get_path_returns_none_for_missing_subkey() {
+    fn lookup_path_returns_none_for_missing_subkey() {
         let mut inner = HashMap::new();
         inner.insert("rust".to_string(), Value::String("1.94.0".into()));
-        let mut result = ProviderResult::new();
-        result.insert("project", Value::Object(inner));
+        let mut result: HashMap<String, Value> = HashMap::new();
+        result.insert("project".to_string(), Value::Object(inner));
 
-        assert!(result.get_path("project.nonesuch").is_none());
+        assert!(lookup_path(&result, "project.nonesuch").is_none());
     }
 
     #[test]
-    fn get_path_returns_none_when_walking_through_scalar() {
-        let mut result = ProviderResult::new();
-        result.insert("name", Value::String("host".into()));
+    fn lookup_path_returns_none_when_walking_through_scalar() {
+        let mut result: HashMap<String, Value> = HashMap::new();
+        result.insert("name".to_string(), Value::String("host".into()));
         // Can't walk `name` (scalar) into `.inner`.
-        assert!(result.get_path("name.inner").is_none());
+        assert!(lookup_path(&result, "name.inner").is_none());
     }
 
     #[test]
-    fn get_path_works_at_depth_three() {
+    fn lookup_path_works_at_depth_three() {
         let mut inner = HashMap::new();
         inner.insert("leaf".to_string(), Value::String("v".into()));
         let mut middle = HashMap::new();
         middle.insert("mid".to_string(), Value::Object(inner));
-        let mut result = ProviderResult::new();
-        result.insert("top", Value::Object(middle));
+        let mut result: HashMap<String, Value> = HashMap::new();
+        result.insert("top".to_string(), Value::Object(middle));
 
-        match result.get_path("top.mid.leaf") {
+        match lookup_path(&result, "top.mid.leaf") {
             Some(Value::String(s)) => assert_eq!(s, "v"),
             other => panic!("expected depth-3 walk to succeed, got {other:?}"),
         }
@@ -1105,35 +993,35 @@ mod tests {
 
     #[test]
     fn the_inputs_are_the_watch_declaration() {
-        let strategy = InvalidationStrategy::WatchAndPoll {
-            patterns: vec!["state.json".into(), ".cfg/x".into()],
-            abs_paths: vec!["/etc/hosts".into()],
-            interval_secs: 60,
-            count: 2,
+        let strategy = Schedule {
+            poll: Some(Poll {
+                interval_secs: 60,
+                count: 2,
+            }),
+            ..Schedule::watch(
+                vec!["state.json".into(), ".cfg/x".into()],
+                vec!["/etc/hosts".into()],
+            )
         };
         assert_eq!(
-            declared_inputs(&strategy, Some("/r")),
+            declared_inputs(&strategy, &at_r(), &no_home()),
             [
                 std::path::PathBuf::from("/r/state.json"),
                 "/r/.cfg/x".into(),
                 "/etc/hosts".into()
             ]
         );
-        let home = crate::query::home_dir().expect("HOME");
+        let home = crate::query::Home::of(Some("/h"));
         assert_eq!(
-            declared_inputs(&strategy, None),
-            [home.join("state.json"), "/etc/hosts".into()],
+            declared_inputs(&strategy, &crate::query::Dir::Global, &home),
+            [
+                std::path::PathBuf::from("/h/state.json"),
+                "/etc/hosts".into()
+            ],
             "at ~ a name of one component lies under $HOME; a path names nothing"
         );
         assert!(
-            declared_inputs(
-                &InvalidationStrategy::Poll {
-                    interval_secs: 5,
-                    count: 1
-                },
-                Some("/r")
-            )
-            .is_empty(),
+            declared_inputs(&Schedule::poll(5, 1), &at_r(), &no_home()).is_empty(),
             "a Source that only polls has none"
         );
     }

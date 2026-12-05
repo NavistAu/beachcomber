@@ -2,10 +2,10 @@
   "description": "The SDK API table (docs/sdk-api.md), machine-readable. Every SDK in sdks/ except c (which is the C ABI itself) checks its public surface against this file in its own test suite. Names are snake_case here; each SDK spells them in its language's casing.",
   "client": {
     "options": ["socket_path", "timeout_ms", "connect_timeout_ms", "autostart", "exec"],
-    "methods": ["get", "eval", "watch", "put", "refresh", "status", "hello", "introspect", "session", "close"]
+    "methods": ["get", "eval", "watch", "put", "io", "refresh", "status", "hello", "introspect", "session", "close"]
   },
   "session": {
-    "methods": ["set_context", "get", "put", "refresh", "close"]
+    "methods": ["set_context", "get", "put", "io", "refresh", "close"]
   },
   "watch_stream": {
     "methods": ["next_event", "cancel", "close"]
@@ -32,6 +32,7 @@
     "parse_error",
     "server_error",
     "timeout",
+    "protocol_mismatch",
     "busy",
     "panic",
     "library_not_found",

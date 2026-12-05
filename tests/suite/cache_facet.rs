@@ -7,9 +7,8 @@
 use crate::common::git::GitRepoFixture;
 use beachcomber::cache::Cache;
 use beachcomber::protocol::Response;
-use beachcomber::provider::Value;
 use beachcomber::provider::registry::ProviderRegistry;
-use beachcomber::server::Server;
+use beachcomber::provider::{Schedule, Value};
 use beachcomber::watcher_registry::WatcherRegistry;
 use serde_json::json;
 use std::sync::Arc;
@@ -85,7 +84,7 @@ async fn serve_on(
     tokio::task::JoinHandle<std::io::Result<()>>,
     std::path::PathBuf,
 ) {
-    let handle = Server::new(sock.clone(), cache.clone(), registry, None, watchers)
+    let handle = crate::common::scheduler::server(sock.clone(), cache.clone(), registry, watchers)
         .spawn()
         .unwrap();
     let stream = UnixStream::connect(&sock).await.unwrap();
@@ -226,7 +225,7 @@ async fn the_cache_facet_pairs_with_the_record_the_read_resolves() {
     assert!(from_near.get("poll").is_none(), "near record: {from_near}");
 
     let from_far = get(&mut s, "ns:cache.a", Some(far)).await.data.unwrap();
-    assert_eq!(from_far["poll"], json!({"interval": "60s", "count": 1}));
+    assert_eq!(from_far["poll"], json!({"interval": "60s", "count": 0}));
     handle.abort();
 }
 
@@ -240,7 +239,7 @@ async fn a_ttl_put_reports_its_schedule_and_a_reput_without_one_drops_it() {
     );
 
     let leaf = get(&mut s, "build:cache.status", None).await.data.unwrap();
-    assert_eq!(leaf["poll"], json!({"interval": "300s", "count": 1}));
+    assert_eq!(leaf["poll"], json!({"interval": "300s", "count": 0}));
     assert_eq!(leaf["decay"], json!(1));
 
     assert!(
@@ -393,7 +392,7 @@ async fn the_cache_facet_of_an_object_node_is_a_tree_of_leaf_answers() {
     assert_eq!(whole["b"]["c"]["source"], json!("put"));
     assert_eq!(
         whole["b"]["c"]["poll"],
-        json!({"interval": "60s", "count": 1}),
+        json!({"interval": "60s", "count": 0}),
         "a leaf below a ttl'd address carries that address's schedule: {whole}"
     );
     assert_eq!(whole["b"]["d"]["decay"], json!(1));
@@ -427,7 +426,7 @@ async fn a_cache_facet_key_cannot_be_refreshed() {
 async fn a_watch_on_the_cache_facet_wakes_on_a_data_write() {
     let (_tmp, sock, cache, registry, watchers) = setup();
     let writer = cache.clone();
-    let handle = Server::new(sock.clone(), cache, registry, None, watchers)
+    let handle = crate::common::scheduler::server(sock.clone(), cache, registry, watchers)
         .spawn()
         .unwrap();
 
@@ -441,7 +440,14 @@ async fn a_watch_on_the_cache_facet_wakes_on_a_data_write() {
     assert!(first.ok && first.data.is_none(), "{first:?}");
 
     writer
-        .write_static("nowhere", None, "put", "x", Value::String("1".into()), None)
+        .write_static(
+            "nowhere",
+            None,
+            &beachcomber::cache::Origin::Put,
+            "x",
+            Value::String("1".into()),
+            None,
+        )
         .unwrap();
     let frame = next_frame(&mut reader).await;
     assert_eq!(frame.data.unwrap()["source"], json!("put"));
@@ -493,7 +499,8 @@ async fn layers_list_a_put_over_a_source_and_mark_the_put_answered() {
         None,
         "host",
         fields,
-        beachcomber::cache::Schedule::poll(60, 1),
+        &Schedule::poll(60, 1),
+        None,
     );
     assert!(
         put(&mut s, "hostname.name", json!("from-put"), None, None)

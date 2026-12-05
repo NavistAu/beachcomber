@@ -108,6 +108,7 @@ for the full bc_* contract (ownership, NULL-safety, options JSON). In short:
   use it when a `set_context` needs to be visible to later calls.
 - `bc_put(client, key, json_data, ttl, path, persist)` / `bc_session_put`: `persist` keeps the put across a daemon
   restart, best effort.
+- `bc_io(client, put_key, get_key, json_input, cwd, env_json, options_json)` / `bc_session_io`: `comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `options_json` takes `bc_get`'s `force` and `wait` and the put's `ttl` and `persist`; it answers what `bc_get` answers.
 - `bc_get(client, key, cwd, env_json, options_json)` / `bc_session_get(session, …)`
   return the same value `comb get` prints for this key, cwd and env: the
   daemon holds the templates (`<provider>:template`, seeded from
@@ -133,7 +134,7 @@ for the full bc_* contract (ownership, NULL-safety, options JSON). In short:
   accepts a single `{{ expr }}` tag, or literal text/several tags — the
   former keeps the expression's natural type, the latter is always a
   string (a source with no tags at all is its literal text).
-- `exec()` inside a template runs only on a client created with
+- `_.exec()` inside a template runs only on a client created with
   `bc_client_new("{\"exec\":true}")`; it is off by default, and a template
   that calls it then fails with `exec() is disabled in this context`.
 - `bc_watch_open(c, key, cwd, env_json)` + `bc_watch_next(w, timeout_ms)` +

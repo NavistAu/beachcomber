@@ -76,7 +76,7 @@ char *bc_socket_path(void);
  * | `timeout_ms`         | 250                         | how long one read or write may take; at least 1 |
  * | `connect_timeout_ms` | 1500                        | how long connecting keeps retrying; 0 is one attempt |
  * | `autostart`          | `true`                      | start a daemon when none answers an auto-discovered socket |
- * | `exec`               | `false`                     | whether a template this client renders (`bc_get`, `bc_eval`) may call `exec()` |
+ * | `exec`               | `false`                     | whether a template this client renders (`bc_get`, `bc_eval`) may call `_.exec()` |
  *
  * These defaults are the only ones: an SDK passes on what its caller gave
  * and adds none of its own. A key not in this table is refused. Never
@@ -187,7 +187,7 @@ char *bc_hello(BcClient *client);
  * deadline is the client's `timeout_ms` plus the `wait`; `"forever"` has
  * none. A key not in this table, or a `wait` that is neither, is a
  * `parse_error`.
- * `exec()` inside a template runs only on a client created with
+ * `_.exec()` inside a template runs only on a client created with
  * `{"exec":true}`; otherwise it fails with `exec() is disabled in this
  * context`.
  *
@@ -213,7 +213,7 @@ char *bc_get(BcClient *client,
  * value is `none` or undefined is absent: `data: null`, as a miss is for
  * [`bc_get`].
  *
- * `cwd`, `env_json` and `exec()` behave as for [`bc_get`].
+ * `cwd`, `env_json` and `_.exec()` behave as for [`bc_get`].
  *
  * # Safety
  * `client` must be a valid pointer from [`bc_client_new`]; `template_str`
@@ -277,6 +277,45 @@ char *bc_session_put(BcSession *session,
                      bool persist);
 
 /**
+ * `comb io`: put `json_input` (a JSON object) at `put_key`, then read
+ * `get_key` on the same connection with the input bound as `input` in every
+ * template. `{field}` in either key is filled from the input's top-level
+ * string or number `field`; a missing one is an error and stores nothing.
+ * Input that is not a JSON object stores nothing and the read goes on.
+ * `cwd` and `env_json` are as for [`bc_get`] and address the put as well
+ * (NULL: the global entry); `options_json` takes [`bc_get`]'s `force` and
+ * `wait` and the put's `ttl` and `persist`. Answers what `bc_get` answers.
+ *
+ * # Safety
+ * `client` must be a valid pointer from [`bc_client_new`]; `put_key`,
+ * `get_key` and `json_input` must be non-null and NUL-terminated; `cwd`,
+ * `env_json` and `options_json` must be NULL or NUL-terminated.
+ */
+char *bc_io(BcClient *client,
+            const char *put_key,
+            const char *get_key,
+            const char *json_input,
+            const char *cwd,
+            const char *env_json,
+            const char *options_json);
+
+/**
+ * [`bc_io`] on this session's persistent connection; a NULL `cwd` is the
+ * session's directory ([`bc_session_set_context`]), as for [`bc_session_get`].
+ *
+ * # Safety
+ * `session` must be a valid pointer from [`bc_session_open`]; the rest as
+ * for [`bc_io`].
+ */
+char *bc_session_io(BcSession *session,
+                    const char *put_key,
+                    const char *get_key,
+                    const char *json_input,
+                    const char *cwd,
+                    const char *env_json,
+                    const char *options_json);
+
+/**
  * Re-execute the Sources `key` demands, as [`bc_refresh`], at `path` — or,
  * when `path` is NULL, at this session's directory ([`bc_session_set_context`]).
  *
@@ -310,7 +349,7 @@ char *bc_session_set_context(BcSession *session, const char *path);
  * both the directory every subscription is opened at and the one every
  * re-resolution runs in, and NULL watches the global entry. `env_json` is
  * nullable: NULL renders with the calling process's environment, as `comb` does.
- * `exec()` inside a template runs only on a client created with
+ * `_.exec()` inside a template runs only on a client created with
  * `{"exec":true}`.
  *
  * Returns NULL only when the process is out of memory or of file

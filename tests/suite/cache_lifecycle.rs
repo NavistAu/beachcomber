@@ -6,7 +6,7 @@ use beachcomber::cache::Cache;
 use beachcomber::config::Config;
 use beachcomber::provider::registry::ProviderRegistry;
 use beachcomber::provider::{
-    FailbackConfig, FieldSchema, InvalidationStrategy, Source, SourceMetadata, SourceResult, Value,
+    FailbackConfig, FieldSchema, Schedule, Source, SourceMetadata, SourceResult, Value,
 };
 use beachcomber::query::Instance;
 use beachcomber::scheduler::{Scheduler, SchedulerHandle, SchedulerMessage};
@@ -23,18 +23,13 @@ fn lc_counter_source_meta() -> SourceMetadata {
         fields: vec![FieldSchema {
             name: "value".into(),
         }],
-        invalidation: InvalidationStrategy::Poll {
-            interval_secs: 5,
-            count: 2,
+        schedule: Schedule {
+            failback: FailbackConfig {
+                reattempts: 3,
+                interval_secs: 30,
+            },
+            ..Schedule::poll(5, 2)
         },
-        failback: FailbackConfig {
-            reattempts: 3,
-            interval_secs: 30,
-        },
-        decay: None,
-        budget: beachcomber::scheduler::lifecycle::DEFAULT_BUDGET,
-        timeout: beachcomber::scheduler::lifecycle::DEFAULT_TIMEOUT,
-        nearest: false,
     }
 }
 
@@ -114,7 +109,7 @@ async fn integration_cold_miss_populates_cache_and_enters_active() {
             provider: "lc_counter".to_string(),
             instances: vec![Instance {
                 source: "main".to_string(),
-                root: None,
+                root: beachcomber::query::Dir::Global,
             }],
         })
         .await;
@@ -175,7 +170,7 @@ async fn integration_active_entry_appears_in_status() {
             provider: "lc_counter".to_string(),
             instances: vec![Instance {
                 source: "main".to_string(),
-                root: None,
+                root: beachcomber::query::Dir::Global,
             }],
         })
         .await;
@@ -257,7 +252,7 @@ async fn integration_status_response_reports_decay_level() {
             provider: "lc_counter".to_string(),
             instances: vec![Instance {
                 source: "main".to_string(),
-                root: None,
+                root: beachcomber::query::Dir::Global,
             }],
         })
         .await;
@@ -283,7 +278,7 @@ async fn integration_status_response_reports_decay_level() {
     let key = beachcomber::scheduler::lifecycle::Key {
         provider: "lc_counter".to_string(),
         path: None,
-        source: "main".to_string(),
+        source: beachcomber::cache::Origin::source("main"),
         node: String::new(),
     };
     let decay_level = snapshots.get(&key).map(|s| s.decay);
@@ -331,7 +326,7 @@ async fn integration_repeated_queries_keep_data_warm() {
             provider: "lc_counter".to_string(),
             instances: vec![Instance {
                 source: "main".to_string(),
-                root: None,
+                root: beachcomber::query::Dir::Global,
             }],
         })
         .await;
@@ -361,7 +356,7 @@ async fn integration_repeated_queries_keep_data_warm() {
                 provider: "lc_counter".to_string(),
                 instances: vec![Instance {
                     source: "main".to_string(),
-                    root: None,
+                    root: beachcomber::query::Dir::Global,
                 }],
             })
             .await;
@@ -421,7 +416,7 @@ result.x = "{{ data }}"
     let key = |provider: &str, source: &str| Key {
         provider: provider.into(),
         path: None,
-        source: source.into(),
+        source: beachcomber::cache::Origin::source(source),
         node: String::new(),
     };
 

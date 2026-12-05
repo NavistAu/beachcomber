@@ -95,10 +95,10 @@ with client.session() as session:
 stored nowhere — the same value `comb eval` prints; `eval("{{ p.f }}")` and
 `get("p.f")` agree. The template accepts a single `{{ expr }}` tag, or
 literal text/several tags — the former keeps the expression's natural type,
-the latter is always a string (a source with no tags at all is its literal
+the latter is a string, absent when its tags print only whitespace (a source with no tags at all is its literal
 text).
 
-`exec()` inside a template runs only on a client created with
+`_.exec()` inside a template runs only on a client created with
 `Client(exec=True)`; it is off by default, and a template that calls it
 then fails with `exec() is disabled in this context`.
 
@@ -136,7 +136,7 @@ client = Client(socket_path="/tmp/beachcomber-1000/sock", timeout_ms=500, connec
 | `timeout_ms` | 250 | How long one read or write on the socket may take; at least 1. |
 | `connect_timeout_ms` | 1500 | How long connecting keeps retrying before it gives up; 0 is one attempt. |
 | `autostart` | on | Start a daemon when none answers an auto-discovered socket. |
-| `exec` | off | Whether a template this client renders may call `exec()`. |
+| `exec` | off | Whether a template this client renders may call `_.exec()`. |
 
 The defaults are the library's (`bc_client_new`): this SDK passes on the
 options you give and adds none of its own.
@@ -189,6 +189,7 @@ not need to string-match `str(exc)`.
 | `ParseError` | `parse_error` | A request, a response or a template could not be read |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render |
 | `TimeoutError` | `timeout` | A read or write ran out `timeout_ms`, or `next_event` ran out its `timeout_ms` |
+| `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library |
 | `BusyError` | `busy` | A session or watch is in use by another caller |
 | `PanicError` | `panic` | The library panicked; the panic was caught at the boundary |
 | `LibraryNotFoundError` | `library_not_found` | No `libbeachcomber` was found where discovery looks |

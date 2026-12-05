@@ -8,7 +8,6 @@ use crate::common::daemon::{TestDaemon, isolate};
 use crate::common::socket::IsolatedSocket;
 use libbeachcomber::spawn::{self, Error, Spawn, ensure, launch};
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -16,18 +15,14 @@ use std::time::{Duration, Instant};
 /// A stand-in `comb` in `dir` running `body` after it has written its
 /// arguments to `args` and set `$fd` to the number `--ready-fd` names.
 fn stand_in(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
-    let args = dir.join("args");
-    let bin = dir.join("comb");
-    std::fs::write(
-        &bin,
-        format!(
-            "#!/bin/sh\necho \"$@\" > {}\nwhile [ $# -gt 0 ]; do [ \"$1\" = --ready-fd ] && fd=$2; shift; done\n{body}\n",
-            args.display()
+    let bin = crate::common::daemon::tool(
+        dir,
+        "comb",
+        &format!(
+            "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = --ready-fd ] && fd=$2; shift; done\n{body}\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (bin, args)
+    );
+    (bin, dir.join("args"))
 }
 
 /// A stand-in that prints `early-error` on stderr and exits without binding
@@ -193,8 +188,9 @@ fn a_daemon_that_finds_its_socket_served_says_so_and_exits() {
     assert!(status.success(), "{status}");
 }
 
-/// A daemon that refuses its configuration says why on its stderr and closes
-/// its readiness pipe unwritten; the launch reports the refusal from the log.
+/// A daemon that refuses its configuration (a `socket_path` it cannot run
+/// on; any other error it excises) says why on its stderr and closes its
+/// readiness pipe unwritten; the launch reports the refusal from the log.
 #[test]
 fn a_daemon_that_refuses_its_configuration_is_reported_with_its_first_error() {
     let socket = IsolatedSocket::new();
@@ -203,7 +199,7 @@ fn a_daemon_that_refuses_its_configuration_is_reported_with_its_first_error() {
     std::fs::create_dir_all(xdg.join("beachcomber")).unwrap();
     std::fs::write(
         xdg.join("beachcomber/config.toml"),
-        "[providers.conda]\nenv = \"x\"\n",
+        "[providers.conda]\nenv = \"x\"\n[daemon]\nsocket_path = 5\n",
     )
     .unwrap();
     std::fs::create_dir_all(&home).unwrap();
@@ -219,8 +215,8 @@ fn a_daemon_that_refuses_its_configuration_is_reported_with_its_first_error() {
             assert_eq!(status.code(), Some(2), "{err}");
             let said = said.as_deref().unwrap_or_default();
             assert!(
-                said.starts_with("error: ") && said.contains("unknown table [providers]"),
-                "the first error, not the verdict after it: {err}"
+                said.starts_with("error: ") && said.contains("socket_path must be a string"),
+                "the first error it refuses over, not the verdict after it: {err}"
             );
         }
         other => panic!("expected Exited, got {other:?}"),
@@ -284,12 +280,14 @@ fn a_daemon_out_of_descriptors_logs_once_and_recovers() {
     }
     let mut child = launch(&mut cmd, None, spawn::READY_TIMEOUT).expect("the daemon serves");
 
-    // A connection the daemon answers, or the last that it does not.
+    // A connection the daemon answers, or the last that it does not. A daemon
+    // out of descriptors may already have closed this one, and macOS then
+    // refuses `setsockopt` on it with EINVAL: unanswered, like any other.
     let answered = || {
         let mut stream = std::os::unix::net::UnixStream::connect(&socket.path).ok()?;
         stream
             .set_read_timeout(Some(Duration::from_millis(500)))
-            .unwrap();
+            .ok()?;
         stream.write_all(b"{\"op\":\"hello\"}\n").ok()?;
         matches!(stream.read(&mut [0u8; 1]), Ok(1)).then_some(stream)
     };
@@ -333,4 +331,32 @@ fn a_daemon_out_of_descriptors_logs_once_and_recovers() {
     });
     crate::common::daemon::stop(&mut child);
     assert!(recovered, "it serves again once descriptors are free");
+}
+
+/// A daemon with no env file loads no variables and says nothing of it.
+#[test]
+fn a_daemon_without_an_env_file_does_not_log_loading_one() {
+    let socket = IsolatedSocket::new();
+    let home = socket.dir.path().join("home");
+    let xdg = socket.dir.path().join("xdg");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_comb"));
+    isolate(&mut cmd, &home, &xdg, &socket.path)
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .args(["daemon", "--exit-with-parent", "--socket"])
+        .arg(&socket.path);
+    let mut child = launch(&mut cmd, None, spawn::READY_TIMEOUT).expect("the daemon serves");
+
+    let log = home.join(".local/state/beachcomber/daemon.log");
+    let text = || std::fs::read_to_string(&log).unwrap_or_default();
+    // The line the env file's would precede.
+    let listening =
+        crate::common::poll::poll_for(Duration::from_secs(5), Duration::from_millis(5), || {
+            text().contains("Listening on")
+        });
+    crate::common::daemon::stop(&mut child);
+    assert!(listening, "the daemon logged: {}", text());
+    assert!(!text().contains("environment variables"), "{}", text());
 }

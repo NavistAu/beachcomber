@@ -3,7 +3,7 @@
 //! alone, and the `version` and `venv_name` templates over it.
 
 use super::{age, scenario, schedule, served};
-use beachcomber::provider::{FailbackConfig, InvalidationStrategy};
+use beachcomber::provider::{FailbackConfig, Schedule};
 use serde_json::json;
 use std::path::Path;
 
@@ -212,7 +212,12 @@ fn python_the_templates_render_over_the_source() {
     // a second, and answer from its own config).
     // SAFETY: nextest runs each test in its own process, and the daemon that
     // reads this `PATH` has not started.
-    unsafe { std::env::set_var("PATH", "/usr/bin:/bin") };
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            crate::common::daemon::system_bin().display().to_string(),
+        )
+    };
     let s = scenario();
     venv(&s.project, ".venv", "version = 3.12.4\n");
     assert_eq!(s.get("python.version", &s.project), Some(json!("3.12.4")));
@@ -237,21 +242,18 @@ fn python_keeps_its_schedule() {
     let (meta, rooted) = schedule("python", "venv");
     assert!(rooted);
     assert_eq!(
-        meta.invalidation,
-        InvalidationStrategy::Watch {
-            patterns: vec![".venv".into(), "pyproject.toml".into()],
-            abs_paths: vec![],
-        }
+        super::trigger(&meta.schedule),
+        Schedule::watch(vec![".venv".into(), "pyproject.toml".into()], vec![])
     );
     assert_eq!(
-        meta.failback,
+        meta.schedule.failback,
         FailbackConfig {
             reattempts: 3,
             interval_secs: 60
         }
     );
-    assert!(meta.nearest);
-    assert_eq!(meta.decay, None, "the provider's decay prototype");
+    assert!(meta.schedule.nearest);
+    assert_eq!(meta.schedule.decay, None, "the provider's decay prototype");
 }
 
 /// A shipped Source takes any line from a later file, one leaf at a time:

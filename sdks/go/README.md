@@ -113,7 +113,7 @@ default.
 | `WithTimeoutMs(ms uint64)` | 250 | How long one read or write on the socket may take. 0 is refused (`parse_error` on the first call). |
 | `WithConnectTimeoutMs(ms uint64)` | 1500 | How long connecting keeps retrying a socket nobody answers yet; 0 is a single attempt. |
 | `WithAutostart(enabled bool)` | on | Start a daemon when none serves the auto-discovered socket. |
-| `WithExec(enabled bool)` | off | Whether a template this client renders may call `exec()`. |
+| `WithExec(enabled bool)` | off | Whether a template this client renders may call `_.exec()`. |
 
 ```go
 c, err := beachcomber.NewClient(
@@ -147,6 +147,7 @@ For latency-sensitive use, prefer `Session`.
 | `Introspect(subject IntrospectSubject, durationSecs ...uint64) (*IntrospectResponse, error)` | Inspect a daemon subsystem. A duration, which `SubjectProcs` reads, is sent as given, 0 included; left out, the daemon's default applies. |
 | `Eval(templateStr, cwd string, env map[string]string) (any, error)` | Render a template stored nowhere — the same value `comb eval` prints, `nil` when it renders nothing. |
 | `Watch(key, cwd string, env map[string]string) (*WatchStream, error)` | Subscribe to a key's value, what `Get` answers. |
+| `Io(putKey, getKey string, input any, cwd string, env map[string]string, options ...IoOption) (any, error)` | `comb io`: put `input` (JSON object or JSON text), then read `getKey` with it bound as `input`; options `Force`, `Wait`, `Ttl`, `Persist`. Returns what `Get` returns. |
 | `Session() (*Session, error)` | Open a persistent connection. |
 | `Close() error` | Free the client. Idempotent; a call after it fails with `ErrIo`. |
 
@@ -174,9 +175,9 @@ branch, err = client.Get("git.branch", "/path/to/repo", nil, beachcomber.Force, 
 
 `templateStr` accepts a single `{{ expr }}` tag, or literal text/several
 tags — the former keeps the expression's natural type, the latter is
-always a string (a source with no tags at all is its literal text).
+a string, absent when its tags print only whitespace (a source with no tags at all is its literal text).
 
-`exec()` inside a template runs only on a client constructed with
+`_.exec()` inside a template runs only on a client constructed with
 `beachcomber.WithExec(true)`; it is off by default, and a template that
 calls it then fails with `exec() is disabled in this context`.
 
@@ -194,6 +195,7 @@ connection of their own, so they are the `Client`'s alone.
 | `Get(key, cwd string, env map[string]string, options ...GetOption) (any, error)` | `Client.Get` on this session's connection; `cwd == ""` is the session's directory when `SetContext` has set one, else the global entry. |
 | `SetContext(path string) error` | Set this session's directory: every later `Get` with `cwd == ""`, and `Put` and `Refresh` with `path == ""`, address it. |
 | `Put(key string, data interface{}, ttl, path string) error` | Write on this session's connection. |
+| `Io(putKey, getKey string, input any, cwd string, env map[string]string, options ...IoOption) (any, error)` | `Client.Io` on this session's connection; `cwd == ""` is the session's directory. |
 | `Refresh(key, path string) error` | Recompute on this session's connection, at `path` or the session's directory. |
 | `Close() error` | Close and free the session handle. Idempotent; a call after it fails with `ErrIo`. |
 
@@ -255,6 +257,7 @@ One sentinel per kind matches an `*Error` of that kind with `errors.Is`:
 | `ErrParse` | `parse_error` | A request, a response or a template could not be read. |
 | `ErrServer` | `server_error` | The daemon refused the request, or a template failed to render. |
 | `ErrTimeout` | `timeout` | A read or write ran out `timeout_ms`, or `NextEvent(ms)` ran out. |
+| `ErrProtocolMismatch` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library. |
 | `ErrBusy` | `busy` | A session or watch is in use by another caller. |
 | `ErrPanic` | `panic` | The library panicked; the panic was caught at the boundary. |
 | `ErrLibraryNotFound` | `library_not_found` | No `libbeachcomber` was found where discovery looks. |

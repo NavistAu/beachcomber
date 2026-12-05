@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// Wire protocol version. Semver: minor = additive, major = breaking.
-/// See `docs/protocol-spec.md` for what counts as additive vs breaking.
-pub const PROTOCOL_VERSION: &str = "1.0";
+/// See `website/docs/reference/protocol-reference.md` for what counts as additive vs breaking.
+pub const PROTOCOL_VERSION: &str = "2.0";
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -119,6 +119,10 @@ pub enum Request {
             skip_serializing_if = "Wait::is_budget"
         )]
         wait: Wait,
+        /// The least level of log line the response carries, beside `data`
+        /// ([`Response::log`]). Absent is none, and costs nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log: Option<Level>,
     },
     Refresh {
         key: String,
@@ -163,6 +167,11 @@ pub enum Request {
         watch: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ttl: Option<String>,
+        /// The lines the leaf's render raised (`info` and above, `debug`
+        /// too when its read asked for them), which a later `get` that asks
+        /// for its log is sent in the memo half, for a hit to replay.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        log: Vec<LogLine>,
     },
     Introspect {
         subject: IntrospectSubject,
@@ -199,8 +208,8 @@ impl Request {
     }
 }
 
-/// What an `introspect` request asks about. See `docs/protocol-spec.md` for
-/// each subject's shape.
+/// What an `introspect` request asks about. See
+/// `website/docs/reference/protocol-reference.md` for each subject's shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IntrospectSubject {
@@ -288,6 +297,75 @@ pub struct Response {
     /// has a memo. Absent when no leaf has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memo: Option<serde_json::Value>,
+    /// The var half of a `get`, present only beside a template half and only
+    /// when the provider has vars: its `var.<name>` bindings, each a value
+    /// expression the client renders at most once per read, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub var: Option<serde_json::Value>,
+    /// The memos `| cache()` stored for the vars, by name, each shaped as a
+    /// leaf's memo half is. Absent when no var has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub var_memo: Option<serde_json::Value>,
+    /// The log lines behind a `get`'s answer, at or above the level the
+    /// request's `log` asked for. Absent when it asked for none, or there
+    /// are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log: Vec<LogLine>,
+}
+
+/// A log line's level, least first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+}
+
+impl Level {
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Debug => "debug",
+            Level::Info => "info",
+            Level::Warn => "warn",
+            Level::Error => "error",
+            Level::Fatal => "fatal",
+        }
+    }
+}
+
+/// One line of a log ([`Response::log`]): its level, its text, where it came
+/// from (`source(<name>)`, `template`, `memo`, `client`), and how many times
+/// it came, when more than once. `path` is the directory of the Source
+/// instance that raised it (absent: the global entry, or no instance);
+/// `key` the leaf a client's render raised it for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub level: Level,
+    pub msg: String,
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+impl LogLine {
+    /// A line at `level` from `origin`, about nothing in particular.
+    pub fn new(level: Level, origin: &str, msg: impl Into<String>) -> Self {
+        LogLine {
+            level,
+            msg: msg.into(),
+            origin: origin.to_string(),
+            count: None,
+            path: None,
+            key: None,
+        }
+    }
 }
 
 /// A `get`'s memo half with each memo's `age_ms` taken out, walked beside the
@@ -332,6 +410,9 @@ impl Response {
             template: None,
             rest: None,
             memo: None,
+            var: None,
+            var_memo: None,
+            log: Vec::new(),
         }
     }
 
@@ -358,6 +439,17 @@ impl Response {
         self.memo = memo;
         self
     }
+
+    /// Attach the var half and its memos ([`Response::var`]).
+    pub fn with_vars(
+        mut self,
+        var: Option<serde_json::Value>,
+        var_memo: Option<serde_json::Value>,
+    ) -> Self {
+        self.var = var;
+        self.var_memo = var_memo;
+        self
+    }
 }
 
 /// The `hello` payload: the daemon's protocol and build versions.
@@ -368,7 +460,7 @@ pub struct HelloInfo {
 }
 
 /// One row of the `status` payload — one per (provider, path, source, field).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CacheRow {
     pub provider: String,
     /// The directory the row is stored at; `null` for the global entry.
@@ -408,6 +500,10 @@ pub struct CacheRow {
     /// hides such rows unless asked (`--filter shadowed=true`, `-a`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shadowed: bool,
+    /// The latest `warn` (or worse) line the Source's stored run raised
+    /// (`_.log.warn`), while that run stands; `None` for any other row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn: Option<String>,
 }
 
 /// How a row's entry lives: the status formatter's choice of rendering.
@@ -454,6 +550,10 @@ pub struct FailureSnapshot {
     pub consecutive_failures: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suppressed_until_unix_ms: Option<u64>,
+    /// A `log.fatal` stopped the Source: it runs no more until an input it
+    /// read changes, the configuration reloads, or it is refreshed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// The latest failure's message: its first line, cut short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
@@ -512,6 +612,7 @@ mod tests {
             path: None,
             force: false,
             wait: Wait::Budget,
+            log: None,
         };
         assert_eq!(
             serde_json::to_value(&get).unwrap(),
@@ -531,6 +632,7 @@ mod tests {
                 data: None,
                 watch: Vec::new(),
                 ttl: None,
+                log: Vec::new(),
             })
             .unwrap(),
             serde_json::json!({"op": "memo", "key": "p.f", "hash": "0000000000000000"})
@@ -540,6 +642,7 @@ mod tests {
             path: Some("/r".into()),
             force: true,
             wait,
+            log: None,
         };
         for request in [
             get,
@@ -547,6 +650,13 @@ mod tests {
             waits(Wait::For(Duration::from_millis(50))),
             waits(Wait::For(Duration::from_millis(90_061_001))),
             waits(Wait::Forever),
+            Request::Get {
+                key: "git.branch".into(),
+                path: None,
+                force: false,
+                wait: Wait::Budget,
+                log: Some(Level::Debug),
+            },
             Request::Hello {},
             Request::Introspect {
                 subject: IntrospectSubject::Procs,
@@ -566,6 +676,7 @@ mod tests {
                 data: Some(serde_json::json!("prod")),
                 watch: vec!["/h/.kube/config".into()],
                 ttl: Some("10m".into()),
+                log: vec![LogLine::new(Level::Warn, "template", "slow")],
             },
         ] {
             let line = serde_json::to_string(&request).unwrap();
@@ -615,6 +726,7 @@ mod tests {
                 path: None,
                 force: false,
                 wait: Wait::For(Duration::from_millis(1500)),
+                log: None,
             })
             .unwrap()["wait"],
             serde_json::json!("1s500ms")
@@ -630,6 +742,7 @@ mod tests {
             path: None,
             force: false,
             wait,
+            log: None,
         };
         assert_eq!(get(Wait::Budget).beyond_timeout(), Some(Duration::ZERO));
         assert_eq!(

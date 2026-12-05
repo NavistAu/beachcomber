@@ -204,22 +204,23 @@ func TestClient_Refresh_RefusalIsTheDaemonsWords(t *testing.T) {
 
 func TestClient_StatusRowSaysWhenItPollsNext(t *testing.T) {
 	c := requireClient(t)
-	if err := c.Put("statusttl", map[string]interface{}{"x": float64(1)}, "1m", "", false); err != nil {
-		t.Fatalf("Put: %v", err)
+	// `hostname` polls; a put, even one with a ttl, never does.
+	if _, err := c.Get("hostname.short", "", nil); err != nil {
+		t.Fatalf("Get: %v", err)
 	}
 	rows, err := c.Status()
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
 	for _, r := range rows {
-		if r.Provider == "statusttl" {
+		if r.Provider == "hostname" {
 			if r.NextPollInSecs == nil {
-				t.Errorf("a ttl row says when it polls next: %+v", r)
+				t.Errorf("a polled row says when it polls next: %+v", r)
 			}
 			return
 		}
 	}
-	t.Errorf("statusttl not found in Status() rows: %+v", rows)
+	t.Errorf("hostname not found in Status() rows: %+v", rows)
 }
 
 func TestClient_Status(t *testing.T) {
@@ -671,7 +672,7 @@ func TestWithExec_ReachesTheOptionsJSON(t *testing.T) {
 
 func TestClient_Get_ExecIsDisabledWithoutTheOption(t *testing.T) {
 	c := requireClient(t)
-	if err := c.Put("execns:template", map[string]interface{}{"out": "{{ exec(['printf', 'x']) }}"}, "", "", false); err != nil {
+	if err := c.Put("execns:template", map[string]interface{}{"out": "{{ _.exec(['printf', 'x']) }}"}, "", "", false); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	_, err := c.Get("execns.out", "/", nil)
@@ -685,13 +686,10 @@ func TestClient_Get_ExecIsDisabledWithoutTheOption(t *testing.T) {
 }
 
 func TestClient_Get_ExecRunsWithTheOption(t *testing.T) {
-	sock := startDaemon(t)
+	sock := startDaemonWithConfig(t, "[client.providers.execns2]\ntemplate.out = \"{{ _.exec(['printf', 'x']) }}\"\n")
 	c, err := beachcomber.NewClient(beachcomber.WithSocketPath(sock), beachcomber.WithExec(true), beachcomber.WithTimeoutMs(testIOTimeoutMs))
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
-	}
-	if err := c.Put("execns2:template", map[string]interface{}{"out": "{{ exec(['printf', 'x']) }}"}, "", "", false); err != nil {
-		t.Fatalf("Put: %v", err)
 	}
 	v, err := c.Get("execns2.out", "/", nil)
 	if err != nil {

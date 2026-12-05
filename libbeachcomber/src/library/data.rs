@@ -1,17 +1,50 @@
 //! Objects, lists and numbers: `pluck`, `merge`, `map`, `pick`, `omit` and
-//! `clamp`.
+//! `clamp`; and `truthy`, bool-like text read as a bool.
 
 use super::{UNDEFINED, is_absent, number};
-use crate::engine::{EngineCtx, op_error};
-use minijinja::value::{Kwargs, Rest, Value as MjValue, ValueKind};
+use crate::engine::op_error;
+use minijinja::value::{Kwargs, Rest, Serde, Value as MjValue, ValueKind, ValueOrKwargs};
 use minijinja::{Environment, Error, State};
-use std::sync::Arc;
 
-pub(super) fn add_pluck(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_truthy(env: &mut Environment<'_>) {
+    env.add_filter("truthy", truthy);
+}
+
+/// `v | truthy`: a bool is itself; text (trimmed, any case) `true`, `1`, `yes`,
+/// `on` is true and `false`, `0`, `no`, `off`, `''` false; a number is true unless
+/// zero; absent gives undefined. Any other text, or kind, is an error.
+fn truthy(v: MjValue) -> Result<MjValue, Error> {
+    if is_absent(&v) {
+        return Ok(UNDEFINED);
+    }
+    let bad = || {
+        op_error(format!(
+            "truthy(): {v} is not a bool-like value; use true/false, 1/0, yes/no or on/off"
+        ))
+    };
+    Ok(MjValue::from(match v.kind() {
+        ValueKind::Bool => return Ok(v),
+        ValueKind::Number => number("truthy", "the subject", &v)? != 0.0,
+        ValueKind::String => match v
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+            .as_str()
+        {
+            "true" | "1" | "yes" | "on" => true,
+            "false" | "0" | "no" | "off" | "" => false,
+            _ => return Err(bad()),
+        },
+        _ => return Err(bad()),
+    }))
+}
+
+pub(super) fn add_pluck(env: &mut Environment<'_>) {
     env.add_filter("pluck", pluck);
 }
 
-pub(super) fn add_merge(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_merge(env: &mut Environment<'_>) {
     env.add_filter("merge", |first: MjValue, rest: Rest<MjValue>| {
         merge_values(std::iter::once(first).chain(rest.iter().cloned()))
     });
@@ -21,23 +54,23 @@ pub(super) fn add_merge(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
     });
 }
 
-pub(super) fn add_map(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_map(env: &mut Environment<'_>) {
     env.add_filter("map", map);
 }
 
-pub(super) fn add_pick(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_pick(env: &mut Environment<'_>) {
     env.add_filter("pick", |obj: MjValue, keys: Rest<MjValue>| {
         select_keys("pick", &obj, &keys, true)
     });
 }
 
-pub(super) fn add_omit(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_omit(env: &mut Environment<'_>) {
     env.add_filter("omit", |obj: MjValue, keys: Rest<MjValue>| {
         select_keys("omit", &obj, &keys, false)
     });
 }
 
-pub(super) fn add_clamp(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+pub(super) fn add_clamp(env: &mut Environment<'_>) {
     env.add_filter("clamp", clamp);
 }
 
@@ -65,7 +98,7 @@ fn select_keys(name: &str, obj: &MjValue, keys: &[MjValue], keep: bool) -> Resul
             out.push((key, value));
         }
     }
-    Ok(MjValue::from_iter(out))
+    Ok(MjValue::from_pairs(out))
 }
 
 /// One side of `clamp`: a number, or `none` (or undefined) for an open side.
@@ -135,7 +168,7 @@ pub fn merge_values(values: impl Iterator<Item = MjValue>) -> Result<MjValue, Er
         let json = serde_json::to_value(&v).map_err(|e| op_error(format!("merge(): {e}")))?;
         acc = Some(merge_json(acc.unwrap_or(serde_json::Value::Null), json));
     }
-    Ok(acc.map_or(UNDEFINED, MjValue::from_serialize))
+    Ok(acc.map_or(UNDEFINED, |v| MjValue::from(Serde(v))))
 }
 
 fn merge_json(base: serde_json::Value, over: serde_json::Value) -> serde_json::Value {
@@ -173,13 +206,14 @@ fn strip_nulls(v: serde_json::Value) -> serde_json::Value {
 
 /// `map`, extended to objects: `obj | map('filter', args…)` applies the
 /// filter to each value and keeps the keys. Anything else is jinja's `map`.
-fn map(state: &State, value: MjValue, args: Rest<MjValue>) -> Result<MjValue, Error> {
+fn map(state: &mut State, value: MjValue, args: Rest<ValueOrKwargs>) -> Result<MjValue, Error> {
     if is_absent(&value) {
         return Ok(UNDEFINED);
     }
     if value.kind() != ValueKind::Map {
         return minijinja::filters::map(state, value, args).map(MjValue::from);
     }
+    let args = args.into_values();
     let (pos, kwargs): (&[MjValue], Kwargs) = minijinja::value::from_args(&args)?;
     let name = match pos.first().and_then(|a| a.as_str()) {
         Some(name) if !kwargs.has("attribute") => name.to_string(),
@@ -193,12 +227,49 @@ fn map(state: &State, value: MjValue, args: Rest<MjValue>) -> Result<MjValue, Er
         call.extend(pos[1..].iter().cloned());
         out.push((key, state.apply_filter(&name, &call)?));
     }
-    Ok(MjValue::from_iter(out))
+    Ok(MjValue::from_pairs(out))
 }
 
 #[cfg(test)]
 mod tests {
     use crate::library::testing::{eval, eval_json};
+
+    #[test]
+    fn truthy_reads_bool_like_values() {
+        for t in [
+            "true", "'true'", "' TRUE '", "'1'", "'Yes'", "'on'", "1", "-2", "0.5",
+        ] {
+            assert_eq!(
+                eval(&format!("{t} | truthy | tojson")).unwrap(),
+                "true",
+                "{t}"
+            );
+        }
+        for f in [
+            "false", "'false'", "'0'", "'No'", "' OFF'", "''", "'  '", "0", "0.0",
+        ] {
+            assert_eq!(
+                eval(&format!("{f} | truthy | tojson")).unwrap(),
+                "false",
+                "{f}"
+            );
+        }
+        assert_eq!(eval("true | truthy | tojson").unwrap(), "true");
+        // Absent stays absent, so `| default(x)` still fires.
+        assert_eq!(eval("none | truthy | default('d')").unwrap(), "d");
+        assert_eq!(eval("nope | truthy | default('d')").unwrap(), "d");
+    }
+
+    #[test]
+    fn truthy_refuses_anything_else() {
+        let e = eval("'maybe' | truthy").unwrap_err();
+        assert!(
+            e.contains("truthy(): maybe is not a bool-like value"),
+            "{e}"
+        );
+        assert!(e.contains("yes/no"), "{e}");
+        assert!(eval("[1] | truthy").unwrap_err().contains("truthy(): "));
+    }
 
     #[test]
     fn pluck_path_forms() {
@@ -211,11 +282,11 @@ mod tests {
         for miss in ["a.missing.c", "node[5]", "a[0]", "node.version"] {
             assert_eq!(
                 eval(&format!("(({data}) | pluck('{miss}')) is undefined")).unwrap(),
-                "true",
+                "True",
                 "{miss}"
             );
         }
-        assert_eq!(eval("(none | pluck('a')) is undefined").unwrap(), "true");
+        assert_eq!(eval("(none | pluck('a')) is undefined").unwrap(), "True");
         assert_eq!(
             p("node.-1.version"),
             "20.0.0",
@@ -283,11 +354,20 @@ mod tests {
         );
     }
 
+    /// Built from pairs, each result is a map, not a list of pairs.
+    #[test]
+    fn pick_omit_and_map_over_an_object_give_an_object() {
+        for f in ["pick('a')", "omit('b')", "map('upper')"] {
+            let t = format!("({{'a': 'x', 'b': 'y'}} | {f}) is mapping");
+            assert_eq!(eval(&t).unwrap(), "True", "{f}");
+        }
+    }
+
     #[test]
     fn pick_and_omit_of_nothing_are_undefined() {
         for f in ["pick('a')", "omit('a')"] {
-            assert_eq!(eval(&format!("(none | {f}) is undefined")).unwrap(), "true");
-            assert_eq!(eval(&format!("(nope | {f}) is undefined")).unwrap(), "true");
+            assert_eq!(eval(&format!("(none | {f}) is undefined")).unwrap(), "True");
+            assert_eq!(eval(&format!("(nope | {f}) is undefined")).unwrap(), "True");
         }
     }
 
@@ -327,10 +407,10 @@ mod tests {
 
     #[test]
     fn clamp_of_nothing_is_undefined_after_its_bounds_are_checked() {
-        assert_eq!(eval("(none | clamp(0, 1)) is undefined").unwrap(), "true");
+        assert_eq!(eval("(none | clamp(0, 1)) is undefined").unwrap(), "True");
         assert_eq!(
             eval("(nope | clamp(none, none)) is undefined").unwrap(),
-            "true"
+            "True"
         );
         let err = eval("none | clamp(3, 1)").unwrap_err();
         assert!(err.contains("clamp(): lo 3 is above hi 1"), "{err}");
@@ -361,8 +441,8 @@ mod tests {
         let j = eval_json;
         let want = r#"{"x":{"p":1,"q":3,"r":4},"y":{"n":1},"z":[2]}"#;
         assert_eq!(j(&format!("({a}) | merge({b})")), want);
-        assert_eq!(j(&format!("merge({a}, {b})")), want);
-        assert_eq!(j(&format!("merge([{a}, {b}])")), want);
+        assert_eq!(j(&format!("_.merge({a}, {b})")), want);
+        assert_eq!(j(&format!("_.merge([{a}, {b}])")), want);
         assert_eq!(
             j(&format!("({a}) | merge({{'x': {{'p': none}}, 'y': none}})")),
             r#"{"x":{"q":2},"z":[1]}"#

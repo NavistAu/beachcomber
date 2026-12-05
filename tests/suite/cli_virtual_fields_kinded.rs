@@ -9,9 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// `src`'s refs, read in the client's engine.
 fn discover_refs(src: &str) -> Vec<Ref> {
-    let probe = libbeachcomber::eval::Probe::new(libbeachcomber::engine::build_engine_env(
-        Default::default(),
-    ));
+    let probe = libbeachcomber::eval::Probe::new(libbeachcomber::engine::engine_env());
     libbeachcomber::eval::discover_refs(&probe, src)
 }
 
@@ -82,7 +80,7 @@ fn a_bare_name_is_a_dynamic_ref_and_a_function_is_none() {
         vec![Ref::Dynamic("somename".into())]
     );
     assert_eq!(
-        discover_refs("{{ lup('.git') }}{{ merge({}, {}) }}"),
+        discover_refs("{{ _.lup('.git') }}{{ _.merge({}, {}) }}"),
         Vec::<Ref>::new()
     );
 }
@@ -107,7 +105,7 @@ fn cwd_is_ignored() {
 // ── binding, through comb get ─────────────────────────────────────────────────
 
 fn daemon() -> (TestDaemon, PathBuf) {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
     let cwd = d.home.join("ws").join("project");
     std::fs::create_dir_all(&cwd).unwrap();
     (d, cwd)

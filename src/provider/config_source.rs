@@ -3,7 +3,7 @@
 //! `root` says which directory an instance answers for, `data` is the body
 //! (one engine call, cwd = the root, env = the daemon's own), `result` is the
 //! field lines over `data`. The schedule comes from the Source's `return`
-//! chain, already recorded as [`Recorded`].
+//! chain, already recorded as [`Schedule`](crate::provider::Schedule).
 //!
 //! The files the `data` and `result` lines read (`read`, `stat`, `realpath`,
 //! `lup`, `glob`) are the record's stat inputs, beside its `watch(...)`
@@ -37,16 +37,14 @@
 use crate::engine::{CallFn, Calls, PluginSet, daemon_engine_env};
 use crate::provider::source_call::{Called, Running, calls_in};
 use crate::provider::{FieldSchema, Source, SourceMetadata, SourceResult, Value};
-use crate::shape::decorators::Recorded;
-use libbeachcomber::engine::EngineCtx;
+use libbeachcomber::engine::{EngineCtx, with_ctx};
 use libbeachcomber::eval::{
-    Finding, Known, Line, Probe, eval_line, eval_line_with, lint, refs_in, undeclared_names,
+    Finding, Known, Line, LineError, Probe, eval_line_with, lint, refs_in, undeclared_names,
 };
 use libbeachcomber::fs::{MOST_TOUCHED, Touched};
 use libbeachcomber::virtual_fields::Ref;
-use minijinja::Environment;
-use minijinja::value::Value as MjValue;
-use serde_json::{Value as Json, json};
+use minijinja::value::{Serde, Value as MjValue};
+use serde_json::Value as Json;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,7 +151,7 @@ impl minijinja::value::Object for LazyComb {
         }
         read.get(name)
             .filter(|node| !node.is_null())
-            .map(MjValue::from_serialize)
+            .map(|v| MjValue::from(Serde(v)))
     }
 
     fn enumerate(self: &Arc<Self>) -> minijinja::value::Enumerator {
@@ -182,7 +180,22 @@ pub struct ConfigSourceSpec {
     pub root: Option<String>,
     pub data: String,
     pub result: ResultSpec,
-    pub recorded: Recorded,
+    pub recorded: crate::provider::Schedule,
+    /// Set when a project file defines the Source: where it applies.
+    pub project: Option<Scope>,
+}
+
+/// Where a Source a project file defines applies: its file's directory and below. Its
+/// instances are rooted there or beneath (a `root` that finds a directory above, or `~`, is
+/// the scope itself; a Source with no `root` line has the scope as its one root), so an
+/// instance's root names the one definition that runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    /// The project file's directory, canonical.
+    pub dir: String,
+    /// The file to trust, while the file (or one it is layered over) is not trusted: the
+    /// Source's acting calls fail naming it.
+    pub untrusted: Option<String>,
 }
 
 pub struct ConfigSource {
@@ -216,10 +229,10 @@ fn stage_error(spec: &ConfigSourceSpec, stage: &str, message: impl std::fmt::Dis
 }
 
 /// What a load reads every Source's lines in: the daemon's engine for them,
-/// `env` its environment and `plugins` its libraries, which is never run.
-/// Built once per load, for every Source and `_` table it checks.
-pub fn load_probe(env: &HashMap<String, String>, plugins: &Arc<PluginSet>) -> Probe<'static> {
-    Probe::new(engine(env, plugins, None, None))
+/// `plugins` its libraries, which is never run. Made once per load, for every
+/// Source and `_` table it checks.
+pub fn load_probe(plugins: &Arc<PluginSet>) -> Probe<'static> {
+    Probe::new(daemon_engine_env(plugins.clone()))
 }
 
 /// The load check of a Source's lines ([`lint`]), read in `probe`
@@ -282,6 +295,29 @@ pub fn data_warnings(probe: &Probe<'_>, who: &str, data: &str, known: &Known<'_>
         .collect()
 }
 
+/// The load warning for a `root` line at `who` that calls `exec`, `execa`, `url`
+/// or `plugin`: every distinct directory read runs the line, so the call forks
+/// (or fetches) once per new directory. Allowed, but `_.lup()` is what finds a
+/// root without leaving the process.
+pub fn root_warnings(who: &str, root: &str) -> Vec<String> {
+    let used = libbeachcomber::eval::used_names(root);
+    ["exec", "execa", "url", "plugin"]
+        .into_iter()
+        .filter(|name| {
+            matches!(
+                used.get(*name),
+                Some(libbeachcomber::eval::Use::Call | libbeachcomber::eval::Use::Both)
+            )
+        })
+        .map(|name| {
+            format!(
+                "{who} root: _.{name}() runs for every new directory read; find the root with \
+                 _.lup() instead"
+            )
+        })
+        .collect()
+}
+
 /// What only a `data` line can get wrong, once it compiles: reading
 /// `sources` other than by calling one, or calling a Source no way names.
 fn lint_data(probe: &Probe<'_>, data: &str) -> Option<String> {
@@ -297,7 +333,7 @@ fn lint_data(probe: &Probe<'_>, data: &str) -> Option<String> {
 }
 
 /// What a value is, for an error message that must not carry the value (a
-/// `url()` body can carry tokens).
+/// `_.url()` body can carry tokens).
 fn kind(value: &Json) -> &'static str {
     match value {
         Json::Null => "none",
@@ -314,10 +350,24 @@ impl ConfigSource {
     /// and `result` lines as resolved, `_` prototypes included. Two Sources
     /// with the same definition compute the same records.
     pub fn definition(&self) -> String {
+        match &self.spec.project {
+            None => self.body(),
+            Some(scope) => format!("{}\nscope: {scope:?}", self.body()),
+        }
+    }
+
+    /// The `root`, `data` and `result` lines alone: what a project file's Source is compared
+    /// with the user's by, to tell one it changed from one it only inherits.
+    pub fn body(&self) -> String {
         format!(
             "root: {:?}\ndata: {:?}\nresult: {:?}",
             self.spec.root, self.spec.data, self.spec.result
         )
+    }
+
+    /// Where a project file's Source applies; `None` for the user's own.
+    pub fn scope(&self) -> Option<&Scope> {
+        self.spec.project.as_ref()
     }
 
     /// The Source `spec` describes, its lines checked in `probe`, the load's
@@ -343,6 +393,9 @@ impl ConfigSource {
             ResultSpec::Fields(pairs) => {
                 let mut fields = Vec::new();
                 for (name, _) in pairs {
+                    if let Some(reason) = libbeachcomber::key::field_error(name) {
+                        return Err(load_error("result", &format!("field name: {reason}")));
+                    }
                     if name.is_empty() || name.starts_with('<') {
                         return Err(load_error(
                             "result",
@@ -407,12 +460,11 @@ impl ConfigSource {
             return Err(load_error("data", &format!("{who} cannot call itself")));
         }
 
-        let recorded = &spec.recorded;
         if spec.root.is_none()
+            && spec.project.is_none()
             && let Some(problem) = crate::provider::one_instance_problem(
                 &format!("{}.{}", spec.provider, spec.name),
-                &recorded.invalidation,
-                recorded.nearest,
+                &spec.recorded,
             )
         {
             return Err(load_error("return", &problem));
@@ -420,12 +472,7 @@ impl ConfigSource {
         let meta = SourceMetadata {
             name: spec.name.clone(),
             fields,
-            invalidation: recorded.invalidation.clone(),
-            failback: recorded.failback,
-            decay: recorded.decay,
-            budget: recorded.budget,
-            timeout: recorded.timeout,
-            nearest: recorded.nearest,
+            schedule: spec.recorded.clone(),
         };
         Ok(Self {
             spec,
@@ -446,9 +493,56 @@ impl ConfigSource {
         &self.spec.data
     }
 
+    /// The `root` line, if the Source has one.
+    pub fn root_line(&self) -> Option<&str> {
+        self.spec.root.as_deref()
+    }
+
     /// The Sources the `data` line calls.
     pub fn calls(&self) -> &[Called] {
         &self.calls
+    }
+
+    /// The root as the scope does not yet bound it ([`Self::root`]): the Source's own `root`
+    /// line rendered with cwd = `dir`.
+    fn rendered_root(&self, dir: &str) -> Result<Option<String>, String> {
+        let Some(line) = self.spec.root.as_deref() else {
+            return Ok(None);
+        };
+        // A root is no run's input: what the walk finds is kept per directory
+        // (`ProviderRegistry`'s kept roots), not checked as a record's files.
+        let jinja = daemon_engine_env(self.plugins.clone());
+        let context = MjValue::from_pairs([
+            ("env", MjValue::from(Serde(&*self.env))),
+            ("_", self.underscore(&jinja)),
+        ]);
+        let origin = format!("{}.{}", self.spec.provider, self.spec.name);
+        let rendered = with_ctx(
+            source_ctx(&self.env, Some(dir.into()), None, origin, self.untrusted()),
+            || eval_line_with(&jinja, line, context),
+        )
+        .map_err(|e| stage_error(&self.spec, "root", e))?;
+        match rendered {
+            None => Ok(None),
+            Some(Json::String(s)) if s.is_empty() => Ok(None),
+            Some(Json::String(s)) if Path::new(&s).is_absolute() => Ok(Some(s)),
+            Some(other) => {
+                let got = match other {
+                    Json::String(_) => "a relative path",
+                    other => kind(&other),
+                };
+                Err(stage_error(
+                    &self.spec,
+                    "root",
+                    format!("must render an absolute directory, got {got}"),
+                ))
+            }
+        }
+    }
+
+    /// The project file to trust before the Source's acting calls run, while it is not.
+    fn untrusted(&self) -> Option<String> {
+        self.spec.project.as_ref()?.untrusted.clone()
     }
 
     /// The `~` instance's directory: the daemon's own `HOME`.
@@ -456,8 +550,12 @@ impl ConfigSource {
         self.env.get("HOME").map(String::as_str)
     }
 
-    fn underscore(&self) -> Json {
-        json!({"name": self.spec.name})
+    /// The line's `_`: `jinja`'s functions and `_.name`.
+    fn underscore(&self, jinja: &minijinja::Environment<'_>) -> MjValue {
+        libbeachcomber::library::underscore_with(
+            jinja,
+            &[("name", MjValue::from(self.spec.name.as_str()))],
+        )
     }
 
     /// The `data` line's `comb`: one daemon read at `dir` per provider the
@@ -533,12 +631,28 @@ impl ConfigSource {
         };
         // What the lines read is the run's to check its record by: noted in
         // the account the run keeps on this thread.
-        let mut jinja = engine(
+        let ctx = source_ctx(
             &self.env,
-            &self.plugins,
             Some(cwd),
             crate::run::reads_here(),
+            format!("{}.{}", self.spec.provider, self.spec.name),
+            self.untrusted(),
         );
+        with_ctx(ctx, || self.render_lines(path))
+    }
+
+    /// A line's failure as the run's error. A `log.fatal` is noted for the run
+    /// ([`mark_fatal`]), which stops the instance.
+    fn line_error(&self, stage: &str, e: LineError) -> String {
+        if e.fatal {
+            crate::provider::source_call::mark_fatal();
+        }
+        stage_error(&self.spec, stage, e)
+    }
+
+    /// The `data` and `result` lines, rendered in the run's context.
+    fn render_lines(&self, path: Option<&str>) -> Result<SourceResult, String> {
+        let mut jinja = daemon_engine_env(self.plugins.clone());
         if !self.calls.is_empty() {
             let (reader, dir) = (self.reader.clone(), path.map(str::to_string));
             let call: CallFn =
@@ -556,38 +670,41 @@ impl ConfigSource {
             minijinja::value::Object::get_value(&comb, &MjValue::from(name.as_str()))
                 .map(|node| (name.as_str(), node))
         });
-        let data_context: MjValue = [
-            ("env", MjValue::from_serialize(&*self.env)),
-            ("comb", MjValue::from_dyn_object(comb.clone())),
-            ("_", MjValue::from_serialize(self.underscore())),
-        ]
-        .into_iter()
-        .chain(plain)
-        .collect();
+        let data_context = MjValue::from_pairs(
+            [
+                ("env", MjValue::from(Serde(&*self.env))),
+                ("comb", MjValue::from_dyn_object(comb.clone())),
+                ("_", self.underscore(&jinja)),
+            ]
+            .into_iter()
+            .chain(plain),
+        );
         let data = eval_line_with(&jinja, &self.spec.data, data_context);
         if let Some(failed) = comb.failed.lock().ok().and_then(|mut f| f.take()) {
             return Err(stage_error(&self.spec, "data", failed));
         }
-        let data = data.map_err(|e| stage_error(&self.spec, "data", e))?;
-        let result_context = json!({"data": data, "_": self.underscore()});
+        let data = data.map_err(|e| self.line_error("data", e))?;
+        let result_context = MjValue::from_pairs([
+            ("data", MjValue::from(Serde(&data))),
+            ("_", self.underscore(&jinja)),
+        ]);
 
         match &self.spec.result {
             ResultSpec::Whole(line) => {
-                let stage = |e| stage_error(&self.spec, "result", e);
-                match eval_line(&jinja, line, &result_context).map_err(stage)? {
+                let stage = |e: LineError| self.line_error("result", e);
+                match eval_line_with(&jinja, line, result_context.clone()).map_err(stage)? {
                     Some(Json::Object(map)) => Ok(SourceResult::from_json_object(&map)),
                     None => Ok(SourceResult::new()),
-                    Some(other) => Err(stage(format!(
-                        "a whole node must be an object, got {}",
-                        kind(&other)
-                    ))),
+                    Some(other) => Err(stage(
+                        format!("a whole node must be an object, got {}", kind(&other)).into(),
+                    )),
                 }
             }
             ResultSpec::Fields(pairs) => {
                 let mut out = SourceResult::new();
                 for (name, line) in pairs {
-                    let json = eval_line(&jinja, line, &result_context)
-                        .map_err(|e| stage_error(&self.spec, &format!("result.{name}"), e))?;
+                    let json = eval_line_with(&jinja, line, result_context.clone())
+                        .map_err(|e| self.line_error(&format!("result.{name}"), e))?;
                     if let Some(v) = json.as_ref().and_then(Value::from_json) {
                         out.insert(name.clone(), v);
                     }
@@ -615,57 +732,52 @@ impl Source for ConfigSource {
     /// none). A line that fails to render, or renders something other than an
     /// absolute directory, is an `Err`: never the instance at `~`.
     fn root(&self, dir: &str) -> Result<Option<String>, String> {
-        let Some(line) = self.spec.root.as_deref() else {
-            return Ok(None);
+        let found = self.rendered_root(dir)?;
+        let Some(scope) = &self.spec.project else {
+            return Ok(found);
         };
-        // A root is no run's input: what the walk finds is kept per directory
-        // (`ProviderRegistry`'s kept roots), not checked as a record's files.
-        let jinja = engine(&self.env, &self.plugins, Some(dir.into()), None);
-        let context = json!({"env": &*self.env, "_": self.underscore()});
-        let rendered =
-            eval_line(&jinja, line, &context).map_err(|e| stage_error(&self.spec, "root", e))?;
-        match rendered {
-            None => Ok(None),
-            Some(Json::String(s)) if s.is_empty() => Ok(None),
-            Some(Json::String(s)) if Path::new(&s).is_absolute() => Ok(Some(s)),
-            Some(other) => {
-                let got = match other {
-                    Json::String(_) => "a relative path",
-                    other => kind(&other),
-                };
-                Err(stage_error(
-                    &self.spec,
-                    "root",
-                    format!("must render an absolute directory, got {got}"),
-                ))
-            }
-        }
+        // A project file's Source is rooted at its scope or below: a nearest one that found
+        // nothing has no instance, anything else outside the scope is the scope.
+        Ok(match found {
+            Some(root) if Path::new(&root).starts_with(&scope.dir) => Some(root),
+            None if self.spec.root.is_some() && self.meta.schedule.nearest => None,
+            _ => Some(scope.dir.clone()),
+        })
     }
 
     /// The `root` line: Sources of one provider with the same line find their
     /// root alike, so one request renders it once.
     fn root_key(&self) -> String {
-        self.spec
+        let key = self
+            .spec
             .root
             .clone()
-            .unwrap_or_else(|| self.spec.name.clone())
+            .unwrap_or_else(|| self.spec.name.clone());
+        match &self.spec.project {
+            None => key,
+            Some(scope) => format!("{}\0{key}", scope.dir),
+        }
     }
 
     fn has_root(&self) -> bool {
-        self.spec.root.is_some()
+        self.spec.root.is_some() || self.spec.project.is_some()
     }
 }
 
-/// The daemon's engine for a Source's lines, `exec` on, `cwd` its directory,
-/// noting what its file items read in `touched` (a run's account).
-fn engine<'a>(
+/// What a Source's lines render with: its environment, `exec` on, the
+/// network on, `cwd` its directory, noting what its file items read in
+/// `touched` (a run's account).
+fn source_ctx(
     env: &HashMap<String, String>,
-    plugins: &Arc<PluginSet>,
     cwd: Option<PathBuf>,
     touched: Option<Arc<Touched>>,
-) -> Environment<'a> {
+    origin: String,
+    untrusted: Option<String>,
+) -> Arc<EngineCtx> {
     let ctx = EngineCtx {
         env: env.clone(),
+        // The daemon's own environment, whole.
+        partial: None,
         cwd,
         allow_exec: true,
         // One clock for the run these lines are rendered in.
@@ -674,15 +786,22 @@ fn engine<'a>(
         // A Source's records are the daemon's: no leaf to memoise, so
         // `cache()`, `watch()` and `ttl()` refuse (and its load does first).
         memo: None,
+        // Where its `log.*` lines are said to come from.
+        origin: std::sync::Mutex::new(Some(origin)),
+        // Where `_.url()` is: the network is a Source's.
+        network: true,
+        net: Default::default(),
+        // A Source an untrusted project file defines reads, but does not act.
+        untrusted: std::sync::Mutex::new(untrusted),
     };
-    daemon_engine_env(Arc::new(ctx), plugins.clone())
+    Arc::new(ctx)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::boundaries::library::MockLibraryLoader;
-    use crate::provider::{FailbackConfig, InvalidationStrategy};
+    use crate::provider::{FailbackConfig, Poll, Schedule};
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -735,20 +854,14 @@ mod tests {
         }
     }
 
-    fn recorded() -> Recorded {
-        Recorded {
-            invalidation: InvalidationStrategy::Poll {
-                interval_secs: 60,
-                count: 12,
-            },
+    fn recorded() -> Schedule {
+        Schedule {
             failback: FailbackConfig {
                 reattempts: 3,
                 interval_secs: 1,
             },
             budget: Duration::from_millis(50),
-            timeout: crate::scheduler::lifecycle::DEFAULT_TIMEOUT,
-            decay: None,
-            nearest: false,
+            ..Schedule::poll(60, 12)
         }
     }
 
@@ -760,6 +873,7 @@ mod tests {
             data: data.into(),
             result,
             recorded: recorded(),
+            project: None,
         }
     }
 
@@ -784,7 +898,7 @@ mod tests {
         reader: Arc<dyn DaemonRead>,
     ) -> Result<ConfigSource, Vec<String>> {
         let plugins = Arc::new(PluginSet::new(vec![], Arc::new(MockLibraryLoader::new())));
-        let probe = load_probe(&snapshot, &plugins);
+        let probe = load_probe(&plugins);
         ConfigSource::new(spec, snapshot, plugins, reader, &probe)
     }
 
@@ -825,7 +939,7 @@ mod tests {
         temp_env::with_var("X", Some("daemon-x"), || {
             let src = source(spec(
                 None,
-                "{{ exec('pwd') ~ ':' ~ env.X }}",
+                "{{ _.exec('pwd') ~ ':' ~ env.X }}",
                 fields(&[("out", "{{ data }}")]),
             ));
             let got = src.execute(Some(root.to_str().unwrap())).unwrap();
@@ -841,7 +955,7 @@ mod tests {
         temp_env::with_var("X", Some("daemon-x"), || {
             let src = source(spec(
                 None,
-                "{{ env.X ~ '/' ~ exec('echo $X') }}",
+                "{{ env.X ~ '/' ~ _.exec('echo $X') }}",
                 fields(&[("out", "{{ data }}")]),
             ));
             // The environment moves on after the snapshot; the Source keeps
@@ -862,7 +976,7 @@ mod tests {
         let src = with_env(
             spec(
                 Some(""),
-                "{{ exec('pwd') }}",
+                "{{ _.exec('pwd') }}",
                 fields(&[("out", "{{ data }}")]),
             ),
             snapshot,
@@ -932,43 +1046,35 @@ mod tests {
         let meta = src.metadata();
         let names: Vec<_> = meta.fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["a", "b"]);
-        assert_eq!(meta.invalidation, recorded().invalidation);
-        assert_eq!(meta.failback, recorded().failback);
+        assert_eq!(meta.schedule, recorded());
     }
 
     #[test]
     fn the_recorded_schedule_passes_through() {
         let strategies = [
-            InvalidationStrategy::Watch {
-                patterns: vec![".git/HEAD".into()],
-                abs_paths: vec![],
+            Schedule::watch(vec![".git/HEAD".into()], vec![]),
+            Schedule {
+                poll: Some(Poll {
+                    interval_secs: 30,
+                    count: 2,
+                }),
+                ..Schedule::watch(vec![".git/HEAD".into()], vec![])
             },
-            InvalidationStrategy::WatchAndPoll {
-                patterns: vec![".git/HEAD".into()],
-                abs_paths: vec![],
-                interval_secs: 30,
-                count: 2,
-            },
-            InvalidationStrategy::Poll {
-                interval_secs: 30,
-                count: 2,
-            },
+            Schedule::poll(30, 2),
         ];
         for invalidation in strategies {
             let mut sp = spec(Some("/r"), "x", fields(&[("a", "1")]));
-            sp.recorded = Recorded {
-                invalidation: invalidation.clone(),
+            sp.recorded = Schedule {
                 failback: FailbackConfig {
                     reattempts: 7,
                     interval_secs: 9,
                 },
-                budget: Duration::from_millis(321),
-                timeout: crate::scheduler::lifecycle::DEFAULT_TIMEOUT,
                 decay: Some(1),
-                nearest: false,
+                budget: Duration::from_millis(321),
+                ..invalidation.clone()
             };
-            let meta = source(sp).metadata().clone();
-            assert_eq!(meta.invalidation, invalidation);
+            let meta = source(sp).metadata().schedule.clone();
+            assert_eq!(meta.invalidation(), invalidation.invalidation());
             assert_eq!(meta.failback.reattempts, 7);
             assert_eq!(meta.failback.interval_secs, 9);
             assert_eq!(meta.budget, Duration::from_millis(321));
@@ -979,10 +1085,7 @@ mod tests {
     #[test]
     fn a_relative_watch_needs_a_root_to_be_relative_to() {
         let mut sp = spec(None, "x", fields(&[("a", "1")]));
-        sp.recorded.invalidation = InvalidationStrategy::Watch {
-            patterns: vec![".git/HEAD".into()],
-            abs_paths: vec![],
-        };
+        sp.recorded = Schedule::watch(vec![".git/HEAD".into()], vec![]);
         let err = new_err(sp.clone());
         assert!(
             err.starts_with(
@@ -992,14 +1095,17 @@ mod tests {
         );
         // With a root line the same watch is fine, and so is an absolute one
         // without.
-        sp.root = Some("{{ lup('.git') | dirname }}".into());
+        sp.root = Some("{{ _.lup('.git') | dirname }}".into());
         assert!(source(sp.clone()).has_root());
         sp.root = None;
-        sp.recorded.invalidation = InvalidationStrategy::Watch {
-            patterns: vec![],
-            abs_paths: vec!["/etc/hosts".into()],
-        };
+        sp.recorded = Schedule::watch(vec![], vec!["/etc/hosts".into()]);
         assert!(!source(sp).has_root());
+    }
+
+    #[test]
+    fn a_result_field_named_underscore_is_refused() {
+        let err = new_err(spec(None, "1", fields(&[("_", "{{ data }}")])));
+        assert!(err.contains("'_' is reserved"), "{err}");
     }
 
     #[test]
@@ -1016,12 +1122,26 @@ mod tests {
 
     #[test]
     fn a_render_error_fails_the_execute() {
-        let src = source(spec(None, "{{ exec('false') }}", fields(&[("kept", "k")])));
+        let src = source(spec(
+            None,
+            "{{ _.exec('false') }}",
+            fields(&[("kept", "k")]),
+        ));
         let err = src.execute(None).unwrap_err();
         assert!(err.starts_with("demo.s: data: "), "{err}");
         let src = source(spec(None, "{{ 1 }}", fields(&[("a", "{{ 'a' + 1 }}")])));
         let err = src.execute(None).unwrap_err();
         assert!(err.starts_with("demo.s: result.a: "), "{err}");
+    }
+
+    #[test]
+    fn fail_fails_the_run_with_the_users_message() {
+        let src = source(spec(
+            None,
+            "{% if true %}{{ _.fail('no ssh agent') }}{% endif %}{{ 1 }}",
+            fields(&[("kept", "k")]),
+        ));
+        assert_eq!(src.execute(None).unwrap_err(), "demo.s: data: no ssh agent");
     }
 
     #[test]
@@ -1040,7 +1160,7 @@ mod tests {
     #[test]
     fn a_root_that_fails_to_render_is_an_error_not_the_home_instance() {
         let src = source(spec(
-            Some("{{ exec('false') }}"),
+            Some("{{ _.exec('false') }}"),
             "{{ 1 }}",
             fields(&[("a", "1")]),
         ));
@@ -1075,7 +1195,7 @@ mod tests {
         let sub = repo.join("a/b");
         std::fs::create_dir_all(&sub).unwrap();
         let src = source(spec(
-            Some("{{ lup('.git') | dirname }}"),
+            Some("{{ _.lup('.git') | dirname }}"),
             "x",
             fields(&[("a", "1")]),
         ));
@@ -1443,8 +1563,8 @@ mod tests {
     fn sources_call_reads_a_siblings_record() {
         let reader = Arc::new(FakeReader {
             records: HashMap::from([
-                (("demo".into(), "other".into()), json!({"x": 4})),
-                (("zed".into(), "t".into()), json!({"y": 5})),
+                (("demo".into(), "other".into()), serde_json::json!({"x": 4})),
+                (("zed".into(), "t".into()), serde_json::json!({"y": 5})),
             ]),
             ..Default::default()
         });

@@ -1,10 +1,10 @@
 pub mod lifecycle;
 
 #[cfg(test)]
-mod canon_provider_source_tests;
+mod provider_source_tests;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{mpsc, oneshot};
@@ -14,12 +14,12 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Duration, Instant, interval, sleep_until};
 use tracing::{debug, info, warn};
 
-use crate::query::Instance;
+use crate::query::{Dir, Home, Instance};
 
-use crate::cache::Cache;
 pub use crate::cache::FailureSnapshot;
+use crate::cache::{Cache, Origin};
 use crate::config::Config;
-use crate::provider::InvalidationStrategy;
+use crate::provider::Schedule;
 use crate::provider::registry::{ProviderRegistry, RegistryHandle};
 use crate::run::{Overtake, Want};
 use crate::scheduler::lifecycle::{
@@ -72,15 +72,10 @@ pub enum SchedulerMessage {
         ttl_secs: Option<u64>,
         watch: Vec<String>,
     },
-    /// Request a snapshot of all (provider, path, source) entries with non-zero failure counts.
-    /// Returns an empty map when no failures are tracked.
-    GetFailureStates {
-        reply: tokio::sync::oneshot::Sender<HashMap<lifecycle::Key, FailureSnapshot>>,
-    },
-    /// Request a full per-entry snapshot of the lifecycle registry.
-    /// Used by the status response handler to annotate CacheRows with lifecycle info.
-    GetLifecycleSnapshots {
-        reply: tokio::sync::oneshot::Sender<HashMap<lifecycle::Key, LifecycleSnapshot>>,
+    /// Request every instance's state, both halves taken at one moment: see
+    /// [`snapshot_instances`].
+    GetInstances {
+        reply: tokio::sync::oneshot::Sender<HashMap<lifecycle::Key, InstanceSnapshot>>,
     },
     /// The configuration changed under `providers` and `next` is the registry
     /// built from it. The scheduler adopts it, brings its lifecycle entries to
@@ -90,6 +85,16 @@ pub enum SchedulerMessage {
         /// Where requests are served from: the scheduler puts `next` in force
         /// there once its own state matches it, so no request is served by a
         /// registry the scheduler has not caught up with.
+        registry: RegistryHandle,
+    },
+    /// `provider`'s `enabled.template` rendered `on` (`provider` is `p.s` for a
+    /// Source's, which switches that Source alone). When the registry in
+    /// force has it the other way, a copy with it switched is put in force
+    /// as a reload would ([`ProviderRegistry::switched`]): only its Sources,
+    /// and the Sources that call them, are touched.
+    Switch {
+        provider: String,
+        on: bool,
         registry: RegistryHandle,
     },
 }
@@ -114,10 +119,19 @@ pub struct LifecycleSnapshot {
     /// poll_timer.interval`, clamped to now). `None` for pure Watch sources
     /// (no poll timer).
     pub next_poll_in_secs: Option<u64>,
-    /// True if the provider uses Watch or WatchAndPoll invalidation strategy.
+    /// True unless the Source only polls ([`crate::provider::Schedule::watches_files`]).
     pub watches_files: bool,
     /// Source name for this lifecycle entry.
     pub source: String,
+}
+
+/// One instance's state at one moment: its lifecycle entry, when it has one,
+/// and its failure streak, when it is failing. A failing instance may have no
+/// lifecycle entry (it was evicted, or never demanded), and the reverse.
+#[derive(Debug, Clone, Default)]
+pub struct InstanceSnapshot {
+    pub lifecycle: Option<LifecycleSnapshot>,
+    pub failure: Option<FailureSnapshot>,
 }
 
 /// What a run cut off at its `timeout` reports, wherever it ran.
@@ -243,22 +257,33 @@ impl SchedulerHandle {
         self.ask(SchedulerMessage::GetStatus { reply }, rx).await
     }
 
-    /// Return a snapshot of all (provider, path, source) entries with non-zero consecutive failure counts.
-    /// Returns an empty map when no failures are tracked.
-    pub async fn get_failure_states(&self) -> HashMap<lifecycle::Key, FailureSnapshot> {
+    /// Every instance with a lifecycle entry or a failure streak, each with
+    /// both halves of its state taken at the same moment. Empty when the
+    /// scheduler does not answer.
+    pub async fn get_instances(&self) -> HashMap<lifecycle::Key, InstanceSnapshot> {
         let (reply, rx) = oneshot::channel();
-        self.ask(SchedulerMessage::GetFailureStates { reply }, rx)
+        self.ask(SchedulerMessage::GetInstances { reply }, rx)
             .await
             .unwrap_or_default()
     }
 
-    /// Return a full per-entry snapshot of every lifecycle-tracked key.
-    /// Missing keys are not in the lifecycle registry (e.g. static/put entries).
+    /// The failing instances: each with a non-zero streak.
+    pub async fn get_failure_states(&self) -> HashMap<lifecycle::Key, FailureSnapshot> {
+        let instances = self.get_instances().await;
+        instances
+            .into_iter()
+            .filter_map(|(key, i)| Some((key, i.failure?)))
+            .collect()
+    }
+
+    /// The instances with a lifecycle entry. A static entry (a put's, a
+    /// memo's) has one only while it has a ttl or a watch.
     pub async fn get_lifecycle_snapshots(&self) -> HashMap<lifecycle::Key, LifecycleSnapshot> {
-        let (reply, rx) = oneshot::channel();
-        self.ask(SchedulerMessage::GetLifecycleSnapshots { reply }, rx)
-            .await
-            .unwrap_or_default()
+        let instances = self.get_instances().await;
+        instances
+            .into_iter()
+            .filter_map(|(key, i)| Some((key, i.lifecycle?)))
+            .collect()
     }
 }
 
@@ -268,24 +293,14 @@ pub(crate) struct FailureState {
     suppressed_until: Option<Instant>,
     threshold: u32,
     backoff_interval: Duration,
-    /// The latest failure's message, its first line at most
-    /// [`LAST_ERROR_CHARS`] characters.
+    /// The latest failure's message, whole: the `comb status` table cuts it
+    /// for display, everything else carries all of it.
     last_error: Option<String>,
-}
-
-/// How much of a failure's message a status row and a check verdict carry.
-const LAST_ERROR_CHARS: usize = 160;
-
-/// `message`'s first line, cut to [`LAST_ERROR_CHARS`] characters with an
-/// ellipsis when longer.
-fn first_line(message: &str) -> String {
-    let line = message.lines().next().unwrap_or_default().trim_end();
-    if line.chars().count() <= LAST_ERROR_CHARS {
-        return line.to_string();
-    }
-    let mut cut: String = line.chars().take(LAST_ERROR_CHARS - 1).collect();
-    cut.push('\u{2026}');
-    cut
+    /// A `log.fatal` stopped the instance: no run until something re-arms it
+    /// ([`Self::rearm`], [`Self::holds_back`]). Never expires.
+    stopped: bool,
+    /// What the failed run read, to see whether any of it has changed since.
+    inputs: Option<crate::cache::Validity>,
 }
 
 impl FailureState {
@@ -296,12 +311,48 @@ impl FailureState {
             threshold,
             backoff_interval,
             last_error: None,
+            stopped: false,
+            inputs: None,
         }
     }
 
+    /// A run failed with `log.fatal`: stopped, with the inputs it read.
+    pub(crate) fn record_fatal(&mut self, message: &str, inputs: Option<crate::cache::Validity>) {
+        self.record_failure(message);
+        self.stopped = true;
+        self.suppressed_until = None;
+        self.inputs = inputs;
+    }
+
+    /// The next demand runs it: the streak, any backoff and any stop end.
+    pub(crate) fn rearm(&mut self) {
+        self.record_success();
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Whether a run is held back now. A stopped instance whose failed run's
+    /// inputs have changed (one `stat` each) is re-armed, and is not.
+    pub(crate) fn holds_back(&mut self) -> bool {
+        use libbeachcomber::validity::Check;
+        if self.stopped
+            && self
+                .inputs
+                .as_ref()
+                .is_some_and(|v| v.check() == Check::Invalid)
+        {
+            self.rearm();
+        }
+        self.stopped || self.is_suppressed()
+    }
+
     pub(crate) fn record_failure(&mut self, message: &str) {
+        self.stopped = false;
+        self.inputs = None;
         self.consecutive_failures += 1;
-        self.last_error = Some(first_line(message));
+        self.last_error = Some(message.to_string());
         if self.consecutive_failures >= self.threshold {
             // 4 levels of exponential backoff from base interval, stays at level 4
             let level = (self.consecutive_failures - self.threshold).min(3);
@@ -311,6 +362,8 @@ impl FailureState {
     }
 
     pub(crate) fn record_success(&mut self) {
+        self.stopped = false;
+        self.inputs = None;
         self.consecutive_failures = 0;
         self.last_error = None;
         self.suppressed_until = None;
@@ -321,20 +374,63 @@ impl FailureState {
             .map(|until| Instant::now() < until)
             .unwrap_or(false)
     }
+
+    /// How long the failback backoff still holds runs back, while it does.
+    pub(crate) fn backoff_left(&self) -> Option<(Duration, u32)> {
+        let left = self
+            .suppressed_until?
+            .saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some((left, self.consecutive_failures))
+    }
+
+    /// The streak as `status` shows it; `None` once a success ended it.
+    pub(crate) fn snapshot(&self) -> Option<FailureSnapshot> {
+        (self.consecutive_failures > 0).then(|| FailureSnapshot {
+            consecutive_failures: self.consecutive_failures,
+            suppressed_until_unix_ms: self.suppressed_until.map(instant_to_unix_ms),
+            stopped: self.stopped,
+            last_error: self.last_error.clone(),
+        })
+    }
 }
 
-/// Build a `LifecycleSnapshot` for a given lifecycle entry at `now`. Centralised
-/// so the two snapshot-reply sites (sync and async branches in the scheduler
-/// loop) compute polls_elapsed and poll_count identically.
+/// Every instance's state at `now`: each lifecycle entry and each failure
+/// streak, joined on their key. The failure map is locked once, while the
+/// scheduler holds the lifecycle, so the two halves agree.
+fn snapshot_instances(
+    lifecycle: &LifecycleRegistry,
+    failures: &SourceFailureMap,
+    now: Instant,
+) -> HashMap<lifecycle::Key, InstanceSnapshot> {
+    let mut out: HashMap<lifecycle::Key, InstanceSnapshot> = lifecycle
+        .iter()
+        .map(|(key, entry)| {
+            let lifecycle = Some(snapshot_entry(key, entry, now));
+            (
+                key.clone(),
+                InstanceSnapshot {
+                    lifecycle,
+                    failure: None,
+                },
+            )
+        })
+        .collect();
+    let failures = failures.lock().unwrap_or_else(|e| e.into_inner());
+    for (key, state) in failures.iter() {
+        if let Some(failure) = state.snapshot() {
+            out.entry(key.clone()).or_default().failure = Some(failure);
+        }
+    }
+    out
+}
+
+/// Build a `LifecycleSnapshot` for a given lifecycle entry at `now`.
 fn snapshot_entry(
     key: &lifecycle::Key,
     entry: &lifecycle::LifecycleEntry,
     now: Instant,
 ) -> LifecycleSnapshot {
-    let watches_files = matches!(
-        entry.config.strategy_kind,
-        lifecycle::StrategyKind::Watch | lifecycle::StrategyKind::WatchAndPoll
-    );
+    let watches_files = entry.config.schedule.watches_files();
     let poll_interval_secs = entry
         .poll_timer
         .as_ref()
@@ -342,10 +438,12 @@ fn snapshot_entry(
         .unwrap_or(0);
 
     let decay = lifecycle::to_decay_level(&entry.state);
-    let rate_mult: u64 = if decay == 0 { 1 } else { 1u64 << decay };
-
-    let step_duration_secs = entry.config.lifespan().as_secs() * rate_mult;
-    let poll_count = entry.config.poll_interval.map(|_| entry.config.poll_count);
+    let step_duration_secs = match decay {
+        0 => entry.config.lifespan(),
+        step => entry.config.step_length(step),
+    }
+    .as_secs();
+    let poll_count = entry.config.poll_count();
 
     // polls_elapsed: how many polls have fired in the current lifecycle step.
     // Only meaningful when there is a poll path.
@@ -378,7 +476,7 @@ fn snapshot_entry(
         polls_elapsed,
         next_poll_in_secs,
         watches_files,
-        source: key.source.clone(),
+        source: key.source.to_string(),
     }
 }
 
@@ -428,10 +526,9 @@ fn build_status(
     for (key, entry) in lifecycle.iter() {
         let (provider, path, node) = (&key.provider, &key.path, &key.node);
         // A memo's label as every reader sees it; a Source by its own name.
-        let source = if key.source == crate::cache::MEMO_SOURCE {
-            crate::cache::presented_label(&key.source)
-        } else {
-            key.source.clone()
+        let source = match key.source {
+            Origin::Memo => key.source.presented_label(),
+            _ => key.source.to_string(),
         };
         // Poll timer info — only for entries with a poll path.
         if let Some(pt) = &entry.poll_timer {
@@ -495,18 +592,37 @@ pub(crate) fn event_in_tree(
     if !patterns.iter().any(|p| p == ".") {
         return false;
     }
-    let Ok(relative) = event_path.strip_prefix(root) else {
+    let Some(relative) = below(root, event_path) else {
         return false;
     };
-    !relative.as_os_str().is_empty()
+    !relative.is_empty()
         && !patterns
             .iter()
             .filter_map(|p| p.strip_prefix('!'))
-            .any(|left_out| {
-                relative
-                    .components()
-                    .any(|c| c.as_os_str().to_string_lossy() == left_out)
-            })
+            .any(|left_out| names(relative).any(|c| c == left_out.as_bytes()))
+}
+
+/// `path` relative to `root`, as bytes: empty for the root itself, `None` when
+/// it is not at or below it. Event paths are the kernel's, absolute and clean,
+/// so this compares bytes, not [`Path::components`], which every event paid for.
+fn below<'a>(root: &Path, path: &'a Path) -> Option<&'a [u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    let root = root.as_os_str().as_bytes();
+    let root = root.strip_suffix(b"/").unwrap_or(root);
+    let rest = path.as_os_str().as_bytes().strip_prefix(root)?;
+    match rest {
+        [] => Some(rest),
+        [b'/', rest @ ..] => Some(rest.strip_suffix(b"/").unwrap_or(rest)),
+        _ if root.is_empty() => Some(rest),
+        _ => None,
+    }
+}
+
+/// The names of a relative path's components.
+fn names(relative: &[u8]) -> impl Iterator<Item = &[u8]> {
+    relative
+        .split(|b| *b == b'/')
+        .filter(|c| !c.is_empty() && *c != b".")
 }
 
 /// Whether an event at `event_path` matches any of the watch `patterns` of an
@@ -534,11 +650,11 @@ pub(crate) fn event_matches_patterns(
     if patterns.is_empty() {
         return true;
     }
-    let Ok(relative) = event_path.strip_prefix(root) else {
+    let Some(relative) = below(root, event_path) else {
         return false;
     };
     // If event fires on the root itself, match against the root's basename.
-    if relative.as_os_str().is_empty() {
+    if relative.is_empty() {
         if let Some(name) = event_path.file_name() {
             let name_str = name.to_string_lossy();
             return patterns.iter().any(|p| p == name_str.as_ref());
@@ -550,11 +666,14 @@ pub(crate) fn event_matches_patterns(
         if crate::provider::is_tree_pattern(pattern) {
             false
         } else if pattern.contains('/') {
-            relative.starts_with(pattern)
-        } else {
+            // `relative.starts_with(pattern)` as paths: the whole of it, or a
+            // directory of it.
+            let pattern = pattern.trim_start_matches("./").as_bytes();
             relative
-                .components()
-                .any(|c| c.as_os_str().to_string_lossy() == pattern)
+                .strip_prefix(pattern)
+                .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+        } else {
+            names(relative).any(|c| c == pattern.as_bytes())
         }
     })
 }
@@ -600,6 +719,10 @@ impl Settling {
         }
         due
     }
+
+    fn drop_key(&mut self, key: &lifecycle::Key) {
+        self.keys.remove(key);
+    }
 }
 
 /// The scheduler core loop: executes providers on demand and manages subscriptions.
@@ -625,6 +748,31 @@ pub struct Scheduler {
     polling_watcher: Option<Duration>,
     /// A watcher and its events a test hands in ([`Self::use_watcher`]).
     given_watcher: Option<(FsWatcher, mpsc::Receiver<Vec<PathBuf>>)>,
+    /// The kernel-native backend: how `run()` makes a watcher on it and
+    /// tests its delivery. The real one unless a test hands in its own
+    /// ([`Self::use_native`]).
+    native: Native,
+}
+
+type Watcher = (FsWatcher, mpsc::Receiver<Vec<PathBuf>>);
+type SelfTest = Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
+struct Native {
+    watcher: Box<dyn Fn() -> notify::Result<Watcher> + Send + Sync>,
+    self_test: SelfTest,
+}
+
+impl Default for Native {
+    fn default() -> Self {
+        Self {
+            watcher: Box::new(FsWatcher::new),
+            self_test: Arc::new(|| {
+                Box::pin(crate::watcher::self_test_native_backend(
+                    crate::watcher::WATCH_SELF_TEST_TIMEOUT,
+                ))
+            }),
+        }
+    }
 }
 
 impl Scheduler {
@@ -650,6 +798,7 @@ impl Scheduler {
             run_watch_self_test: false,
             polling_watcher: None,
             given_watcher: None,
+            native: Native::default(),
         };
         (handle, scheduler)
     }
@@ -671,10 +820,21 @@ impl Scheduler {
     /// now.
     fn refresh_sources(&self, provider: &str, instances: &[Instance]) {
         for instance in instances {
+            // A refresh re-arms an instance a `log.fatal` stopped.
+            let key = crate::provider::source_call::instance_key(
+                provider,
+                &instance.source,
+                instance.root.address(),
+            );
+            if let Some(state) = self.failure_counts.lock().unwrap().get_mut(&key)
+                && state.is_stopped()
+            {
+                state.rearm();
+            }
             self.execute_source(
                 provider,
                 &instance.source,
-                instance.root.as_deref(),
+                instance.root.address(),
                 Want::Fresh,
             );
         }
@@ -710,13 +870,15 @@ impl Scheduler {
     /// writes it afresh, and a put's poll is its expiry clock, with nothing
     /// to run.
     fn fire(&self, key: &lifecycle::Key, want: Want) {
-        match key.source.as_str() {
-            crate::cache::PUT_SOURCE => {}
-            crate::cache::MEMO_SOURCE => {
+        match &key.source {
+            Origin::Memo => {
                 self.cache
                     .drop_memo_hash(&key.provider, key.path.as_deref(), &key.node);
             }
-            source => self.execute_source(&key.provider, source, key.path.as_deref(), want),
+            Origin::Source(source) => {
+                self.execute_source(&key.provider, source, key.path.as_deref(), want)
+            }
+            Origin::Put | Origin::Config(_) | Origin::Computed(_) => {}
         }
     }
 
@@ -749,6 +911,17 @@ impl Scheduler {
     ) -> ReloadWatches {
         let previous = std::mem::replace(&mut self.registry, next);
         let plan = plan_reload(&self.cache, lifecycle, &previous, &self.registry);
+        // A project file's Sources changed beneath its directory: those instances run again
+        // against the new definition, keeping their values until they do.
+        let rescoped = previous.rescoped(&self.registry);
+        let home = self.registry.home().dir().map(str::to_string);
+        let beneath = |provider: &str, source: &str, path: Option<&str>| {
+            path.or(home.as_deref()).is_some_and(|at| {
+                rescoped.iter().any(|(p, s, dir)| {
+                    p == provider && s == source && std::path::Path::new(at).starts_with(dir)
+                })
+            })
+        };
         // Mark first: a request-path run that began under `previous` and has
         // not written yet is skipped from here on, and one that is writing
         // finishes before the marks are made, so the eviction below removes it.
@@ -765,11 +938,14 @@ impl Scheduler {
             for retune in plan.retune.iter().filter(|r| r.failback_changed) {
                 failures.remove(&retune.key);
             }
+            // A reload re-arms every instance a `log.fatal` stopped.
+            failures.retain(|_, state| !state.is_stopped());
             failures.retain(|key, _| {
-                crate::cache::is_static_label(&key.source)
-                    || !plan
+                key.source.is_static()
+                    || !(plan
                         .affected
-                        .contains(&(key.provider.clone(), key.source.clone()))
+                        .contains(&(key.provider.clone(), key.source.name().to_string()))
+                        || beneath(&key.provider, key.source.name(), key.path.as_deref()))
             });
         }
 
@@ -781,25 +957,35 @@ impl Scheduler {
         // eviction and restamp below then see its record) or is overtaken.
         let runs = Arc::clone(self.registry.runs());
         for key in runs.in_flight() {
-            let named = (key.provider.clone(), key.source.clone());
+            let named = (key.provider.clone(), key.source.name().to_string());
             let gone = plan.evict.contains(&key)
                 || plan.affected.contains(&named)
-                || self.registry.source(&key.provider, &key.source).is_none();
+                || self
+                    .registry
+                    .source(&key.provider, key.source.name())
+                    .is_none();
             let rescheduled = plan.retune.iter().any(|r| r.key == key)
+                || beneath(&key.provider, key.source.name(), key.path.as_deref())
                 || previous
-                    .source_metadata(&key.provider, &key.source)
-                    .zip(self.registry.source_metadata(&key.provider, &key.source))
+                    .source_metadata(&key.provider, key.source.name())
+                    .zip(
+                        self.registry
+                            .source_metadata(&key.provider, key.source.name()),
+                    )
                     .is_some_and(|(before, now)| !same_schedule(before, now));
             if gone {
                 runs.supersede(&key, Overtake::Gone, &self.registry, &self.cache);
             } else if rescheduled {
                 runs.supersede(&key, Overtake::Again, &self.registry, &self.cache);
-                if let Some(sm) = self.registry.source_metadata(&key.provider, &key.source) {
+                if let Some(sm) = self
+                    .registry
+                    .source_metadata(&key.provider, key.source.name())
+                {
                     self.cache.restamp_schedule(
                         &key.provider,
                         key.path.as_deref(),
-                        &key.source,
-                        crate::cache::Schedule::of(sm),
+                        key.source.name(),
+                        &sm.schedule,
                     );
                 }
             }
@@ -819,6 +1005,52 @@ impl Scheduler {
             self.cache.remove_source_everywhere(provider, source);
             self.registry.forget_callees_of(provider, source);
         }
+        if !rescoped.is_empty() {
+            let mut gone = Vec::new();
+            let mut again = Vec::new();
+            for (key, _) in lifecycle.iter() {
+                let (p, s, path) = (&key.provider, key.source.name(), key.path.as_deref());
+                if key.source.is_static() || !beneath(p, s, path) {
+                    continue;
+                }
+                match self.registry.source_at(p, s, path) {
+                    Some(_) => again.push(key.clone()),
+                    None => gone.push(key.clone()),
+                }
+            }
+            for key in &gone {
+                lifecycle.remove(key);
+                on_evicted(&self.cache, &self.registry, key);
+                watches.drop.push(key.clone());
+            }
+            let mut names: Vec<(&str, &str)> = rescoped
+                .iter()
+                .map(|(p, s, _)| (p.as_str(), s.as_str()))
+                .collect();
+            names.dedup();
+            for (p, s) in names {
+                for path in self.cache.source_paths(p, s) {
+                    if !beneath(p, s, path.as_deref()) {
+                        continue;
+                    }
+                    if self.registry.source_at(p, s, path.as_deref()).is_some() {
+                        self.cache.invalidate_source(p, path.as_deref(), s);
+                    } else {
+                        self.cache.remove_source(p, path.as_deref(), s);
+                    }
+                }
+            }
+            for key in again {
+                watches.drop.push(key.clone());
+                watches.rewatch.push(key.clone());
+                self.execute_source(
+                    &key.provider,
+                    key.source.name(),
+                    key.path.as_deref(),
+                    Want::Fresh,
+                );
+            }
+        }
         for retune in &plan.retune {
             debug!(
                 "Reload: retuning provider={} path={:?} source={}",
@@ -826,15 +1058,17 @@ impl Scheduler {
             );
             lifecycle.retune(&retune.key, retune.config.clone());
             if retune.stored_changed
-                && let Some(sm) = self
-                    .registry
-                    .source_metadata(&retune.key.provider, &retune.key.source)
+                && let Some(sm) = self.registry.source_metadata_at(
+                    &retune.key.provider,
+                    retune.key.source.name(),
+                    retune.key.path.as_deref(),
+                )
             {
                 self.cache.restamp_schedule(
                     &retune.key.provider,
                     retune.key.path.as_deref(),
-                    &retune.key.source,
-                    crate::cache::Schedule::of(sm),
+                    retune.key.source.name(),
+                    &sm.schedule,
                 );
             }
             if retune.watches_changed {
@@ -848,8 +1082,42 @@ impl Scheduler {
         watches
     }
 
-    /// Opt this scheduler into the startup watch self-test (canon
-    /// provider_source.md §"Watch backend health"). The daemon path sets this; directly-constructed
+    /// Drop and register the watches a reload left to the run loop.
+    fn rewatch(
+        &self,
+        watches: ReloadWatches,
+        watch_paths: &mut HashMap<PathBuf, Vec<Subscription>>,
+        registrar: Option<&Registrar>,
+    ) {
+        for key in &watches.drop {
+            drop_watches_for_key(key, watch_paths, registrar);
+            self.cache
+                .tree_unwatched(&key.provider, key.path.as_deref(), key.source.name());
+        }
+        for key in &watches.rewatch {
+            let Some(sm) = self.registry.source_metadata_at(
+                &key.provider,
+                key.source.name(),
+                key.path.as_deref(),
+            ) else {
+                continue;
+            };
+            let sm = &sm;
+            watch_instance(
+                registrar,
+                watch_paths,
+                &key.provider,
+                sm,
+                key.path.as_deref(),
+                self.registry.home(),
+            );
+            if crate::provider::watches_tree(&sm.schedule) {
+                tree_if_registered(&self.cache, registrar, key);
+            }
+        }
+    }
+
+    /// Opt this scheduler into the startup watch self-test. The daemon path sets this; directly-constructed
     /// schedulers (tests) default to assuming the native backend, exactly the
     /// pre-self-test behaviour, and skip the probe and its 500ms worst case.
     pub fn self_test_watch_backend(&mut self) {
@@ -874,10 +1142,26 @@ impl Scheduler {
         self.run_watch_self_test = false;
     }
 
+    /// Test seam: make the "native" watcher with `watcher` and test its
+    /// delivery with `self_test`, startup self-test and re-probe alike.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub fn use_native(
+        &mut self,
+        watcher: impl Fn() -> notify::Result<Watcher> + Send + Sync + 'static,
+        self_test: impl Fn() -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        self.native = Native {
+            watcher: Box::new(watcher),
+            self_test: Arc::new(self_test),
+        };
+    }
+
     pub async fn run(mut self) {
         // Provider file-watching starts on the kernel-native backend
-        // immediately; the watch self-test (canon provider_source.md §"Watch
-        // backend health") runs concurrently rather than gating the loop — kernel
+        // immediately; the watch self-test runs concurrently rather than gating the loop — kernel
         // event delivery can take hundreds of ms even when healthy, and the
         // scheduler must serve demand from its first moment. If the self-test
         // fails, the loop swaps to the polling backend and re-registers every
@@ -890,7 +1174,7 @@ impl Scheduler {
         let watcher = match (self.given_watcher.take(), self.polling_watcher) {
             (Some(given), _) => Ok(given),
             (None, Some(interval)) => FsWatcher::new_polling(interval),
-            (None, None) => FsWatcher::new(),
+            (None, None) => (self.native.watcher)(),
         };
         // The registrations are made by the registrar's worker, which owns
         // the watcher; the loop keeps the events. Without a watcher the loop
@@ -901,6 +1185,7 @@ impl Scheduler {
                 Some(Registrar::start(
                     watcher,
                     crate::watcher::WATCH_RETRY_INTERVAL,
+                    self.registry.home().clone(),
                 )),
                 rx,
                 None,
@@ -936,11 +1221,9 @@ impl Scheduler {
         let mut self_test_rx: Option<tokio::sync::oneshot::Receiver<bool>> =
             if self.run_watch_self_test && registrar.is_some() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
+                let self_test = (self.native.self_test)();
                 tokio::spawn(async move {
-                    let ok = crate::watcher::self_test_native_backend(
-                        crate::watcher::WATCH_SELF_TEST_TIMEOUT,
-                    )
-                    .await;
+                    let ok = self_test.await;
                     let _ = tx.send(ok);
                 });
                 Some(rx)
@@ -949,15 +1232,12 @@ impl Scheduler {
             };
         // Set while on the polling fallback: fires once a re-run self-test passes.
         let mut reprobe_rx: Option<tokio::sync::oneshot::Receiver<()>> = None;
-        let reprobe = || {
+        let self_test = Arc::clone(&self.native.self_test);
+        let reprobe = move || {
             let (tx, rx) = tokio::sync::oneshot::channel();
+            let self_test = Arc::clone(&self_test);
             tokio::spawn(async move {
-                crate::watcher::until_native_delivers(|| {
-                    crate::watcher::self_test_native_backend(
-                        crate::watcher::WATCH_SELF_TEST_TIMEOUT,
-                    )
-                })
-                .await;
+                crate::watcher::until_native_delivers(|| self_test()).await;
                 let _ = tx.send(());
             });
             Some(rx)
@@ -1001,12 +1281,12 @@ impl Scheduler {
                             last_activity = Instant::now();
                         }
                         Some(SchedulerMessage::PutWritten { provider, path, node, ttl_secs }) => {
-                            apply_put_written(&mut lifecycle, &self.cache, &provider, path.as_deref(), &node, ttl_secs, Instant::now());
+                            apply_put_written(&mut lifecycle, &provider, path.as_deref(), &node, ttl_secs, Instant::now());
                             last_activity = Instant::now();
                         }
                         Some(SchedulerMessage::MemoWritten { provider, path, node, ttl_secs, watch }) => {
                             let key = memo_key(&provider, path.as_deref(), &node);
-                            let displaced = apply_memo_written(&mut lifecycle, &self.cache, &key, ttl_secs, &watch, Instant::now());
+                            let displaced = apply_memo_written(&mut lifecycle, &self.cache, self.registry.home(), &key, ttl_secs, &watch, Instant::now());
                             for gone in &displaced {
                                 drop_watches_for_key(gone, &mut watch_paths, registrar.as_ref());
                             }
@@ -1014,27 +1294,18 @@ impl Scheduler {
                             last_activity = Instant::now();
                         }
                         Some(SchedulerMessage::Reload { next, registry }) => {
-                            let watches = self.reload(next, &registry, &mut lifecycle);
-                            for key in &watches.drop {
-                                drop_watches_for_key(key, &mut watch_paths, registrar.as_ref());
-                                self.cache.tree_unwatched(&key.provider, key.path.as_deref(), &key.source);
-                            }
-                            for key in &watches.rewatch {
-                                let Some(sm) = self.registry.source_metadata(&key.provider, &key.source) else {
-                                    continue;
-                                };
-                                watch_instance(
-                                    registrar.as_ref(),
-                                    &mut watch_paths,
-                                    &key.provider,
-                                    sm,
-                                    key.path.as_deref(),
-                                );
-                                if crate::provider::watches_tree(&sm.invalidation) {
-                                    tree_if_registered(&self.cache, registrar.as_ref(), key);
-                                }
-                            }
                             last_activity = Instant::now();
+                            let watches = self.reload(next, &registry, &mut lifecycle);
+                            self.rewatch(watches, &mut watch_paths, registrar.as_ref());
+                        }
+                        // Not a client's doing: no activity for the idle
+                        // shutdown.
+                        Some(SchedulerMessage::Switch { provider, on, registry }) => {
+                            if let Some(next) = self.registry.switched(&provider, on, &self.cache) {
+                                info!("{provider}: enabled.template rendered {on}; switching it {}", if on { "on" } else { "off" });
+                                let watches = self.reload(next, &registry, &mut lifecycle);
+                                self.rewatch(watches, &mut watch_paths, registrar.as_ref());
+                            }
                         }
                         Some(SchedulerMessage::GetStatus { reply }) => {
                             let status = build_status(
@@ -1045,37 +1316,9 @@ impl Scheduler {
                             );
                             let _ = reply.send(status);
                         }
-                        Some(SchedulerMessage::GetFailureStates { reply }) => {
-                            let snap: HashMap<lifecycle::Key, FailureSnapshot> = self
-                                .failure_counts
-                                .lock()
-                                .unwrap()
-                                .iter()
-                                .filter_map(|(key, state)| {
-                                    if state.consecutive_failures == 0 {
-                                        return None;
-                                    }
-                                    Some((
-                                        key.clone(),
-                                        FailureSnapshot {
-                                            consecutive_failures: state.consecutive_failures,
-                                            suppressed_until_unix_ms: state
-                                                .suppressed_until
-                                                .map(instant_to_unix_ms),
-                                            last_error: state.last_error.clone(),
-                                        },
-                                    ))
-                                })
-                                .collect();
+                        Some(SchedulerMessage::GetInstances { reply }) => {
+                            let snap = snapshot_instances(&lifecycle, &self.failure_counts, Instant::now());
                             let _ = reply.send(snap);
-                        }
-                        Some(SchedulerMessage::GetLifecycleSnapshots { reply }) => {
-                            let now = Instant::now();
-                            let map: HashMap<lifecycle::Key, LifecycleSnapshot> = lifecycle
-                                .iter()
-                                .map(|(k, entry)| (k.clone(), snapshot_entry(k, entry, now)))
-                                .collect();
-                            let _ = reply.send(map);
                         }
                         Some(SchedulerMessage::QueryActivity { provider, instances }) => {
                             let now = Instant::now();
@@ -1083,19 +1326,20 @@ impl Scheduler {
                             // instances it calls.
                             let demanded = self.registry.with_callees(&provider, &instances);
                             for (provider, instance) in &demanded {
-                                let Some(sm) = self.registry.source_metadata(provider, &instance.source) else {
+                                let root = instance.root.clone().into_address();
+                                let Some(sm) = self.registry.source_metadata_at(provider, &instance.source, root.as_deref()) else {
                                     continue;
                                 };
-                                let root = instance.root.clone();
+                                let sm = &sm;
                                 let key = lifecycle::Key {
                                     provider: provider.clone(),
                                     path: root.clone(),
-                                    source: sm.name.clone(),
+                                    source: Origin::source(&sm.name),
                                     node: String::new(),
                                 };
                                 let outcome = lifecycle.demand(
                                     key.clone(),
-                                    || source_lifecycle_config(&self.cache, provider, root.as_deref(), sm),
+                                    || source_lifecycle_config(&self.cache, provider, root.as_deref(), sm, self.registry.home()),
                                     now,
                                 );
 
@@ -1114,8 +1358,9 @@ impl Scheduler {
                                         provider,
                                         sm,
                                         root.as_deref(),
+                                        self.registry.home(),
                                     );
-                                    if crate::provider::watches_tree(&sm.invalidation) {
+                                    if crate::provider::watches_tree(&sm.schedule) {
                                         tree_if_registered(&self.cache, registrar.as_ref(), &key);
                                     }
                                 } else if let Some(registrar) = &registrar
@@ -1138,7 +1383,20 @@ impl Scheduler {
                 // Filesystem events from watcher. A path watched through a
                 // directory above it may just have been made: it is looked
                 // for again, and its own creation is routed like any change.
-                Some(paths) = fs_rx.recv() => {
+                Some(mut paths) = fs_rx.recv() => {
+                    // Everything already waiting, once each: a build rewrites
+                    // the same files many times over between two wakes.
+                    // Capped, so a flood cannot keep the loop from its other work.
+                    for _ in 0..1024 {
+                        let Ok(more) = fs_rx.try_recv() else { break };
+                        paths.extend(more);
+                    }
+                    {
+                        use std::os::unix::ffi::OsStrExt;
+                        // as bytes: `PathBuf`'s order parses components
+                        paths.sort_unstable_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()));
+                        paths.dedup_by(|a, b| a.as_os_str() == b.as_os_str());
+                    }
                     if let Some(registrar) = &registrar {
                         for path in &paths {
                             registrar.look_again(path);
@@ -1148,7 +1406,7 @@ impl Scheduler {
                     // finds the record invalid, and a build's output that no
                     // read asks about costs nothing.
                     for key in resolve_tree_keys(&paths, &watch_paths) {
-                        self.cache.tree_changed(&key.provider, key.path.as_deref(), &key.source);
+                        self.cache.tree_changed(&key.provider, key.path.as_deref(), key.source.name());
                     }
                     if let Some(barrier) = &barrier {
                         barrier.hear(&paths);
@@ -1157,7 +1415,7 @@ impl Scheduler {
                     for key in affected_keys {
                         let outcome = lifecycle.on_fsevent(key.clone(), Instant::now());
                         if outcome.refresh {
-                            if crate::cache::is_static_label(&key.source) {
+                            if key.source.is_static() {
                                 self.fire(&key, Want::Fresh);
                             } else {
                                 settling.changed(key, Instant::now());
@@ -1173,7 +1431,7 @@ impl Scheduler {
                     if settled_rx.is_some() =>
                 {
                     for sub in watch_paths.get(&path).into_iter().flatten() {
-                        let (provider, root, source) = (&sub.key.provider, sub.key.path.as_deref(), &sub.key.source);
+                        let (provider, root, source) = (&sub.key.provider, sub.key.path.as_deref(), sub.key.source.name());
                         if sub.patterns.iter().any(|p| p == ".") && !self.cache.tree_is_watched(provider, root, source) {
                             self.cache.tree_watched(provider, root, source);
                         }
@@ -1189,7 +1447,7 @@ impl Scheduler {
                     }
                 }
 
-                // Watch self-test verdict (canon provider_source.md §"Watch backend health").
+                // Watch self-test verdict.
                 // Failure hands the registrar the polling backend, which it
                 // registers every watch on again.
                 res = async { self_test_rx.as_mut().expect("guarded by is_some").await },
@@ -1233,7 +1491,7 @@ impl Scheduler {
                 {
                     reprobe_rx = None;
                     if res.is_ok() {
-                        match FsWatcher::new() {
+                        match (self.native.watcher)() {
                             Ok((native, native_rx)) => {
                                 if let Some(registrar) = &registrar {
                                     registrar.replace_backend(native);
@@ -1275,7 +1533,7 @@ impl Scheduler {
 
                     for key in &actions.watch_drops {
                         drop_watches_for_key(key, &mut watch_paths, registrar.as_ref());
-                        self.cache.tree_unwatched(&key.provider, key.path.as_deref(), &key.source);
+                        self.cache.tree_unwatched(&key.provider, key.path.as_deref(), key.source.name());
                     }
 
                     for key in &actions.evictions {
@@ -1284,22 +1542,24 @@ impl Scheduler {
                             key.provider, key.path, key.source
                         );
                         // Evict only this source's contribution; the entry is removed
-                        // only when its last source evicts (canon: lifecycle is keyed
+                        // only when its last source evicts (lifecycle is keyed
                         // per (provider, path, source)).
                         on_evicted(&self.cache, &self.registry, key);
+                        settling.drop_key(key);
                         drop_watches_for_key(key, &mut watch_paths, registrar.as_ref());
-                        self.cache.tree_forget(&key.provider, key.path.as_deref(), &key.source);
+                        self.cache.tree_forget(&key.provider, key.path.as_deref(), key.source.name());
                     }
 
                     for (key, new_state) in &actions.transitions {
                         debug!("lifecycle: key {:?} -> {:?}", key, new_state);
                     }
 
-                    // Idle shutdown.
+                    // Idle shutdown: the daemon's own config seeds do not
+                    // count, anything a client or a run wrote does.
                     if let Some(idle) = idle_shutdown
-                        && self.cache.is_empty()
-                        && lifecycle.is_empty()
                         && last_activity.elapsed() >= idle
+                        && lifecycle.is_empty()
+                        && self.cache.holds_only_config_seeds()
                     {
                         info!(
                             "Idle shutdown: no entries, idle for {}",
@@ -1326,14 +1586,15 @@ fn watch_instance(
     provider: &str,
     sm: &crate::provider::SourceMetadata,
     root: Option<&str>,
+    home: &Home,
 ) {
     let key = lifecycle::Key {
         provider: provider.to_string(),
         path: root.map(str::to_string),
-        source: sm.name.clone(),
+        source: Origin::source(&sm.name),
         node: String::new(),
     };
-    let watches = instance_watches(&key, sm);
+    let watches = instance_watches(&key, sm, home);
     watch_key(registrar, watch_paths, &key, watches);
 }
 
@@ -1346,21 +1607,19 @@ fn watch_instance(
 /// `$HOME` is the firehose, and the instance refreshes by poll, by demand and
 /// when a read finds an input changed. An absolute entry (`/…`, or `~`/`$XDG_*`
 /// expanded by the Source) is watched whatever the root, and an event on it
-/// refreshes this instance. A Poll Source registers no watch at all: an empty
-/// pattern list matches every event under its root.
+/// refreshes this instance. A Source that only polls names no path and
+/// registers no watch at all.
 fn instance_watches(
     key: &lifecycle::Key,
     sm: &crate::provider::SourceMetadata,
+    home: &Home,
 ) -> Vec<(PathBuf, Subscription)> {
     let mut out = Vec::new();
-    if matches!(sm.invalidation, InvalidationStrategy::Poll { .. }) {
-        return out;
-    }
     let subscription = |patterns: Vec<String>| Subscription {
         key: key.clone(),
         patterns,
     };
-    let patterns = crate::provider::watch_patterns(&sm.invalidation);
+    let patterns = crate::provider::watch_patterns(&sm.schedule);
     if let Some(root) = &key.path
         && !patterns.is_empty()
     {
@@ -1370,17 +1629,17 @@ fn instance_watches(
     // all of `$HOME`. Its files are the single-component patterns joined to
     // `$HOME` (`mise.toml`, `.tool-versions`), each watched on its own.
     if key.path.is_none()
-        && let Some(home) = crate::query::home_dir()
+        && let Some(home) = home.dir()
     {
         for pattern in &patterns {
-            let file = home.join(pattern);
+            let file = Path::new(home).join(pattern);
             if !pattern.contains('/') && !crate::provider::is_tree_pattern(pattern) && file.exists()
             {
                 out.push((file, subscription(Vec::new())));
             }
         }
     }
-    for abs in crate::provider::watch_abs_paths(&sm.invalidation) {
+    for abs in &sm.schedule.watch_abs {
         out.push((PathBuf::from(abs), subscription(Vec::new())));
     }
     out
@@ -1493,30 +1752,29 @@ fn paths_of<'a>(
 
 /// Apply a `PutWritten`: drop every `put` lifecycle key at or below `node`,
 /// then, when the put has a ttl, make the address a lifecycle entry
-/// ([`static_lifecycle_config`]).
+/// ([`SourceLifecycleConfig::ttl`]): live for the ttl, stale for as long,
+/// then evicted. Nothing renews it but the next put.
 fn apply_put_written(
     lifecycle: &mut LifecycleRegistry,
-    cache: &Cache,
     provider: &str,
     path: Option<&str>,
     node: &str,
     ttl_secs: Option<u64>,
     now: Instant,
 ) {
-    lifecycle.remove_static_keys(crate::cache::PUT_SOURCE, provider, path, |address| {
+    lifecycle.remove_static_keys(&Origin::Put, provider, path, |address| {
         crate::cache::is_at_or_below(address, node)
     });
-    if ttl_secs.is_none() {
+    let Some(ttl_secs) = ttl_secs else {
         return;
-    }
+    };
     let key = lifecycle::Key {
         provider: provider.to_string(),
         path: path.map(str::to_string),
-        source: crate::cache::PUT_SOURCE.to_string(),
+        source: Origin::Put,
         node: node.to_string(),
     };
-    let cfg = static_lifecycle_config(cache, provider, path, ttl_secs, &[]);
-    lifecycle.on_demand(key, cfg, now);
+    lifecycle.on_demand(key, SourceLifecycleConfig::ttl(ttl_secs), now);
 }
 
 /// The lifecycle key of the memo of `provider`'s template leaf `node` at
@@ -1525,7 +1783,7 @@ fn memo_key(provider: &str, path: Option<&str>, node: &str) -> lifecycle::Key {
     lifecycle::Key {
         provider: provider.to_string(),
         path: path.map(str::to_string),
-        source: crate::cache::MEMO_SOURCE.to_string(),
+        source: Origin::Memo,
         node: node.to_string(),
     }
 }
@@ -1538,62 +1796,58 @@ fn memo_key(provider: &str, path: Option<&str>, node: &str) -> lifecycle::Key {
 fn apply_memo_written(
     lifecycle: &mut LifecycleRegistry,
     cache: &Cache,
+    home: &Home,
     key: &lifecycle::Key,
     ttl_secs: Option<u64>,
     watch: &[String],
     now: Instant,
 ) -> Vec<lifecycle::Key> {
     let mut displaced = lifecycle.remove_static_keys(
-        crate::cache::MEMO_SOURCE,
+        &Origin::Memo,
         &key.provider,
         key.path.as_deref(),
         |address| crate::cache::overlaps(address, &key.node),
     );
     displaced.retain(|gone| gone != key);
-    let cfg = static_lifecycle_config(cache, &key.provider, key.path.as_deref(), ttl_secs, watch);
+    let cfg = static_lifecycle_config(
+        cache,
+        home,
+        &key.provider,
+        key.path.as_deref(),
+        ttl_secs,
+        watch,
+    );
     lifecycle.on_demand(key.clone(), cfg, now);
     displaced
 }
 
-/// The lifecycle of a static address (a put's, a memo's). A ttl is
-/// `poll(ttl, 1)` with decay 1: valid for the ttl, readable but stale for one
-/// decay step, then evicted; `watch` paths beside it make it
-/// `watch_and_poll`. With none, it is watch-only, Active for the default
+/// The lifecycle of a memo's address. A ttl is a poll of count 0 with decay
+/// 1, as a put's ([`SourceLifecycleConfig::ttl`]): valid for the ttl, then
+/// stale for as long (a reader renders it again), then evicted, never
+/// polled; `watch` paths beside it make it `watch_and_poll`. With none, it is watch-only, Active for the default
 /// window and decaying at the depth `provider`'s `_` prototype gives at
 /// `path` (`Cache::resolve_decay`).
 fn static_lifecycle_config(
     cache: &Cache,
+    home: &Home,
     provider: &str,
     path: Option<&str>,
     ttl_secs: Option<u64>,
     watch: &[String],
 ) -> SourceLifecycleConfig {
-    let abs_paths = watch.to_vec();
-    match ttl_secs {
-        Some(interval_secs) if abs_paths.is_empty() => SourceLifecycleConfig::from_strategy(
-            &InvalidationStrategy::Poll {
-                interval_secs,
-                count: 1,
-            },
-            1,
-        ),
-        Some(interval_secs) => SourceLifecycleConfig::from_strategy(
-            &InvalidationStrategy::WatchAndPoll {
-                patterns: Vec::new(),
-                abs_paths,
-                interval_secs,
-                count: 1,
-            },
-            1,
-        ),
-        None => SourceLifecycleConfig::from_strategy(
-            &InvalidationStrategy::Watch {
-                patterns: Vec::new(),
-                abs_paths,
-            },
-            cache.resolve_decay(provider, path),
-        ),
-    }
+    let schedule = Schedule {
+        poll: ttl_secs.map(|interval_secs| crate::provider::Poll {
+            interval_secs,
+            count: 0,
+        }),
+        ..Schedule::watch(Vec::new(), watch.to_vec())
+    };
+    let decay = if ttl_secs.is_some() {
+        1
+    } else {
+        cache.resolve_decay(provider, &Dir::keyed(path), home)
+    };
+    SourceLifecycleConfig::new(schedule, decay)
 }
 
 /// The lifecycle a Source of `provider` runs under: its own strategy, with the
@@ -1604,11 +1858,13 @@ fn source_lifecycle_config(
     provider: &str,
     path: Option<&str>,
     sm: &crate::provider::SourceMetadata,
+    home: &Home,
 ) -> SourceLifecycleConfig {
-    SourceLifecycleConfig::from_strategy(
-        &sm.invalidation,
-        sm.decay
-            .unwrap_or_else(|| cache.resolve_decay(provider, path)),
+    SourceLifecycleConfig::new(
+        sm.schedule.clone(),
+        sm.schedule
+            .decay
+            .unwrap_or_else(|| cache.resolve_decay(provider, &Dir::keyed(path), home)),
     )
 }
 
@@ -1652,11 +1908,17 @@ struct ReloadPlan {
 /// Whether two metadata of one Source schedule it alike, in everything the
 /// scheduler reads of it when it creates an entry.
 fn same_schedule(a: &crate::provider::SourceMetadata, b: &crate::provider::SourceMetadata) -> bool {
-    a.invalidation == b.invalidation
-        && a.failback == b.failback
-        && a.decay == b.decay
-        && a.budget == b.budget
-        && a.nearest == b.nearest
+    alike(&a.schedule, &b.schedule)
+}
+
+/// Whether two schedules are alike in all but the `timeout`, which each run
+/// reads from its Source as it starts: a reload that changes only that
+/// leaves the instance, and a run in flight, as they are.
+fn alike(a: &Schedule, b: &Schedule) -> bool {
+    *a == Schedule {
+        timeout: a.timeout,
+        ..b.clone()
+    }
 }
 
 /// Compare every Source instance in `lifecycle` as `previous` scheduled it with
@@ -1674,31 +1936,40 @@ fn plan_reload(
         retune: Vec::new(),
     };
     for (key, entry) in lifecycle.iter() {
-        if crate::cache::is_static_label(&key.source) {
+        if key.source.is_static() {
             continue;
         }
         let affected = plan
             .affected
-            .contains(&(key.provider.clone(), key.source.clone()));
+            .contains(&(key.provider.clone(), key.source.name().to_string()));
         let Some(now) = next
-            .source_metadata(&key.provider, &key.source)
+            .source_metadata_at(&key.provider, key.source.name(), key.path.as_deref())
             .filter(|_| !affected)
         else {
             plan.evict.push(key.clone());
             continue;
         };
-        let before = previous.source_metadata(&key.provider, &key.source);
-        let config = source_lifecycle_config(cache, &key.provider, key.path.as_deref(), now);
-        if before.is_some_and(|before| same_schedule(before, now)) && config == entry.config {
+        let now = &now;
+        let before =
+            previous.source_metadata_at(&key.provider, key.source.name(), key.path.as_deref());
+        let before = before.as_ref();
+        let config =
+            source_lifecycle_config(cache, &key.provider, key.path.as_deref(), now, next.home());
+        if before.is_some_and(|before| same_schedule(before, now))
+            && config.decay == entry.config.decay
+            && alike(&config.schedule, &entry.config.schedule)
+        {
             continue;
         }
         plan.retune.push(Retune {
             key: key.clone(),
             stored_changed: before.is_none_or(|before| {
-                crate::cache::Schedule::of(before) != crate::cache::Schedule::of(now)
+                before.schedule.stored_keys(None) != now.schedule.stored_keys(None)
             }),
-            failback_changed: before.is_none_or(|before| before.failback != now.failback),
-            watches_changed: before.is_none_or(|before| before.invalidation != now.invalidation),
+            failback_changed: before
+                .is_none_or(|before| before.schedule.failback != now.schedule.failback),
+            watches_changed: before
+                .is_none_or(|before| before.schedule.invalidation() != now.schedule.invalidation()),
             rewatch: entry.state == LifecycleState::Active,
             config,
         });
@@ -1710,17 +1981,18 @@ fn plan_reload(
 /// memo its value and its record, a Source its whole contribution.
 fn evict(cache: &Cache, key: &lifecycle::Key) {
     let path = key.path.as_deref();
-    match key.source.as_str() {
-        crate::cache::PUT_SOURCE => {
+    match &key.source {
+        Origin::Put => {
             cache.evict_put(&key.provider, path, &key.node);
             if let Some(store) = cache.put_store() {
                 store.expire(&libbeachcomber::key::join(&key.provider, &key.node), path);
             }
         }
-        crate::cache::MEMO_SOURCE => {
+        Origin::Memo => {
             cache.evict_memo(&key.provider, path, &key.node);
         }
-        source => cache.remove_source(&key.provider, path, source),
+        Origin::Source(source) => cache.remove_source(&key.provider, path, source),
+        Origin::Config(_) | Origin::Computed(_) => {}
     }
 }
 
@@ -1728,8 +2000,9 @@ fn evict(cache: &Cache, key: &lifecycle::Key) {
 /// what it was known to call.
 fn on_evicted(cache: &Cache, registry: &ProviderRegistry, key: &lifecycle::Key) {
     evict(cache, key);
-    registry.forget_roots(&key.provider, &key.source, key.path.as_deref());
-    registry.forget_callees(&key.provider, &key.source, key.path.as_deref());
+    registry.logs.forget(key);
+    registry.forget_roots(&key.provider, key.source.name(), key.path.as_deref());
+    registry.forget_callees(&key.provider, key.source.name(), key.path.as_deref());
 }
 
 /// Resolve affected lifecycle keys from a set of changed paths using watch_paths + patterns.
@@ -1740,7 +2013,7 @@ fn resolve_keys_from_paths(
     let mut keys = Vec::new();
     for changed_path in changed_paths {
         for (watch_path, subscriptions) in watch_paths {
-            if !(changed_path.starts_with(watch_path) || changed_path == watch_path) {
+            if below(watch_path, changed_path).is_none() {
                 continue;
             }
             for sub in subscriptions {
@@ -1759,7 +2032,7 @@ fn tree_if_registered(cache: &Cache, registrar: Option<&Registrar>, key: &lifecy
     if let (Some(registrar), Some(root)) = (registrar, &key.path)
         && registrar.is_active(std::path::Path::new(root))
     {
-        cache.tree_watched(&key.provider, key.path.as_deref(), &key.source);
+        cache.tree_watched(&key.provider, key.path.as_deref(), key.source.name());
     }
 }
 
@@ -1771,7 +2044,7 @@ fn resolve_tree_keys(
     let mut keys = Vec::new();
     for changed_path in changed_paths {
         for (watch_path, subscriptions) in watch_paths {
-            if !changed_path.starts_with(watch_path) {
+            if below(watch_path, changed_path).is_none() {
                 continue;
             }
             for sub in subscriptions {
@@ -1803,17 +2076,90 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn a_failure_keeps_the_first_line_of_its_message_cut_to_length() {
+    fn a_snapshot_counts_the_polls_that_fit_in_the_time_spent_in_the_step() {
+        use lifecycle::*;
+        let key = Key {
+            provider: "git".into(),
+            path: Some("/r".into()),
+            source: crate::cache::Origin::source("main"),
+            node: String::new(),
+        };
+        let config = SourceLifecycleConfig::new(Schedule::poll(60, 12), 1);
+        let t0 = Instant::now();
+        let mut registry = LifecycleRegistry::new();
+        registry.on_demand(key.clone(), config, t0);
+        let entry = registry.iter().next().unwrap().1;
+        let at = |secs| snapshot_entry(&key, entry, t0 + Duration::from_secs(secs));
+        assert_eq!(at(0).polls_elapsed, 0);
+        assert_eq!(at(150).polls_elapsed, 2);
+    }
+
+    #[test]
+    fn an_instance_snapshot_joins_its_lifecycle_and_its_failure() {
+        use lifecycle::*;
+        let key = |source: &str| Key {
+            provider: "git".into(),
+            path: Some("/r".into()),
+            source: crate::cache::Origin::source(source),
+            node: String::new(),
+        };
+        let now = Instant::now();
+        let mut registry = LifecycleRegistry::new();
+        registry.on_demand(key("live"), SourceLifecycleConfig::ttl(60), now);
+        registry.on_demand(key("both"), SourceLifecycleConfig::ttl(60), now);
+        let failures = SourceFailureMap::default();
+        {
+            let mut map = failures.lock().unwrap();
+            for (source, fails) in [("both", true), ("failing", true), ("recovered", false)] {
+                let state = map
+                    .entry(key(source))
+                    .or_insert_with(|| FailureState::new(3, Duration::from_secs(60)));
+                state.record_failure("boom");
+                if !fails {
+                    state.record_success();
+                }
+            }
+        }
+        let snap = snapshot_instances(&registry, &failures, now);
+        let has = |source: &str| {
+            snap.get(&key(source))
+                .map(|i| (i.lifecycle.is_some(), i.failure.is_some()))
+        };
+        assert_eq!(has("live"), Some((true, false)));
+        assert_eq!(has("both"), Some((true, true)));
+        assert_eq!(has("failing"), Some((false, true)));
+        // A streak a success ended is not shown, as before.
+        assert_eq!(has("recovered"), None);
+    }
+
+    #[test]
+    fn a_fatal_failure_stops_with_no_expiry_until_rearmed_or_ended() {
+        let mut state = FailureState::new(3, Duration::from_millis(1));
+        state.record_fatal("boom", None);
+        assert!(state.is_stopped() && state.holds_back());
+        assert!(state.snapshot().unwrap().stopped);
+        assert!(state.snapshot().unwrap().suppressed_until_unix_ms.is_none());
+        // Inputs it read are unchanged, or it read none: it stays stopped.
+        assert!(state.holds_back());
+        state.rearm();
+        assert!(!state.is_stopped() && !state.holds_back() && state.snapshot().is_none());
+        // An error after a fatal, as a forced run's, is the ordinary kind.
+        state.record_fatal("boom", None);
+        state.record_failure("soft");
+        assert!(!state.is_stopped());
+    }
+
+    #[test]
+    fn a_failure_keeps_its_whole_message() {
         let mut state = FailureState::new(3, Duration::from_secs(60));
         state.record_failure("p.s: data: `false`: exit status: 1\nCaused by: more");
         assert_eq!(
             state.last_error.as_deref(),
-            Some("p.s: data: `false`: exit status: 1")
+            Some("p.s: data: `false`: exit status: 1\nCaused by: more")
         );
-        state.record_failure(&"x".repeat(500));
-        let cut = state.last_error.clone().unwrap();
-        assert_eq!(cut.chars().count(), LAST_ERROR_CHARS);
-        assert!(cut.ends_with('\u{2026}'), "{cut}");
+        let long = "x".repeat(500);
+        state.record_failure(&long);
+        assert_eq!(state.last_error.as_deref(), Some(long.as_str()));
         state.record_success();
         assert_eq!(state.last_error, None);
     }
@@ -1835,6 +2181,25 @@ mod tests {
             root,
             Path::new("/r/README.md")
         ));
+    }
+
+    #[test]
+    fn a_path_is_below_a_root_only_at_a_separator() {
+        fn below<'a>(root: &str, path: &'a str) -> Option<&'a [u8]> {
+            super::below(Path::new(root), Path::new(path))
+        }
+        assert_eq!(below("/r", "/r"), Some(&b""[..]));
+        assert_eq!(below("/r", "/r/a/b"), Some(&b"a/b"[..]));
+        assert_eq!(below("/r/", "/r/a"), Some(&b"a"[..]));
+        assert_eq!(below("/r", "/r2/a"), None);
+        assert_eq!(below("/r", "/"), None);
+        assert_eq!(below("/", "/a"), Some(&b"a"[..]));
+        let patterns: Vec<String> = [".git/HEAD", ".git/refs/"].map(String::from).to_vec();
+        let matches = |p: &str| event_matches_patterns(&patterns, Path::new("/r"), Path::new(p));
+        assert!(matches("/r/.git/HEAD"));
+        assert!(matches("/r/.git/refs/heads/main"));
+        assert!(!matches("/r/.git/HEAD.lock"));
+        assert!(!matches("/r/.git/refsx"));
     }
 
     #[test]
@@ -1862,7 +2227,7 @@ mod tests {
         lifecycle::Key {
             provider: "build".into(),
             path: path.map(str::to_string),
-            source: crate::cache::PUT_SOURCE.into(),
+            source: crate::cache::Origin::Put,
             node: node.into(),
         }
     }
@@ -1885,16 +2250,22 @@ mod tests {
             .write_static(
                 "git:cache",
                 None,
-                crate::cache::PUT_SOURCE,
+                &crate::cache::Origin::Put,
                 "_.decay",
                 crate::provider::Value::Int(6),
                 None,
             )
             .unwrap();
-        assert_eq!(sm.decay, None);
-        assert_eq!(source_lifecycle_config(&cache, "git", None, &sm).decay, 6);
-        sm.decay = Some(1);
-        assert_eq!(source_lifecycle_config(&cache, "git", None, &sm).decay, 1);
+        assert_eq!(sm.schedule.decay, None);
+        assert_eq!(
+            source_lifecycle_config(&cache, "git", None, &sm, &Home::default()).decay,
+            6
+        );
+        sm.schedule.decay = Some(1);
+        assert_eq!(
+            source_lifecycle_config(&cache, "git", None, &sm, &Home::default()).decay,
+            1
+        );
     }
 
     #[test]
@@ -1903,22 +2274,25 @@ mod tests {
         let sm = registry.provider_sources("git").unwrap()[0].clone();
         let cache = Cache::new();
         assert_eq!(
-            source_lifecycle_config(&cache, "git", None, &sm).decay,
+            source_lifecycle_config(&cache, "git", None, &sm, &Home::default()).decay,
             lifecycle::DEFAULT_DECAY
         );
         cache
             .write_static(
                 "git:cache",
                 None,
-                crate::cache::PUT_SOURCE,
+                &crate::cache::Origin::Put,
                 "_.decay",
                 crate::provider::Value::Int(2),
                 None,
             )
             .unwrap();
-        assert_eq!(source_lifecycle_config(&cache, "git", None, &sm).decay, 2);
         assert_eq!(
-            source_lifecycle_config(&cache, "mise", None, &sm).decay,
+            source_lifecycle_config(&cache, "git", None, &sm, &Home::default()).decay,
+            2
+        );
+        assert_eq!(
+            source_lifecycle_config(&cache, "mise", None, &sm, &Home::default()).decay,
             lifecycle::DEFAULT_DECAY,
             "another provider's prototype does not apply"
         );
@@ -1926,61 +2300,49 @@ mod tests {
             .write_static(
                 "git:cache",
                 Some("/w/proj"),
-                crate::cache::PUT_SOURCE,
+                &crate::cache::Origin::Put,
                 "_.decay",
                 crate::provider::Value::Int(6),
                 None,
             )
             .unwrap();
         assert_eq!(
-            source_lifecycle_config(&cache, "git", Some("/w/proj/sub"), &sm).decay,
+            source_lifecycle_config(&cache, "git", Some("/w/proj/sub"), &sm, &Home::default())
+                .decay,
             6
         );
         assert_eq!(
-            source_lifecycle_config(&cache, "git", Some("/w/other"), &sm).decay,
+            source_lifecycle_config(&cache, "git", Some("/w/other"), &sm, &Home::default()).decay,
             2
         );
     }
 
-    /// Each put address is its own entry: valid for the ttl, stale for one
-    /// decay step (twice the ttl), then evicted. Nothing but a put renews it.
+    /// Each put address is its own entry: valid for the ttl, stale for as
+    /// long, then evicted, with no poll. Nothing but a put renews it.
     #[test]
     fn a_put_entry_is_not_renewed_by_reads() {
         let mut lifecycle = LifecycleRegistry::new();
         let t0 = Instant::now();
-        apply_put_written(
-            &mut lifecycle,
-            &Cache::new(),
-            "build",
-            None,
-            "status",
-            Some(10),
-            t0,
-        );
+        apply_put_written(&mut lifecycle, "build", None, "status", Some(10), t0);
 
         // No read path touches a put key: the only API that renews an entry is
         // `on_demand`, and `apply_put_written` is its only put caller. The
         // ttl runs out regardless of what else happens.
-        let actions = lifecycle.tick(t0 + Duration::from_secs(11));
+        let actions = lifecycle.tick(t0 + Duration::from_secs(10));
         assert_eq!(
             actions.transitions.len(),
             1,
             "Active -> Decay(1) after the ttl"
         );
         assert!(actions.evictions.is_empty());
-        let actions = lifecycle.tick(t0 + Duration::from_secs(10 + 20 + 1));
+        assert!(actions.polls_due.is_empty());
+        let actions = lifecycle.tick(t0 + Duration::from_secs(19));
+        assert!(actions.evictions.is_empty() && actions.polls_due.is_empty());
+        let actions = lifecycle.tick(t0 + Duration::from_secs(20));
         assert_eq!(actions.evictions, vec![put_key(None, "status")]);
 
         // The next put starts it over.
-        apply_put_written(
-            &mut lifecycle,
-            &Cache::new(),
-            "build",
-            None,
-            "status",
-            Some(10),
-            t0,
-        );
+        apply_put_written(&mut lifecycle, "build", None, "status", Some(10), t0);
         assert_eq!(put_keys(&lifecycle), vec!["status"]);
     }
 
@@ -1989,45 +2351,35 @@ mod tests {
         let mut lifecycle = LifecycleRegistry::new();
         let t0 = Instant::now();
         for node in ["a", "a.b", "ab", "c"] {
-            apply_put_written(
-                &mut lifecycle,
-                &Cache::new(),
-                "build",
-                None,
-                node,
-                Some(10),
-                t0,
-            );
+            apply_put_written(&mut lifecycle, "build", None, node, Some(10), t0);
         }
-        apply_put_written(
-            &mut lifecycle,
-            &Cache::new(),
-            "build",
-            Some("/p"),
-            "a",
-            Some(10),
-            t0,
-        );
+        apply_put_written(&mut lifecycle, "build", Some("/p"), "a", Some(10), t0);
 
         // A put with no ttl at `a` drops `a` and `a.b`, not `ab`, `c` or the
         // same node at another path.
-        apply_put_written(&mut lifecycle, &Cache::new(), "build", None, "a", None, t0);
+        apply_put_written(&mut lifecycle, "build", None, "a", None, t0);
         assert_eq!(put_keys(&lifecycle), vec!["a", "ab", "c"]);
         assert!(lifecycle.iter().any(|(k, _)| k.path.is_some()));
 
         // The root address covers every node at that (provider, path).
-        apply_put_written(&mut lifecycle, &Cache::new(), "build", None, "", None, t0);
+        apply_put_written(&mut lifecycle, "build", None, "", None, t0);
         assert_eq!(put_keys(&lifecycle), vec!["a"]);
     }
 
     #[test]
     fn evicting_a_put_key_removes_only_that_address() {
-        use crate::cache::PUT_SOURCE;
         use crate::provider::Value;
         let cache = Cache::new();
         let write = |node: &str, v: i64| {
             cache
-                .write_static("build", None, PUT_SOURCE, node, Value::Int(v), Some(10))
+                .write_static(
+                    "build",
+                    None,
+                    &crate::cache::Origin::Put,
+                    node,
+                    Value::Int(v),
+                    Some(10),
+                )
                 .unwrap();
         };
         write("status", 1);
@@ -2036,7 +2388,7 @@ mod tests {
         evict(&cache, &put_key(None, "status"));
 
         let rows = cache.list_rows();
-        let fields: Vec<&str> = rows.iter().map(|r| r.field.as_str()).collect();
+        let fields: Vec<&str> = rows.iter().map(|(_, r)| r.field.as_str()).collect();
         assert_eq!(fields, vec!["eta"]);
     }
 
@@ -2044,7 +2396,6 @@ mod tests {
     /// leaves `build.status`, which a deeper put owns.
     #[test]
     fn evicting_a_put_address_leaves_a_deeper_put_address() {
-        use crate::cache::PUT_SOURCE;
         use crate::provider::Value;
         use std::collections::HashMap;
         let cache = Cache::new();
@@ -2052,7 +2403,7 @@ mod tests {
             .write_static(
                 "build",
                 None,
-                PUT_SOURCE,
+                &crate::cache::Origin::Put,
                 "",
                 Value::Object(HashMap::from([
                     ("eta".to_string(), Value::Int(1)),
@@ -2065,7 +2416,7 @@ mod tests {
             .write_static(
                 "build",
                 None,
-                PUT_SOURCE,
+                &crate::cache::Origin::Put,
                 "status",
                 Value::String("x".into()),
                 Some(300),
@@ -2075,7 +2426,7 @@ mod tests {
         evict(&cache, &put_key(None, ""));
 
         let rows = cache.list_rows();
-        let fields: Vec<&str> = rows.iter().map(|r| r.field.as_str()).collect();
+        let fields: Vec<&str> = rows.iter().map(|(_, r)| r.field.as_str()).collect();
         assert_eq!(fields, vec!["status"]);
     }
 
@@ -2091,12 +2442,13 @@ mod tests {
         let registrar = Registrar::start(
             FsWatcher::with_backend(Box::new(held)),
             crate::watcher::WATCH_RETRY_INTERVAL,
+            Home::from_env(),
         );
         let mut watch_paths: HashMap<PathBuf, Vec<Subscription>> = HashMap::new();
         let key = |source: &str| lifecycle::Key {
             provider: "git".into(),
             path: Some(dir.display().to_string()),
-            source: source.into(),
+            source: Origin::source(source),
             node: String::new(),
         };
         let sub = |source: &str, pattern: &str| Subscription {
@@ -2240,6 +2592,86 @@ mod tests {
         }
     }
 
+    /// A scheduler whose startup self-test fails serves its watches from
+    /// polling; once a re-run of the self-test passes, after the backoff, it
+    /// reports native again and has every watch registered on a new native
+    /// watcher.
+    #[tokio::test(start_paused = true)]
+    async fn a_scheduler_on_polling_goes_back_to_native_when_the_self_test_passes() {
+        use crate::watcher::WatchState::Active;
+        use crate::watcher::test_backend::{Call, Gate, Held};
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicUsize;
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, dirs) = watching_sources(&tmp.path().canonicalize().unwrap(), 1);
+        let cache = Arc::new(Cache::new());
+        let registry = ProviderRegistry::with_config(&config, &std::env::vars().collect())
+            .unwrap()
+            .share(&cache);
+        let (handle, mut scheduler) =
+            Scheduler::new(cache, registry, config, Arc::new(WatcherRegistry::new()));
+        // Each "native" watcher made: what it was asked to watch, and the
+        // sender that keeps its event channel open.
+        type Made = (Arc<Mutex<Vec<Call>>>, mpsc::Sender<Vec<PathBuf>>);
+        let made: Arc<Mutex<Vec<Made>>> = Arc::default();
+        let tests = Arc::new(AtomicUsize::new(0));
+        let (made_by, tested) = (Arc::clone(&made), Arc::clone(&tests));
+        scheduler.self_test_watch_backend();
+        scheduler.use_native(
+            move || {
+                let (held, calls) = Held::new(&Gate::opened());
+                let (tx, rx) = mpsc::channel(1);
+                made_by.lock().unwrap().push((calls, tx));
+                Ok((FsWatcher::with_backend(Box::new(held)), rx))
+            },
+            // The startup self-test fails; every re-run passes.
+            move || {
+                let passes = tested.fetch_add(1, Ordering::SeqCst) > 0;
+                Box::pin(async move { passes })
+            },
+        );
+        tokio::spawn(scheduler.run());
+        handle.send(demand("w0")).await;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let watched = |status: &SchedulerStatus| {
+            states(status).contains(&(dirs[0].clone(), Active { via: None }))
+        };
+        loop {
+            let status = handle.get_status().await.expect("the loop answers");
+            if status.watch_backend == "polling" && watched(&status) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "never on polling");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(made.lock().unwrap().len(), 1, "no native watcher made yet");
+
+        let (first, _) = crate::watcher::NATIVE_REPROBE_BACKOFF;
+        tokio::time::advance(first).await;
+        let rewatched = || {
+            made.lock().unwrap().get(1).is_some_and(|(calls, _)| {
+                calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|c| matches!(c, Call::Watch(p, _) if *p == dirs[0]))
+            })
+        };
+        loop {
+            let status = handle.get_status().await.expect("the loop answers");
+            if status.watch_backend == "native" && watched(&status) && rewatched() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never back on native with the watch registered on it"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(tests.load(Ordering::SeqCst), 2, "startup, then one re-run");
+    }
+
     /// A scheduler that takes nothing from its queue and answers nothing costs
     /// each caller [`SCHEDULER_WAIT`] at most, and the answer it would have had
     /// is absent. Not the caller's connection: this wait, unbounded, is what let
@@ -2357,7 +2789,7 @@ mod tests {
         let key = lifecycle::Key {
             provider: "p".into(),
             path: None,
-            source: "s".into(),
+            source: crate::cache::Origin::source("s"),
             node: String::new(),
         };
         let t0 = Instant::now();
@@ -2504,8 +2936,8 @@ mod tests {
             .unwrap();
             keys.push(lifecycle::Key {
                 provider: "p".into(),
-                path: crate::query::address_of(at),
-                source: "a".into(),
+                path: Dir::canonical(at, &Home::from_env()).into_address(),
+                source: crate::cache::Origin::source("a"),
                 node: String::new(),
             });
         }
@@ -2520,6 +2952,37 @@ mod tests {
         assert!(registry.callers_of().is_empty());
     }
 
+    /// The lines an instance's run raised go when it is evicted; another
+    /// instance's stay.
+    #[test]
+    fn an_evicted_instance_forgets_its_lines() {
+        let config = crate::config::Config::from_toml(
+            "[daemon.providers.p.sources.a]\ndata = \"1\"\nresult.v = \"{{ data }}\"\n",
+        );
+        let cache = Arc::new(Cache::new());
+        let registry = ProviderRegistry::with_config(&config, &std::env::vars().collect())
+            .unwrap()
+            .share(&cache);
+        let key = |path: &str| lifecycle::Key {
+            provider: "p".into(),
+            path: Some(path.into()),
+            source: crate::cache::Origin::source("a"),
+            node: String::new(),
+        };
+        let line = || {
+            vec![libbeachcomber::protocol::LogLine::new(
+                libbeachcomber::protocol::Level::Warn,
+                "source(a)",
+                "careful",
+            )]
+        };
+        registry.logs.store(&key("/one"), line());
+        registry.logs.store(&key("/two"), line());
+        on_evicted(&cache, &registry, &key("/one"));
+        assert!(registry.logs.of(&key("/one")).is_empty());
+        assert_eq!(registry.logs.of(&key("/two")), line());
+    }
+
     fn source(name: &str, poll: &str, data: u32) -> String {
         format!(
             "[daemon.providers.p.sources.{name}]\n\
@@ -2527,6 +2990,44 @@ mod tests {
              result.f{name} = \"{{{{ data }}}}\"\n\
              return = \"{{{{ result | poll('{poll}') }}}}\"\n"
         )
+    }
+
+    /// A reload that changes only a Source's `timeout` leaves its instance
+    /// alone: each run reads the timeout as it starts.
+    #[test]
+    fn a_reload_of_only_the_timeout_retunes_nothing() {
+        let cache = Arc::new(Cache::new());
+        let load = |ret: &str| {
+            let toml = format!(
+                "[daemon.providers.p.sources.s]\ndata = \"{{{{ 1 }}}}\"\n\
+                 result.f = \"{{{{ data }}}}\"\nreturn = \"{{{{ result | {ret} }}}}\"\n"
+            );
+            ProviderRegistry::with_config(
+                &crate::config::Config::from_toml(&toml),
+                &std::env::vars().collect(),
+            )
+            .unwrap()
+            .share(&cache)
+        };
+        let before = load("poll('5s')");
+        let after = load("poll('5s') | timeout('3s')");
+        let (was, now) = (
+            before.source_metadata("p", "s").unwrap(),
+            after.source_metadata("p", "s").unwrap(),
+        );
+        assert_ne!(was.schedule.timeout, now.schedule.timeout);
+        assert!(same_schedule(was, now));
+        let mut lifecycle = LifecycleRegistry::new();
+        let key = lifecycle::Key {
+            provider: "p".into(),
+            path: None,
+            source: Origin::source("s"),
+            node: String::new(),
+        };
+        let config = source_lifecycle_config(&cache, "p", None, was, &Home::default());
+        lifecycle.on_demand(key, config, Instant::now());
+        let plan = plan_reload(&cache, &lifecycle, &before, &after);
+        assert!(plan.evict.is_empty() && plan.retune.is_empty());
     }
 
     /// What a reload does to each instance: the Source that is gone or whose
@@ -2555,28 +3056,20 @@ mod tests {
         let key = |source: &str| lifecycle::Key {
             provider: "p".into(),
             path: None,
-            source: source.into(),
+            source: Origin::source(source),
             node: String::new(),
         };
         for name in ["keep", "tune", "gone", "body"] {
             let sm = before.source_metadata("p", name).unwrap();
-            let config = source_lifecycle_config(&cache, "p", None, sm);
+            let config = source_lifecycle_config(&cache, "p", None, sm, &Home::default());
             lifecycle.on_demand(key(name), config, Instant::now());
         }
         let put = lifecycle::Key {
-            source: crate::cache::PUT_SOURCE.into(),
+            source: crate::cache::Origin::Put,
             node: "n".into(),
             ..key("")
         };
-        apply_put_written(
-            &mut lifecycle,
-            &cache,
-            "p",
-            None,
-            "n",
-            Some(60),
-            Instant::now(),
-        );
+        apply_put_written(&mut lifecycle, "p", None, "n", Some(60), Instant::now());
 
         let after = load(format!(
             "{}{}{}",
@@ -2586,13 +3079,13 @@ mod tests {
         ));
         let plan = plan_reload(&cache, &lifecycle, &before, &after);
         let mut evicted = plan.evict.clone();
-        evicted.sort_by(|a, b| a.source.cmp(&b.source));
+        evicted.sort_by_key(|k| k.source.to_string());
         assert_eq!(evicted, vec![key("body"), key("gone")]);
         assert_eq!(plan.retune.len(), 1);
         let tune = &plan.retune[0];
         assert_eq!(tune.key, key("tune"));
         assert!(tune.stored_changed && !tune.failback_changed && tune.watches_changed);
-        assert_eq!(tune.config.poll_interval, Some(Duration::from_secs(9)));
+        assert_eq!(tune.config.poll_interval(), Some(Duration::from_secs(9)));
         assert!(
             !plan.evict.contains(&put) && plan.retune.iter().all(|r| r.key != put),
             "a put is never touched"
@@ -2605,7 +3098,7 @@ mod tests {
             source("gone", "5s", 1)
         ));
         let mut evicted = plan_reload(&cache, &lifecycle, &before, &off).evict;
-        evicted.sort_by(|a, b| a.source.cmp(&b.source));
+        evicted.sort_by_key(|k| k.source.to_string());
         assert_eq!(
             evicted,
             vec![key("body"), key("gone"), key("keep"), key("tune")]
@@ -2628,19 +3121,19 @@ mod tests {
         let key = lifecycle::Key {
             provider: "p".into(),
             path: None,
-            source: "a".into(),
+            source: crate::cache::Origin::source("a"),
             node: String::new(),
         };
         lifecycle.on_demand(
             key.clone(),
-            source_lifecycle_config(&cache, "p", None, sm),
+            source_lifecycle_config(&cache, "p", None, sm, &Home::default()),
             Instant::now(),
         );
         cache
             .write_static(
                 "p:cache",
                 None,
-                "config:t",
+                &crate::cache::Origin::Config("t".into()),
                 "_.decay",
                 crate::provider::Value::Int(2),
                 None,
@@ -2677,51 +3170,38 @@ mod tests {
                 hash: H.into(),
                 watch: watch.clone(),
                 ttl_secs,
+                log: Vec::new(),
             },
         );
         let key = memo_key("k", None, node);
-        apply_memo_written(lifecycle, cache, &key, ttl_secs, &watch, at);
+        apply_memo_written(
+            lifecycle,
+            cache,
+            &Home::default(),
+            &key,
+            ttl_secs,
+            &watch,
+            at,
+        );
         key
     }
 
-    /// A scheduler over `cache` and the shipped defaults, not running: what
-    /// its loop does with one key is [`Scheduler::fire`].
-    fn scheduler_over(cache: &Arc<Cache>) -> Scheduler {
-        let registry = ProviderRegistry::shipped(&std::env::vars().collect()).share(cache);
-        let watchers = Arc::new(WatcherRegistry::new());
-        Scheduler::new(Arc::clone(cache), registry, Config::default(), watchers).1
-    }
-
-    /// A memo's poll is its ttl running out: its hash goes and the rest of its
-    /// record and its value stay, and its readers are woken.
+    /// A memo's ttl never polls it: past the ttl its record stays, hash and
+    /// value, and reads stale, so a reader renders it again.
     #[test]
-    fn a_memo_poll_drops_the_hash_and_keeps_the_record() {
-        let watchers = Arc::new(WatcherRegistry::new());
-        let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    fn a_memo_with_a_ttl_is_never_polled() {
+        let cache = Cache::new();
         let mut lifecycle = LifecycleRegistry::new();
         let t0 = Instant::now();
-        let key = write_memo(&cache, &mut lifecycle, "f", Some(10), &[], t0);
-        let mut woken = watchers.subscribe("k", None);
-
-        assert!(
-            lifecycle
-                .tick(t0 + Duration::from_secs(9))
-                .polls_due
-                .is_empty()
-        );
-        let actions = lifecycle.tick(t0 + Duration::from_secs(10));
-        assert_eq!(actions.polls_due, vec![key.clone()]);
-        scheduler_over(&cache).fire(&key, Want::Any);
-
-        let record = cache.memo_record("k", None, "f").expect("the record stays");
-        assert_eq!(record.hash(), None);
-        assert!(record.keys.contains_key("poll"), "{:?}", record.keys);
-        assert_eq!(record.data, Some(crate::provider::Value::Int(1)));
-        assert!(woken.try_recv().is_ok(), "the namespace was notified");
+        write_memo(&cache, &mut lifecycle, "f", Some(10), &[], t0);
+        for s in [9, 10, 19, 20] {
+            let actions = lifecycle.tick(t0 + Duration::from_secs(s));
+            assert!(actions.polls_due.is_empty(), "at {s} s: {actions:?}");
+        }
     }
 
-    /// A ttl memo is valid for its ttl, then decays one step (its watches go
-    /// as it does) and is evicted: its value and its record.
+    /// A ttl memo is valid for its ttl, then decays one step as long (its
+    /// watches go as it does) and is evicted: its value and its record.
     #[test]
     fn a_memo_with_a_ttl_is_evicted_after_one_step() {
         let cache = Cache::new();
@@ -2735,21 +3215,40 @@ mod tests {
         assert_eq!(lifecycle.state(&key), Some(&LifecycleState::Decay(1)));
         assert!(
             lifecycle
-                .tick(t0 + Duration::from_secs(29))
+                .tick(t0 + Duration::from_secs(19))
                 .evictions
                 .is_empty()
         );
-        let actions = lifecycle.tick(t0 + Duration::from_secs(30));
+        let actions = lifecycle.tick(t0 + Duration::from_secs(20));
         assert_eq!(actions.evictions, vec![key.clone()]);
         evict(&cache, &key);
 
-        assert!(cache.memo_record("k", None, "f").is_none());
         assert!(
             cache
-                .stored_keys("k", None, crate::cache::MEMO_SOURCE, "f")
+                .memo_record(
+                    "k",
+                    &crate::query::Dir::Global,
+                    &crate::query::Home::default(),
+                    "f"
+                )
                 .is_none()
         );
-        assert!(cache.memo_record("k", None, "g").is_some(), "{sibling:?}");
+        assert!(
+            cache
+                .stored_keys("k", None, &crate::cache::Origin::Memo, "f")
+                .is_none()
+        );
+        assert!(
+            cache
+                .memo_record(
+                    "k",
+                    &crate::query::Dir::Global,
+                    &crate::query::Home::default(),
+                    "g"
+                )
+                .is_some(),
+            "{sibling:?}"
+        );
     }
 
     /// A memo's watch registers through the registrar (Pending, then Active),
@@ -2782,6 +3281,7 @@ mod tests {
                 hash: H.into(),
                 watch: watch.clone(),
                 ttl_secs: None,
+                log: Vec::new(),
             },
         );
         handle
@@ -2816,13 +3316,20 @@ mod tests {
             .await
             .expect("the namespace is woken")
             .unwrap();
-        let record = cache.memo_record("k", None, "f").unwrap();
+        let record = cache
+            .memo_record(
+                "k",
+                &crate::query::Dir::Global,
+                &crate::query::Home::default(),
+                "f",
+            )
+            .unwrap();
         assert_eq!(record.hash(), None);
         assert_eq!(record.data, Some(crate::provider::Value::Int(1)));
     }
 
-    /// A write-back starts its address's lifecycle again, its poll and its
-    /// window from the write, and replaces the entries of the memos it
+    /// A write-back starts its address's lifecycle again, its window from
+    /// the write and its new ttl, and replaces the entries of the memos it
     /// displaced there (above or below it), which it returns.
     #[test]
     fn a_memo_write_replaces_its_entry() {
@@ -2837,17 +3344,27 @@ mod tests {
             .find(|(k, _)| **k == key)
             .map(|(_, e)| e.clone())
             .unwrap();
-        let poll = entry.poll_timer.expect("a ttl polls");
+        assert!(entry.poll_timer.is_none(), "a ttl never polls");
         assert_eq!(
-            (poll.last_fired, poll.interval),
-            (t1, Duration::from_secs(20))
+            (
+                entry.decay_timer.last_demand,
+                entry.decay_timer.step_deadline
+            ),
+            (t1, t1 + Duration::from_secs(20))
         );
-        assert_eq!(entry.decay_timer.last_demand, t1);
 
         let below = write_memo(&cache, &mut lifecycle, "g.x", Some(10), &[], t0);
         let other = write_memo(&cache, &mut lifecycle, "h", Some(10), &[], t0);
         let group = memo_key("k", None, "g");
-        let displaced = apply_memo_written(&mut lifecycle, &cache, &group, None, &[], t1);
+        let displaced = apply_memo_written(
+            &mut lifecycle,
+            &cache,
+            &Home::default(),
+            &group,
+            None,
+            &[],
+            t1,
+        );
         assert_eq!(displaced, vec![below]);
         let mut nodes: Vec<&str> = lifecycle.iter().map(|(k, _)| k.node.as_str()).collect();
         nodes.sort();
@@ -2884,6 +3401,7 @@ mod tests {
         let registrar = Registrar::start(
             FsWatcher::with_backend(Box::new(held)),
             crate::watcher::WATCH_RETRY_INTERVAL,
+            Home::from_env(),
         );
         let mut watch_paths: HashMap<PathBuf, Vec<Subscription>> = HashMap::new();
         let config = PathBuf::from("/h/.kube/config");
@@ -2922,6 +3440,7 @@ mod tests {
         let registrar = Registrar::start(
             FsWatcher::with_backend(Box::new(held)),
             crate::watcher::WATCH_RETRY_INTERVAL,
+            Home::from_env(),
         );
         let mut watch_paths: HashMap<PathBuf, Vec<Subscription>> = HashMap::new();
         let key = memo_key("k", None, "f");
@@ -2955,41 +3474,50 @@ mod tests {
         );
     }
 
-    /// A ttl gives `poll(ttl, 1)` with decay 1, and watch paths beside it
-    /// make it watch too; with no ttl a memo is watch-only, Active for the
+    /// A memo's ttl is a ttl as a put's is (never polled, one decay step as
+    /// long), and watch paths beside it make it watch too; with no ttl a memo is watch-only, Active for the
     /// default window, at its provider's `_.decay`.
     #[test]
     fn a_memos_lifecycle_is_its_ttl_or_the_default_window() {
         let cache = Cache::new();
         let w = ["/w".to_string()];
-        let cfg = static_lifecycle_config(&cache, "k", None, Some(600), &[]);
+        let cfg = static_lifecycle_config(&cache, &Home::default(), "k", None, Some(600), &[]);
+        assert_eq!(cfg, SourceLifecycleConfig::ttl(600));
         assert_eq!(
-            (cfg.lifespan(), cfg.decay, cfg.strategy_kind),
-            (Duration::from_secs(600), 1, lifecycle::StrategyKind::Poll)
+            (cfg.lifespan(), cfg.decay, cfg.schedule.watches_files()),
+            (Duration::from_secs(600), 1, false),
+            "polled, watching nothing"
         );
-        let cfg = static_lifecycle_config(&cache, "k", None, Some(600), &w);
+        let cfg = static_lifecycle_config(&cache, &Home::default(), "k", None, Some(600), &w);
         assert_eq!(
-            (cfg.lifespan(), cfg.decay, cfg.strategy_kind),
-            (
-                Duration::from_secs(600),
-                1,
-                lifecycle::StrategyKind::WatchAndPoll
-            )
+            (cfg.poll_interval(), cfg.schedule.ttl()),
+            (None, Some(Duration::from_secs(600)))
+        );
+        assert_eq!(
+            (cfg.lifespan(), cfg.decay, cfg.schedule.watch_abs.clone()),
+            (Duration::from_secs(600), 1, w.to_vec()),
+            "a ttl that watches"
         );
         cache
             .write_static(
                 "k:cache",
                 None,
-                crate::cache::PUT_SOURCE,
+                &crate::cache::Origin::Put,
                 "_.decay",
                 crate::provider::Value::Int(2),
                 None,
             )
             .unwrap();
-        let cfg = static_lifecycle_config(&cache, "k", None, None, &w);
+        let cfg = static_lifecycle_config(&cache, &Home::default(), "k", None, None, &w);
         assert_eq!(
-            (cfg.lifespan(), cfg.decay, cfg.strategy_kind),
-            (Duration::from_secs(720), 2, lifecycle::StrategyKind::Watch)
+            (
+                cfg.lifespan(),
+                cfg.decay,
+                cfg.schedule.poll,
+                cfg.schedule.watches_files()
+            ),
+            (Duration::from_secs(720), 2, None, true),
+            "watch-only"
         );
     }
 }

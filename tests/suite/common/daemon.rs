@@ -35,21 +35,17 @@ pub fn stop(process: &mut Child) {
 /// (= `<home>/.local/state`), `$XDG_CACHE_HOME` (= `<home>/.cache`, where
 /// persisted puts live) and `$BEACHCOMBER_SOCKET` (= `sock`), with
 /// `RUST_LOG=error`, and `$KUBECONFIG` and `$TALOSCONFIG` removed, so nothing it runs can read or write the developer's real
-/// config, defaults, log or daemon; and put [`stub_bin`] first on its `PATH`,
-/// so no template it renders runs the developer's own tools. A coverage run's
+/// config, defaults, log or daemon; and give it [`test_path`] for `PATH`, so
+/// no template it renders runs the developer's own tools. A coverage run's
 /// `$LLVM_PROFILE_FILE` is kept, even for a caller that cleared the rest.
 pub fn isolate<'a>(cmd: &'a mut Command, home: &Path, xdg: &Path, sock: &Path) -> &'a mut Command {
-    let path = std::env::join_paths(std::iter::once(stub_bin().to_path_buf()).chain(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-    ))
-    .expect("a PATH of directories");
     cmd.env("HOME", home)
         .env("XDG_CONFIG_HOME", xdg)
         .env("XDG_STATE_HOME", home.join(".local/state"))
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("BEACHCOMBER_SOCKET", sock)
         .env("RUST_LOG", "error")
-        .env("PATH", path)
+        .env("PATH", test_path(None))
         // The variables the shipped templates read (`kubecontext`, `talos`):
         // the developer's own name their real config files.
         .env_remove("KUBECONFIG")
@@ -62,6 +58,82 @@ pub fn isolate<'a>(cmd: &'a mut Command, home: &Path, xdg: &Path, sock: &Path) -
         cmd.env("LLVM_PROFILE_FILE", profile);
     }
     cmd
+}
+
+/// The `PATH` a test's `comb` and daemon see: `tools` (a test's own fakes),
+/// then [`stub_bin`], then [`system_bin`]. Never the developer's own `PATH`,
+/// whose tools (docker, gpg, brew, ...) would make every cold `comb status`
+/// run them, slowly, and its answer depend on the machine.
+pub fn test_path(tools: Option<&Path>) -> std::ffi::OsString {
+    std::env::join_paths(
+        tools
+            .into_iter()
+            .chain([stub_bin(), system_bin()])
+            .map(Path::to_path_buf),
+    )
+    .expect("a PATH of directories")
+}
+
+/// The tools the shipped files gate on (`which`) or run that live in a
+/// system directory on some platform; [`system_bin`] leaves them out, so a
+/// shipped provider over one is off unless a test provides the tool.
+const HIDDEN: &[&str] = &[
+    "ssh-add",
+    "klist",
+    "gpg-connect-agent",
+    "docker",
+    "podman",
+    "brew",
+    "apt",
+    "dnf",
+    "apk",
+    "checkupdates",
+];
+
+/// `/usr/bin`, `/bin`, `/usr/sbin` and `/sbin` as one directory of symlinks,
+/// the first of each name, without the [`HIDDEN`] tools: what `sh` and a
+/// test's fake scripts need, and nothing installed by the developer but
+/// `git`, the one the tests' own repositories are made with (macOS's
+/// `/usr/bin/git` is an `xcrun` shim, twice as slow a start). Made once per
+/// target directory.
+// shortcut: a tool added to the system later is not linked until the target dir's `sys-bin` is removed.
+pub fn system_bin() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sys-bin");
+        if dir.is_dir() {
+            return dir;
+        }
+        // Made beside and renamed into place, so a test process that looks
+        // while another makes it sees all of it or none.
+        let part = dir.with_extension(std::process::id().to_string());
+        let _ = std::fs::remove_dir_all(&part);
+        std::fs::create_dir_all(&part).expect("make the system bin");
+        if let Some(git) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|d| d.join("git"))
+            .find(|g| g.is_file())
+        {
+            let _ = std::os::unix::fs::symlink(git, part.join("git"));
+        }
+        for sys in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+            let Ok(entries) = std::fs::read_dir(sys) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if HIDDEN.iter().any(|h| name == *h) || part.join(&name).symlink_metadata().is_ok()
+                {
+                    continue;
+                }
+                let _ = std::os::unix::fs::symlink(entry.path(), part.join(&name));
+            }
+        }
+        // Another process may have put its own in place first; either will do.
+        if std::fs::rename(&part, &dir).is_err() {
+            let _ = std::fs::remove_dir_all(&part);
+        }
+        dir
+    })
 }
 
 /// The tools the shipped files run through `exec()`, as stand-ins that have
@@ -87,16 +159,52 @@ pub fn stub_bin() -> &'static Path {
             ("talosctl", "exit 1"),
             ("mise", "echo '{}'"),
         ] {
+            // A stub already in place is left alone: a rewritten one is a new
+            // file, which macOS scans again on its first exec (~0.5s each).
+            let script = stub_script(tool, answer);
+            if std::fs::read_to_string(dir.join(tool)).is_ok_and(|s| s == script) {
+                continue;
+            }
             // Written beside and renamed over, so a test process that looks
             // while another writes sees the whole script or none.
             let part = dir.join(format!(".{tool}.{}", std::process::id()));
-            std::fs::write(&part, stub_script(tool, answer)).expect("write a stub");
+            std::fs::write(&part, script).expect("write a stub");
             std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
                 .expect("make a stub executable");
             std::fs::rename(&part, dir.join(tool)).expect("put a stub in place");
         }
         dir
     })
+}
+
+/// An executable `script` at `dir/name`, in place of whatever was there: a
+/// symlink to one read-only copy of `script` kept under the target directory
+/// for every test that writes the same one. macOS scans a new executable on
+/// its first run (~0.2s); one made afresh by each test pays that each time.
+/// A script that names its own files finds them with `$(dirname "$0")`.
+#[allow(dead_code)]
+pub fn tool(dir: &Path, name: &str, script: &str) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    use std::os::unix::fs::PermissionsExt;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    script.hash(&mut hash);
+    let kept = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("tools")
+        .join(format!("{:016x}", hash.finish()));
+    if std::fs::read_to_string(&kept).ok().as_deref() != Some(script) {
+        std::fs::create_dir_all(kept.parent().unwrap()).expect("make the tools directory");
+        // Written beside and renamed over, as `stub_bin`'s are.
+        let part = kept.with_extension(std::process::id().to_string());
+        std::fs::write(&part, script).expect("write a tool");
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o555))
+            .expect("make a tool executable");
+        std::fs::rename(&part, &kept).expect("put a tool in place");
+    }
+    std::fs::create_dir_all(dir).expect("make the tool's directory");
+    let at = dir.join(name);
+    let _ = std::fs::remove_file(&at);
+    std::os::unix::fs::symlink(&kept, &at).expect("link a tool");
+    at
 }
 
 /// The text of the stub `tool`: one line to `$COMB_STUB_LOG` when it is set,
@@ -132,7 +240,8 @@ struct InProcess {
 }
 
 impl TestDaemon {
-    // Used by cli_golden.rs integration tests.
+    /// A real `comb daemon` process, for a test about the process or its
+    /// environment; [`TestDaemon::serve`] is the same daemon in-process.
     #[allow(dead_code)]
     pub fn spawn() -> Self {
         let socket = IsolatedSocket::new();
@@ -172,18 +281,8 @@ impl TestDaemon {
         isolate(&mut cmd, &home, &xdg, &socket.path)
             .args(["daemon", "--exit-with-parent", "--socket"])
             .arg(&socket.path);
-        if let Some(tools) = tools {
-            let isolated = cmd
-                .get_envs()
-                .find(|(k, _)| *k == "PATH")
-                .and_then(|(_, v)| v)
-                .map(std::ffi::OsStr::to_os_string)
-                .unwrap_or_default();
-            let path = std::env::join_paths(
-                std::iter::once(tools.to_path_buf()).chain(std::env::split_paths(&isolated)),
-            )
-            .expect("a PATH of directories");
-            cmd.env("PATH", path);
+        if tools.is_some() {
+            cmd.env("PATH", test_path(tools));
         }
         let process = launch(&mut cmd);
         Self {
@@ -212,6 +311,52 @@ impl TestDaemon {
     /// [`TestDaemon::advance`] moves.
     #[allow(dead_code)]
     pub fn serve_in_process(socket: IsolatedSocket, home: PathBuf, xdg: PathBuf) -> Self {
+        Self::serve_here(socket, home, xdg)
+    }
+
+    /// [`TestDaemon::spawn`]'s daemon, served in this process
+    /// ([`TestDaemon::serve_with_tools`]): for a test about what the daemon
+    /// answers, not about its process or its environment.
+    #[allow(dead_code)]
+    pub fn serve() -> Self {
+        let socket = IsolatedSocket::new();
+        let home = socket.dir.path().join("home");
+        let xdg = socket.dir.path().join("xdg");
+        Self::serve_in(socket, home, xdg)
+    }
+
+    /// [`TestDaemon::spawn_in`]'s daemon, served in this process.
+    #[allow(dead_code)]
+    pub fn serve_in(socket: IsolatedSocket, home: PathBuf, xdg: PathBuf) -> Self {
+        Self::serve_with_tools(socket, home, xdg, None)
+    }
+
+    /// [`TestDaemon::spawn_with_tools`]'s daemon, served in this process:
+    /// this process's `PATH` and variables are set as [`isolate`] sets a
+    /// spawned one's ([`test_path`]), where [`TestDaemon::serve_in_process`] leaves `PATH` as the test
+    /// set it. A test whose daemon must see an environment other than its
+    /// own (the caller's variables, an env file) spawns one.
+    #[allow(dead_code)]
+    pub fn serve_with_tools(
+        socket: IsolatedSocket,
+        home: PathBuf,
+        xdg: PathBuf,
+        tools: Option<&Path>,
+    ) -> Self {
+        let path = test_path(tools);
+        // SAFETY: one test per process, and nothing else reads the environment
+        // until the daemon below starts.
+        unsafe {
+            std::env::set_var("PATH", path);
+            std::env::set_var("BEACHCOMBER_SOCKET", &socket.path);
+            std::env::set_var("RUST_LOG", "error");
+            std::env::remove_var("KUBECONFIG");
+            std::env::remove_var("TALOSCONFIG");
+        }
+        Self::serve_here(socket, home, xdg)
+    }
+
+    fn serve_here(socket: IsolatedSocket, home: PathBuf, xdg: PathBuf) -> Self {
         std::fs::create_dir_all(&home).expect("create temp HOME");
         // SAFETY: one test per process, and nothing else reads the environment
         // until the daemon below starts.

@@ -18,7 +18,7 @@ project's `package.json`:
 
 ```toml title="~/.config/beachcomber/config.toml"
 [daemon.providers.pkg.sources.main]
-root = "{{ lup('package.json') | dirname }}"
+root = "{{ _.lup('package.json') | dirname }}"
 data = "{{ 'package.json' | read | fromjson }}"
 result.name = "{{ data.name }}"
 result.version = "{{ data.version }}"
@@ -37,7 +37,9 @@ fixed: anything else is an error. Each is a template, run by the daemon rather t
 
 `data` and `result` are separate so that the work runs once and any number of values come out of it. git's `status`
 source runs `git status` once and gives `staged`, `unstaged`, `untracked` and more from it. It also lets a later file
-change one `result` line, or just the `data`, without repeating the rest. `exec` and `url` work only in `data`.
+change one `result` line, or just the `data`, without repeating the rest. `exec`, `url` and `plugin` run only in a
+source's lines; put them in `data` so the work runs once and every `result` shares it. In `root` they work, but comb
+warns, since `root` runs again for each new directory: use `_.lup()` there.
 
 `root` is how a provider takes part in [the cascade](./cascade.md), the same way git's values belong to the
 repository.
@@ -45,8 +47,8 @@ repository.
 ```shell-session
 $ cd ~/code/shop/web
 $ comb get pkg
-name=shop
-version=1.4.0
+name     shop
+version  1.4.0
 ```
 
 Edit the version in `package.json` and read it again: you get the new one. The daemon notices when a file a source
@@ -68,8 +70,8 @@ works across them: a value the inner package doesn't have falls up to the outer 
 ```shell-session
 $ cd ~/code/mono/packages/ui
 $ comb get pkg
-name=ui
-version=2.0.0
+name     ui
+version  2.0.0
 ```
 
 `ui` has no version, so `pkg.version` came from `mono`. Sometimes that's what you want. When it isn't, add `nearest`
@@ -81,7 +83,7 @@ return = "{{ result | watch('package.json') | nearest }}"
 
 ```shell-session
 $ comb get pkg
-name=ui
+name  ui
 ```
 
 git's sources all use `nearest`, so a repository inside another one never shows the outer repository's branch.

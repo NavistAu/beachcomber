@@ -110,7 +110,7 @@ This mirrors the daemon's bind path; no session-scoped environment (`$TMPDIR`, `
 ```python
 client = Client()
 client = Client(socket_path="/custom/path")
-client = Client(exec=True)   # templates this client renders may call exec(); off by default
+client = Client(exec=True)   # templates this client renders may call _.exec(); off by default
 client = Client(timeout_ms=500, connect_timeout_ms=0)
 ```
 
@@ -120,14 +120,14 @@ client = Client(timeout_ms=500, connect_timeout_ms=0)
 | `timeout_ms` | 250 | How long one read or write on the socket may take; at least 1. |
 | `connect_timeout_ms` | 1500 | How long connecting keeps retrying before it gives up; 0 is one attempt. |
 | `autostart` | on | Start a daemon when none answers an auto-discovered socket. |
-| `exec` | off | Whether a template this client renders may call `exec()`. |
+| `exec` | off | Whether a template this client renders may call `_.exec()`. |
 
 The defaults are the library's (`bc_client_new`): this SDK passes on the
 options you give and adds none of its own.
 
 #### `client.get(key, cwd=None, env=None, force=False, wait=None)` / `client.eval(template_str, cwd=None, env=None)`
 
-`get` returns the value `comb get` prints for this key, cwd and env — the bare value, `None` on a miss: the daemon holds the templates (`<provider>:template`, seeded from configuration or `put`) and the client renders them. A plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace. `cwd=None` is the global entry; `force` re-executes every Source the read demands first, and `wait` is how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration (`"0"`, `"50ms"`, `"2s"`) or `"forever"`, anything else a `ParseError`. The unrendered halves are facets, read like any key: `p:template.x` is the template as stored, `p:put.x` and `p:source.x` those layers' values. `eval` renders a template that is stored nowhere — the same value `comb eval` prints. The template accepts a single `{{ expr }}` tag, or literal text/several tags — the former keeps the expression's natural type, the latter is always a string (a source with no tags at all is its literal text). `exec()` inside a template runs only on a `Client(exec=True)`; otherwise it fails with `exec() is disabled in this context`.
+`get` returns the value `comb get` prints for this key, cwd and env — the bare value, `None` on a miss: the daemon holds the templates (`<provider>:template`, seeded from configuration or `put`) and the client renders them. A plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace. `cwd=None` is the global entry; `force` re-executes every Source the read demands first, and `wait` is how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration (`"0"`, `"50ms"`, `"2s"`) or `"forever"`, anything else a `ParseError`. The unrendered halves are facets, read like any key: `p:template.x` is the template as stored, `p:put.x` and `p:source.x` those layers' values. `eval` renders a template that is stored nowhere — the same value `comb eval` prints. The template accepts a single `{{ expr }}` tag, or literal text/several tags — the former keeps the expression's natural type, the latter is a string, absent when its tags print only whitespace (a source with no tags at all is its literal text). `_.exec()` inside a template runs only on a `Client(exec=True)`; otherwise it fails with `exec() is disabled in this context`.
 
 #### `client.refresh(key, path=None)`
 
@@ -145,6 +145,10 @@ Handshake — returns a `HelloInfo` with daemon and protocol version strings.
 
 Write a value into the cache as static data. `data=None` clears the entry. `persist`: keep the put across a daemon restart, best effort.
 
+#### `client.io(put_key, get_key, input, cwd=None, env=None, force=False, wait=None, ttl=None, persist=False)`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a dict or JSON text; `ttl` and `persist` are `put`'s, `force` and `wait` `get`'s. Returns what `get` returns. `session.io` is the same on the session's connection.
+
 #### `client.introspect(subject, duration_secs=None)`
 
 Inspect a daemon subsystem. `subject` is an `IntrospectSubject` enum value (`DAEMON`, `PROVIDERS`, `CONFIG`, `CACHE`, `LIFECYCLE`, `WATCHES`, `TIMERS`, `DEMAND`, `PROCS`). Returns an `IntrospectResponse`: for `DAEMON` its `daemon` is a typed `DaemonHealth` (with `watch_backend`, a `ReaperStatus` and `Verdict`s); for the rest its `other` is the JSON the daemon answered.
@@ -155,7 +159,7 @@ Subscribe to a key's value — the same value `get(key, cwd, env)` returns — a
 
 #### `client.session()`
 
-Returns a context manager that yields a `Session` for persistent connections: `set_context(path)`, `get`, `put`, `refresh` and `close`. `status`, `hello` and `introspect` are the client's alone.
+Returns a context manager that yields a `Session` for persistent connections: `set_context(path)`, `get`, `put`, `io`, `refresh` and `close`. `status`, `hello` and `introspect` are the client's alone.
 
 #### `client.close()`
 
@@ -173,6 +177,7 @@ One `CombError` subclass per error kind of the [SDK API table](https://github.co
 | `ParseError` | `parse_error` | A request, a response or a template could not be read |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render |
 | `TimeoutError` | `timeout` | A read or write ran out `timeout_ms`, or `next_event` ran out its `timeout_ms` |
+| `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library |
 | `BusyError` | `busy` | A session or watch is in use by another caller |
 | `PanicError` | `panic` | The library panicked |
 | `LibraryNotFoundError` | `library_not_found` | No `libbeachcomber` was found where discovery looks |
@@ -182,4 +187,4 @@ One `CombError` subclass per error kind of the [SDK API table](https://github.co
 
 ## Wire protocol reference
 
-All operations follow the wire contract defined in [docs/protocol-spec.md](https://github.com/NavistAu/beachcomber/blob/main/docs/protocol-spec.md).
+All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.md).

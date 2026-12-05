@@ -10,7 +10,7 @@ use crate::common::poll::{poll_until_async, poll_until_eq};
 use beachcomber::cache::Cache;
 use beachcomber::client::Client;
 use beachcomber::config::Config;
-use beachcomber::provider::{InvalidationStrategy, Source, SourceMetadata};
+use beachcomber::provider::{Poll, Schedule, Source, SourceMetadata};
 use beachcomber::scheduler::Scheduler;
 use beachcomber::server::Server;
 use serde_json::json;
@@ -691,13 +691,7 @@ async fn setup_daemon() -> (
     scheduler.use_polling_watcher(Duration::from_millis(50));
     tokio::spawn(async move { scheduler.run().await });
 
-    let server = Server::new(
-        sock.clone(),
-        cache,
-        registry,
-        Some(handle.clone()),
-        watchers,
-    );
+    let server = Server::new(sock.clone(), cache, registry, handle.clone(), watchers);
     // `spawn` binds the socket synchronously — it is connectable on return.
     server.spawn().expect("server binds socket");
 
@@ -784,9 +778,8 @@ async fn git_returns_miss_for_non_repo() {
 /// about: no watch of `.git` itself, which a lockfile would set off.
 #[test]
 fn git_schedules_watch_what_each_source_reads() {
-    let watch = |patterns: &[&str]| InvalidationStrategy::Watch {
-        patterns: patterns.iter().map(|p| p.to_string()).collect(),
-        abs_paths: vec![],
+    let watch = |patterns: &[&str]| {
+        Schedule::watch(patterns.iter().map(|p| p.to_string()).collect(), vec![])
     };
     for (source, invalidation, failback) in [
         ("head", watch(&[".git/HEAD"]), 60),
@@ -809,11 +802,12 @@ fn git_schedules_watch_what_each_source_reads() {
         ),
         (
             "diff",
-            InvalidationStrategy::WatchAndPoll {
-                patterns: vec![".".into(), "!.git".into()],
-                abs_paths: vec![],
-                interval_secs: 30,
-                count: 4,
+            Schedule {
+                poll: Some(Poll {
+                    interval_secs: 30,
+                    count: 4,
+                }),
+                ..Schedule::watch(vec![".".into(), "!.git".into()], vec![])
             },
             60,
         ),
@@ -829,30 +823,34 @@ fn git_schedules_watch_what_each_source_reads() {
         ),
         (
             "status",
-            InvalidationStrategy::WatchAndPoll {
-                patterns: [
-                    ".git/index",
-                    ".git/HEAD",
-                    ".git/refs",
-                    ".git/packed-refs",
-                    ".git/config",
-                    ".",
-                    "!.git",
-                ]
-                .map(String::from)
-                .to_vec(),
-                abs_paths: vec![],
-                interval_secs: 60,
-                count: 2,
+            Schedule {
+                poll: Some(Poll {
+                    interval_secs: 60,
+                    count: 2,
+                }),
+                ..Schedule::watch(
+                    [
+                        ".git/index",
+                        ".git/HEAD",
+                        ".git/refs",
+                        ".git/packed-refs",
+                        ".git/config",
+                        ".",
+                        "!.git",
+                    ]
+                    .map(String::from)
+                    .to_vec(),
+                    vec![],
+                )
             },
             30,
         ),
     ] {
         let (meta, rooted) = schedule("git", source);
-        assert_eq!(meta.invalidation, invalidation, "{source}");
-        assert_eq!(meta.failback.reattempts, 3, "{source}");
-        assert_eq!(meta.failback.interval_secs, failback, "{source}");
-        assert!(meta.nearest, "{source} is nearest");
+        assert_eq!(super::trigger(&meta.schedule), invalidation, "{source}");
+        assert_eq!(meta.schedule.failback.reattempts, 3, "{source}");
+        assert_eq!(meta.schedule.failback.interval_secs, failback, "{source}");
+        assert!(meta.schedule.nearest, "{source} is nearest");
         assert!(rooted, "{source} has a root");
     }
 }
@@ -1087,8 +1085,10 @@ fn git_inputs_are_the_files_git_reads_in_a_linked_worktree() {
 fn git_reads_with_nothing_changed_run_nothing() {
     let repo = GitRepoFixture::new();
     let dir = repo.path().canonicalize().unwrap();
-    for path in [".git", ".git/HEAD", ".git/index", ".git/refs/heads/main"] {
-        age(&dir.join(path));
+    // Every stamp old enough not to be racy, directories included: a racy one
+    // is checked again on the next read, which would be a run.
+    for entry in walk(&dir.join(".git")) {
+        age(&entry);
     }
     let s = served(&[], "");
     s.get("git", Some(&dir)).expect("git answers");
@@ -1202,13 +1202,18 @@ fn tracked_file(f: &FirstRead) -> String {
 /// A repository served with the host's own file watcher, once a change in its
 /// tree is known to come through; `None` where none is delivered (a sandbox).
 fn first_read_watching() -> Option<FirstRead> {
+    first_read_watching_with("")
+}
+
+/// [`first_read_watching`] with `conf` layered over the shipped file.
+fn first_read_watching_with(conf: &str) -> Option<FirstRead> {
     let repo = GitRepoFixture::new();
     let dir = repo.path().canonicalize().unwrap();
     let f = FirstRead {
         repo,
         _bare: TempDir::new().unwrap(),
         dir,
-        s: served_watching(),
+        s: served_watching(conf),
     };
     // FSEvents can hand over a change well after it was made: the making of the
     // repository, heard before anything watches it, wakes no Source later.
@@ -1269,6 +1274,44 @@ fn first_read_after_making_an_untracked_file() {
         f.write(&format!("new{attempt}.txt"), "n\n");
     });
     assert!(f.get("untracked").is_some_and(|n| n != json!(0)));
+}
+
+/// A Source that reads another provider from its `data` line reads it as a
+/// read of that provider would: after the file events from before it, so a
+/// change in the called Source's tree just before is seen.
+#[test]
+fn a_source_reading_git_hears_its_tree_first() {
+    let Some(f) = first_read_watching_with(
+        r#"
+[daemon.providers.dep.sources.s]
+root = "{{ _.lup('.git', root=true) | dirname }}"
+data = "{{ comb.git.untracked }}"
+result.n = "{{ data }}"
+return = "{{ result | nearest }}"
+"#,
+    ) else {
+        return;
+    };
+    let dir = f.dir.to_string_lossy().into_owned();
+    // Every attempt: a record found invalid for another reason (a racy stamp)
+    // would hide a stale one.
+    for attempt in 0..20 {
+        // git's record is current, every event before now heard.
+        let before = f.get("untracked").and_then(|n| n.as_i64()).unwrap();
+        f.write(&format!("dep{attempt}.txt"), "n\n");
+        // `dep` has nothing stored: its read runs it, and its run reads git.
+        {
+            let _enter = f.s.runtime.enter();
+            f.s.cache.remove_source("dep", Some(&dir), "s");
+        }
+        let got = f.s.get("dep.n", Some(&f.dir));
+        assert_eq!(
+            got.as_ref()
+                .map(|n| n.to_string().trim_matches('"').to_string()),
+            Some((before + 1).to_string()),
+            "attempt {attempt}: dep read git's untracked count from before the change"
+        );
+    }
 }
 
 /// A change in the tree runs nothing by itself: a build's output that no read
@@ -1527,8 +1570,8 @@ fn a_source_over_lup_does_not_run_for_entries_coming_and_going() {
     let s = served(
         &[],
         "[daemon.providers.m.sources.s]\n\
-         root = \"{{ lup('.marker') | dirname }}\"\n\
-         data = \"{{ lup('.marker') }}\"\n\
+         root = \"{{ _.lup('.marker') | dirname }}\"\n\
+         data = \"{{ _.lup('.marker') }}\"\n\
          result.found = \"{{ data }}\"\n\
          return = \"{{ result | poll('10m') }}\"\n",
     );
@@ -1548,27 +1591,22 @@ fn a_source_over_lup_does_not_run_for_entries_coming_and_going() {
 
 // ── what it spawns ────────────────────────────────────────────────────────────
 
-/// A `git` that logs each command and its environment, then runs the real one.
-fn logging_git(dir: &Path, log: &Path) {
-    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|d| d.join("git"))
-        .find(|p| p.is_file())
-        .expect("git on PATH");
-    let script = dir.join("git");
-    std::fs::write(
-        &script,
-        format!(
+/// A `git` in `dir` that logs each command and its environment to `dir/log`,
+/// then runs the real one.
+fn logging_git(dir: &Path) -> std::path::PathBuf {
+    let real = crate::common::daemon::system_bin().join("git");
+    crate::common::daemon::tool(
+        dir,
+        "git",
+        &format!(
             "#!/bin/sh\n\
              echo \"$GIT_OPTIONAL_LOCKS $GIT_TERMINAL_PROMPT $GIT_ASKPASS $SSH_ASKPASS \
-             $GCM_INTERACTIVE $*\" >> '{}'\n\
+             $GCM_INTERACTIVE $*\" >> \"$(dirname \"$0\")/log\"\n\
              exec '{}' \"$@\"\n",
-            log.display(),
             real.display()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
+    dir.join("log")
 }
 
 /// A refresh spawns these, in git's environment, and nothing else: `head` none,
@@ -1578,13 +1616,8 @@ fn logging_git(dir: &Path, log: &Path) {
 fn git_a_refresh_spawns_the_same_commands() {
     let repo = GitRepoFixture::new();
     let tools = TempDir::new().unwrap();
-    let log = tools.path().join("log");
-    logging_git(tools.path(), &log);
-    let path = std::env::join_paths(
-        std::iter::once(tools.path().to_path_buf())
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
+    let log = logging_git(tools.path());
+    let path = crate::common::daemon::test_path(Some(tools.path()));
     // SAFETY: nextest gives each test its own process, and nothing else reads
     // the environment until the server below starts.
     unsafe { std::env::set_var("PATH", path) };
@@ -1627,8 +1660,7 @@ fn git_status_does_not_trigger_itself() {
     age(&index);
     std::fs::write(repo.path().join("README.md"), "# TEST").unwrap();
     let tools = TempDir::new().unwrap();
-    let log = tools.path().join("log");
-    logging_git(tools.path(), &log);
+    let log = logging_git(tools.path());
     let socket = crate::common::socket::IsolatedSocket::new();
     let home = socket.dir.path().join("home");
     let xdg = socket.dir.path().join("xdg");

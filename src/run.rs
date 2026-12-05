@@ -8,7 +8,8 @@
 //! itself in a task of its own, so a caller that stops waiting (its
 //! connection gone, its budget spent) takes nothing with it. A caller waits on
 //! the [`Run`] it was handed: from a task ([`Run::outcome`]) or from a
-//! blocking thread ([`Run::wait`]).
+//! blocking thread ([`Run::wait`]), which drives the same wait by parking the
+//! thread between wakes.
 //!
 //! A run waits for another only from its blocking thread, when a line of its
 //! Source reads one that is cold. It waits from the moment it asks for that
@@ -24,23 +25,125 @@
 //! before it is read: the run keeps that account ([`reads_here`]) for the
 //! lines of its Source to fill.
 
-use crate::cache::{Cache, Stamped, Validity};
+use crate::cache::{Cache, RecordState, Stamped, Validity};
 use crate::provider::registry::ProviderRegistry;
 use crate::provider::source_call::{in_failback_backoff, ran};
 use crate::provider::{Source, SourceResult};
 use crate::scheduler::lifecycle::Key;
 use libbeachcomber::fs::Touched;
+use libbeachcomber::protocol::{Level, LogLine};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tracing::{debug, warn};
 
 /// What a run's execution gave: the Source's result with the validity of its
 /// stat inputs (what it declared, stamped immediately before it began, and
 /// what its lines read, each stamped before it was read), or its error and
 /// whether it was a fault in the lines (a Source it calls failed, or it
-/// called itself).
-type Ran = Result<(SourceResult, Option<Validity>), (String, bool)>;
+/// called itself), and whether it was a `log.fatal`, with the inputs the
+/// failed run read (what re-arms the stopped instance when one changes).
+type Ran = Result<(SourceResult, Option<Validity>, Vec<LogLine>), Failure>;
+
+/// The lines each instance's latest stored run raised (`_.log.*`), what a
+/// `get` that asks for its log is told beside the value; and when a read last
+/// asked for each provider's `debug` lines, whose runs keep them too while
+/// that is within [`DEBUG_WINDOW`]. An instance whose run raised nothing has
+/// no entry, and an evicted one loses its entry ([`RunLogs::forget`]).
+#[derive(Default)]
+pub struct RunLogs {
+    lines: Mutex<HashMap<Key, Vec<LogLine>>>,
+    debug: Mutex<HashMap<String, tokio::time::Instant>>,
+}
+
+/// How long after a read asked for a provider's `debug` lines its runs keep
+/// them: an instance's default Active window (60 s × 12), the life a record
+/// a reader keeps asking about has.
+pub const DEBUG_WINDOW: std::time::Duration = std::time::Duration::from_secs(
+    crate::scheduler::lifecycle::DEFAULT_POLL_INTERVAL_SECS
+        * crate::scheduler::lifecycle::DEFAULT_POLL_COUNT as u64,
+);
+
+impl RunLogs {
+    /// The least level a run of `provider` keeps: `debug` while a read asked
+    /// for it within [`DEBUG_WINDOW`], else `info`. A lapsed ask is dropped.
+    fn min_level(&self, provider: &str) -> Level {
+        let mut debug = lock(&self.debug);
+        match debug.get(provider) {
+            Some(asked) if asked.elapsed() < DEBUG_WINDOW => Level::Debug,
+            Some(_) => {
+                debug.remove(provider);
+                Level::Info
+            }
+            None => Level::Info,
+        }
+    }
+
+    /// A read asked for `provider`'s `debug` lines, now: whether that
+    /// starts their capture, no ask being within [`DEBUG_WINDOW`].
+    pub fn want_debug(&self, provider: &str) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut debug = lock(&self.debug);
+        let started = debug
+            .get(provider)
+            .is_none_or(|asked| asked.elapsed() >= DEBUG_WINDOW);
+        debug.insert(provider.to_string(), now);
+        started
+    }
+
+    /// Each instance of `provider` whose latest stored run raised a `warn`
+    /// (or worse), with the latest such line.
+    pub fn warns_of(&self, provider: &str) -> Vec<(Key, String)> {
+        let mut out: Vec<(Key, String)> = lock(&self.lines)
+            .iter()
+            .filter(|(k, _)| k.provider == provider)
+            .filter_map(|(k, lines)| {
+                let line = lines.iter().rev().find(|l| l.level >= Level::Warn)?;
+                Some((k.clone(), line.msg.clone()))
+            })
+            .collect();
+        out.sort_by(|a, b| (a.0.source.name(), &a.0.path).cmp(&(b.0.source.name(), &b.0.path)));
+        out
+    }
+
+    /// The lines of `key`'s latest stored run.
+    pub fn of(&self, key: &Key) -> Vec<LogLine> {
+        lock(&self.lines).get(key).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn store(&self, key: &Key, lines: Vec<LogLine>) {
+        let mut all = lock(&self.lines);
+        if lines.is_empty() {
+            if !all.is_empty() {
+                all.remove(key);
+            }
+        } else {
+            all.insert(key.clone(), lines);
+        }
+    }
+
+    /// `key` was evicted: its lines go with its record.
+    pub(crate) fn forget(&self, key: &Key) {
+        self.store(key, Vec::new());
+    }
+}
+
+struct Failure {
+    message: String,
+    fault: bool,
+    /// `Some` when the run failed with `log.fatal`: its inputs' validity.
+    fatal: Option<Option<Validity>>,
+}
+
+impl Failure {
+    fn plain(message: String) -> Self {
+        Self {
+            message,
+            fault: false,
+            fatal: None,
+        }
+    }
+}
 
 /// What a caller needs of a run of an instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +167,20 @@ pub enum Want {
     Fresh,
     /// [`Self::Fresh`], past the failback backoff: `--force`.
     Forced,
+}
+
+impl Want {
+    /// What a read that finds an instance's record in `state` needs of a run:
+    /// `None` for a valid record. The one table every read uses, a `get`'s and
+    /// a Source's call alike.
+    pub fn for_read(state: RecordState) -> Option<Self> {
+        match state {
+            RecordState::Valid => None,
+            RecordState::Cold => Some(Self::Cold),
+            RecordState::Invalid => Some(Self::Changed),
+            RecordState::Stale => Some(Self::Any),
+        }
+    }
 }
 
 /// How a run ended.
@@ -200,7 +317,8 @@ struct State {
     /// read: shared with its blocking thread as `stamped` is.
     reads: Arc<Touched>,
     end: Mutex<Option<End>>,
-    ended: Condvar,
+    /// Wakes everyone waiting on `end`, in a task or ([`block_on`]) on a
+    /// blocking thread.
     notify: tokio::sync::Notify,
 }
 
@@ -212,7 +330,6 @@ impl Default for State {
             stamped: Arc::default(),
             reads: Arc::default(),
             end: Mutex::default(),
-            ended: Condvar::default(),
             notify: tokio::sync::Notify::default(),
         }
     }
@@ -249,7 +366,6 @@ impl State {
     /// its waiters where to go before its own task comes back.
     fn finish(&self, end: End) {
         lock(&self.end).get_or_insert(end);
-        self.ended.notify_all();
         self.notify.notify_waiters();
     }
 
@@ -264,15 +380,28 @@ impl State {
             notified.await;
         }
     }
+}
 
-    fn ended_blocking(&self) -> End {
-        let mut end = lock(&self.end);
-        loop {
-            if let Some(end) = end.clone() {
-                return end;
-            }
-            end = self.ended.wait(end).unwrap_or_else(|e| e.into_inner());
+/// `future` to its end on this thread, parked between wakes: how a blocking
+/// thread waits on a run, or on a file-event barrier. Needs no runtime: the
+/// run's [`State::notify`] wakes it as it wakes a task (a barrier's timer still
+/// needs the runtime's context, which a thread of its blocking pool has).
+pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
         }
+    }
+    let waker = Arc::new(Unpark(std::thread::current())).into();
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        // A spurious unpark only polls once more.
+        if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+            return output;
+        }
+        std::thread::park();
     }
 }
 
@@ -376,14 +505,7 @@ impl Run {
         if let Asked::Ring = self.asked {
             return Err(Cycle);
         }
-        let mut moved: Option<Arc<State>> = None;
-        let outcome = loop {
-            let state = moved.as_ref().unwrap_or(&self.state);
-            match state.ended_blocking() {
-                End::Done(outcome) => break outcome,
-                End::Moved(next) => moved = Some(next),
-            }
-        };
+        let outcome = block_on(self.outcome());
         if let Asked::By(me) = self.asked {
             lock(&self.runs.table).waits.remove(&me);
         }
@@ -398,7 +520,7 @@ impl Runs {
     /// [`Want::Forced`] runs past it), or ([`Want::Cold`]) it has a record.
     ///
     /// Must be called within the daemon's runtime (from a task, or from a
-    /// blocking thread of it). Called from a run's thread, that run waits on
+    /// blocking thread of it): the run is spawned on it. Called from a run's thread, that run waits on
     /// the one handed back from now on, so it must [`Run::wait`] on it.
     pub fn start(
         self: &Arc<Self>,
@@ -421,22 +543,22 @@ impl Runs {
                         && !in_failback_backoff(
                             registry,
                             &key.provider,
-                            &key.source,
+                            key.source.name(),
                             key.path.as_deref(),
                         ) =>
                 {
-                    let found = registry.source(&key.provider, &key.source)?;
+                    let found = registry.source_at(
+                        &key.provider,
+                        key.source.name(),
+                        key.path.as_deref(),
+                    )?;
                     slot.queue(registry, cache, false);
                     let queued = slot.queued.take().expect("queued just now");
-                    let runtime = tokio::runtime::Handle::try_current().expect(
-                        "a run needs the daemon's runtime: start it from a task or a blocking thread",
-                    );
                     let replaced = std::mem::replace(&mut slot.running, Arc::clone(&queued.state));
                     let asked = table.ask(key);
                     drop(table);
                     replaced.finish(End::Moved(Arc::clone(&queued.state)));
                     self.launch(
-                        &runtime,
                         key,
                         Arc::clone(&queued.state),
                         found,
@@ -452,7 +574,7 @@ impl Runs {
             let asked = table.ask(key);
             return Some(self.run(key, state, asked));
         }
-        let (provider, source, root) = (&key.provider, &key.source, key.path.as_deref());
+        let (provider, source, root) = (&key.provider, key.source.name(), key.path.as_deref());
         if want == Want::Cold && cache.has_provider_records_for(provider, root, source) {
             return None;
         }
@@ -460,9 +582,7 @@ impl Runs {
             debug!("Source '{provider}.{source}' at {root:?} is in failback backoff: not run");
             return None;
         }
-        let found = registry.source(provider, source)?;
-        let runtime = tokio::runtime::Handle::try_current()
-            .expect("a run needs the daemon's runtime: start it from a task or a blocking thread");
+        let found = registry.source_at(provider, source, root)?;
         let state = Arc::new(State::default());
         table.slots.insert(
             key.clone(),
@@ -476,7 +596,7 @@ impl Runs {
         // waiting on it.
         let asked = table.ask(key);
         drop(table);
-        self.launch(&runtime, key, Arc::clone(&state), found, registry, cache);
+        self.launch(key, Arc::clone(&state), found, registry, cache);
         Some(self.run(key, state, asked))
     }
 
@@ -544,7 +664,6 @@ impl Runs {
     /// waits on it for ever.
     fn launch(
         self: &Arc<Self>,
-        runtime: &tokio::runtime::Handle,
         key: &Key,
         state: Arc<State>,
         source: Arc<dyn Source>,
@@ -561,14 +680,17 @@ impl Runs {
             state,
             done: false,
         };
-        runtime.spawn(async move {
-            let timeout = source.metadata().timeout;
-            let dir = crate::query::instance_dir(settle.key.path.as_deref());
+        tokio::spawn(async move {
+            let timeout = source.metadata().schedule.timeout;
+            let entry = crate::query::Dir::keyed(settle.key.path.as_deref());
+            let home = settle.registry.home().clone();
+            let dir = entry.path(&home).map(str::to_string);
             // The run reads through the registry it began under, which its
             // Source's `comb.<p>` reader holds only weakly: kept here, a
             // reload mid-run cannot leave it reading a registry that has gone.
             let keep = Arc::clone(&settle.registry);
-            let root = settle.key.path.clone();
+            let min = keep.logs.min_level(&settle.key.provider);
+            let origin = format!("source({})", settle.key.source.name());
             let stamped = Arc::clone(&settle.state.stamped);
             let (tree_cache, tree_key) = (Arc::clone(&settle.cache), settle.key.clone());
             let ran = tokio::time::timeout(
@@ -580,42 +702,49 @@ impl Runs {
                     // file its lines read immediately before it is read: a
                     // change while it runs fails the next read's check, which
                     // makes one run more, never a stale answer.
-                    let invalidation = &source.metadata().invalidation;
+                    let invalidation = &source.metadata().schedule;
                     let declared = Stamped::take(crate::provider::declared_inputs(
                         invalidation,
-                        root.as_deref(),
+                        &entry,
+                        &home,
                     ))
                     .with_tree(
                         if crate::provider::watches_tree(invalidation) {
                             tree_cache.tree_stamp(
                                 &tree_key.provider,
-                                root.as_deref(),
-                                &tree_key.source,
+                                entry.address(),
+                                tree_key.source.name(),
                             )
                         } else {
                             None
                         },
                     );
                     let _ = stamped.set(Validity::of(declared.clone()));
-                    let (result, failed_call) = ran(|| source.execute(dir.as_deref()));
-                    let result = result.map(|result| {
-                        let read = reads.touches();
-                        let validity = if read.is_empty() {
-                            stamped.get().cloned().flatten()
-                        } else {
-                            Validity::of(declared.and_read(read))
-                        };
-                        (result, validity)
-                    });
-                    (result, failed_call)
+                    let ((result, failed_call, fatal), lines) =
+                        libbeachcomber::library::log::capture(min, &origin, false, || {
+                            ran(|| source.execute(dir.as_deref()))
+                        });
+                    let read = reads.touches();
+                    let validity = if read.is_empty() {
+                        stamped.get().cloned().flatten()
+                    } else {
+                        Validity::of(declared.and_read(read))
+                    };
+                    match result {
+                        Ok(result) => Ok((result, validity, lines)),
+                        Err(message) => Err(Failure {
+                            message,
+                            fault: failed_call.is_some(),
+                            fatal: fatal.then_some(validity),
+                        }),
+                    }
                 }),
             )
             .await;
             let result = match ran {
-                Ok(Ok((Ok(result), _))) => Ok(result),
-                Ok(Ok((Err(message), failed_call))) => Err((message, failed_call.is_some())),
-                Ok(Err(e)) => Err((format!("panicked: {e}"), false)),
-                Err(_) => Err((crate::scheduler::timed_out(timeout), false)),
+                Ok(Ok(result)) => result,
+                Ok(Err(e)) => Err(Failure::plain(format!("panicked: {e}"))),
+                Err(_) => Err(Failure::plain(crate::scheduler::timed_out(timeout))),
             };
             settle.finish(result);
         });
@@ -669,17 +798,20 @@ impl Runs {
             (None, None) => End::Done(Outcome::Dropped),
             (None, Some(result)) => End::Done(record(registry, cache, key, result)),
         };
-        // What runs next: nothing once the daemon is stopping (or off its
-        // runtime), nothing the failback holds back unless it was forced,
+        // What runs next: nothing once the daemon is stopping (the run's task
+        // dropped unfinished; a finished one settles on the runtime), nothing
+        // the failback holds back unless it was forced,
         // nothing whose Source the registry it runs under does not have.
-        let runtime = tokio::runtime::Handle::try_current().ok();
         let next = slot.queued.take().and_then(|queued| {
-            let (provider, source, root) = (&key.provider, &key.source, key.path.as_deref());
+            let (provider, source, root) = (&key.provider, key.source.name(), key.path.as_deref());
             let runs = !stopping
-                && runtime.is_some()
                 && (queued.forced
                     || !in_failback_backoff(&queued.registry, provider, source, root));
-            match queued.registry.source(provider, source).filter(|_| runs) {
+            match queued
+                .registry
+                .source_at(provider, source, root)
+                .filter(|_| runs)
+            {
                 Some(found) => Some((queued, found)),
                 None => {
                     ended.push(queued.state);
@@ -698,15 +830,8 @@ impl Runs {
         for dropped in ended {
             dropped.finish(End::Done(Outcome::Dropped));
         }
-        if let (Some((queued, found)), Some(runtime)) = (next, runtime) {
-            self.launch(
-                &runtime,
-                key,
-                queued.state,
-                found,
-                &queued.registry,
-                &queued.cache,
-            );
+        if let Some((queued, found)) = next {
+            self.launch(key, queued.state, found, &queued.registry, &queued.cache);
         }
     }
 }
@@ -775,14 +900,15 @@ impl Drop for Settle {
 /// and writes nothing. A run whose Source a reload has retired since it began
 /// is [`Outcome::Dropped`]: neither its result nor its failure counts.
 fn record(registry: &ProviderRegistry, cache: &Cache, key: &Key, result: Ran) -> Outcome {
-    let (provider, source_name, root) = (&key.provider, &key.source, key.path.as_deref());
-    let Some(source) = registry.source(provider, source_name) else {
+    let (provider, source_name, root) = (&key.provider, key.source.name(), key.path.as_deref());
+    let Some(source) = registry.source_at(provider, source_name, root) else {
         return Outcome::Dropped;
     };
     let meta = source.metadata();
     registry
         .unless_retired(provider, source_name, || match result {
-            Ok((result, validity)) => {
+            Ok((result, validity, lines)) => {
+                registry.logs.store(key, lines);
                 // A success ends a streak of failures; an instance that never
                 // failed has no state to end (the common run).
                 let mut failures = lock(&registry.failures);
@@ -797,26 +923,33 @@ fn record(registry: &ProviderRegistry, cache: &Cache, key: &Key, result: Ran) ->
                     root,
                     source_name,
                     result.fields,
-                    crate::cache::Schedule::of(meta).with_validity(validity),
+                    &meta.schedule,
+                    validity,
                 );
                 debug!("Executed source '{provider}.{source_name}' path={root:?}");
                 Outcome::Stored
             }
-            Err((message, fault)) => {
-                lock(&registry.failures)
-                    .entry(key.clone())
-                    .or_insert_with(|| {
-                        crate::scheduler::FailureState::new(
-                            meta.failback.reattempts,
-                            std::time::Duration::from_secs(meta.failback.interval_secs),
-                        )
-                    })
-                    // The row and the verdict already name the Source.
-                    .record_failure(
-                        message
-                            .strip_prefix(&format!("{provider}.{source_name}: "))
-                            .unwrap_or(&message),
-                    );
+            Err(Failure {
+                message,
+                fault,
+                fatal,
+            }) => {
+                let mut failures = lock(&registry.failures);
+                let state = failures.entry(key.clone()).or_insert_with(|| {
+                    crate::scheduler::FailureState::new(
+                        meta.schedule.failback.reattempts,
+                        std::time::Duration::from_secs(meta.schedule.failback.interval_secs),
+                    )
+                });
+                // The row and the verdict already name the Source.
+                let shown = message
+                    .strip_prefix(&format!("{provider}.{source_name}: "))
+                    .unwrap_or(&message);
+                match fatal {
+                    Some(inputs) => state.record_fatal(shown, inputs),
+                    None => state.record_failure(shown),
+                }
+                drop(failures);
                 warn!("Source '{provider}.{source_name}' failed: {message}");
                 Outcome::Failed { message, fault }
             }
@@ -830,9 +963,8 @@ fn record(registry: &ProviderRegistry, cache: &Cache, key: &Key, result: Ran) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{
-        FailbackConfig, FieldSchema, InvalidationStrategy, SourceMetadata, Value,
-    };
+    use crate::provider::{FailbackConfig, FieldSchema, Schedule, SourceMetadata, Value};
+    use std::sync::Condvar;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
@@ -900,18 +1032,14 @@ mod tests {
         SourceMetadata {
             name: "s".into(),
             fields: vec![FieldSchema { name: "n".into() }],
-            invalidation: InvalidationStrategy::Poll {
-                interval_secs: 60,
-                count: 2,
+            schedule: Schedule {
+                failback: FailbackConfig {
+                    reattempts: failback,
+                    interval_secs: 3600,
+                },
+                timeout,
+                ..Schedule::poll(60, 2)
             },
-            failback: FailbackConfig {
-                reattempts: failback,
-                interval_secs: 3600,
-            },
-            decay: None,
-            budget: crate::scheduler::lifecycle::DEFAULT_BUDGET,
-            timeout,
-            nearest: false,
         }
     }
 
@@ -1046,12 +1174,15 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() - Duration::from_secs(10))
             .unwrap();
+        let base = meta(3, Duration::from_secs(60));
         let f = fixture_of(SourceMetadata {
-            invalidation: InvalidationStrategy::Watch {
-                patterns: Vec::new(),
-                abs_paths: vec![input.to_string_lossy().into_owned()],
+            schedule: Schedule {
+                poll: None,
+                watch: Vec::new(),
+                watch_abs: vec![input.to_string_lossy().into_owned()],
+                ..base.schedule
             },
-            ..meta(3, Duration::from_secs(60))
+            ..base
         });
         let first = f.start(Want::Cold).unwrap();
         // Executing: it stamped its input first.
@@ -1133,22 +1264,16 @@ mod tests {
             name: "s".into(),
             root: None,
             data: format!(
-                "{{{{ ('{}' | read) ~ plugin('/gate/libgate.so', 'wait') }}}}",
+                "{{{{ ('{}' | read) ~ _.plugin('/gate/libgate.so', 'wait') }}}}",
                 state.display()
             ),
             result: ResultSpec::Fields(vec![("v".into(), "{{ data }}".into())]),
-            recorded: crate::shape::decorators::Recorded {
-                invalidation: poll.invalidation,
-                failback: poll.failback,
-                budget: poll.budget,
-                timeout: poll.timeout,
-                decay: None,
-                nearest: false,
-            },
+            recorded: poll.schedule,
+            project: None,
         };
         let vars: Arc<HashMap<String, String>> = Arc::new(std::env::vars().collect());
         let plugins = Arc::new(crate::engine::PluginSet::new(vec![], Arc::new(loader)));
-        let probe = crate::provider::config_source::load_probe(&vars, &plugins);
+        let probe = crate::provider::config_source::load_probe(&plugins);
         let source = ConfigSource::new(spec, vars, plugins, Arc::new(NoReads), &probe).unwrap();
         let mut registry = ProviderRegistry::new();
         registry.register_config_sources("p", vec![source]).unwrap();
@@ -1458,5 +1583,58 @@ mod tests {
         assert_eq!(waiter.join().unwrap(), Ok(Outcome::Dropped));
         assert!(f.registry.runs().in_flight().is_empty());
         f.gate.open();
+    }
+
+    /// `run.wait()` on a blocking thread of the runtime, as a Source's line
+    /// waits.
+    fn wait_blocking(run: &Run) -> tokio::task::JoinHandle<Result<Outcome, Cycle>> {
+        let run = run.clone();
+        tokio::task::spawn_blocking(move || run.wait())
+    }
+
+    /// A blocking waiter (a Source's line) and a task (the server) on the
+    /// same run are both let go when it ends, with the same outcome.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_blocking_and_an_async_waiter_on_one_run_both_end() {
+        let f = fixture(3, Duration::from_secs(60));
+        let run = f.start(Want::Cold).unwrap();
+        f.until_runs(1).await;
+        let blocking = wait_blocking(&run);
+        let task = tokio::spawn({
+            let run = run.clone();
+            async move { run.outcome().await }
+        });
+        f.gate.open();
+        assert_eq!(blocking.await.unwrap(), Ok(Outcome::Stored));
+        assert_eq!(task.await.unwrap(), Outcome::Stored);
+        assert_eq!(f.runs.load(Ordering::SeqCst), 1);
+    }
+
+    /// A blocking waiter whose run a reload overtakes follows it as a task
+    /// does: to the run that replaces it (rescheduled), or to Dropped (gone).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_blocking_waiter_follows_its_run_through_a_reload() {
+        let f = fixture(3, Duration::from_secs(60));
+        let run = f.start(Want::Cold).unwrap();
+        f.until_runs(1).await;
+        let waiter = wait_blocking(&run);
+        f.registry
+            .runs()
+            .supersede(&f.key, Overtake::Again, &f.registry, &f.cache);
+        f.gate.open();
+        assert_eq!(waiter.await.unwrap(), Ok(Outcome::Stored));
+        assert_eq!(f.stored(), Some(Value::Int(2)), "the run that replaced it");
+
+        let f = fixture(3, Duration::from_secs(60));
+        let run = f.start(Want::Cold).unwrap();
+        f.until_runs(1).await;
+        let waiter = wait_blocking(&run);
+        let after = f.reloaded();
+        f.registry
+            .runs()
+            .supersede(&f.key, Overtake::Gone, &after, &f.cache);
+        f.gate.open();
+        assert_eq!(waiter.await.unwrap(), Ok(Outcome::Dropped));
+        assert_eq!(f.stored(), None);
     }
 }

@@ -32,22 +32,24 @@ fn load_nonexistent_path() {
 #[test]
 fn plugin_calls_a_real_cdylib() {
     use beachcomber::engine::{PluginSet, daemon_engine_env};
-    use libbeachcomber::engine::EngineCtx;
     use std::sync::Arc;
 
     // A `/` in the name is the library path, which must be absolute.
     let path = ensure_fixture_built();
     let plugins = Arc::new(PluginSet::new(vec![], Arc::new(LibloadingLoader)));
-    let env = daemon_engine_env(Arc::new(EngineCtx::default()), plugins);
+    let env = daemon_engine_env(plugins);
     let p = path.to_string_lossy();
     let sum = env
-        .render_str(&format!("{{{{ plugin('{p}', 'bc_sum', 1, 2, 3.5) }}}}"), ())
+        .render_str(
+            &format!("{{{{ _.plugin('{p}', 'bc_sum', 1, 2, 3.5) }}}}"),
+            (),
+        )
         .expect("plugin bc_sum");
     assert_eq!(sum, "6.5");
     let echoed = env
         .render_str(
             &format!(
-                "{{% set r = plugin('{p}', 'bc_echo_args', 1, 'a') %}}{{{{ r | length }}}}:{{{{ r[0] }}}}:{{{{ r[1] }}}}"
+                "{{% set r = _.plugin('{p}', 'bc_echo_args', 1, 'a') %}}{{{{ r | length }}}}:{{{{ r[0] }}}}:{{{{ r[1] }}}}"
             ),
             (),
         )
@@ -58,15 +60,14 @@ fn plugin_calls_a_real_cdylib() {
 #[test]
 fn plugin_failures_are_distinct_through_a_real_cdylib() {
     use beachcomber::engine::{PluginSet, daemon_engine_env};
-    use libbeachcomber::engine::EngineCtx;
     use std::sync::Arc;
 
     let path = ensure_fixture_built();
     let plugins = Arc::new(PluginSet::new(vec![], Arc::new(LibloadingLoader)));
-    let env = daemon_engine_env(Arc::new(EngineCtx::default()), plugins);
+    let env = daemon_engine_env(plugins);
     let p = path.to_string_lossy();
     let fails = |symbol: &str| {
-        env.render_str(&format!("{{{{ plugin('{p}', '{symbol}') }}}}"), ())
+        env.render_str(&format!("{{{{ _.plugin('{p}', '{symbol}') }}}}"), ())
             .unwrap_err()
             .to_string()
     };
@@ -116,27 +117,26 @@ fn one_file_is_one_image_whatever_the_name() {
 #[test]
 fn sys_and_a_cdylib_share_one_call_path() {
     use beachcomber::engine::{PluginSet, daemon_engine_env};
-    use libbeachcomber::engine::EngineCtx;
     use std::sync::Arc;
 
     let path = ensure_fixture_built();
     let plugins = Arc::new(PluginSet::new(vec![], Arc::new(LibloadingLoader)));
-    let env = daemon_engine_env(Arc::new(EngineCtx::default()), plugins);
+    let env = daemon_engine_env(plugins);
     let p = path.to_string_lossy();
     let render = |t: &str| env.render_str(t, ()).map_err(|e| e.to_string());
     assert_eq!(
-        render(&format!("{{{{ plugin('{p}', 'bc_sum', 1, 2) }}}}")).unwrap(),
+        render(&format!("{{{{ _.plugin('{p}', 'bc_sum', 1, 2) }}}}")).unwrap(),
         "3"
     );
     assert_eq!(
-        render("{{ plugin('sys', 'loadavg') | length }}").unwrap(),
+        render("{{ _.plugin('sys', 'loadavg') | length }}").unwrap(),
         "3"
     );
     let cdylib = render(&format!(
-        "{{{{ plugin('{p}', 'bc_plugin_returns_null') }}}}"
+        "{{{{ _.plugin('{p}', 'bc_plugin_returns_null') }}}}"
     ))
     .unwrap_err();
-    let sys = render("{{ plugin('sys', 'loadavg', 1) }}").unwrap_err();
+    let sys = render("{{ _.plugin('sys', 'loadavg', 1) }}").unwrap_err();
     assert!(
         cdylib.contains(&format!(
             "plugin(): bc_plugin_returns_null in {p}: returned NULL"
@@ -147,4 +147,55 @@ fn sys_and_a_cdylib_share_one_call_path() {
         sys.contains("plugin(): loadavg in sys: returned NULL"),
         "{sys}"
     );
+}
+
+/// The daemon's loader opens a library only when the trust registry approves its exact content:
+/// a new one is refused naming `comb trust`, an approved one loads (from a private copy of what
+/// was checked), and the same file changed after approval is refused again.
+#[test]
+fn a_plugin_loads_only_when_its_content_is_trusted() {
+    use beachcomber::boundaries::library::TrustedLoader;
+    use beachcomber::trust::{How, Registry};
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("libfixture.lib");
+    std::fs::copy(ensure_fixture_built(), &lib).unwrap();
+    let loader = TrustedLoader {
+        registry: dir.path().join("state/trust.json"),
+        copies: dir.path().join("state/plugins"),
+    };
+    let path = lib.to_string_lossy().into_owned();
+    let refused = |what: &str| match loader.load(path.clone()) {
+        Err(e) => assert!(e.contains(what) && e.contains("comb trust"), "{e}"),
+        Ok(_) => panic!("loaded an untrusted library"),
+    };
+    refused("not trusted: comb trust ");
+
+    let mut reg = Registry::load(&loader.registry).unwrap();
+    let c = reg.closure(&lib).unwrap();
+    reg.approve(
+        &c,
+        How::Api {
+            note: "test".into(),
+        },
+        false,
+    )
+    .unwrap();
+    let loaded = loader
+        .load(path.clone())
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(
+        loaded.call_json("bc_sum".into(), "[1,2]".into()).unwrap(),
+        "3"
+    );
+    drop(loaded);
+
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&lib)
+        .unwrap()
+        .write_all(b"\0")
+        .unwrap();
+    refused("changed since it was trusted");
 }

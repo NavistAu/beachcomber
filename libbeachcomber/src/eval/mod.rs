@@ -25,8 +25,8 @@ pub use scan::{Tag, TagKind, Use, scan_tags, used_names};
 use crate::library::memo::{MemoHit, hit_in};
 use crate::virtual_fields::{Ref, refs_from_names};
 use minijinja::Environment;
-use minijinja::value::Value as MjValue;
-use std::collections::HashSet;
+use minijinja::value::{Serde, Value as MjValue};
+use std::collections::{HashMap, HashSet};
 
 // ── Forms ─────────────────────────────────────────────────────────────────────
 
@@ -246,8 +246,8 @@ fn string_literal(text: &str) -> Option<(String, &str)> {
 
 /// An engine to read lines in without running them: what compiles in its
 /// environment, and the names of that environment's globals, collected once.
-/// The engine's analysis of a line can report a function it calls by name
-/// (`exec(...)`, `lup(...)`) as a name it reads; that is no name a context
+/// The engine's analysis of a line reports a global it reads (`_` in
+/// `_.lup(...)`, `range(...)`) as a name it reads; that is no name a context
 /// supplies, and every reading here ([`undeclared_names`], [`discover_refs`],
 /// [`lint`]) leaves the globals out. Built once for the lines read alike (a
 /// load's, a resolution's) and handed to each reading, not once per line.
@@ -274,7 +274,12 @@ impl<'e> Probe<'e> {
     ) -> impl Iterator<Item = String> {
         names
             .into_iter()
-            .filter(|name| !self.globals.contains(name))
+            // `_.log.warn` is read as the nested name, so the head is the global.
+            .filter(|name| {
+                !self
+                    .globals
+                    .contains(name.split('.').next().unwrap_or(name))
+            })
     }
 }
 
@@ -340,8 +345,17 @@ pub(crate) fn too_deep() -> String {
 /// reports the [`message`](EvalError::message) alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EvalError {
-    Compile { form: Form, message: String },
-    Runtime { form: Form, message: String },
+    Compile {
+        form: Form,
+        message: String,
+    },
+    /// `fatal` when the failure is a `log.fatal`: a render that stops its
+    /// Source for good, not one that backs off and retries.
+    Runtime {
+        form: Form,
+        message: String,
+        fatal: bool,
+    },
 }
 
 impl EvalError {
@@ -356,6 +370,7 @@ impl EvalError {
         EvalError::Runtime {
             form,
             message: engine_message(e),
+            fatal: crate::library::log::fatal_in(e),
         }
     }
 
@@ -453,6 +468,7 @@ pub fn evaluate(
                     return Err(EvalError::Runtime {
                         form,
                         message: "a typed line's statements print nothing".into(),
+                        fatal: false,
                     });
                 }
                 Ok((false, value)) => (form, Ok(value)),
@@ -471,11 +487,27 @@ pub fn evaluate(
     let value = match ran {
         Ok(value) => value,
         Err(e) => match hit_in(&e) {
-            Some(MemoHit(memo)) => return Ok(memo.as_ref().map(MjValue::from_serialize)),
-            None => return Err(EvalError::runtime(form, &e)),
+            Some(MemoHit(memo)) => return Ok(memo.as_ref().map(|v| MjValue::from(Serde(v)))),
+            // A bare call of a function that moved under `_` fails as an
+            // unknown name or a value not callable: say where it went.
+            None => match bare_calls(env, src).first() {
+                Some((_, spelled)) => {
+                    return Err(EvalError::Runtime {
+                        form,
+                        message: moved(spelled),
+                        fatal: false,
+                    });
+                }
+                None => return Err(EvalError::runtime(form, &e)),
+            },
         },
     };
-    Ok((!(value.is_undefined() || value.is_none())).then_some(value))
+    // A text template whose tags printed only whitespace has nothing to show:
+    // absent, as `none` is, never `""`. Text with no tags is its own literal.
+    let blank = form == Form::Template
+        && (src.contains("{{") || src.contains("{%"))
+        && value.as_str().is_some_and(|s| s.trim().is_empty());
+    Ok((!(value.is_undefined() || value.is_none() || blank)).then_some(value))
 }
 
 /// What an engine error says, without the engine's own framing. An error
@@ -538,19 +570,47 @@ pub fn eval_line(
     src: &str,
     context: &serde_json::Value,
 ) -> Result<Option<serde_json::Value>, String> {
-    eval_line_with(env, src, MjValue::from_serialize(context))
+    eval_line_with(env, src, MjValue::from(Serde(context))).map_err(|e| e.message)
 }
 
 /// [`eval_line`] against a context that is already an engine value, so it
-/// may hold objects — a daemon line's lazy `comb`.
+/// may hold objects — a daemon line's lazy `comb`. A failure says whether it
+/// was a `log.fatal` ([`LineError`]).
 pub fn eval_line_with(
     env: &Environment<'_>,
     src: &str,
     context: MjValue,
-) -> Result<Option<serde_json::Value>, String> {
-    match evaluate(env, src, context).map_err(|e| e.message().to_string())? {
-        Some(value) => crate::virtual_fields::mj_to_json(value),
+) -> Result<Option<serde_json::Value>, LineError> {
+    let evaluated = evaluate(env, src, context).map_err(|e| LineError {
+        fatal: matches!(e, EvalError::Runtime { fatal: true, .. }),
+        message: e.message().to_string(),
+    })?;
+    match evaluated {
+        Some(value) => crate::virtual_fields::mj_to_json(value).map_err(LineError::from),
         None => Ok(None),
+    }
+}
+
+/// Why a line failed to evaluate: the [`EvalError::message`], and whether it
+/// was a `log.fatal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineError {
+    pub message: String,
+    pub fatal: bool,
+}
+
+impl From<String> for LineError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            fatal: false,
+        }
+    }
+}
+
+impl std::fmt::Display for LineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
     }
 }
 
@@ -566,7 +626,43 @@ pub fn undeclared_names(
     src: &str,
     nested: bool,
 ) -> Result<std::collections::BTreeSet<String>, String> {
-    let env = probe.env();
+    Ok(probe
+        .not_globals(read_names(probe.env(), src, nested)?)
+        .collect())
+}
+
+/// What [`undeclared_names`] reads, globals and all. A load asks it of
+/// each line several times over (its lint, its bare calls, what it reads of
+/// a template, the Source's own reads), each a compile; what a text reads
+/// is its syntax alone, the same in every environment here, so the answer
+/// is kept per text.
+fn read_names(
+    env: &Environment<'_>,
+    src: &str,
+    nested: bool,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    type Kept = HashMap<(String, bool), Result<std::collections::BTreeSet<String>, String>>;
+    static KEPT: std::sync::LazyLock<std::sync::Mutex<Kept>> =
+        std::sync::LazyLock::new(Default::default);
+    let key = (src.to_string(), nested);
+    if let Some(found) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return found.clone();
+    }
+    let found = compiled_names(env, src, nested);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    // A bound on what a long-running daemon keeps of texts it was asked.
+    if kept.len() >= 4096 {
+        kept.clear();
+    }
+    kept.insert(key, found.clone());
+    found
+}
+
+fn compiled_names(
+    env: &Environment<'_>,
+    src: &str,
+    nested: bool,
+) -> Result<std::collections::BTreeSet<String>, String> {
     let names = match single_tag_expression(src) {
         Some(expr) => env
             .compile_expression(expr)
@@ -577,9 +673,44 @@ pub fn undeclared_names(
             .map_err(|e| e.to_string())?
             .undeclared_variables(nested),
     };
-    // A registered function called in a template (`exec(...)`) is reported
-    // too: it is not a name the context supplies.
-    Ok(probe.not_globals(names).collect())
+    // A registered function called in a template is reported too: it is not
+    // a name the context supplies, and the caller leaves the globals out.
+    Ok(names.into_iter().collect())
+}
+
+// ── Functions called through `_` ──────────────────────────────────────────────
+
+/// Each call in `src` of a library function by its bare name, which it is no
+/// longer called by (`lup(...)` is `_.lup(...)`): where it starts and how it
+/// is spelled (`lup`, `log.warn`). A name `src` declares itself (a macro, a
+/// `set`, an import) is its own, not a call of comb's; a text that does not
+/// compile in `env` is read by the scan alone.
+pub fn bare_calls(env: &Environment<'_>, src: &str) -> Vec<(usize, String)> {
+    let calls = scan::bare_calls(src);
+    if calls.is_empty() {
+        return calls;
+    }
+    match read_names(env, src, false) {
+        Ok(read) => calls
+            .into_iter()
+            .filter(|(_, spelled)| read.contains(spelled.split('.').next().unwrap_or(spelled)))
+            .collect(),
+        Err(_) => calls,
+    }
+}
+
+/// What a bare call of a function spelled `spelled` (`lup`, `log.warn`) says.
+pub fn moved(spelled: &str) -> String {
+    format!("{spelled}() is now _.{spelled}(): comb's functions are called through _")
+}
+
+/// `src` with each [bare call](bare_calls) written through `_`.
+pub fn through_underscore(env: &Environment<'_>, src: &str) -> String {
+    let mut out = src.to_string();
+    for (at, _) in bare_calls(env, src).into_iter().rev() {
+        out.insert_str(at, "_.");
+    }
+    out
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -594,12 +725,12 @@ mod tests {
 
     /// [`super::discover_refs`] in the client's engine.
     fn discover_refs(src: &str) -> Vec<Ref> {
-        let probe = Probe::new(crate::engine::build_engine_env(Default::default()));
+        let probe = Probe::new(crate::engine::engine_env());
         super::discover_refs(&probe, src)
     }
 
     /// `src` rendered over `ctx`'s fields as locals, with no daemon behind
-    /// it and `exec()` off: what a `-f` template sees of the value it formats.
+    /// it and `_.exec()` off: what a `-f` template sees of the value it formats.
     fn render_template(src: &str, ctx: &serde_json::Value) -> Result<String, String> {
         use crate::resolve::{Fetch, FetchError, Got, Inputs, Slot, eval_with};
         struct NoDaemon;
@@ -635,6 +766,16 @@ mod tests {
 
     fn resolved(provider: &str, field: &str) -> Ref {
         Ref::Resolved(provider.into(), field.into())
+    }
+
+    #[test]
+    fn log_and_fail_are_not_provider_refs() {
+        assert_eq!(
+            discover_refs(
+                "{{ _.log.warn('x') }}{% if a %}{{ _.fail('y') }}{% endif %}{{ git.branch }}"
+            ),
+            vec![resolved("git", "branch"), Ref::Dynamic("a".into())]
+        );
     }
 
     // --- eval template tests ---
@@ -750,10 +891,16 @@ mod tests {
             env: [("COLORTERM".to_string(), "truecolor".to_string())].into(),
             ..Default::default()
         };
-        let env = crate::engine::build_engine_env(std::sync::Arc::new(truecolor));
-        let out = super::evaluate(&env, tpl, minijinja::Value::from_serialize(&ctx))
-            .unwrap()
-            .unwrap();
+        let env = crate::engine::engine_env();
+        let out = crate::engine::with_ctx(std::sync::Arc::new(truecolor), || {
+            super::evaluate(
+                &env,
+                tpl,
+                minijinja::Value::from(minijinja::value::Serde(&ctx)),
+            )
+        })
+        .unwrap()
+        .unwrap();
         assert_eq!(out.as_str(), Some("\x1b[38;2;0;255;0mmain\x1b[0m"));
     }
 }
@@ -761,25 +908,22 @@ mod tests {
 #[cfg(test)]
 mod line_tests {
     use super::{EvalError, Form, eval_line, evaluate, undeclared_names, without_engine_frame};
-    use crate::engine::build_engine_env;
-    use minijinja::value::Value as MjValue;
+    use crate::engine::engine_env;
+    use minijinja::value::{Serde, Value as MjValue};
     use serde_json::json;
 
     fn run(src: &str, context: serde_json::Value) -> Result<Option<serde_json::Value>, String> {
-        eval_line(&build_engine_env(Default::default()), src, &context)
+        eval_line(&engine_env(), src, &context)
     }
 
     /// `src` through the one evaluator, over `context`.
     fn evaluated(src: &str, context: serde_json::Value) -> Result<Option<MjValue>, EvalError> {
-        evaluate(
-            &build_engine_env(Default::default()),
-            src,
-            MjValue::from_serialize(context),
-        )
+        evaluate(&engine_env(), src, MjValue::from(Serde(context)))
     }
 
     /// One `{{ }}` keeps its type; anything else is text, `none` in it
-    /// nothing; `none` and undefined are absent.
+    /// nothing; `none` and undefined are absent, as is text whose tags print
+    /// only whitespace.
     #[test]
     fn evaluate_keeps_one_tags_type_and_renders_the_rest_as_text() {
         let value = |src: &str| {
@@ -796,6 +940,11 @@ mod line_tests {
         assert_eq!(value(""), Some(json!("")));
         assert_eq!(value("{{ none }}"), None);
         assert_eq!(value("{{ d.nope.x }}"), None);
+        // Tags that print only whitespace are absent, never `""`; text with
+        // no tags stays its literal self.
+        assert_eq!(value("{{ none }} {{ none }}"), None);
+        assert_eq!(value("{% for x in [] %}{{ x }} {% endfor %}"), None);
+        assert_eq!(value("   "), Some(json!("   ")));
     }
 
     /// Not compiling is a compile error; failing while it runs is a runtime
@@ -888,7 +1037,8 @@ mod line_tests {
             err,
             EvalError::Runtime {
                 form: Form::Statements,
-                message: "a typed line's statements print nothing".into()
+                message: "a typed line's statements print nothing".into(),
+                fatal: false,
             }
         );
         assert_eq!(
@@ -976,24 +1126,26 @@ mod line_tests {
                 stale: false,
                 age_ms: 1,
                 data: memo,
+                log: Vec::new(),
             }),
             false,
             crate::Wait::Budget,
         )));
-        let mut env = build_engine_env(std::sync::Arc::new(crate::engine::EngineCtx {
+        let ctx = std::sync::Arc::new(crate::engine::EngineCtx {
             allow_exec: true,
             memo: Some(frames),
             ..Default::default()
-        }));
+        });
+        let mut env = engine_env();
         env.set_loader(|name| {
             Ok((name == "p:macro.m")
                 .then(|| "{% macro m() %}{{ 'cmd' | cache() | exec() }}{% endmacro %}".to_string()))
         });
-        evaluate(&env, src, MjValue::from(()))
+        crate::engine::with_ctx(ctx, || evaluate(&env, src, MjValue::from(())))
     }
 
     /// A hit ends the render with the memo, and nothing after `cache()` runs:
-    /// the `exec('false')` here would fail.
+    /// the `_.exec('false')` here would fail.
     #[test]
     fn a_memo_hit_aborts_a_single_tag() {
         assert_eq!(
@@ -1055,9 +1207,22 @@ mod line_tests {
         let err =
             under_a_memo("{{ 'false' | cache() | exec() }}", Some(json!("prod"))).unwrap_err();
         assert!(
-            matches!(&err, EvalError::Runtime { form: Form::SingleTag, message } if message.contains("`sh -c 'false'`")),
+            matches!(&err, EvalError::Runtime { form: Form::SingleTag, message, .. } if message.contains("`sh -c false`")),
             "{err:?}"
         );
+    }
+
+    /// Only `log.fatal` marks the error, as the evaluator's own flag.
+    #[test]
+    fn a_log_fatal_error_carries_the_flag() {
+        let fatal = |src: &str| {
+            matches!(
+                evaluated(src, json!({})).unwrap_err(),
+                EvalError::Runtime { fatal: true, .. }
+            )
+        };
+        assert!(fatal("{{ _.log.fatal('gone') }}"));
+        assert!(!fatal("{{ _.log.error('gone') }}"));
     }
 
     #[test]
@@ -1077,7 +1242,7 @@ mod line_tests {
 
     #[test]
     fn a_number_json_cannot_hold_is_an_error() {
-        let err = run("{{ 1 / 0 }}", json!({})).unwrap_err();
+        let err = run("{{ 1e308 * 10 }}", json!({})).unwrap_err();
         assert!(err.contains("inf"), "unexpected message: {err}");
     }
 
@@ -1103,7 +1268,7 @@ mod line_tests {
 
     #[test]
     fn undeclared_names_are_the_top_level_variables() {
-        let probe = super::Probe::new(build_engine_env(Default::default()));
+        let probe = super::Probe::new(engine_env());
         let names = |src: &str| undeclared_names(&probe, src, false).unwrap();
         assert_eq!(
             names("{{ comb.a.b ~ env.X }}")
@@ -1112,7 +1277,7 @@ mod line_tests {
             vec!["comb", "env"]
         );
         assert_eq!(
-            names("a {{ data | trim }} {{ exec('x') }}")
+            names("a {{ data | trim }} {{ _.exec('x') }}")
                 .into_iter()
                 .collect::<Vec<_>>(),
             vec!["data"]

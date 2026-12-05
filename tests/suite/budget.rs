@@ -7,9 +7,8 @@
 use beachcomber::cache::Cache;
 use beachcomber::provider::registry::ProviderRegistry;
 use beachcomber::provider::{
-    FailbackConfig, FieldSchema, InvalidationStrategy, Source, SourceMetadata, SourceResult, Value,
+    FailbackConfig, FieldSchema, Schedule, Source, SourceMetadata, SourceResult, Value,
 };
-use beachcomber::server::Server;
 use beachcomber::watcher_registry::WatcherRegistry;
 use serde_json::{Value as Json, json};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -72,18 +71,15 @@ fn meta(source: &str, field: &str, budget: Duration, failback: u32) -> SourceMet
     SourceMetadata {
         name: source.into(),
         fields: vec![FieldSchema { name: field.into() }],
-        invalidation: InvalidationStrategy::Poll {
-            interval_secs: 60,
-            count: 2,
+        schedule: Schedule {
+            failback: FailbackConfig {
+                reattempts: failback,
+                interval_secs: 3600,
+            },
+            budget,
+            timeout: Duration::from_secs(600),
+            ..Schedule::poll(60, 2)
         },
-        failback: FailbackConfig {
-            reattempts: failback,
-            interval_secs: 3600,
-        },
-        decay: None,
-        budget,
-        timeout: Duration::from_secs(600),
-        nearest: false,
     }
 }
 
@@ -148,9 +144,10 @@ fn daemon(sources: Vec<SourceMetadata>) -> Daemon {
     let cache = Arc::new(Cache::with_watchers(watchers.clone()));
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("s");
-    let handle = Server::new(sock.clone(), cache, Arc::new(registry), None, watchers)
-        .spawn()
-        .unwrap();
+    let handle =
+        crate::common::scheduler::server(sock.clone(), cache, Arc::new(registry), watchers)
+            .spawn()
+            .unwrap();
     Daemon {
         sock,
         _dir: dir,
@@ -237,6 +234,23 @@ async fn a_stale_record_answers_within_its_budget_and_the_run_goes_on() {
         2,
         "one run, not one per read"
     );
+}
+
+/// A `ttl(60s)` Source (a poll of count 0, decay 1) is stale past its ttl as
+/// a poll is, and a read in that stale window runs it.
+#[tokio::test]
+async fn a_read_of_a_ttl_record_past_its_ttl_runs_the_source() {
+    let mut ttl = meta("s", "n", BUDGET, 3);
+    ttl.schedule = Schedule {
+        decay: Some(1),
+        ..Schedule::poll(60, 0)
+    };
+    let d = daemon(vec![ttl]);
+    stale(&d, "g.n").await;
+
+    let late = ask(d.sock.clone(), get("g.n")).await;
+    assert_eq!(d.sides[0].runs.load(Ordering::SeqCst), 2, "the read ran it");
+    assert_eq!(late["data"], json!(1), "served while the run is held");
 }
 
 /// Whether a read is still waiting after `for`: the direction a loaded
@@ -345,11 +359,10 @@ async fn an_instance_in_failback_backoff_is_read_as_it_is() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("s");
     let watchers = Arc::new(WatcherRegistry::new());
-    let handle = Server::new(
+    let handle = crate::common::scheduler::server(
         sock.clone(),
         Arc::new(Cache::with_watchers(watchers.clone())),
         Arc::new(registry),
-        None,
         watchers,
     )
     .spawn()

@@ -12,7 +12,9 @@ describe('Client against a real daemon (FFI transport)', { skip }, () => {
   let client: Client;
 
   before(async () => {
-    daemon = await spawnDaemon();
+    daemon = await spawnDaemon(
+      '[client.providers.itest_exec2]\ntemplate.out = "{{ _.exec([\'printf\', \'x\']) }}"\n',
+    );
     client = new Client({ socketPath: daemon.sockPath, timeoutMs: 5000 });
   });
 
@@ -33,6 +35,21 @@ describe('Client against a real daemon (FFI transport)', { skip }, () => {
   it('put with persist succeeds', async () => {
     await client.put('itest_persist', { v: 1 }, { persist: true });
     assert.equal(await client.get('itest_persist.v'), 1);
+  });
+
+  it('io puts the input then reads with it bound, on a client and on a session', async () => {
+    await client.put('iov:template', { n: '{{ input.n }}', stored: '{{ comb.sess.s1.n }}' });
+    assert.equal(await client.io('sess.{session_id}', 'iov.n', { session_id: 's1', n: 5 }), 5);
+    // JSON text as given; the put is visible to the read; ttl and persist ride along.
+    assert.equal(await client.io('sess.{session_id}', 'iov.stored', '{"session_id":"s1","n":6}', { ttl: '1h', persist: true }), 6);
+    await assert.rejects(client.io('sess.{session_id}', 'iov.n', { n: 1 }), ParseError);
+    const s = await client.session();
+    try {
+      assert.equal(await s.io('sess.{session_id}', 'iov.n', { session_id: 's2', n: 7 }), 7);
+      assert.equal(await s.io('sess.x', 'iov.n', 'nope'), null);
+    } finally {
+      s.close();
+    }
   });
 
   it('get without a cwd reads the global entry', async () => {
@@ -131,10 +148,11 @@ describe('Client against a real daemon (FFI transport)', { skip }, () => {
   });
 
   it('a status row says when it polls next', async () => {
-    await client.put('itest_status_ttl', { k: 'v' }, { ttl: '1m' });
+    // `hostname` polls; a put, even one with a ttl, never does.
+    await client.get('hostname.short');
     const rows = await client.status();
-    const row = rows.find((r) => r.provider === 'itest_status_ttl');
-    assert.ok(row, 'the ttl row');
+    const row = rows.find((r) => r.provider === 'hostname');
+    assert.ok(row, 'the hostname row');
     assert.equal(typeof row.nextPollInSecs, 'number');
   });
 
@@ -211,7 +229,7 @@ describe('Client against a real daemon (FFI transport)', { skip }, () => {
   });
 
   it('exec() is disabled on a client without the option', async () => {
-    await client.put('itest_exec:template', { out: "{{ exec(['printf', 'x']) }}" });
+    await client.put('itest_exec:template', { out: "{{ _.exec(['printf', 'x']) }}" });
     await assert.rejects(
       () => client.get('itest_exec.out', { cwd: '/tmp' }),
       (err: unknown) => {
@@ -223,7 +241,6 @@ describe('Client against a real daemon (FFI transport)', { skip }, () => {
   });
 
   it('exec() runs on a client with the option', async () => {
-    await client.put('itest_exec2:template', { out: "{{ exec(['printf', 'x']) }}" });
     const execClient = new Client({ socketPath: daemon.sockPath, timeoutMs: 5000, exec: true });
     try {
       assert.equal(await execClient.get('itest_exec2.out', { cwd: '/tmp' }), 'x');

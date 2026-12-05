@@ -42,7 +42,7 @@ mod grammar {
 
     #[test]
     fn every_jinja_spelling_of_an_address_reads_the_same_node() {
-        let d = TestDaemon::spawn();
+        let d = TestDaemon::serve();
         let cwd = project(&d);
         put(
             &d,
@@ -82,7 +82,7 @@ mod grammar {
     /// and `*:cache._.decay` is still the decay of every provider.
     #[test]
     fn a_reserved_word_is_no_namespace() {
-        let d = TestDaemon::spawn();
+        let d = TestDaemon::serve();
         let cwd = project(&d);
 
         for (key, word) in [
@@ -124,7 +124,7 @@ mod grammar {
     /// way it was written.
     #[test]
     fn a_name_holding_a_dot_is_written_as_it_is_read() {
-        let d = TestDaemon::spawn();
+        let d = TestDaemon::serve();
         let cwd = project(&d);
 
         put(&d, &cwd, "p['a.b']", "1");
@@ -133,8 +133,8 @@ mod grammar {
         assert_eq!(get(&d, &cwd, &["p.o['c.d']"]), "2");
         assert_eq!(
             get(&d, &cwd, &["p"]),
-            "['a.b']=1\no['c.d']=2\n",
-            "printed as keys it can be read back by"
+            "a.b  1\no\n\u{2514}\u{2500} c.d  2\n",
+            "text prints a name as it is, unquoted"
         );
 
         put(&d, &cwd, "p['a.b']", "null");
@@ -161,41 +161,35 @@ result."c.d" = "{{ data }}"
 "#,
         )
         .unwrap();
-        let d = TestDaemon::spawn_in(socket, home, xdg);
+        let d = TestDaemon::serve_in(socket, home, xdg);
         let cwd = project(&d);
 
         assert_eq!(get(&d, &cwd, &["t['a.b']"]), "tpl");
         assert_eq!(get(&d, &cwd, &["s['c.d']"]), "src");
-        assert_eq!(get(&d, &cwd, &["s"]), "['c.d']=src\n");
+        assert_eq!(get(&d, &cwd, &["s"]), "c.d  src\n");
     }
 
     /// A daemon whose `PATH` leads with a fake `mise` that reports two tools
     /// for `project`: one named with a colon, one with dots and slashes.
     fn mise_daemon() -> (TestDaemon, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
-
         let socket = IsolatedSocket::new();
         let home = socket.dir.path().join("home");
         let xdg = socket.dir.path().join("xdg");
         let cwd = home.join("ws").join("project");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(cwd.join("mise.toml"), "").unwrap();
-        let config = cwd.join("mise.toml");
-        let config = config.display();
         let bin = socket.dir.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let mise = bin.join("mise");
-        std::fs::write(
-            &mise,
-            format!(
-                "#!/bin/sh\ncat <<'JSON'\n{{\"cargo:x\":[{{\"version\":\"1.0\",\"source\":{{\"path\":\"{config}\"}}}}],\
-                 \"go:golang.org/x/tools/gopls\":[{{\"version\":\"0.16.0\",\"source\":{{\"path\":\"{config}\"}}}}]}}\nJSON\n"
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&mise, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // `$config` is `cwd/mise.toml`, found from the script's own place,
+        // `<socket dir>/bin`, so that every test runs the one script.
+        crate::common::daemon::tool(
+            &bin,
+            "mise",
+            "#!/bin/sh\nconfig=\"$(cd \"$(dirname \"$0\")/..\" && pwd)/home/ws/project/mise.toml\"\n\
+             cat <<JSON\n{\"cargo:x\":[{\"version\":\"1.0\",\"source\":{\"path\":\"$config\"}}],\
+             \"go:golang.org/x/tools/gopls\":[{\"version\":\"0.16.0\",\"source\":{\"path\":\"$config\"}}]}\nJSON\n",
+        );
         (
-            TestDaemon::spawn_with_tools(socket, home, xdg, Some(&bin)),
+            TestDaemon::serve_with_tools(socket, home, xdg, Some(&bin)),
             cwd,
         )
     }
@@ -214,18 +208,19 @@ result."c.d" = "{{ data }}"
     }
 
     #[test]
-    fn every_address_comb_prints_can_be_typed_back() {
+    fn every_address_status_prints_can_be_typed_back() {
         let (d, cwd) = mise_daemon();
 
         let text = get(&d, &cwd, &["mise"]);
         assert!(
-            text.lines().any(|l| l == "cargo:x=1.0"),
-            "a colon needs no quoting: {text}"
+            text.lines()
+                .any(|l| l.starts_with("cargo:x  ") && l.ends_with("1.0")),
+            "text prints a name as it is: {text}"
         );
         assert!(
             text.lines()
-                .any(|l| l == "['go:golang.org/x/tools/gopls']=0.16.0"),
-            "a name holding a dot prints quoted: {text}"
+                .any(|l| l.starts_with("go:golang.org/x/tools/gopls  ") && l.ends_with("0.16.0")),
+            "a name holding a dot prints unquoted under text: {text}"
         );
 
         let out = d
@@ -276,7 +271,7 @@ result."c.d" = "{{ data }}"
     /// A quoted `~` the shell did not expand is still `$HOME`.
     #[test]
     fn a_quoted_tilde_directory_is_home() {
-        let d = TestDaemon::spawn();
+        let d = TestDaemon::serve();
         let cwd = project(&d);
         put(&d, &cwd, "p", r#"{"a":1}"#);
 
@@ -344,7 +339,7 @@ result."c.d" = "{{ data }}"
     /// read one grammar, so a path one accepts the other does too.
     #[test]
     fn a_negative_index_reads_from_the_end_in_get_and_in_pluck() {
-        let d = TestDaemon::spawn();
+        let d = TestDaemon::serve();
         let cwd = project(&d);
         put(&d, &cwd, "p", r#"{"l":[1,2,3]}"#);
 
@@ -374,7 +369,7 @@ result."c.d" = "{{ data }}"
     /// holds a `.` included.
     #[test]
     fn the_cache_facet_answers_a_leaf_whose_name_holds_a_dot() {
-        let d = TestDaemon::spawn();
+        let d = TestDaemon::serve();
         let cwd = project(&d);
         put(&d, &cwd, "p", r#"{"a.b":5,"o":{"x":1}}"#);
 
@@ -394,7 +389,7 @@ result."c.d" = "{{ data }}"
     /// template walking `comb['p:cache']` does; a node has no leaf answer.
     #[test]
     fn the_cache_facet_reads_below_a_leaf() {
-        let d = TestDaemon::spawn();
+        let d = TestDaemon::serve();
         let cwd = project(&d);
         put(&d, &cwd, "p", r#"{"a.b":5,"o":{"x":1}}"#);
         put(&d, &cwd, "p:template.t", r#""{{ 1 }}""#);
@@ -409,7 +404,7 @@ result."c.d" = "{{ data }}"
             ("p:cache.o.x.source", "put"),
             ("p:cache['a.b'].source", "put"),
             ("p:cache.n.decay", "1"),
-            ("p:cache.n.poll.count", "1"),
+            ("p:cache.n.poll.count", "0"),
             ("p:cache.t.source", "template"),
             ("p:cache.o.source", ""),
             ("p:cache.o.x.nonesuch", ""),
@@ -427,7 +422,7 @@ result."c.d" = "{{ data }}"
     /// `put` names a provider by the rule configuration does.
     #[test]
     fn put_refuses_the_names_config_refuses() {
-        let d = TestDaemon::spawn();
+        let d = TestDaemon::serve();
         let cwd = project(&d);
         for head in ["<x>", "a*b"] {
             d.comb(&cwd)

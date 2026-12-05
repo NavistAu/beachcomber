@@ -6,44 +6,38 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### High Priority (next)
 
-- [ ] **Code ↔ docs reconciliation (correctness pass).** The 0.6.1 socket-resolution and Node-dist bugs were
-      both docs-said-X / code-did-Y divergences, caught only by a partial README+website audit — which itself
-      shipped errors needing a corrective second pass (`02115b2f`). Do a systematic walk of the project's line of truth
-      (test suite → code → `docs/protocol-spec.md` / `docs/architecture.md` / `docs/performance.md` /
-      `docs/status_ttl.md` / `docs/versioning.md` → README → website).
-      For each documented claim verify: (a) a test asserts it, (b) code matches the test, (c) docs/website describe the
-      actual behavior. Settle every divergence with either a fix or an explicit, reasoned
-      deferral. Goal: surface the next 0.6.1-class bug before a user does. Theme chosen 2026-05-29 in the post-0.6.1
-      retro.
+- [ ] **Every documented claim has a test.** The docs-against-code walk is done (about thirty statements corrected
+      by running the binary against them; see `CHANGELOG.md` Unreleased → Docs). What it did not do: for each claim in
+      `website/docs/reference/` and `website/docs/internals/`, name the test that asserts it, and add one where none
+      does. Goal: the next 0.6.1-class docs-said-X / code-did-Y bug fails a test before a user finds it.
+- [x] **Sub-millisecond shell reads.** `eval "$(comb init zsh|bash|fish)"` wraps `comb` in a shell function that
+      sends `get`/`eval` to one shared per-user resolver over a FIFO pair, falling back to the binary. Design:
+      `docs/superpowers/specs/2026-11-15-shell-resolver-design.md`. Remaining follow-up: tmux, starship, editors.
 
 ### General
 
-- [ ] **Trust rules for config and plugins not supplied by the user.** Today comb reads config only from the user's
-      own config directory (`defaults/`, `config.toml`, `conf.d/`), and a template `put` needs a process already
-      running as the user, so every `exec()` sits behind a trust decision the user already made. Two planned features
-      break that: project-level comb config read from the directory being entered (vim's `exrc` problem), and
-      third-party plugins. Both need a trust registry in the style of `direnv allow` — what is trusted, keyed how, and
-      what an untrusted source may still do — not a global `exec` on/off switch (considered and rejected 2026-10-07).
+- [x] **Untrusted `.comb.toml` macro libraries no longer run acting calls under the importer's trust.** An untrusted
+      project file's `macro.<name>` (and `var.<name>`) applies read-only parts immediately while blocking acting calls
+      until `comb trust <file>`.
+- [ ] **Precompute a directory's values before the prompt asks.** (Measured with `.comb.toml`, release build: the
+      first read in a new directory with a project file is 0.22 ms over the socket against 0.17 ms without one, and the
+      same within noise through `comb get`; the project file adds no lag worth precomputing for.) Entering a directory with a project file, or
+      one direnv binds an environment to, starts cold: the first prompt waits for every Source it reads to run.
+      The daemon could warm them ahead of the read: when a project file is trusted or edited, and when direnv
+      exports an environment for a directory (ingest it, and key the env-derived entries by `(path, that env)`),
+      so `cd` lands on cache hits. This bends "a read of a missing value runs whatever provides it; nothing
+      pre-computes", deliberately and for prompt latency; what it warms, and for how long, are the design.
+- [ ] **A memo that survives switching environments.** A client template piped through `cache(env.X)` is a cache
+      hit for the environment it last saw (`kubecontext` over `$KUBECONFIG`), but the memo holds one hash per leaf
+      per directory, so a shell that alternates `$KUBECONFIG` or `$AWS_PROFILE` in one directory misses on each
+      switch. Keep a few hashes per leaf, or key the memo by its inputs.
 
-- [ ] **direnv-driven precompute of env-derived ("P2") values into the cache.** The env+cascade design (per-shell env
-      vars are the final override on top of the daemon's path-cached values; cascades are jinja, first-non-empty +
-      transforms, evaluated client-side) resolves the "env selects a _non-default source_" cases — a per-shell
-      `$KUBECONFIG`, a non-default `$AWS_PROFILE`'s config region, `$CLOUDSDK_ACTIVE_CONFIG_NAME` — by a **live,
-      uncached read** on override (correct, but not cache-fast). Because direnv binds env to a path, a direnv
-      integration could let the daemon precompute and cache these per-path env-derived values, turning those live reads
-      back into cache hits where direnv is in play. Deferred until the env/cascade work lands; needs a way to ingest a
-      directory's direnv-exported env and key the affected cache entries by `(path, that env)`.
-- [ ] **`eval`'s "JSON null" ambiguity across conformance runners.** A daemon-fetched ref that resolves to JSON `null`
-      is treated as data-present in the Rust and C conformance runners but as a miss in Node, Ruby, Lua and Python.
-      Settle whether `eval` has a genuine "miss" notion distinct from "resolved to null", and pin the answer with a
-      conformance fixture.
-- [ ] **Per-directory customization.** In tool-heavy directories the prompt drowns in `mise` tool/version output —
-      there's no way to shape what comb feeds a given project's prompt. Two candidate mechanisms: (a) a computed
-      field (e.g. `tools_prompt`) that filters the `mise` tools through an allowlist and the prompt pulls instead of the
-      raw tool list — the env/cascade computed-fields work gives the expression machinery, but config is global today;
-      (b) a project config file (`.beachcomber.toml`?) carrying per-dir allowlists / template definitions — new
-      discovery and trust surface, since config would come from arbitrary repos. Cross-references the env/cascade item
-      above. The mise prompt-spam case is the acceptance test.
+- [ ] **A `put` over a callee does not rerun its callers.** A Source that reads another is run again when the
+      callee's input changes or the callee stores a new value, but a `put` over the callee's node changes what the
+      caller would read without counting. Decide whether a put should count, and on which reads.
+- [ ] **A callee that changes during its caller's run.** If the callee changes after the caller read it but before the
+      caller's record is stored, the record looks newer than the change and the caller is not rerun until its next run
+      (marked `shortcut:` in `src/provider/source_call.rs`). Fix by stamping each call with the value it saw.
 
 ### CLI Ergonomics
 
@@ -65,6 +59,29 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### Additional Providers
 
+- [ ] **`execa()`, and `log` and `fail()`: a command's exit status, and a line that says it failed.** Any non-zero
+      exit fails `exec()` (`libbeachcomber/src/exec.rs` `run`): the error names the command, the status and stderr,
+      and the stdout is dropped. A command whose status is the answer has no clean way to say it: `ssh-add -l`
+      exits 1 with no keys and 2 with no agent, `klist -s` speaks only through its status, `grep` uses 1 for no
+      match. Shipped files work around it in the shell (`kubecontext`: `… 2>/dev/null || true`), which loses which
+      failure it was. And no line can fail at all: nothing in the library raises.
+  - `execa(cmd, ok=…)`: `exec()`'s arguments (a string for `sh -c`, a list for argv, `timeout=`, `stdin=`, `sh=`),
+    returning `{stdout, stderr, exit_code}`, after Node's `execa`. Any exit is a result unless `ok=[0, 1]` names
+    the good ones, when any other fails as `exec()` does. A timeout, an oversized stdout or a spawn error fails
+    always. `exec()` stays as it is, a string or a failure. `Exec` tier.
+  - `log.debug(msg)`, `log.info`, `log.warn`, `log.error`, `log.fatal`: a line at that level, rendering nothing.
+    Below error the render goes on: in the daemon to its log, on the client to its tracing (`-v`, `RUST_LOG`),
+    never stderr, which is the prompt's terminal (or the response metadata item above). `error` fails the line
+    as a failed `exec()` does: in a Source, nothing stored, the last good value kept, the line logged,
+    `failback` backoff; a client leaf fails, is left out of a namespace read, keeps its memo. `fatal` fails it
+    and stops the retries until an input changes or the config reloads (`ssh-add` not installed will not fix
+    itself). A line repeated on every poll is logged once, then counted. `Pure` tier: it acts on nothing else.
+  - `fail(msg)` is `log.error(msg)`, unprefixed because it changes the outcome. A guard keeps the happy path last:
+    `{% if r.exit_code > 1 %}{{ fail('no ssh agent') }}{% endif %}{{ r.stdout | trim | split('\n') | length }}`.
+  - A provider's name hides a function's: with a namespace named `url`, `{{ url.x }}` reads it (tried 2026-11-09).
+    So a provider named `log` would hide `log.warn`: make a provider named after a library global a load error.
+  - Wanted before the `ssh`, `gpg` and `kerberos` providers below.
+
 - [ ] `ssh` provider — `keys_loaded` (count of loaded keys), `agent_running` (bool). Global, poll. Useful for prompt
       indicators before push/deploy operations.
 - [ ] `gpg` same as ssh, is the agent running, key count, etc
@@ -72,7 +89,29 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 - [ ] `docker` provider — running container count, current context. Support Docker, OrbStack, and Podman. Global, poll.
   - [ ] this could also be project path specific in the case of docker-compose files perhaps?
 - [ ] `brew` provider — count of outdated packages. Global, poll (daily). Extend pattern to other package managers:
-      `apt`, `dnf`/`yum`, `apk`, `pacman`.
+      `apt`, `dnf`/`yum`, `apk`, `pacman`. Shipping one file per manager wants the item below, so a machine without
+      `apt` has no `apt` provider rather than one whose Source fails on every poll.
+- [ ] **`enabled` as a jinja expression.** `[daemon.providers.<p>] enabled` is a bool today. Let it be a line that
+      renders to one, so a shipped provider switches itself off where its tool is missing:
+      `enabled = "{{ 'apt' | which }}"`. Rendered at load and on each reload, with the daemon's environment and the
+      IO tier (`glob`, `stat`, `read`) but no `exec()`; needs a `which` filter (a `$PATH` lookup, none when absent).
+      Open: a tool installed while the daemon runs stays off until the next reload, unless the `$PATH` directories
+      are watched. `comb check providers` says why: `disabled (enabled rendered false)`.
+- [ ] **`tools`: weigh a project's languages, as GitHub does.** Today the nearest marker names the languages, so a
+      repository root shows its root marker's language only, never its secondary ones (this repo: rust, not the go,
+      ts and lua of `sdks/`). A share by file count per extension (`git ls-files`, one exec, watched on the index)
+      or by lines would give a dominant language and the extras above a threshold, as a `langs` order and an
+      `extras` field. Open: counts or bytes, the threshold, generated and vendored files.
+- [ ] **`tools`: how current each version is.** Colour a version by how far behind it is (a patch, a minor, a major
+      behind the latest: a scale from the tool's colour to a warning), mark one nearing or past its end of support,
+      and show the count of known CVEs against it. comb should wrap a companion, not hold the data: endoflife.date's
+      API has release cycles and EOL dates, OSV.dev the vulnerabilities by package and version, and mise
+      (`mise latest`, `mise outdated`) the newest version. A Source per signal, polled daily (`_.url()` or the
+      companion's CLI), giving fields beside `versions` (`behind`, `eol`, `cves`) that the templates colour. Open:
+      a small companion CLI that answers all three for a `tool@version`, so other prompts can use it too.
+- [ ] **`tools`: version sources besides mise.** A tool's version is mise's, else the one on `PATH`. Add asdf
+      (`.tool-versions`, already read by the `asdf` provider), nvm (`.nvmrc`), pyenv (`.python-version`), rustup
+      (`rust-toolchain.toml`) and the like, each tried before `PATH`, as users of them turn up.
 - [ ] have claude-scanline `put` the usage stats into a static namespace every time it gets hit, so they read back as
       cached values.
 
@@ -80,15 +119,28 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 - [ ] Hyperfine benchmarks — before/after comparisons for tmux status bar refresh and p10k prompt render with
       beachcomber vs native tools. Publish results on the website.
+- [ ] **Skip realpath on a warm read.** `query::Dir::requested` canonicalises every request path (about a third of the
+      daemon's CPU per warm read in a 2026-11 profile). A memo is only correct if it sees any ancestor renamed or
+      replaced by a symlink; a `stat` of the target cannot, and an `lstat` per component costs ~80% of realpath. It
+      needs invalidation from directory events on the ancestors. `normalise_follows_the_tree_as_it_changes` pins
+      the behaviour a memo must keep. A cheaper route, from the shell resolver work (2026-11-15): a read at the
+      caller's directory sends `getcwd`'s path, already physical; a request field saying so would let the daemon
+      skip the realpath for those exactly, with no memo. It must be threaded through `resolve::Fetch::get`. Worth
+      ~4–10 µs of the ~25 µs a warm `get` costs the daemon (spec `2026-11-15-shell-resolver-design.md`).
+- [ ] **Event-driven validity for a warm read.** `start_for_read` → `record_state` stats every recorded input on each
+      read (and, for a Source that read others, each callee's state as well), and the climb re-derives its instances (`kept_root`, `next_instance`) per request. A fast path for an
+      already-validated leaf means invalidating on file events instead of stat'ing on read, without a staleness
+      window.
+- [ ] **Track the suite's speed in CI.** The 10s target holds on one 12-core Mac, and CI's runners are slower and
+      vary, so neither a fixed number nor a cutoff works there. Keep each run's nextest junit report (total and per
+      test), compare it with recent runs on the same runner type, and flag a run or a test that is well over its own
+      history, so a slower suite shows up in review instead of being found later on a laptop.
 - [ ] Docker test containers — controlled environments for each integration target (oh-my-tmux, p10k, starship, etc.)
       with both stock and beachcomber-integrated configs. Enables reproducible perf tuning, CI benchmarks, and
       side-by-side demos for upstream adoption PRs.
 
 ### Documentation
 
-- [ ] Audit and consider restructuring according to diataxis
-- [ ] We added a jinja style formatter, thats used in a number of places. we need to ensure our docs are comprehensive
-      about its usage.
 - [ ] We should do a llm/agent md page in the website that gives a compact token efficient summary of the tool for llm
       purposes. this is different to llm.txt which is more for training datasets and marketing.
   - [ ] Is there any possible utility in making a beachcomber skill/plugin?
@@ -116,7 +168,7 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
     point to yes", etc.) and reshakes at random intervals. Git pre-push hook checks `comb get 8ball.sentiment` and
     blocks deploys on negative readings. Show the current reading in tmux. The universe has opinions about your release
     schedule.
-- [ ] Timeseries / sparkline guide — document how to use `comb store` to accumulate rolling timeseries data (e.g.
+- [ ] Timeseries / sparkline guide — document how to use `comb put` to accumulate rolling timeseries data (e.g.
       service response times, error rates, CPU samples) and render sparkline/histogram status tickers in tmux or
       prompts. Cover append-to-array patterns, TTL-based expiry, and how to structure the data for consumers that render
       sparklines (e.g. oh-my-tmux, tmux-sparkline, unicode block characters).
@@ -128,4 +180,5 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
   - [ ] Consider a comb-paranoid build that cuts down featureset significantly and dependency chain. depends on how
         painful this would be to do and maintain. For example, dropping all the formatting tools drops the minijinja
         dep. Maybe core dependencies go back to as old a version as makes sense to reduce supply chain attack.
-- [ ] `llms.txt` for the website — machine-readable project summary for LLM consumption.
+- [ ] Publish the LuaRocks rock under a `navist` account (LuaRocks has no orgs) instead of `jhogendorn`; then point
+      the website (`Hero.tsx`) and README links at `luarocks.org/modules/navist/libbeachcomber`.

@@ -49,7 +49,7 @@ console.log(branch); // e.g. "main"
 const client = new Client();
 const client = new Client({ socketPath: '/custom/path' });
 const client = new Client({ socketPath: '/custom/path', timeoutMs: 2000, connectTimeoutMs: 0 });
-const client = new Client({ exec: true }); // templates this client renders may call exec()
+const client = new Client({ exec: true }); // templates this client renders may call _.exec()
 ```
 
 Each option is passed to the library's `bc_client_new` as it is given; the
@@ -62,7 +62,7 @@ default.
 | `timeoutMs` | 250 | How long one read or write on the socket may take. 0 is refused. |
 | `connectTimeoutMs` | 1500 | How long connecting keeps retrying a socket nobody answers yet; 0 is a single attempt. |
 | `autostart` | on | Start a daemon when none serves the auto-discovered socket. |
-| `exec` | off | Whether a template this client renders may call `exec()`; a template that calls it without the option fails with `exec() is disabled in this context`. |
+| `exec` | off | Whether a template this client renders may call `_.exec()`; a template that calls it without the option fails with `exec() is disabled in this context`. |
 
 Over the subprocess transport `timeoutMs` bounds each spawned `comb`, and
 `connectTimeoutMs` is refused with `UnsupportedError`: `comb` has
@@ -118,6 +118,10 @@ both transports — see "Transports and their limits" below.
 
 Store data as static data. `data` is required; `put(key, null)` removes the node, and the entry itself is dropped once no records, static or provider-produced, remain at it. `opts` are `ttl`, `path` and `persist` (keep the put across a daemon restart, best effort).
 
+#### `client.io(putKey, getKey, input, opts?)`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is an object or JSON text; `opts` are `get`'s (`cwd`, `env`, `force`, `wait`) and `ttl` and `persist`. Resolves to what `get` resolves to; the subprocess transport runs `comb io`. `session.io` is the same on the session's connection.
+
 #### `client.status()`
 
 Return the cache rows: `CacheRow[]`, each with `provider`, `path`,
@@ -146,7 +150,7 @@ read as `get` reads them: no `cwd` is the global entry. **FFI transport
 only**.
 
 `templateStr` accepts a single `{{ expr }}` tag (keeps the expression's
-natural type), or literal text/several tags (always a string — a source
+natural type), or literal text/several tags (a string, absent when its tags print only whitespace — a source
 with no tags at all is its literal text).
 
 ```typescript
@@ -224,6 +228,7 @@ kind from a newer library is a bare `CombError` with the kind kept.
 | `ParseError` | `parse_error` | A request, a response or a template could not be read |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render |
 | `TimeoutError` | `timeout` | A read or write ran out `timeoutMs`, or `nextEvent` ran out its timeout |
+| `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library |
 | `BusyError` | `busy` | A session or watch is in use by another caller |
 | `PanicError` | `panic` | The native library panicked (caught at the FFI boundary) |
 | `LibraryNotFoundError` | `library_not_found` | No `libbeachcomber` was found (FFI), or no `comb` to spawn (subprocess) |
@@ -245,7 +250,7 @@ prints, the same value the FFI tier answers — the directory chain up to
 refusals. A wait `comb` cannot read is the same `ParseError`, in the same
 words, as over FFI. The spawned `comb` renders as the FFI tier does. A call's `env`
 map is its whole environment (with no map, this process's), so `env.*` and an
-`exec()` child see exactly the map. `--socket` carries `socketPath`, else
+`_.exec()` child see exactly the map. `--socket` carries `socketPath`, else
 `$BEACHCOMBER_SOCKET`, so the map cannot point the tier at another daemon.
 `--color never` goes when the render's environment sets a non-empty
 `NO_COLOR`, else `--color always`, so the colour filters draw the same bytes

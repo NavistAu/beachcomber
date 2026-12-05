@@ -9,8 +9,9 @@
 //! left as minijinja has them.
 
 use super::{UNDEFINED, is_absent};
-use minijinja::value::{Rest, Value as MjValue};
+use minijinja::value::{Rest, Value as MjValue, ValueOrKwargs};
 use minijinja::{Environment, Error, State, filters};
+use std::sync::LazyLock;
 
 /// The builtins that take an absent subject as they are: they supply a default,
 /// test truth, or show the value.
@@ -18,39 +19,53 @@ pub const EXEMPT: &[&str] = &[
     "default", "d", "bool", "tojson", "pprint", "safe", "escape", "e",
 ];
 
-/// Call `inner`, the builtin, unless its subject is absent.
-fn guarded(inner: &MjValue, state: &State, args: &[MjValue]) -> Result<MjValue, Error> {
-    match args.first() {
-        Some(subject) if is_absent(subject) => Ok(UNDEFINED),
-        _ => inner.call(state, args),
-    }
+/// An untouched environment, for the builtins minijinja registers as a
+/// crate-private variant of the public function (`replace` with `count=`,
+/// `length` and `items` checked, ...): there they are reached as registered.
+static BUILTINS: LazyLock<Environment<'static>> = LazyLock::new(Environment::new);
+
+/// Register `name` to call `inner`, the builtin, unless its subject is absent.
+fn guard(
+    jinja: &mut Environment<'_>,
+    name: &'static str,
+    inner: impl Fn(&mut State, &[MjValue]) -> Result<MjValue, Error> + Send + Sync + 'static,
+) {
+    jinja.add_filter(name, move |state: &mut State, args: Rest<ValueOrKwargs>| {
+        let args = args.into_values();
+        match args.first() {
+            Some(subject) if is_absent(subject) => Ok(UNDEFINED),
+            _ => inner(state, &args),
+        }
+    });
 }
 
 macro_rules! guard {
     ($jinja:expr, $($name:literal => $f:path),+ $(,)?) => {$(
-        {
-            let inner = MjValue::from_function($f);
-            $jinja.add_filter($name, move |state: &State, args: Rest<MjValue>| {
-                guarded(&inner, state, &args)
-            });
-        }
+        let f = MjValue::from_function($f);
+        guard($jinja, $name, move |state, args| f.call(state, args));
+    )+};
+    ($jinja:expr, builtin $($name:literal),+ $(,)?) => {$(
+        guard($jinja, $name, |_, args| BUILTINS.empty_state().apply_filter($name, args));
     )+};
 }
 
 /// Re-register minijinja's builtin filters (but those in [`EXEMPT`]) so an
 /// absent subject gives undefined.
 pub(crate) fn guard_builtins(jinja: &mut Environment<'_>) {
+    // Registered as private variants. Their state is read only for fuel (not
+    // enabled) and an undefined subject (the guard's), so another
+    // environment's state gives the same answer.
+    guard!(jinja, builtin
+        "replace", "length", "count", "dictsort", "items", "reverse",
+        "first", "last", "indent", "groupby",
+    );
+    // Registered as these public functions, called with the render's state:
+    // `map` and `select` reach its filters and tests by name.
     guard!(jinja,
         "upper" => filters::upper,
         "lower" => filters::lower,
         "title" => filters::title,
         "capitalize" => filters::capitalize,
-        "replace" => filters::replace,
-        "length" => filters::length,
-        "count" => filters::length,
-        "dictsort" => filters::dictsort,
-        "items" => filters::items,
-        "reverse" => filters::reverse,
         "trim" => filters::trim,
         "join" => filters::join,
         "split" => filters::split,
@@ -61,8 +76,6 @@ pub(crate) fn guard_builtins(jinja: &mut Environment<'_>) {
         "sum" => filters::sum,
         "attr" => filters::attr,
         "round" => filters::round,
-        "first" => filters::first,
-        "last" => filters::last,
         "min" => filters::min,
         "max" => filters::max,
         "sort" => filters::sort,
@@ -70,13 +83,11 @@ pub(crate) fn guard_builtins(jinja: &mut Environment<'_>) {
         "string" => filters::string,
         "slice" => filters::slice,
         "batch" => filters::batch,
-        "indent" => filters::indent,
         "select" => filters::select,
         "selectattr" => filters::selectattr,
         "reject" => filters::reject,
         "rejectattr" => filters::rejectattr,
         "map" => filters::map,
-        "groupby" => filters::groupby,
         "unique" => filters::unique,
         "chain" => filters::chain,
         "zip" => filters::zip,
@@ -88,7 +99,7 @@ pub(crate) fn guard_builtins(jinja: &mut Environment<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::build_pure_engine_env;
+    use crate::engine::pure_engine_env;
 
     /// Every filter the environment has, from its own debug listing, so a
     /// builtin a minijinja upgrade adds cannot slip past.
@@ -114,10 +125,7 @@ mod tests {
             "regex_replace" => vec![MjValue::from("a"), MjValue::from("b")],
             "relpath" => vec![MjValue::from("/a")],
             "hash" => vec![MjValue::from("md5")],
-            "ramp" => vec![
-                MjValue::from_serialize([50]),
-                MjValue::from_serialize(["lo", "hi"]),
-            ],
+            "ramp" => vec![MjValue::from(vec![50]), MjValue::from(vec!["lo", "hi"])],
             "pick" | "omit" => vec![MjValue::from("a")],
             "clamp" => vec![MjValue::from(0), MjValue::from(1)],
             _ => vec![],
@@ -126,8 +134,8 @@ mod tests {
 
     #[test]
     fn every_filter_returns_undefined_for_an_absent_subject() {
-        let jinja = build_pure_engine_env(Default::default());
-        let state = jinja.empty_state();
+        let jinja = pure_engine_env();
+        let mut state = jinja.empty_state();
         let names = filter_names(&jinja);
         assert!(names.len() > 40, "the listing was not read: {names:?}");
         for exempt in EXEMPT {
@@ -150,18 +158,18 @@ mod tests {
 
     #[test]
     fn the_exempt_filters_handle_an_absent_subject_themselves() {
-        let jinja = build_pure_engine_env(Default::default());
+        let jinja = pure_engine_env();
         let r = |t: &str| jinja.render_str(t, ()).unwrap();
         assert_eq!(r("{{ none | default('x', true) }}"), "x");
         assert_eq!(r("{{ missing | default('x') }}"), "x");
-        assert_eq!(r("{{ none | bool }}"), "false");
+        assert_eq!(r("{{ none | bool }}"), "False");
         assert_eq!(r("{{ none | tojson }}"), "null");
         assert_eq!(r("{{ missing | upper | default('x') }}"), "x");
     }
 
     #[test]
     fn a_present_subject_reaches_the_builtin() {
-        let jinja = build_pure_engine_env(Default::default());
+        let jinja = pure_engine_env();
         let r = |t: &str| jinja.render_str(t, ()).unwrap();
         assert_eq!(r("{{ 'ab' | upper }}"), "AB");
         assert_eq!(r("{{ [1, 2] | sum }}"), "3");
@@ -169,10 +177,61 @@ mod tests {
         assert_eq!(r("{{ 3.4 | round | int }}"), "3");
     }
 
+    /// The guarded builtins answer a present subject exactly as minijinja's
+    /// own do, the ones it registers as private variants included:
+    /// `replace(count=)`, `length`, `items`, `dictsort`, `reverse`.
+    #[test]
+    fn a_guarded_builtin_is_the_registered_one() {
+        let ours = pure_engine_env();
+        let theirs = Environment::new();
+        for t in [
+            "{{ 'aaa' | replace('a', 'b', count=1) }}",
+            "{{ 'aaa' | replace('a', 'b', 2) }}",
+            "{{ [1, 2] | length }}",
+            "{{ 'abc' | count }}",
+            "{{ {'b': 1, 'a': 2} | items | list }}",
+            "{{ {'b': 1, 'A': 2} | dictsort }}",
+            "{{ {'b': 1, 'a': 2} | dictsort(by='value', reverse=true) }}",
+            "{{ [1, 2, 3] | reverse | list }}",
+            "{{ 'abc' | reverse }}",
+            "{{ [3, 1] | first }}{{ [3, 1] | last }}",
+            "{{ 'a\nb' | indent(2, true) }}",
+            "{{ [{'k': 1}, {'k': 1}] | groupby('k') | list }}",
+        ] {
+            assert_eq!(
+                ours.render_str(t, ()).unwrap(),
+                theirs.render_str(t, ()).unwrap(),
+                "{t}"
+            );
+        }
+        let r = |t: &str| ours.render_str(t, ()).unwrap();
+        assert_eq!(r("{{ 'aaa' | replace('a', 'b', count=1) }}"), "baa");
+        assert_eq!(
+            r("{{ {'b': 1, 'a': 2} | items | list }}"),
+            "[('a', 2), ('b', 1)]"
+        );
+        for f in [
+            "replace('a', 'b', count=1)",
+            "length",
+            "count",
+            "items",
+            "dictsort",
+            "reverse",
+        ] {
+            for absent in ["none", "missing"] {
+                assert_eq!(
+                    r(&format!("{{{{ ({absent} | {f}) is undefined }}}}")),
+                    "True",
+                    "{absent} | {f}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn parsers_and_paths_read_empty_as_absent() {
-        let jinja = build_pure_engine_env(Default::default());
-        let state = jinja.empty_state();
+        let jinja = pure_engine_env();
+        let mut state = jinja.empty_state();
         for name in [
             "fromjson",
             "fromini",

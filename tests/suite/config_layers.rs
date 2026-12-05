@@ -43,6 +43,11 @@ impl Setup {
     fn write(&self, rel: &str, body: &str) {
         let path = self.xdg.join("beachcomber").join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let body = if rel.ends_with(".toml") {
+            crate::common::config::stamped(body)
+        } else {
+            body.to_string()
+        };
         std::fs::write(path, body).unwrap();
     }
 
@@ -88,7 +93,7 @@ fn get(d: &TestDaemon, key: &str) -> Option<Value> {
 
 const BASE: &str = r#"
 [daemon.providers.demo.sources.s]
-data = "{{ exec('echo base') | trim }}"
+data = "{{ _.exec('echo base') | trim }}"
 result.a = "{{ data }}-a"
 result.b = "{{ data }}-b"
 "#;
@@ -122,11 +127,11 @@ fn a_return_line_replaces_the_schedule_whole() {
             "config.toml",
             r#"
 [daemon.providers.demo.sources.plain]
-data = "{{ exec('echo p') | trim }}"
+data = "{{ _.exec('echo p') | trim }}"
 result.a = "{{ data }}"
 
 [daemon.providers.demo.sources.own]
-data = "{{ exec('echo o') | trim }}"
+data = "{{ _.exec('echo o') | trim }}"
 result.b = "{{ data }}"
 "#,
         ),
@@ -163,7 +168,7 @@ fn a_new_source_table_adds_a_source() {
             "conf.d/10-more.toml",
             r#"
 [daemon.providers.demo.sources.t]
-data = "{{ exec('echo more') | trim }}"
+data = "{{ _.exec('echo more') | trim }}"
 result.c = "{{ data }}"
 "#,
         ),
@@ -182,7 +187,7 @@ fn removing_a_file_removes_what_it_added() {
         ("config.toml", BASE),
         (
             "conf.d/10-more.toml",
-            "[daemon.providers.demo.sources.t]\ndata = \"{{ exec('echo more') | trim }}\"\n\
+            "[daemon.providers.demo.sources.t]\ndata = \"{{ _.exec('echo more') | trim }}\"\n\
              result.c = \"{{ data }}\"\n\
              [daemon.providers.demo.sources.s]\nresult.b = \"{{ data }}-more\"\n",
         ),
@@ -233,7 +238,7 @@ fn a_data_line_reads_a_put_over_another_providers_source() {
         "config.toml",
         r#"
 [daemon.providers.one.sources.s]
-data = "{{ exec('echo src') | trim }}"
+data = "{{ _.exec('echo src') | trim }}"
 result.x = "{{ data }}"
 
 [daemon.providers.two.sources.s]
@@ -264,7 +269,7 @@ fn a_data_line_reads_providers_by_plain_name() {
         "config.toml",
         r#"
 [daemon.providers.one.sources.s]
-data = "{{ exec('echo src') | trim }}"
+data = "{{ _.exec('echo src') | trim }}"
 result.x = "{{ data }}"
 
 [daemon.providers.daemon.sources.s]
@@ -292,7 +297,7 @@ fn a_data_line_reading_a_cold_provider_runs_it() {
         "config.toml",
         r#"
 [daemon.providers.up.sources.s]
-data = "{{ exec('echo upstream') | trim }}"
+data = "{{ _.exec('echo upstream') | trim }}"
 result.v = "{{ data }}"
 
 [daemon.providers.down.sources.s]
@@ -304,7 +309,7 @@ data = "{{ comb['up2'].v }}"
 result.v = "{{ data }}?"
 
 [daemon.providers.up2.sources.s]
-data = "{{ exec('echo second') | trim }}"
+data = "{{ _.exec('echo second') | trim }}"
 result.v = "{{ data }}"
 "#,
     )]);
@@ -349,7 +354,7 @@ fn data_runs_at_refresh_not_at_load() {
         "config.toml",
         r#"
 [daemon.providers.demo.sources.s]
-data = "{{ exec('echo run >> ' ~ env.HOME ~ '/count; echo hi') | trim }}"
+data = "{{ _.exec('echo run >> ' ~ env.HOME ~ '/count; echo hi') | trim }}"
 result.v = "{{ data }}"
 "#,
     )]);
@@ -406,8 +411,8 @@ fn a_root_line_picks_the_instance_and_none_is_the_home_instance() {
         "config.toml",
         r#"
 [daemon.providers.demo.sources.s]
-root = "{{ lup('marker') | dirname }}"
-data = "{{ exec('pwd') | trim }}"
+root = "{{ _.lup('marker') | dirname }}"
+data = "{{ _.exec('pwd') | trim }}"
 result.cwd = "{{ data }}"
 "#,
     )]);
@@ -458,7 +463,7 @@ fn a_source_with_no_root_line_is_the_home_instance() {
         "config.toml",
         r#"
 [daemon.providers.demo.sources.s]
-data = "{{ exec('pwd') | trim }}"
+data = "{{ _.exec('pwd') | trim }}"
 result.cwd = "{{ data }}"
 "#,
     )]);
@@ -525,8 +530,8 @@ fn root_runs_per_directory_on_first_request_and_is_cached() {
         // directory the instance answers for.
         r#"
 [daemon.providers.demo.sources.s]
-root = "{{ exec('echo run >> ' ~ env.HOME ~ '/roots; echo ' ~ env.HOME ~ '/proj') | trim }}"
-data = "{{ exec('pwd') | trim }}"
+root = "{{ _.exec('echo run >> ' ~ env.HOME ~ '/roots; echo ' ~ env.HOME ~ '/proj') | trim }}"
+data = "{{ _.exec('pwd') | trim }}"
 result.cwd = "{{ data }}"
 "#,
     )]);
@@ -572,8 +577,8 @@ fn return_decorators_register_at_instance_creation_not_at_load() {
         "config.toml",
         r#"
 [daemon.providers.demo.sources.s]
-root = "{{ lup('marker') | dirname }}"
-data = "{{ exec('pwd') | trim }}"
+root = "{{ _.lup('marker') | dirname }}"
+data = "{{ _.exec('pwd') | trim }}"
 result.cwd = "{{ data }}"
 return = "{{ result | watch('marker') | poll('1h') }}"
 "#,
@@ -609,13 +614,13 @@ fn two_config_sources_of_one_provider_root_independently() {
         "config.toml",
         r#"
 [daemon.providers.demo.sources.a]
-root = "{{ lup('ma') | dirname }}"
-data = "{{ exec('pwd') | trim }}"
+root = "{{ _.lup('ma') | dirname }}"
+data = "{{ _.exec('pwd') | trim }}"
 result.cwd_a = "{{ data }}"
 
 [daemon.providers.demo.sources.b]
-root = "{{ lup('mb') | dirname }}"
-data = "{{ exec('pwd') | trim }}"
+root = "{{ _.lup('mb') | dirname }}"
+data = "{{ _.exec('pwd') | trim }}"
 result.cwd_b = "{{ data }}"
 "#,
     )]);
@@ -654,8 +659,8 @@ fn a_config_source_walks_to_the_home_instance() {
         // The whole node is whatever `vals.json` in the working directory says.
         r#"
 [daemon.providers.demo.sources.s]
-root = "{{ lup('vals.json') | dirname }}"
-data = "{{ exec('cat vals.json 2>/dev/null || echo {}') | fromjson }}"
+root = "{{ _.lup('vals.json') | dirname }}"
+data = "{{ _.exec('cat vals.json 2>/dev/null || echo {}') | fromjson }}"
 result = "{{ data }}"
 "#,
     )]);
@@ -695,8 +700,8 @@ fn vals_config(provider: &str, nearest: bool) -> String {
     format!(
         r#"
 [daemon.providers.{provider}.sources.s]
-root = "{{{{ lup('vals.json') | dirname }}}}"
-data = "{{{{ exec('cat vals.json') | fromjson }}}}"
+root = "{{{{ _.lup('vals.json') | dirname }}}}"
+data = "{{{{ _.exec('cat vals.json') | fromjson }}}}"
 result = "{{{{ data }}}}"
 return = "{{{{ result | watch('vals.json'){decorator} }}}}"
 "#
@@ -760,7 +765,7 @@ fn a_nearest_config_source_whose_root_renders_none_has_no_instance() {
             vals_config("near", true),
             r#"
 [daemon.providers.casc.sources.s]
-root = "{{ lup('vals.json') | dirname }}"
+root = "{{ _.lup('vals.json') | dirname }}"
 data = "{{ 1 }}"
 result.z = "ran"
 "#
@@ -798,8 +803,8 @@ fn a_root_line_that_fails_to_render_fails_the_read_with_its_error() {
         "config.toml",
         r#"
 [daemon.providers.demo.sources.s]
-root = "{{ exec('false') }}"
-data = "{{ exec('pwd') | trim }}"
+root = "{{ _.exec('false') }}"
+data = "{{ _.exec('pwd') | trim }}"
 result.cwd = "{{ data }}"
 "#,
     )]);
@@ -842,7 +847,7 @@ fn a_url_source_serves_the_fetched_field() {
         &format!(
             r#"
 [daemon.providers.claude.sources.summary]
-data = "{{{{ url('{}/summary.json') | fromjson }}}}"
+data = "{{{{ _.url('{}/summary.json') | fromjson }}}}"
 result.indicator = "{{{{ data.status.indicator }}}}"
 return = "{{{{ result | poll('60s') }}}}"
 "#,
@@ -855,22 +860,38 @@ return = "{{{{ result | poll('60s') }}}}"
 
 /// `<dir>/lib<name>.<ext>`: the fixture cdylib, linked under the name
 /// `plugin('<name>', ...)` searches for.
-fn link_plugin(dir: &Path, name: &str) {
-    use crate::common::fixture::{LIB_EXT, ensure_fixture_built};
-    std::fs::create_dir_all(dir).unwrap();
-    std::os::unix::fs::symlink(
-        ensure_fixture_built(),
-        dir.join(format!("lib{name}.{LIB_EXT}")),
+/// Link the fixture as `lib<name>` in `dir`, trusted in the registry the daemon over `home`
+/// keeps (its `XDG_STATE_HOME` is `<home>/.local/state`).
+fn link_plugin(home: &Path, dir: &Path, name: &str) {
+    let lib = link_untrusted_plugin(dir, name);
+    let mut reg =
+        beachcomber::trust::Registry::load(home.join(".local/state/beachcomber/trust.json"))
+            .unwrap();
+    let c = reg.closure(&lib).unwrap();
+    reg.approve(
+        &c,
+        beachcomber::trust::How::Api {
+            note: "test".into(),
+        },
+        false,
     )
     .unwrap();
 }
 
+fn link_untrusted_plugin(dir: &Path, name: &str) -> std::path::PathBuf {
+    use crate::common::fixture::{LIB_EXT, ensure_fixture_built};
+    std::fs::create_dir_all(dir).unwrap();
+    let lib = dir.join(format!("lib{name}.{LIB_EXT}"));
+    std::os::unix::fs::symlink(ensure_fixture_built(), &lib).unwrap();
+    lib
+}
+
 const PLUGIN_SOURCE: &str = r#"
 [daemon.providers.lib.sources.s]
-data = "{{ plugin('demo', 'bc_echo_args', 'x', 2) }}"
+data = "{{ _.plugin('demo', 'bc_echo_args', 'x', 2) }}"
 result.first = "{{ data[0] }}"
 result.second = "{{ data[1] }}"
-result.sum = "{{ plugin('demo', 'bc_sum', 1, 2) }}"
+result.sum = "{{ _.plugin('demo', 'bc_sum', 1, 2) }}"
 "#;
 
 #[test]
@@ -879,7 +900,7 @@ fn a_plugin_source_serves_the_library_result() {
         "config.toml",
         &format!("[daemon.plugin]\npath = [\"~/libs\"]\n{PLUGIN_SOURCE}"),
     )]);
-    link_plugin(&setup.home.join("libs"), "demo");
+    link_plugin(&setup.home, &setup.home.join("libs"), "demo");
     let d = setup.daemon();
     assert_eq!(get(&d, "lib.first"), Some(json!("x")));
     assert_eq!(get(&d, "lib.second"), Some(json!(2)));
@@ -889,17 +910,47 @@ fn a_plugin_source_serves_the_library_result() {
 #[test]
 fn plugin_looks_in_the_config_directorys_plugins_by_default() {
     let setup = Setup::new(&[("config.toml", PLUGIN_SOURCE)]);
-    link_plugin(&setup.xdg.join("beachcomber").join("plugins"), "demo");
+    link_plugin(
+        &setup.home,
+        &setup.xdg.join("beachcomber").join("plugins"),
+        "demo",
+    );
     let d = setup.daemon();
     assert_eq!(get(&d, "lib.first"), Some(json!("x")));
+}
+
+/// A library in the config directory's own `plugins/` is code all the same: until its content
+/// is trusted it does not load, and the Source has nothing to serve.
+#[test]
+fn an_untrusted_plugin_does_not_load_even_from_the_config_directory() {
+    let setup = Setup::new(&[("config.toml", PLUGIN_SOURCE)]);
+    let lib = link_untrusted_plugin(&setup.xdg.join("beachcomber").join("plugins"), "demo");
+    let d = setup.daemon();
+    assert_eq!(get(&d, "lib.first"), None);
+
+    // Its review: each export, the lines that call it, what runs marked `!`.
+    let out = d.comb(&setup.home).arg("trust").arg(&lib).output().unwrap();
+    let review = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(2), "no terminal: refused");
+    assert!(review.contains("FUNCTION"), "{review}");
+    assert!(
+        review
+            .lines()
+            .any(|l| l.starts_with("! bc_sum") && l.contains("lib.s  result.sum")),
+        "{review}"
+    );
+    assert!(
+        review.contains("functions run inside the daemon"),
+        "{review}"
+    );
 }
 
 /// A Source whose whole node is the JSON in `vals.json` at its root, rooted at
 /// the nearest `.root` marker.
 const OBJ_SOURCE: &str = r#"
 [daemon.providers.obj.sources.s]
-root = "{{ lup('.root') | dirname }}"
-data = "{{ exec('cat vals.json') | fromjson }}"
+root = "{{ _.lup('.root') | dirname }}"
+data = "{{ _.exec('cat vals.json') | fromjson }}"
 result = "{{ data }}"
 "#;
 
@@ -952,12 +1003,12 @@ fn a_nearer_root_beats_the_home_instance_of_a_rootless_sibling_source() {
         "config.toml",
         r#"
 [daemon.providers.p.sources.a]
-root = "{{ lup('.root') | dirname }}"
-data = "{{ exec('cat a.json') | fromjson }}"
+root = "{{ _.lup('.root') | dirname }}"
+data = "{{ _.exec('cat a.json') | fromjson }}"
 result = "{{ data }}"
 
 [daemon.providers.p.sources.b]
-data = "{{ exec('cat b.json') | fromjson }}"
+data = "{{ _.exec('cat b.json') | fromjson }}"
 result = "{{ data }}"
 "#,
     )]);
@@ -992,8 +1043,8 @@ fn refresh_re_runs_every_instance_a_force_get_re_runs() {
         &format!(
             r#"
 [daemon.providers.cnt.sources.s]
-root = "{{{{ lup('.root') | dirname }}}}"
-data = "{{{{ exec('pwd >> {}; cat vals.json') | fromjson }}}}"
+root = "{{{{ _.lup('.root') | dirname }}}}"
+data = "{{{{ _.exec('pwd >> {}; cat vals.json') | fromjson }}}}"
 result = "{{{{ data }}}}"
 "#,
             count.display()
@@ -1049,8 +1100,8 @@ fn a_failing_source_in_backoff_is_skipped_not_re_run_on_every_read() {
         &format!(
             r#"
 [daemon.providers.bad.sources.s]
-root = "{{{{ exec('pwd') | trim }}}}"
-data = "{{{{ exec('pwd >> {}; false') }}}}"
+root = "{{{{ _.exec('pwd') | trim }}}}"
+data = "{{{{ _.exec('pwd >> {}; false') }}}}"
 result.x = "{{{{ data }}}}"
 return = "{{{{ result | failback('1h', 1) }}}}"
 "#,
@@ -1075,7 +1126,7 @@ return = "{{{{ result | failback('1h', 1) }}}}"
 
 #[test]
 fn the_home_instance_of_mise_watches_the_config_file_in_home() {
-    let setup = Setup::new(&[]);
+    let setup = Setup::new(&[("config.toml", "[daemon.providers.mise]\nenabled = true\n")]);
     std::fs::write(setup.home.join("mise.toml"), "").unwrap();
     let d = setup.daemon();
 
@@ -1098,12 +1149,12 @@ fn the_home_instance_of_mise_watches_the_config_file_in_home() {
 /// Two Sources of one provider, each with a field of its own.
 const TWO_SOURCES: &str = r#"
 [daemon.providers.demo.sources.one]
-data = "{{ exec('echo 1') | trim }}"
+data = "{{ _.exec('echo 1') | trim }}"
 result.a = "{{ data }}-a"
 result.b = "{{ data }}-b"
 
 [daemon.providers.demo.sources.two]
-data = "{{ exec('echo 2') | trim }}"
+data = "{{ _.exec('echo 2') | trim }}"
 result.c = "{{ data }}-c"
 "#;
 
@@ -1127,15 +1178,15 @@ fn explicit_merge_last_wins() {
         "config.toml",
         r#"
 [daemon.providers.demo]
-result = "{{ merge(sources.first(), sources.second()) }}"
+result = "{{ _.merge(sources.first(), sources.second()) }}"
 
 [daemon.providers.demo.sources.first]
-data = "{{ exec('echo f') | trim }}"
+data = "{{ _.exec('echo f') | trim }}"
 result.x = "{{ data }}"
 result.only_first = "{{ data }}"
 
 [daemon.providers.demo.sources.second]
-data = "{{ exec('echo s') | trim }}"
+data = "{{ _.exec('echo s') | trim }}"
 result.x = "{{ data }}"
 "#,
     )]);
@@ -1146,11 +1197,11 @@ result.x = "{{ data }}"
 
 const TEMPLATED: &str = r#"
 [daemon.providers.demo.sources.s]
-data = "{{ exec('echo d') | trim }}"
+data = "{{ _.exec('echo d') | trim }}"
 result.a = "{{ data }}"
 
 [daemon.providers.other.sources.s]
-data = "{{ exec('echo o') | trim }}"
+data = "{{ _.exec('echo o') | trim }}"
 result.a = "{{ data }}"
 
 [client.providers.demo]
@@ -1324,7 +1375,7 @@ fn a_field_a_result_line_drops_does_not_rerun_its_source_on_every_read() {
 result = "{{{{ {{'kept': 1}} }}}}"
 
 [daemon.providers.drop.sources.one]
-data = "{{{{ exec(['sh', '-c', 'echo run >> {} ; echo 5']) | trim }}}}"
+data = "{{{{ _.exec(['sh', '-c', 'echo run >> {} ; echo 5']) | trim }}}}"
 result.a = "{{{{ data }}}}"
 "#,
             count.display()
@@ -1435,7 +1486,7 @@ data = "{{ 2 }}"
 result.mine = "{{ data }}"
 
 [daemon.providers.layered]
-result = "{{ merge(sources) | merge(daemon.providers.gitstats.sources.repo()) }}"
+result = "{{ _.merge(sources) | merge(daemon.providers.gitstats.sources.repo()) }}"
 
 [daemon.providers.layered.sources.own]
 data = "{{ 3 }}"
@@ -1464,7 +1515,7 @@ fn a_cold_source_call_executes_once_inline() {
     let from_return = setup.home.join("from_return.count");
     let body = |count: &Path| {
         format!(
-            "{{{{ exec(['sh', '-c', 'echo run >> {} ; echo 5']) | trim }}}}",
+            "{{{{ _.exec(['sh', '-c', 'echo run >> {} ; echo 5']) | trim }}}}",
             count.display()
         )
     };
@@ -1481,7 +1532,7 @@ data = "{data_body}"
 result.v = "{{{{ data }}}}"
 
 [daemon.providers.c]
-return = "{{{{ merge(daemon.providers.d.sources.u(), daemon.providers.d.sources.u()) }}}}"
+return = "{{{{ _.merge(daemon.providers.d.sources.u(), daemon.providers.d.sources.u()) }}}}"
 
 [daemon.providers.c.sources.own]
 data = "{{{{ 1 }}}}"
@@ -1510,7 +1561,7 @@ result.w = "{{{{ data }}}}"
 /// many runs there have been.
 fn counting_source(count: &Path) -> String {
     format!(
-        "data = \"{{{{ exec(['sh', '-c', 'echo run >> {c} ; wc -l < {c}']) | trim }}}}\"\nresult.v = \"{{{{ data }}}}\"\n",
+        "data = \"{{{{ _.exec(['sh', '-c', 'echo run >> {c} ; wc -l < {c}']) | trim }}}}\"\nresult.v = \"{{{{ data }}}}\"\n",
         c = count.display()
     )
 }
@@ -1624,7 +1675,7 @@ fn a_refresh_runs_a_shared_cold_source_once() {
         &format!(
             r#"
 [daemon.providers.shared.sources.t]
-data = "{{{{ exec(['sh', '-c', 'while [ ! -e {go} ]; do sleep 0.01; done; echo run >> {count}; echo 1']) | trim }}}}"
+data = "{{{{ _.exec(['sh', '-c', 'while [ ! -e {go} ]; do sleep 0.01; done; echo run >> {count}; echo 1']) | trim }}}}"
 result.v = "{{{{ data }}}}"
 
 [daemon.providers.callers.sources.one]
@@ -1707,7 +1758,7 @@ fn a_watch_wakes_when_a_source_its_lines_call_changes() {
         &format!(
             r#"
 [daemon.providers.tick.sources.t]
-data = "{{{{ exec(['sh', '-c', 'echo run >> {}; wc -l < {}']) | trim }}}}"
+data = "{{{{ _.exec(['sh', '-c', 'echo run >> {}; wc -l < {}']) | trim }}}}"
 result.n = "{{{{ data }}}}"
 
 [daemon.providers.seen]
@@ -1741,7 +1792,7 @@ fn a_called_nearest_source_answers_from_its_nearest_root_alone() {
         &format!(
             r#"{}
 [daemon.providers.rep.sources.c]
-root = "{{{{ lup('.here') | dirname }}}}"
+root = "{{{{ _.lup('.here') | dirname }}}}"
 data = "{{{{ daemon.providers.near.sources.s() }}}}"
 result = "{{{{ data }}}}"
 
@@ -1772,7 +1823,7 @@ fn a_called_sources_own_failure_is_the_callers_miss() {
         "config.toml",
         r#"
 [daemon.providers.bad.sources.t]
-data = "{{ exec('exit 3') }}"
+data = "{{ _.exec('exit 3') }}"
 result.v = "{{ data }}"
 return = "{{ result | failback('1h', 1) }}"
 
@@ -1815,7 +1866,7 @@ fn a_call_goes_on_up_the_chain_past_an_instance_that_fails() {
         &format!(
             r#"{}
 [daemon.providers.rep.sources.c]
-root = "{{{{ lup('.here') | dirname }}}}"
+root = "{{{{ _.lup('.here') | dirname }}}}"
 data = "{{{{ daemon.providers.demo.sources.s() }}}}"
 result = "{{{{ data }}}}"
 "#,
@@ -1849,7 +1900,7 @@ fn get_force_runs_the_sources_a_providers_lines_call_again() {
         &format!(
             r#"
 [daemon.providers.tick.sources.t]
-data = "{{{{ exec(['sh', '-c', 'echo run >> {}; wc -l < {}']) | trim }}}}"
+data = "{{{{ _.exec(['sh', '-c', 'echo run >> {}; wc -l < {}']) | trim }}}}"
 result.n = "{{{{ data }}}}"
 
 [daemon.providers.seen]
@@ -1878,7 +1929,7 @@ return = "{{{{ daemon.providers.tick.sources.t() }}}}"
 /// A Source that appends a line to `count` each time it runs, and nothing else.
 fn tally_source(count: &Path) -> String {
     format!(
-        "data = \"{{{{ exec(['sh', '-c', 'echo run >> {c} ; echo 1']) | trim }}}}\"\nresult.v = \"{{{{ data }}}}\"\n",
+        "data = \"{{{{ _.exec(['sh', '-c', 'echo run >> {c} ; echo 1']) | trim }}}}\"\nresult.v = \"{{{{ data }}}}\"\n",
         c = count.display()
     )
 }
@@ -2082,7 +2133,7 @@ fn a_disabled_provider_with_a_result_of_its_own_is_still_disabled() {
             r#"
 [daemon.providers.q]
 enabled = false
-result = "{{{{ merge(sources) }}}}"
+result = "{{{{ _.merge(sources) }}}}"
 
 [daemon.providers.q.sources.s]
 {}"#,
@@ -2109,7 +2160,7 @@ enabled = false
 [daemon.providers.off.sources.s]
 {}
 [daemon.providers.caller]
-result = "{{{{ merge(sources) | merge(daemon.providers.off.sources.s()) }}}}"
+result = "{{{{ _.merge(sources) | merge(daemon.providers.off.sources.s()) }}}}"
 
 [daemon.providers.caller.sources.own]
 data = "{{{{ 2 }}}}"
@@ -2286,4 +2337,255 @@ fn introspect_providers_marks_a_disabled_provider() {
         "{off}"
     );
     assert_eq!(row("load")["disabled"], json!(false));
+}
+
+/// The `providers` row of `name` in `introspect providers`, and the verdicts.
+fn provider_row(d: &TestDaemon, name: &str) -> (Value, Value) {
+    let providers = introspect(d, "providers");
+    let row = providers["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .unwrap_or_else(|| panic!("{name} listed"))
+        .clone();
+    (row, providers["verdicts"].clone())
+}
+
+#[test]
+fn an_enabled_template_switches_a_provider_off_and_on_by_its_poll() {
+    let setup = Setup::new(&[]);
+    let flag = setup.home.join("flag");
+    let gated_count = setup.home.join("gated.count");
+    let other_count = setup.home.join("other.count");
+    setup.write(
+        "config.toml",
+        &format!(
+            r#"
+[daemon.providers.gated]
+enabled.template = "{{{{ '{flag}' | read }}}}"
+enabled.poll = "1s"
+
+[daemon.providers.gated.sources.s]
+{}
+[daemon.providers.other.sources.s]
+{}"#,
+            tally_source(&gated_count),
+            tally_source(&other_count),
+            flag = flag.display(),
+        ),
+    );
+    let d = setup.daemon();
+
+    // No flag: off from the load.
+    assert_eq!(get(&d, "gated.v"), None);
+    let (row, _) = provider_row(&d, "gated");
+    assert_eq!(
+        row["invalidation"],
+        json!("disabled (enabled.template rendered false)"),
+        "{row}"
+    );
+    assert_eq!(get(&d, "other.v"), Some(json!("1")));
+    assert_eq!(runs(&other_count), 1);
+
+    std::fs::write(&flag, "on").unwrap();
+    poll_until(
+        "the gated provider",
+        "switched on by its poll",
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+        || {
+            // The poll falls due at once: the daemon's clock moves its second.
+            d.advance(Duration::from_secs(1));
+            get(&d, "gated.v")
+        },
+        |v| *v == Some(json!("1")),
+    );
+    assert_eq!(provider_row(&d, "gated").0["disabled"], json!(false));
+
+    std::fs::remove_file(&flag).unwrap();
+    poll_until(
+        "the gated provider",
+        "switched off by its poll",
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+        || {
+            // The poll falls due at once: the daemon's clock moves its second.
+            d.advance(Duration::from_secs(1));
+            get(&d, "gated.v")
+        },
+        Option::is_none,
+    );
+    assert!(
+        warm_instances(&d, "gated").is_empty(),
+        "nothing of it is kept warm"
+    );
+
+    // Two switches later the other provider still answers from what it stored.
+    assert_eq!(get(&d, "other.v"), Some(json!("1")));
+    assert_eq!(runs(&other_count), 1, "the switches did not disturb it");
+}
+
+#[test]
+fn a_failing_enabled_template_leaves_the_provider_on_and_says_why() {
+    let setup = Setup::new(&[(
+        "config.toml",
+        "[daemon.providers.hostname]\nenabled.template = \"{{ _.fail('no check') }}\"\n",
+    )]);
+    let d = setup.daemon();
+    let (row, verdicts) = provider_row(&d, "hostname");
+    assert_eq!(row["disabled"], json!(false), "{row}");
+    assert!(
+        verdicts
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["level"] == "WARN"
+                && v["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("hostname enabled.template failed: ")
+                        && m.contains("no check"))),
+        "{verdicts}"
+    );
+}
+
+/// `p`'s row of `introspect providers`: its Source `source`.
+fn source_row(d: &TestDaemon, provider: &str, source: &str) -> Value {
+    provider_row(d, provider).0["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == source)
+        .unwrap_or_else(|| panic!("{provider}.{source} listed"))
+        .clone()
+}
+
+#[test]
+fn a_sources_enabled_template_switches_it_alone_off_and_on_by_its_poll() {
+    let setup = Setup::new(&[]);
+    let flag = setup.home.join("flag");
+    let gated_count = setup.home.join("gated.count");
+    let sibling_count = setup.home.join("sibling.count");
+    setup.write(
+        "config.toml",
+        &format!(
+            r#"
+[daemon.providers.p.sources.gated]
+enabled.template = "{{{{ '{flag}' | read }}}}"
+enabled.poll = "1s"
+{}
+[daemon.providers.p.sources.sibling]
+{}"#,
+            tally_source(&gated_count),
+            tally_source(&sibling_count).replace("result.v", "result.w"),
+            flag = flag.display(),
+        ),
+    );
+    let d = setup.daemon();
+
+    assert_eq!(get(&d, "p"), Some(json!({"w": "1"})), "off from the load");
+    let row = source_row(&d, "p", "gated");
+    assert_eq!(
+        row["invalidation"],
+        json!("disabled (enabled.template rendered false)"),
+        "{row}"
+    );
+    assert_eq!(source_row(&d, "p", "sibling")["disabled"], json!(false));
+    assert_eq!(provider_row(&d, "p").0["disabled"], json!(false));
+
+    std::fs::write(&flag, "on").unwrap();
+    poll_until(
+        "the gated Source",
+        "switched on by its poll",
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+        || {
+            // The poll falls due at once: the daemon's clock moves its second.
+            d.advance(Duration::from_secs(1));
+            get(&d, "p.v")
+        },
+        |v| *v == Some(json!("1")),
+    );
+    std::fs::remove_file(&flag).unwrap();
+    poll_until(
+        "the gated Source",
+        "switched off by its poll",
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+        || {
+            // The poll falls due at once: the daemon's clock moves its second.
+            d.advance(Duration::from_secs(1));
+            get(&d, "p.v")
+        },
+        Option::is_none,
+    );
+    assert_eq!(get(&d, "p"), Some(json!({"w": "1"})));
+    assert_eq!(
+        runs(&sibling_count),
+        1,
+        "the switches did not disturb its sibling"
+    );
+}
+
+#[test]
+fn a_disabled_source_refuses_refresh_and_force_and_a_call_of_it_is_a_miss() {
+    let setup = Setup::new(&[]);
+    let off_count = setup.home.join("off.count");
+    let on_count = setup.home.join("on.count");
+    setup.write(
+        "config.toml",
+        &format!(
+            r#"
+[daemon.providers.p.sources.off]
+enabled = false
+{}
+[daemon.providers.p.sources.on]
+{}
+[daemon.providers.q.sources.off]
+enabled = false
+{}
+[daemon.providers.caller]
+return = "{{{{ result | merge(daemon.providers.p.sources.off()) }}}}"
+
+[daemon.providers.caller.sources.own]
+data = "{{{{ 2 }}}}"
+result.mine = "{{{{ data }}}}"
+"#,
+            tally_source(&off_count),
+            tally_source(&on_count).replace("result.v", "result.w"),
+            tally_source(&off_count),
+        ),
+    );
+    let d = setup.daemon();
+    let (ok, err) = comb_status(&d, &["refresh", "p.v"]);
+    assert!(
+        !ok && err.contains("nothing to refresh: p.off is disabled"),
+        "{err}"
+    );
+    let (ok, err) = comb_status(&d, &["get", "--force", "p.v"]);
+    assert!(
+        !ok && err.contains("cannot --force disabled source p.off"),
+        "{err}"
+    );
+    let (ok, err) = comb_status(&d, &["refresh", "p"]);
+    assert!(ok, "its sibling refreshes: {err}");
+    assert_eq!(get(&d, "p"), Some(json!({"w": "1"})));
+    assert_eq!(
+        get(&d, "caller"),
+        Some(json!({"mine": 2})),
+        "the call is none"
+    );
+    assert_eq!(
+        source_row(&d, "p", "off")["invalidation"],
+        json!("disabled")
+    );
+
+    // Every Source off: a provider with no Source answering.
+    assert_eq!(get(&d, "q"), None);
+    let (ok, err) = comb_status(&d, &["refresh", "q"]);
+    assert!(
+        !ok && err.contains("nothing to refresh: q.off is disabled"),
+        "{err}"
+    );
+    assert_eq!(runs(&off_count), 0);
 }

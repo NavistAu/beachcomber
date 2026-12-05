@@ -53,7 +53,7 @@ the ffi tier reports `parse_error`.
 
 The spawned `comb` renders as the ffi tier does. A call's `opts.env` is its
 whole environment (the command runs as `env -i K=V …`, with the absolute path
-to `comb`; with no `env` it is this process's), so `env.*` and an `exec()`
+to `comb`; with no `env` it is this process's), so `env.*` and an `_.exec()`
 child see exactly the map. `--socket` carries `socket_path`, else
 `$BEACHCOMBER_SOCKET`, so the map cannot point the tier at another daemon.
 `--color never` goes when the render's environment sets a non-empty
@@ -137,7 +137,7 @@ local client = comb.connect({
   timeout_ms  = 2000,                                -- ffi transport
   connect_timeout_ms = 0,                            -- ffi transport
   autostart   = true,                                -- ffi transport
-  exec        = true,                                -- templates may call exec()
+  exec        = true,                                -- templates may call _.exec()
   library_path = '/opt/beachcomber/lib/libbeachcomber.dylib', -- ffi: as $BEACHCOMBER_LIB, the only candidate
   comb_bin     = '/opt/beachcomber/bin/comb',                 -- subprocess: override discovery
 })
@@ -153,7 +153,7 @@ library's default.
 | `timeout_ms` | 250 | How long one read or write on the socket may take. 0 is refused. |
 | `connect_timeout_ms` | 1500 | How long connecting keeps retrying a socket nobody answers yet; 0 is a single attempt. |
 | `autostart` | on | Start a daemon when none serves the auto-discovered socket. |
-| `exec` | off | Whether a template this client renders may call `exec()`; a template that calls it without the option fails with `exec() is disabled in this context`. |
+| `exec` | off | Whether a template this client renders may call `_.exec()`; a template that calls it without the option fails with `exec() is disabled in this context`. |
 
 The subprocess transport cannot bound a spawned `comb` (`io.popen` has no
 timeout, and `comb` no connect-budget flag), so `comb.connect` refuses
@@ -214,6 +214,10 @@ Write a static-data entry's value. `data = nil` (or `beachcomber.null`)
 removes the node. `opts.ttl` (e.g. `"30s"`), `opts.path` (`nil`: the
 global entry), `opts.persist` (keep the put across a daemon restart, best effort).
 
+### `Client:io(put_key, get_key, input [, opts])` → `value | nil [, error]`
+
+`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a table or JSON text; `opts` are `cwd`, `env`, `force`, `wait`, `ttl` and `persist`. Returns what `get` returns; the subprocess transport runs `comb io`. `Session:io` is the same on the session's connection.
+
 ### `Client:hello()` → `table {protocol_version, daemon_version} | nil, Error`
 ### `Client:introspect(subject [, opts])` → `table {subject, daemon} or {subject, other} | nil, Error`
 
@@ -230,7 +234,7 @@ transport only.
 
 `template_str` accepts a single `{{ expr }}` tag, or literal text/several
 tags — the former keeps the expression's natural type, the latter is
-always a string (a source with no tags at all is its literal text).
+a string, absent when its tags print only whitespace (a source with no tags at all is its literal text).
 
 ### `Client:watch(key [, opts])` → `WatchStream | nil, Error`
 
@@ -272,7 +276,7 @@ Error, and a method that answers nothing (`put`, `refresh`,
 `set_context`, `close`) returns `true`. An Error carries `kind`, a slug
 from `Error.KINDS` (the table's: the ABI's `daemon_not_running`,
 `connection_failed`, `io_error`, `parse_error`, `server_error`, `timeout`,
-`busy`, `panic`, and this SDK's own
+`protocol_mismatch`, `busy`, `panic`, and this SDK's own
 `library_not_found`, `library_symbol` and `unsupported`); `message`, the
 ABI's message as it came; and `library_version`, the loaded library's
 `bc_version()` (`nil` over `subprocess`, which loads none).

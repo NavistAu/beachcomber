@@ -3,6 +3,7 @@ package beachcomber
 import (
 	"encoding/json"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/ebitengine/purego"
 )
@@ -27,7 +28,7 @@ type Session struct {
 
 // open is the error every operation on a closed session returns.
 func (s *Session) open() error {
-	if s.handle == 0 {
+	if atomic.LoadUintptr(&s.handle) == 0 {
 		return &Error{Kind: "io_error", Message: "the session is closed", LibraryVersion: s.lib.version}
 	}
 	return nil
@@ -46,6 +47,7 @@ func (s *Session) Get(key, cwd string, env map[string]string, options ...GetOpti
 	runtime.KeepAlive(cwdBuf)
 	runtime.KeepAlive(envBuf)
 	runtime.KeepAlive(optBuf)
+	runtime.KeepAlive(s)
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +65,7 @@ func (s *Session) Refresh(key string, path string) error {
 	_, err := s.lib.call(s.lib.bcSessionRefresh, s.handle, ptrOf(keyBuf), ptrOf(pathBuf))
 	runtime.KeepAlive(keyBuf)
 	runtime.KeepAlive(pathBuf)
+	runtime.KeepAlive(s)
 	return err
 }
 
@@ -76,6 +79,7 @@ func (s *Session) SetContext(path string) error {
 	pathBuf := cBytes(path)
 	_, err := s.lib.call(s.lib.bcSessionSetContext, s.handle, ptrOf(pathBuf))
 	runtime.KeepAlive(pathBuf)
+	runtime.KeepAlive(s)
 	return err
 }
 
@@ -97,22 +101,54 @@ func (s *Session) Put(key string, data interface{}, ttl, path string, persist bo
 	runtime.KeepAlive(dataBuf)
 	runtime.KeepAlive(ttlBuf)
 	runtime.KeepAlive(pathBuf)
+	runtime.KeepAlive(s)
 	return err
+}
+
+// Io is [Client.Io]: put input, a JSON object, at putKey, then read getKey on this session's persistent connection
+// with the input bound as input in templates (comb io). input is a value
+// json.Marshal takes, or JSON text as a string or []byte. {field} in either
+// key is filled from the input's top-level string or number field; a missing
+// one fails with kind parse_error and stores nothing. Input that is not a JSON
+// object stores nothing and the read goes on. cwd addresses the put as well as
+// the read ("" is this session's directory when it has one, else the global entry). It returns what Get returns. options are [Force], [Wait],
+// [Ttl] and [Persist].
+func (s *Session) Io(putKey, getKey string, input interface{}, cwd string, env map[string]string, options ...IoOption) (interface{}, error) {
+	if err := s.open(); err != nil {
+		return nil, err
+	}
+	inBuf, err := ioInput(input)
+	if err != nil {
+		return nil, s.lib.stamp(parseError("beachcomber: marshal io input: " + err.Error()))
+	}
+	pkBuf, gkBuf, cwdBuf, envBuf, optBuf := cBytes(putKey), cBytes(getKey), optBytes(cwd), jsonMapBytes(env), getOptionsBytes(options)
+	data, err := s.lib.call(s.lib.bcSessionIo, s.handle, ptrOf(pkBuf), ptrOf(gkBuf), ptrOf(inBuf), ptrOf(cwdBuf), ptrOf(envBuf), ptrOf(optBuf))
+	runtime.KeepAlive(pkBuf)
+	runtime.KeepAlive(gkBuf)
+	runtime.KeepAlive(inBuf)
+	runtime.KeepAlive(cwdBuf)
+	runtime.KeepAlive(envBuf)
+	runtime.KeepAlive(optBuf)
+	runtime.KeepAlive(s)
+	if err != nil {
+		return nil, err
+	}
+	v, err := decodeValue(data)
+	return v, s.lib.stamp(err)
 }
 
 // Close closes and frees the underlying session handle. Every later
 // operation on it fails with kind io_error; Close itself is idempotent.
 func (s *Session) Close() error {
-	if s.handle != 0 {
-		purego.SyscallN(s.lib.bcSessionClose, s.handle)
-		s.handle = 0
+	if h := atomic.SwapUintptr(&s.handle, 0); h != 0 {
+		purego.SyscallN(s.lib.bcSessionClose, h)
 		runtime.SetFinalizer(s, nil)
 	}
 	return nil
 }
 
 func (s *Session) finalize() {
-	if s.handle != 0 {
-		purego.SyscallN(s.lib.bcSessionClose, s.handle)
+	if h := atomic.SwapUintptr(&s.handle, 0); h != 0 {
+		purego.SyscallN(s.lib.bcSessionClose, h)
 	}
 }

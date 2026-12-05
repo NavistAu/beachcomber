@@ -10,16 +10,19 @@
 //!
 //! The items live in modules by what they work on: [`style`] (colour, text),
 //! [`number`] (numbers shown), [`data`] (objects and lists), [`path`] (path text), [`fs`] (files) and
-//! [`parse`] (text to data), [`icons`] (Nerd Fonts glyphs), [`memo`] (a leaf's memo). `exec` is bound to a
+//! [`parse`] (text to data), [`icons`] (Nerd Fonts glyphs), [`memo`] (a leaf's memo), [`check`] (`which`, `pgrep`, `listening`), [`host`] (`_.os`, `_.net`). `exec` is bound to a
 //! render's process rules and lives in [`crate::engine`]; `url` and `plugin`
 //! live in the daemon.
 
 pub mod absent;
 pub mod bar;
+pub mod check;
 pub mod data;
 pub mod fs;
 pub mod hash;
+pub mod host;
 pub mod icons;
+pub mod log;
 pub mod measure;
 pub mod memo;
 pub mod number;
@@ -29,9 +32,10 @@ pub mod spark;
 pub mod style;
 pub mod time;
 
-use crate::engine::{EngineCtx, op_error};
-use minijinja::value::{Kwargs, Rest, Value as MjValue};
-use minijinja::{Environment, Error};
+use crate::engine::op_error;
+use minijinja::value::{Enumerator, Kwargs, Object, ObjectRepr, Rest, Value as MjValue};
+use minijinja::{Environment, Error, State};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// What an item reads, and so where it may run.
@@ -64,6 +68,9 @@ pub enum Surface {
     Provider,
     /// The decorator render of a Source's `return`.
     Decorator,
+    /// A provider's `enabled.template`: polled in the daemon, so it may read
+    /// files and the clock but runs nothing.
+    Check,
 }
 
 impl Tier {
@@ -79,6 +86,7 @@ impl Tier {
                     Tier::Clock | Tier::Io | Tier::Exec,
                     Surface::Client | Surface::Source
                 )
+                | (Tier::Clock | Tier::Io, Surface::Check)
                 | (Tier::Memo, Surface::Client)
                 | (Tier::Daemon, Surface::Source)
         )
@@ -90,8 +98,10 @@ impl Tier {
 pub enum Form {
     Filter,
     Function,
-    /// Both spellings of one item (`merge`, `exec`).
+    /// Both spellings of one item (`merge`, `exec`, `execa`).
     Both,
+    /// A value under `_`, read and not called (`_.os.name`, `_.net.route`).
+    Value,
 }
 
 /// One entry of the library.
@@ -99,8 +109,9 @@ pub struct Item {
     pub name: &'static str,
     pub form: Form,
     pub tier: Tier,
-    /// Installs the item into an environment, bound to the render's `ctx`.
-    add: fn(&mut Environment<'_>, &Arc<EngineCtx>),
+    /// Installs the item into an environment. What it reads of the render is
+    /// the render's context at the call ([`crate::engine::ctx`]).
+    add: fn(&mut Environment<'_>),
 }
 
 macro_rules! item {
@@ -146,10 +157,15 @@ pub const ITEMS: &[Item] = &[
     item!("dirname", Filter, Pure, path::add_dirname),
     item!("pluck", Filter, Pure, data::add_pluck),
     item!("merge", Both, Pure, data::add_merge),
+    item!("log", Function, Pure, log::add_log),
+    item!("fail", Function, Pure, log::add_fail),
     item!("map", Filter, Pure, data::add_map),
     item!("pick", Filter, Pure, data::add_pick),
     item!("omit", Filter, Pure, data::add_omit),
     item!("clamp", Filter, Pure, data::add_clamp),
+    item!("truthy", Filter, Pure, data::add_truthy),
+    // Read once per process, so it is the same on every read.
+    item!("os", Value, Pure, host::add_os),
     item!("now", Function, Clock, time::add_now),
     item!("strftime", Filter, Clock, time::add_strftime),
     item!("fromiso", Filter, Clock, time::add_fromiso),
@@ -168,7 +184,12 @@ pub const ITEMS: &[Item] = &[
     item!("realpath", Filter, Io, fs::add_realpath),
     item!("glob", Filter, Io, fs::add_glob),
     item!("lup", Function, Io, fs::add_lup),
+    item!("which", Filter, Io, check::add_which),
+    item!("pgrep", Filter, Io, check::add_pgrep),
+    item!("listening", Filter, Io, check::add_listening),
+    item!("net", Value, Io, host::add_net),
     item!("exec", Both, Exec, crate::engine::add_exec),
+    item!("execa", Both, Exec, crate::engine::add_execa),
     item!("watch", Filter, Memo, memo::add_watch),
     item!("ttl", Filter, Memo, memo::add_ttl),
     item!("cache", Filter, Memo, memo::add_cache),
@@ -182,10 +203,102 @@ pub fn item(name: &str) -> Option<&'static Item> {
 }
 
 /// Install every item of `tier` into `env`.
-pub(crate) fn install(env: &mut Environment<'_>, ctx: &Arc<EngineCtx>, tier: Tier) {
+pub(crate) fn install(env: &mut Environment<'_>, tier: Tier) {
     for item in ITEMS.iter().filter(|i| i.tier == tier) {
-        (item.add)(env, ctx);
+        (item.add)(env);
     }
+}
+
+/// Every item called as a function, or read as a value, reached through `_`
+/// only: `_.lup(...)`, `_.log.warn(...)`, `_.os.name`. A bare name in a
+/// template is a provider; a filter form (`| exec`, `| merge`) stays bare,
+/// filters having names of their own.
+pub fn functions() -> impl Iterator<Item = &'static Item> {
+    ITEMS.iter().filter(|i| i.form != Form::Filter)
+}
+
+/// The `_` global: the library's functions, by name, and on a line whose
+/// context says more of itself (`_.name`), that too. A method call runs the
+/// function of that name.
+#[derive(Debug, Clone, Default)]
+pub struct Underscore {
+    functions: Arc<BTreeMap<String, MjValue>>,
+    own: BTreeMap<String, MjValue>,
+}
+
+impl Object for Underscore {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Map
+    }
+
+    fn get_value(self: &Arc<Self>, key: &MjValue) -> Option<MjValue> {
+        let key = key.as_str()?;
+        self.own
+            .get(key)
+            .or_else(|| self.functions.get(key))
+            .cloned()
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        let keys: Vec<MjValue> = self
+            .own
+            .keys()
+            .chain(self.functions.keys())
+            .map(|k| MjValue::from(k.as_str()))
+            .collect();
+        Enumerator::Values(keys)
+    }
+
+    fn call_method(
+        self: &Arc<Self>,
+        state: &mut State<'_, '_>,
+        method: &str,
+        args: &[MjValue],
+    ) -> Result<MjValue, Error> {
+        match self.functions.get(method) {
+            Some(function) => function.call(state, args),
+            None => Err(op_error(format!("_.{method} is unknown"))),
+        }
+    }
+}
+
+/// Move each function `env` holds as a bare global under its `_`, which is
+/// made when there is none. A builder calls it after installing, and again
+/// after it adds or replaces one (the daemon's `url`, a provider's `merge`).
+pub fn gather(env: &mut Environment<'_>) {
+    let mut gathered = underscore_of(env)
+        .map(|u| (*u.functions).clone())
+        .unwrap_or_default();
+    for item in functions() {
+        let found = env.globals().find(|(n, _)| *n == item.name).map(|(_, v)| v);
+        if let Some(value) = found {
+            env.remove_global(item.name);
+            gathered.insert(item.name.to_string(), value);
+        }
+    }
+    env.add_global(
+        "_",
+        MjValue::from_object(Underscore {
+            functions: Arc::new(gathered),
+            own: BTreeMap::new(),
+        }),
+    );
+}
+
+fn underscore_of(env: &Environment<'_>) -> Option<Underscore> {
+    let (_, value) = env.globals().find(|(n, _)| *n == "_")?;
+    value.downcast_object_ref::<Underscore>().cloned()
+}
+
+/// `env`'s `_` with `own` besides: a line's context binds it as `_`, which
+/// hides the global, so it carries the functions too.
+pub fn underscore_with(env: &Environment<'_>, own: &[(&str, MjValue)]) -> MjValue {
+    let mut u = underscore_of(env).unwrap_or_default();
+    u.own = own
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
+    MjValue::from_object(u)
 }
 
 /// The first item `used` reports a use of that `surface` may not call.
@@ -197,20 +310,20 @@ pub fn first_refused(surface: Surface, used: impl Fn(&str) -> bool) -> Option<&'
 
 /// A client has no `url` or `plugin`: it says why, rather than "unknown
 /// function". The daemon's environment replaces both.
-fn add_url_refusal(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+fn add_url_refusal(env: &mut Environment<'_>) {
     env.add_function(
         "url",
         |_: Rest<MjValue>, _: Kwargs| -> Result<MjValue, Error> {
-            Err(op_error("url() runs only in a Source's lines"))
+            Err(op_error("_.url() runs only in a Source's lines"))
         },
     );
 }
 
-fn add_plugin_refusal(env: &mut Environment<'_>, _: &Arc<EngineCtx>) {
+fn add_plugin_refusal(env: &mut Environment<'_>) {
     env.add_function(
         "plugin",
         |_: Rest<MjValue>, _: Kwargs| -> Result<MjValue, Error> {
-            Err(op_error("plugin() runs only in a Source's lines"))
+            Err(op_error("_.plugin() runs only in a Source's lines"))
         },
     );
 }
@@ -278,8 +391,8 @@ pub(crate) fn text(name: &str, v: &MjValue) -> Result<String, Error> {
     use minijinja::value::ValueKind;
     match v.kind() {
         ValueKind::String => Ok(v.as_str().unwrap_or_default().to_string()),
-        ValueKind::Number => Ok(v.to_string()),
-        ValueKind::Bool => Ok(if v.is_true() { "true" } else { "false" }.to_string()),
+        // A bool reads `True`/`False`, as minijinja's own `~` and `string` print it.
+        ValueKind::Number | ValueKind::Bool => Ok(v.to_string()),
         ValueKind::Seq | ValueKind::Iterable => {
             Err(op_error(format!("{name}(): expected text, not a list")))
         }
@@ -300,8 +413,8 @@ pub(crate) fn number(name: &str, what: &str, v: &MjValue) -> Result<f64, Error> 
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use crate::engine::{EngineCtx, build_engine_env};
-    use minijinja::Value as MjValue;
+    use crate::engine::{EngineCtx, engine_env, with_ctx};
+    use minijinja::value::{Serde, Value as MjValue};
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -317,22 +430,24 @@ pub(crate) mod testing {
     }
 
     pub fn eval_in(ctx: Arc<EngineCtx>, expr: &str) -> Result<String, String> {
-        let env = build_engine_env(ctx);
+        let env = engine_env();
         let compiled = env.compile_expression(expr).map_err(|e| e.to_string())?;
-        let value = compiled
-            .eval(MjValue::from_serialize(serde_json::json!({})))
-            .map_err(|e| e.to_string())?;
+        let value = with_ctx(ctx, || {
+            compiled.eval(MjValue::from(Serde(serde_json::json!({}))))
+        })
+        .map_err(|e| e.to_string())?;
         Ok(value.to_string())
     }
 
     /// The expression's value as compact JSON (keys sorted).
     pub fn eval_json(expr: &str) -> String {
-        let env = build_engine_env(ctx_with(&[], None));
-        let value = env
-            .compile_expression(expr)
-            .unwrap()
-            .eval(MjValue::from_serialize(serde_json::json!({})))
-            .unwrap();
+        let value = with_ctx(ctx_with(&[], None), || {
+            engine_env()
+                .compile_expression(expr)
+                .unwrap()
+                .eval(MjValue::from(Serde(serde_json::json!({}))))
+                .unwrap()
+        });
         serde_json::to_string(&value).unwrap()
     }
 
@@ -353,7 +468,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{build_engine_env, build_pure_engine_env};
+    use crate::engine::{engine_env, pure_engine_env};
     use minijinja::ErrorKind;
 
     fn has_filter(env: &Environment<'_>, name: &str) -> bool {
@@ -362,14 +477,19 @@ mod tests {
             .map_or_else(|e| e.kind() != ErrorKind::UnknownFilter, |_| true)
     }
 
+    /// Whether `env`'s `_` has `name`; no function is a bare global.
     fn has_function(env: &Environment<'_>, name: &str) -> bool {
-        env.globals().any(|(n, _)| n == name)
+        assert!(!env.globals().any(|(n, _)| n == name), "{name} is bare");
+        env.globals()
+            .find(|(n, _)| *n == "_")
+            .and_then(|(_, u)| u.get_attr(name).ok())
+            .is_some_and(|f| !f.is_undefined())
     }
 
     fn present(env: &Environment<'_>, item: &Item) -> bool {
         match item.form {
             Form::Filter => has_filter(env, item.name),
-            Form::Function => has_function(env, item.name),
+            Form::Function | Form::Value => has_function(env, item.name),
             Form::Both => has_filter(env, item.name) && has_function(env, item.name),
         }
     }
@@ -377,15 +497,15 @@ mod tests {
     fn absent(env: &Environment<'_>, item: &Item) -> bool {
         match item.form {
             Form::Filter => !has_filter(env, item.name),
-            Form::Function => !has_function(env, item.name),
+            Form::Function | Form::Value => !has_function(env, item.name),
             Form::Both => !has_filter(env, item.name) && !has_function(env, item.name),
         }
     }
 
     #[test]
     fn every_item_is_on_its_surfaces_and_refused_elsewhere() {
-        let pure = build_pure_engine_env(Default::default());
-        let client = build_engine_env(Default::default());
+        let pure = pure_engine_env();
+        let client = engine_env();
         for item in ITEMS {
             // The pure builder is the provider and decorator surfaces.
             for surface in [Surface::Provider, Surface::Decorator] {
@@ -407,13 +527,13 @@ mod tests {
                     assert!(!item.tier.available(Surface::Client));
                     assert!(item.tier.available(Surface::Source), "{}", item.name);
                     let err = client
-                        .compile_expression(&format!("{}()", item.name))
+                        .compile_expression(&format!("_.{}()", item.name))
                         .unwrap()
                         .eval(())
                         .unwrap_err()
                         .to_string();
                     assert!(
-                        err.contains(&format!("{}() runs only in a Source's lines", item.name)),
+                        err.contains(&format!("_.{}() runs only in a Source's lines", item.name)),
                         "{err}"
                     );
                 }
@@ -471,8 +591,8 @@ mod tests {
             ("hash", "'x' | hash('nope')"),
             ("b64encode", "[1] | b64encode"),
             ("b64decode", "'!' | b64decode"),
-            ("spark", "spark(5)"),
-            ("icon", "icon('nope')"),
+            ("spark", "_.spark(5)"),
+            ("icon", "_.icon('nope')"),
             ("ramp", "1 | ramp([2, 1], [1, 2, 3])"),
             ("pct", "'x' | pct"),
             ("compact", "'x' | compact"),
@@ -480,15 +600,20 @@ mod tests {
             ("pick", "[1] | pick('a')"),
             ("omit", "[1] | omit('a')"),
             ("clamp", "'x' | clamp(0, 1)"),
+            ("truthy", "'maybe' | truthy"),
             ("fromjson", "'{' | fromjson"),
             ("fromini", "[1] | fromini"),
             ("read", "[1] | read"),
-            ("lup", "lup('x', files=true, dirs=true)"),
-            ("bar", "bar(-1)"),
-            ("exec", "exec(1)"),
+            ("lup", "_.lup('x', files=true, dirs=true)"),
+            ("bar", "_.bar(-1)"),
+            ("exec", "_.exec(1)"),
+            ("execa", "_.execa(1)"),
             ("cache", "1 | cache"),
             ("watch", "1 | watch"),
             ("ttl", "1 | ttl"),
+            ("which", "[1] | which"),
+            ("pgrep", "'(' | pgrep(regex=true)"),
+            ("listening", "'nope' | listening"),
         ] {
             let err = eval(bad).unwrap_err();
             let why = err.strip_prefix("invalid operation: ").unwrap_or(&err);
@@ -522,7 +647,7 @@ mod tests {
 
     #[test]
     fn minijinja_builtins_still_work_on_the_pure_env() {
-        let env = build_pure_engine_env(Default::default());
+        let env = pure_engine_env();
         let out = env
             .render_str(
                 "{{ missing | default('fallback') }} {{ s | upper }}",

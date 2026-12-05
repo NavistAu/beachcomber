@@ -18,8 +18,8 @@ comb get deploy
 ```
 
 ```
-build=412
-env=staging
+build  412
+env    staging
 ```
 
 The data is JSON. At the provider's root it must be an object; below it, any JSON value:
@@ -31,6 +31,29 @@ comb put deploy '[1,2]'
 ```
 error: deploy: put data at the root must be an object
 ```
+
+## From stdin
+
+A program that prints JSON can feed `put` directly: `-` for the data reads it from stdin.
+
+```sh
+some-tool --json | comb put --global tool -
+```
+
+The read is bounded, so a host that never closes stdin cannot hang the call: at most 1 MB, and EOF within 1 second, or
+the put fails and says which bound it hit.
+
+Some hosts hand a fresh process a blob on stdin every second and show what it prints: Claude Code's statusline, a
+status-bar script. `comb io` puts the blob and reads a render of it in one call, the key filled from the blob:
+
+```sh
+comb io 'claude_statusline.{session_id}' claude.statusline
+```
+
+The blob is put at `claude_statusline.<its session_id>`, global, and then `claude.statusline` is read: an ordinary client
+template, which reads what was put as `comb.claude_statusline` and the blob itself as `input`
+(`{{ input.session_id }}`). `comb get claude.statusline --stdin 'claude_statusline.{session_id}'` is the same call. See
+[`comb io`](../reference/cli-commands.md#comb-io-put-key-get-key).
 
 ## Where a value applies
 
@@ -67,7 +90,7 @@ comb get deploy -f json
 
 ## Values that expire
 
-`--ttl` gives a value a lifetime: it is valid for that long, kept for one more step, then removed. Each `put` renews it,
+`--ttl` gives a value a lifetime: it is live for that long, kept (stale) for as long again, then removed. Reads don't renew it; each `put` does,
 which suits a heartbeat:
 
 ```sh
@@ -78,6 +101,10 @@ comb get job.state        # (nothing: the value has expired)
 ```
 
 The ttl is whole seconds, at least `1s`.
+
+A put that repeats the value already there, with the same ttl, only renews it: watchers are not woken, a template's
+cached result stays, and a `--persist` put is not written to disk again. A heartbeat or a statusline can put every
+second at no cost to what watches it.
 
 ## Over a Source's value
 

@@ -33,11 +33,11 @@ a file, and `fromjson`, `fromtoml`, `fromyaml` and `fromini` turn its text into 
 
 ```shell-session
 $ cd ~/code/shop/web
-$ comb eval "{{ lup('package.json') }}"
+$ comb eval "{{ _.lup('package.json') }}"
 /home/you/code/shop/package.json
-$ comb eval "{{ (lup('package.json') | read | fromjson).version }}"
+$ comb eval "{{ (_.lup('package.json') | read | fromjson).version }}"
 1.5.0
-$ comb eval "{{ lup('package.json') | dirname | basename }}"
+$ comb eval "{{ _.lup('package.json') | dirname | basename }}"
 shop
 ```
 
@@ -50,14 +50,15 @@ reading it.
 with no shell involved:
 
 ```shell-session
-$ comb eval "{{ exec('uname -s') | trim }}"
+$ comb eval "{{ _.exec('uname -s') | trim }}"
 Darwin
-$ comb eval "{{ exec(['echo', 'hi']) | trim }}"
+$ comb eval "{{ _.exec(['echo', 'hi']) | trim }}"
 hi
 ```
 
-`trim` takes off the newline the command printed at the end. A command that fails is an error you'll see; add
-`or 'fallback'` after it if failing is normal.
+`trim` takes off the newline the command printed at the end. A command that fails is an error you'll see, and `or`
+does not catch it. If failing is normal, make the command succeed (`'cmd 2>/dev/null || true'`) and add
+`or 'fallback'` for its empty output.
 
 ## Fetch from the web
 
@@ -91,9 +92,9 @@ The colour depth follows your terminal (`COLORTERM`, then `TERM`), and `--color 
 ```shell-session
 $ comb eval "{{ 3725 | duration }}"
 1h2m
-$ comb eval "{{ (now() - 11520) | ago }}"
+$ comb eval "{{ (_.now() - 11520) | ago }}"
 3h12m ago
-$ comb eval "{{ now() | strftime('%H:%M') }}"
+$ comb eval "{{ _.now() | strftime('%H:%M') }}"
 09:41
 $ comb eval "{{ 1288490188 | bytes }} {{ 56789 | compact }}"
 1.2G 57k
@@ -106,20 +107,39 @@ $ comb eval "{{ battery.percent | ramp([20, 50], ['low', 'mid', 'high']) }}"
 high
 ```
 
+## Booleans and structured text
+
+Build JSON with `tojson`, not by joining strings: `{{ {'branch': git.branch} | tojson }}` quotes and escapes for you,
+and a hand-joined `'{"branch": "' ~ git.branch ~ '"}'` breaks on the first quote. The same goes for TOML and shell text.
+
+Test a boolean as a boolean: `{% if git.dirty %}` or `git.dirty is true`, never `git.dirty ~ '' == 'true'`. As of 0.11 a
+bool prints as `True` or `False`, and `none` as `None`, wherever it becomes text (`~`, `string`, `join`), so a
+comparison against `'true'` no longer matches.
+
+To read a bool-like string, such as an environment variable or a command's output, use `truthy`:
+
+```shell-session
+$ DEBUG=Yes comb eval "{% if env.DEBUG | truthy %}debug{% endif %}"
+debug
+```
+
+It reads `true`, `1`, `yes` and `on` as true and `false`, `0`, `no`, `off` and empty as false, in any case, and any
+other text is an error. A missing value stays missing.
+
 ## Icons and bars
 
 `icon` gives a [Nerd Fonts](https://www.nerdfonts.com/cheat-sheet) glyph by name, and `file_icon` the glyph for a
 kind of file. You need a Nerd Font in your terminal to see them:
 
 ```text
-{{ icon('dev-git') }} {{ git.branch }}
-{{ file_icon('package.json') }} {{ pkg.version }}
+{{ _.icon('dev-git') }} {{ git.branch }}
+{{ _.file_icon('package.json') }} {{ pkg.version }}
 ```
 
 `bar` draws a fixed-width bar, for things like a battery or disk usage:
 
 ```text
-{{ bar(10, {'value': battery.percent / 100, 'colour': 'green'}) }}
+{{ _.bar(10, {'value': battery.percent / 100, 'colour': 'green'}) }}
 ```
 
 ## When a value is missing

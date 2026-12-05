@@ -42,7 +42,12 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
   }
 
   before(async () => {
-    daemon = await spawnDaemon();
+    daemon = await spawnDaemon(
+      '[client.providers.mapexec]\n' +
+        'template.v = """{{ _.exec(\'echo "$MARK"\') | trim }}"""\n' +
+        '[client.providers.badex]\n' +
+        'template.ex = \'{{ _.exec("definitely-missing-cmd-4f2a") }}\'\n',
+    );
     // The `comb` children this transport spawns read the config under
     // $HOME/$XDG_CONFIG_HOME (a config-file `socket_path` beats
     // $BEACHCOMBER_SOCKET), so they get the daemon's dirs, not the
@@ -72,7 +77,7 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
       {
         bad: '{{ bad.bad }}',
         cyc: '{{ bad.cyc }}',
-        ex: '{{ exec("definitely-missing-cmd-4f2a") }}',
+        ex: '{{ _.exec("definitely-missing-cmd-4f2a") }}',
         grp: { leaf: '{{ bad.grp.leaf }}' },
       },
       '/tmp',
@@ -128,7 +133,7 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
 
   it('no path reads the global entry', async () => {
     assert.equal(await get('spg.g'), 1);
-    assert.equal(lastArgv(), 'get -f json spg.g --global');
+    assert.equal(lastArgv(), 'get -f json --global -- spg.g');
   });
 
   it("an ancestor's put is read from a child path (the directory chain)", async () => {
@@ -141,30 +146,30 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
 
   it('a key is asked alone, in one spawn', async () => {
     assert.equal(await get('sp.n', '/tmp'), 1);
-    assert.equal(lastArgv(), 'get -f json sp.n --path /tmp');
+    assert.equal(lastArgv(), 'get -f json --path /tmp -- sp.n');
   });
 
   it('a facet key reads the layer as stored', async () => {
     assert.equal(await get('sp:put.n', '/tmp'), 1);
-    assert.equal(lastArgv(), 'get -f json sp:put.n --path /tmp');
+    assert.equal(lastArgv(), 'get -f json --path /tmp -- sp:put.n');
     assert.equal(await get('sp:template.t', '/tmp'), '{{ 1 + 1 }}');
   });
 
   it('a colon below the provider segment is part of the field, and misses', async () => {
     assert.equal(await get('sp.n:age', '/tmp'), null);
-    assert.equal(lastArgv(), 'get -f json sp.n:age --path /tmp');
+    assert.equal(lastArgv(), 'get -f json --path /tmp -- sp.n:age');
   });
 
   it('a bracketed key keeps its brackets', async () => {
     assert.equal(await get("sp['o'].k", '/tmp'), 'v');
-    assert.equal(lastArgv(), "get -f json sp['o'].k --path /tmp");
+    assert.equal(lastArgv(), "get -f json --path /tmp -- sp['o'].k");
   });
 
   it('the wait reaches the CLI as --wait, as given', async () => {
     assert.equal(await get('sp.n', '/tmp', false, '50ms'), 1);
-    assert.equal(lastArgv(), 'get -f json sp.n --path /tmp --wait=50ms');
+    assert.equal(lastArgv(), 'get -f json --path /tmp --wait=50ms -- sp.n');
     assert.equal(await get('sp.n', '/tmp', false, 'forever'), 1);
-    assert.equal(lastArgv(), 'get -f json sp.n --path /tmp --wait=forever');
+    assert.equal(lastArgv(), 'get -f json --path /tmp --wait=forever -- sp.n');
   });
 
   it("a wait comb cannot read is the library's parse_error, in its words", async () => {
@@ -185,12 +190,12 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
       () => get('sp.n', '/tmp', true),
       (err: unknown) => err instanceof ServerError && err.message.startsWith('cannot --force static namespace'),
     );
-    assert.equal(lastArgv(), 'get -f json sp.n --path /tmp --force');
+    assert.equal(lastArgv(), 'get -f json --path /tmp --force -- sp.n');
   });
 
   it('the global flags a get spawns with are --socket, --color and --no-exec', async () => {
     assert.equal(await get('sp.n', '/tmp'), 1);
-    assert.equal(lastCall(), `--socket ${daemon.sockPath} --color always --no-exec get -f json sp.n --path /tmp`);
+    assert.equal(lastCall(), `--socket ${daemon.sockPath} --color always --no-exec get -f json --path /tmp -- sp.n`);
   });
 
   it('the map is the template env: a map-only variable hits, a host-only one misses', async () => {
@@ -208,7 +213,6 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
   });
 
   it("an exec child sees the map's variables", async () => {
-    await put('mapexec:template', { v: '{{ exec(\'echo "$MARK"\') | trim }}' }, '/tmp');
     const execHandle = tp.newClient({ socketPath: daemon.sockPath, timeoutMs: 5000, exec: true });
     try {
       const map = JSON.stringify({ MARK: 'from-map', PATH: '/usr/bin:/bin' });
@@ -220,7 +224,7 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
   });
 
   it('with exec off the call fails with exec() is disabled', async () => {
-    await put('noexec:template', { v: "{{ exec('echo hi') }}" }, '/tmp');
+    await put('noexec:template', { v: "{{ _.exec('echo hi') }}" }, '/tmp');
     await assert.rejects(
       () => get('noexec.v', '/tmp'),
       (err: unknown) => err instanceof ServerError && /exec\(\) is disabled/.test(err.message),
@@ -296,13 +300,13 @@ describe('subprocess transport get against a real daemon', { skip }, () => {
     );
   });
 
-  it("a failed exec() is a ServerError, never a transport kind", async () => {
+  it("a failed _.exec() is a ServerError, never a transport kind", async () => {
     // The CLI's message names a missing file; that must not read as the
     // daemon being unreachable — the daemon answered.
     const execHandle = tp.newClient({ socketPath: daemon.sockPath, timeoutMs: 5000, exec: true });
     try {
       await assert.rejects(
-        async () => unwrap(await tp.get(execHandle, 'bad.ex', '/tmp', undefined, 0)),
+        async () => unwrap(await tp.get(execHandle, 'badex.ex', '/tmp', undefined, 0)),
         (err: unknown) => err instanceof ServerError && /definitely-missing-cmd-4f2a/.test(err.message),
       );
     } finally {

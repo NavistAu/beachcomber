@@ -14,6 +14,10 @@
 //! - `[client.providers.<p>] macro.<name>` is a macro library: a string, under
 //!   a name the name rule allows. Each is kept ([`Seeded::macros`]) for the
 //!   seeding to lint and write at `<p>:macro`.
+//! - `[client.providers.<p>] var.<name>` is a binding the provider's templates
+//!   read bare: a string under a name [`var_name_error`] allows, kept
+//!   ([`Seeded::vars`]) for the seeding to lint and write at
+//!   `<p>:template.var.<name>`. `[client.providers._]` holds only `var`.
 //! - `[daemon.providers.<p>.cache._] decay` seeds `<p>:cache`, an integer from
 //!   1 to [`MAX_DECAY`]; the abstract provider `_` seeds `*:cache`, the
 //!   prototype every provider without its own falls back to.
@@ -22,9 +26,12 @@
 //! `result` and `return`, each a jinja line (what they mean, and the load
 //! errors that need the composed tree, are [`crate::shape::provider`]'s).
 //! `enabled = false` is a bool on a named provider: sugar for the empty
-//! `result`, so a provider that produces nothing and runs no Source.
+//! `result`, so a provider that produces nothing and runs no Source. Or
+//! `enabled` is a table, `template` (a check, [`crate::provider::gate`]) and
+//! `poll`; on `_` only `poll`.
 //! `[daemon.providers.<p>.sources.<s>]` is fenced here too (`root`, `data`,
-//! `result`, `return`, each a jinja line); what a Source means is
+//! `result`, `return`, each a jinja line, and `enabled` as a provider's, only
+//! `enabled.poll` on a `_`); what a Source means is
 //! [`crate::shape::build`]'s, from the composed tree.
 //!
 //! `[daemon.plugin] path` is checked here too, though nothing is seeded from it:
@@ -39,7 +46,15 @@
 
 use crate::config::{Config, LOG_LEVELS, duration_value, log_level_filter};
 use crate::scheduler::lifecycle::{MAX_DECAY, decay_error};
+use libbeachcomber::duration::{refuse_below, refuse_parse, whole_seconds};
 use std::path::Path;
+
+/// A config value as the text the refusal quotes: a string without its quotes.
+fn duration_text(value: &toml::Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_string)
+}
 
 /// What one layer seeds, and what is wrong with it.
 #[derive(Debug, Default)]
@@ -54,6 +69,38 @@ pub struct Seeded {
     /// `(provider, libraries)`: each provider's macro libraries that are a
     /// string under a name the name rule allows, by name.
     pub macros: Vec<(String, serde_json::Map<String, serde_json::Value>)>,
+    /// `(provider, vars)`: each provider's `var.<name>` bindings that are a
+    /// string under a name [`var_name_error`] allows, by name. `_` is the
+    /// prototype, whose vars every provider sees.
+    pub vars: Vec<(String, serde_json::Map<String, serde_json::Value>)>,
+}
+
+/// The node a provider's `var.<name>` bindings are seeded at in its
+/// `:template` tree, `<p>:template.var.<name>`: reserved there, so no
+/// template field is called it.
+pub const VAR_NODE: &str = libbeachcomber::resolve::VAR_NODE;
+
+/// Why `name` is no var name, or `None` when it is one: a jinja identifier,
+/// which a template reads bare, and not one of the names every template
+/// already has or the engine reads as a word of its own.
+pub fn var_name_error(name: &str) -> Option<&'static str> {
+    let mut chars = name.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !identifier {
+        return Some(
+            "a var name is a jinja identifier: letters, digits and '_', not first a digit",
+        );
+    }
+    const TAKEN: [&str; 17] = [
+        "_", "comb", "env", "true", "false", "none", "True", "False", "None", "and", "or", "not",
+        "in", "is", "if", "else", "loop",
+    ];
+    TAKEN
+        .contains(&name)
+        .then_some("'_', 'comb', 'env', 'loop' and the engine's own words are taken")
 }
 
 /// Why `text` at `name` is no macro library, or `None` when it is one: a
@@ -109,6 +156,11 @@ impl Reader {
                 continue;
             };
             for (name, provider) in providers {
+                // `_` is the prototype: its vars reach every provider.
+                if name == "_" {
+                    self.client_prototype(provider);
+                    continue;
+                }
                 match provider_name_error("client.providers", name, true) {
                     Some(e) => self.err(e),
                     None => self.client_provider(name, provider),
@@ -126,6 +178,10 @@ impl Reader {
                 self.macros(name, sub);
                 continue;
             }
+            if key == "var" {
+                self.vars(name, sub);
+                continue;
+            }
             if key != "template" {
                 self.err(format!("unknown key '{key}' in [client.providers.{name}]"));
                 continue;
@@ -141,6 +197,47 @@ impl Reader {
             if self.out.errors.len() > before {
                 self.out.fenced.insert(name.to_string());
             }
+        }
+    }
+
+    /// `[client.providers._]`: the prototype, which holds only `var`.
+    fn client_prototype(&mut self, value: &toml::Value) {
+        let Some(table) = value.as_table() else {
+            return self.err("[client.providers._] must be a table".into());
+        };
+        for (key, sub) in table {
+            if key == "var" {
+                self.vars("_", sub);
+            } else {
+                self.err(format!(
+                    "unknown key '{key}' in [client.providers._] (the prototype holds only var)"
+                ));
+            }
+        }
+    }
+
+    /// `[client.providers.<p>] var`: a table of bindings, each a string (a
+    /// value expression) under a name [`var_name_error`] allows.
+    fn vars(&mut self, provider: &str, value: &toml::Value) {
+        let Some(table) = value.as_table() else {
+            return self.err(format!(
+                "[client.providers.{provider}] var must be a table of value expressions \
+                 (var.<name> = \"{{{{ … }}}}\")"
+            ));
+        };
+        let mut vars = serde_json::Map::new();
+        for (name, text) in table {
+            let refused = var_name_error(name)
+                .or_else(|| (!text.is_str()).then_some("must be a string (a value expression)"));
+            match refused {
+                Some(e) => self.err(format!("[client.providers.{provider}] var.{name}: {e}")),
+                None => {
+                    vars.insert(name.clone(), text.as_str().unwrap_or_default().into());
+                }
+            }
+        }
+        if !vars.is_empty() {
+            self.out.vars.push((provider.to_string(), vars));
         }
     }
 
@@ -189,6 +286,19 @@ impl Reader {
                 };
                 self.err(format!(
                     "[client.providers.{provider}] {at} has an empty key"
+                ));
+                continue;
+            }
+            if let Some(reason) = libbeachcomber::key::field_error(key) {
+                self.err(format!(
+                    "[client.providers.{provider}] template '{addressed}': {reason}"
+                ));
+                continue;
+            }
+            if prefix.is_empty() && key == VAR_NODE {
+                self.err(format!(
+                    "[client.providers.{provider}] template.{VAR_NODE} is reserved: a binding \
+                     the templates share is var.<name>"
                 ));
                 continue;
             }
@@ -246,6 +356,7 @@ impl Reader {
         for (key, value) in table {
             match key.as_str() {
                 "providers" | "plugin" => {}
+                "limits" => self.daemon_limits(value),
                 "socket_path" | "env_file" => match value.as_str() {
                     Some("") => self.err(format!("[daemon] {key} must not be empty")),
                     Some(path) => {
@@ -275,13 +386,13 @@ impl Reader {
                         .into(),
                 ),
                 "timeout" | "budget" => {
-                    if duration_value(value).is_none_or(|d| d.is_zero()) {
-                        let example = if key == "timeout" { "10s" } else { "50ms" };
-                        let other = if key == "timeout" { "500ms" } else { "2s" };
-                        self.err(format!(
-                            "[daemon] {key} must be a duration of at least 1ms (\"{example}\", \
-                             \"{other}\"), got {value}"
-                        ));
+                    let refused = match duration_value(value) {
+                        None => Some(refuse_parse(&duration_text(value))),
+                        Some(d) if d.is_zero() => Some(refuse_below("1ms")),
+                        Some(_) => None,
+                    };
+                    if let Some(why) = refused {
+                        self.err(format!("[daemon] {key}: {why}"));
                     }
                 }
                 "provider_timeout_secs" => self.err(
@@ -295,16 +406,44 @@ impl Reader {
                         .into(),
                 ),
                 "watchdog_interval" | "watchdog_threshold" | "idle_shutdown" => {
-                    let whole =
-                        duration_value(value).filter(|d| d.subsec_nanos() == 0 && !d.is_zero());
-                    if whole.is_none() {
-                        self.err(format!(
-                            "[daemon] {key} must be a duration of whole seconds, at least 1s \
-                             (\"30s\", \"2m\"), got {value}"
-                        ));
+                    let refused = match duration_value(value) {
+                        None => Some(refuse_parse(&duration_text(value))),
+                        Some(d) => whole_seconds(d).err(),
+                    };
+                    if let Some(why) = refused {
+                        self.err(format!("[daemon] {key}: {why}"));
                     }
                 }
                 _ => self.err(format!("unknown key '{key}' in [daemon]")),
+            }
+        }
+    }
+
+    /// `[daemon.limits]`: resource and safety caps. Closed set of positive
+    /// integer keys, each checked against its minimum floor.
+    fn daemon_limits(&mut self, limits: &toml::Value) {
+        let Some(table) = limits.as_table() else {
+            return self.err("[daemon.limits] must be a table".into());
+        };
+        for (key, value) in table {
+            let min = match key.as_str() {
+                "max_read_bytes" | "max_request_bytes" | "max_http_bytes" => 1024,
+                "max_connections" | "max_glob_entries" => 1,
+                "template_fuel" => 1000,
+                _ => {
+                    self.err(format!("unknown key '{key}' in [daemon.limits]"));
+                    continue;
+                }
+            };
+            match value.as_integer() {
+                Some(n) if n >= min => {}
+                Some(n) => self.err(format!(
+                    "[daemon.limits] {key} must be at least {min}, got {n}"
+                )),
+                None => self.err(format!(
+                    "[daemon.limits] {key} must be an integer, not {}",
+                    value.type_str()
+                )),
             }
         }
     }
@@ -347,18 +486,67 @@ impl Reader {
         }
     }
 
+    /// `enabled` at `at` (`[daemon.providers.<p>]`, or a Source's table): a
+    /// bool, or a table of `template` (a string) and `poll` (whole seconds).
+    /// On a prototype (`abstract_of` names what it stands for) only
+    /// `enabled.poll`: a switch there would switch every one.
+    fn enabled(&mut self, at: &str, abstract_of: Option<(&str, &str)>, value: &toml::Value) {
+        let refuse_on_abstract = |what: &str, example: &str| {
+            let (kind, named) = abstract_of.unwrap_or_default();
+            format!(
+                "{at} {what}: the abstract {kind} applies to every {kind}: name the {kind}, \
+                 {named} {what} = {example}"
+            )
+        };
+        let Some(table) = value.as_table() else {
+            if abstract_of.is_some() {
+                self.err(refuse_on_abstract("enabled", "false"));
+            } else if !value.is_bool() {
+                self.err(format!(
+                    "{at} enabled must be true or false, or a table of template and poll, not {}",
+                    value.type_str()
+                ));
+            }
+            return;
+        };
+        for (key, sub) in table {
+            match key.as_str() {
+                "template" if abstract_of.is_some() => {
+                    self.err(refuse_on_abstract("enabled.template", "\"{{ … }}\""))
+                }
+                "template" if !sub.is_str() => self.err(format!(
+                    "{at} enabled.template must be a string (a jinja line), not {}",
+                    sub.type_str()
+                )),
+                "template" => {}
+                "poll" => {
+                    let refused = match duration_value(sub) {
+                        None => Some(refuse_parse(&duration_text(sub))),
+                        Some(d) => whole_seconds(d).err(),
+                    };
+                    if let Some(why) = refused {
+                        self.err(format!("{at} enabled.poll: {why}"));
+                    }
+                }
+                _ => self.err(format!(
+                    "unknown key '{key}' in {}.enabled]",
+                    at.trim_end_matches(']')
+                )),
+            }
+        }
+    }
+
     /// `[daemon.providers.<p>]` holds `cache` (which holds only `_`, which
     /// holds only `decay`), `sources`, the provider's lines: `template`,
-    /// `result` and `return`, each a string, and `enabled`, a bool (not on
-    /// `_`: it would switch off every provider).
+    /// `result` and `return`, each a string, and `enabled` ([`Self::enabled`]).
     fn daemon_provider(&mut self, name: &str, value: &toml::Value) {
         let Some(table) = value.as_table() else {
             return self.err(format!("[daemon.providers.{name}] must be a table"));
         };
         let namespace = if name == "_" {
-            "*:cache".to_string()
+            crate::cache::facet_of("*", libbeachcomber::key::Facet::Cache)
         } else {
-            format!("{name}:cache")
+            crate::cache::facet_of(name, libbeachcomber::key::Facet::Cache)
         };
         for (key, sub) in table {
             if key == "sources" {
@@ -366,18 +554,8 @@ impl Reader {
                 continue;
             }
             if key == "enabled" {
-                if name == "_" {
-                    self.err(
-                        "[daemon.providers._] enabled: the abstract provider applies to every \
-                         provider: name the provider, [daemon.providers.<p>] enabled = false"
-                            .into(),
-                    );
-                } else if !sub.is_bool() {
-                    self.err(format!(
-                        "[daemon.providers.{name}] enabled must be true or false, not {}",
-                        sub.type_str()
-                    ));
-                }
+                let abstract_of = (name == "_").then_some(("provider", "[daemon.providers.<p>]"));
+                self.enabled(&format!("[daemon.providers.{name}]"), abstract_of, sub);
                 continue;
             }
             if matches!(key.as_str(), "template" | "result" | "return") {
@@ -456,13 +634,20 @@ impl Reader {
     }
 
     /// `[daemon.providers.<p>.sources.<s>]` holds `root`, `data`, `result`
-    /// (a line, or a table of field lines) and `return`; each a string.
+    /// (a line, or a table of field lines) and `return`; each a string; and
+    /// `enabled`, as a provider's ([`Self::enabled`]).
     fn source(&mut self, provider: &str, name: &str, value: &toml::Value) {
         let at = format!("[daemon.providers.{provider}.sources.{name}]");
         let Some(table) = value.as_table() else {
             return self.err(format!("{at} must be a table"));
         };
         for (key, line) in table {
+            if key == "enabled" {
+                let abstract_of =
+                    (name == "_").then_some(("Source", "[daemon.providers.<p>.sources.<s>]"));
+                self.enabled(&at, abstract_of, line);
+                continue;
+            }
             match (key.as_str(), line) {
                 ("root" | "data" | "return", toml::Value::String(_)) => {}
                 ("result", toml::Value::String(_)) => {}
@@ -530,6 +715,17 @@ mod tests {
 
     fn read_text(text: &str) -> Seeded {
         read(Path::new("/f.toml"), &toml::from_str(text).unwrap())
+    }
+
+    #[test]
+    fn a_template_leaf_or_group_named_underscore_is_refused() {
+        let read = read_text("[client.providers.q]\ntemplate.g._ = 'x'\ntemplate.ok = 'y'\n");
+        assert_eq!(read.errors.len(), 1, "{:?}", read.errors);
+        assert!(
+            read.errors[0].contains("template 'g._'"),
+            "{:?}",
+            read.errors
+        );
     }
 
     /// A macro library is a string named by the name rule; anything else is

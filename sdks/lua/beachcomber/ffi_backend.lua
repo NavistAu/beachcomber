@@ -121,6 +121,9 @@ local function options_json_of(options)
   local given = {}
   if options.force then given.force = true end
   if options.wait ~= nil then given.wait = options.wait end
+  -- bc_io only: the put's ttl and persist.
+  if options.ttl ~= nil then given.ttl = options.ttl end
+  if options.persist then given.persist = true end
   if next(given) == nil then return nil end
   return json.encode(given)
 end
@@ -134,6 +137,12 @@ end
 
 function Backend:get(key, cwd, env_vars, options)
   local ptr = self._C.bc_get(self._client, key, cwd, env_json_of(env_vars), options_json_of(options))
+  return unwrap_value(decode(self._C, ptr))
+end
+
+--- bc_io: `input` is JSON text; `options` are get's and the put's ttl and persist.
+function Backend:io(put_key, get_key, input, cwd, env_vars, options)
+  local ptr = self._C.bc_io(self._client, put_key, get_key, input, cwd, env_json_of(env_vars), options_json_of(options))
   return unwrap_value(decode(self._C, ptr))
 end
 
@@ -192,8 +201,16 @@ function Session:get(key, cwd, env_vars, options)
   return unwrap_value(decode(self._C, ptr))
 end
 
+function Session:io(put_key, get_key, input, cwd, env_vars, options)
+  local ptr = self._C.bc_session_io(self._s, put_key, get_key, input, cwd, env_json_of(env_vars), options_json_of(options))
+  return unwrap_value(decode(self._C, ptr))
+end
+
 function Session:put(key, data, ttl, path, persist)
-  local json_data = json.encode(data)
+  local json_data, enc_err = json.encode(data)
+  if not json_data then
+    return nil, Error.new("parse_error", "json encode error: " .. tostring(enc_err), self._version)
+  end
   local ptr = self._C.bc_session_put(self._s, key, json_data, ttl, path, persist and true or false)
   return plain(decode(self._C, ptr))
 end
@@ -269,6 +286,7 @@ function Backend:close()
   if not self._closed and self._client ~= nil then
     ffi.gc(self._client, nil)
     self._C.bc_client_free(self._client)
+    self._client = nil
     self._closed = true
   end
 end

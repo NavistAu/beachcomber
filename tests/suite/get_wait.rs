@@ -1,9 +1,8 @@
-use beachcomber::cache::Schedule;
-use beachcomber::cache::{Cache, PUT_SOURCE};
+use beachcomber::cache::{Cache, Origin};
 use beachcomber::protocol::Response;
+use beachcomber::provider::Schedule;
 use beachcomber::provider::Value;
 use beachcomber::provider::registry::ProviderRegistry;
-use beachcomber::server::Server;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -35,7 +34,14 @@ async fn wait_fresh_entry_is_served_from_cache() {
     let mut fields = HashMap::new();
     fields.insert("name".to_string(), Value::String("cached-host".to_string()));
     fields.insert("short".to_string(), Value::String("cached".to_string()));
-    cache.put_source("hostname", None, "host", fields, Schedule::poll(60, 1));
+    cache.put_source(
+        "hostname",
+        None,
+        "host",
+        fields,
+        &Schedule::poll(60, 1),
+        None,
+    );
 
     // Age the record by ten seconds on the mock clock — well inside its 60 s
     // interval, so it stays fresh, and far enough that the `age_ms` assertion
@@ -53,7 +59,8 @@ async fn wait_fresh_entry_is_served_from_cache() {
         "entry with 60s interval must not be stale after 10 s"
     );
 
-    let server = Server::new(sock.clone(), Arc::clone(&cache), registry, None, watchers);
+    let server =
+        crate::common::scheduler::server(sock.clone(), Arc::clone(&cache), registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -100,7 +107,14 @@ async fn wait_stale_entry_evicts_and_re_executes() {
     let mut fields = HashMap::new();
     fields.insert("name".to_string(), Value::String("stale-host".to_string()));
     fields.insert("short".to_string(), Value::String("stale".to_string()));
-    cache.put_source("hostname", None, "host", fields, Schedule::poll(0, 1));
+    cache.put_source(
+        "hostname",
+        None,
+        "host",
+        fields,
+        &Schedule::poll(0, 1),
+        None,
+    );
 
     // Advance mock clock by 2s so elapsed().as_secs() > 0 — avoids a real 1.1s wall wait.
     tokio::time::pause();
@@ -116,7 +130,8 @@ async fn wait_stale_entry_evicts_and_re_executes() {
         "entry with interval=0 must be stale after clock advance"
     );
 
-    let server = Server::new(sock.clone(), Arc::clone(&cache), registry, None, watchers);
+    let server =
+        crate::common::scheduler::server(sock.clone(), Arc::clone(&cache), registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -175,8 +190,17 @@ async fn wait_static_namespace_returns_cached_ignoring_stale() {
 
     let mut fields = HashMap::new();
     fields.insert("val".to_string(), Value::String("static-value".to_string()));
-    // interval=0 will make it stale after 1 second.
-    cache.put_source("mystore", None, PUT_SOURCE, fields, Schedule::poll(0, 1));
+    // A seed with interval=0 is stale after 1 second.
+    cache
+        .write_static(
+            "mystore",
+            None,
+            &Origin::Config("test.toml".into()),
+            "",
+            Value::Object(fields),
+            Some(0),
+        )
+        .unwrap();
 
     // Advance mock clock by 2s so elapsed().as_secs() > 0 — avoids a real 1.1s wall wait.
     tokio::time::pause();
@@ -191,7 +215,8 @@ async fn wait_static_namespace_returns_cached_ignoring_stale() {
         "static entry with interval=0 must be stale after clock advance"
     );
 
-    let server = Server::new(sock.clone(), Arc::clone(&cache), registry, None, watchers);
+    let server =
+        crate::common::scheduler::server(sock.clone(), Arc::clone(&cache), registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();
@@ -233,9 +258,17 @@ async fn force_wins_over_wait() {
     let mut fields = HashMap::new();
     fields.insert("name".to_string(), Value::String("seeded-host".to_string()));
     fields.insert("short".to_string(), Value::String("seeded".to_string()));
-    cache.put_source("hostname", None, "host", fields, Schedule::poll(60, 1));
+    cache.put_source(
+        "hostname",
+        None,
+        "host",
+        fields,
+        &Schedule::poll(60, 1),
+        None,
+    );
 
-    let server = Server::new(sock.clone(), Arc::clone(&cache), registry, None, watchers);
+    let server =
+        crate::common::scheduler::server(sock.clone(), Arc::clone(&cache), registry, watchers);
     let handle = server.spawn().unwrap();
 
     let mut stream = UnixStream::connect(&sock).await.unwrap();

@@ -91,7 +91,7 @@ fn eval_resolves_daemon_served_template_from_env() {
 /// of the caller's environment.
 #[test]
 fn eval_reads_the_same_addresses_get_takes() {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
     d.comb(Path::new("/"))
         .args(["put", "--global", "p", r#"{"cargo:x":"1.0","o":{"a b":2}}"#])
         .assert()
@@ -119,20 +119,20 @@ fn eval_reads_the_same_addresses_get_takes() {
 /// compile error rather than trying to render anything.
 #[test]
 fn eval_compile_error_exits_2_naming_it() {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
 
     d.comb(Path::new("/"))
         .args(["eval", "{{ 1 + }}"])
         .assert()
         .code(2)
-        .stderr(predicates::str::contains("compile error"));
+        .stderr(predicates::str::contains("does not compile"));
 }
 
 /// A macro defined in the text it is called from renders on the client, and
 /// a call block hands it a body; `include` is refused before anything renders.
 #[test]
 fn eval_renders_an_inline_macro() {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
 
     d.comb(Path::new("/"))
         .args([
@@ -157,7 +157,7 @@ fn eval_renders_an_inline_macro() {
 /// the same library, read through the same resolver.
 #[test]
 fn eval_and_a_format_import() {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
     d.comb(Path::new("/"))
         .args([
             "put",
@@ -206,9 +206,9 @@ fn eval_and_a_format_import() {
 /// refused by name, not reported as unknown functions.
 #[test]
 fn url_on_the_client_is_refused_clearly() {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
 
-    for call in ["url('http://127.0.0.1:1/')", "plugin('a', 'b')"] {
+    for call in ["_.url('http://127.0.0.1:1/')", "_.plugin('a', 'b')"] {
         let name = call.split('(').next().unwrap();
         d.comb(Path::new("/"))
             .args(["eval", &format!("{{{{ {call} }}}}")])
@@ -220,13 +220,43 @@ fn url_on_the_client_is_refused_clearly() {
     }
 }
 
+/// comb's functions are called through `_`, so a bare name is a provider,
+/// even one named like a function: a put's `now`, `log` and `url` read bare.
+/// A bare call of a function says where it went.
+#[test]
+fn a_bare_name_is_a_provider_and_a_bare_call_names_the_new_spelling() {
+    let d = TestDaemon::serve();
+    for (ns, v) in [("now", "1"), ("log", "2"), ("url", "3")] {
+        d.comb(Path::new("/"))
+            .args(["put", "--global", &format!("{ns}.x"), v])
+            .assert()
+            .success();
+    }
+    d.comb(Path::new("/"))
+        .args(["eval", "{{ now.x ~ log.x ~ url.x ~ (_.now() > 0) }}"])
+        .assert()
+        .success()
+        .stdout(predicates::str::diff("123True"));
+    for (src, said) in [
+        ("{{ lup('.git') }}", "lup() is now _.lup()"),
+        ("{{ log.warn('x') }}", "log.warn() is now _.log.warn()"),
+        ("a {{ now() }}", "now() is now _.now()"),
+    ] {
+        d.comb(Path::new("/"))
+            .args(["eval", src])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(said));
+    }
+}
+
 // ── `-f`: the value formats `get` and `watch` take ───────────────────────────
 
 /// `eval -f json` keeps a number a number, where text cannot tell it from a
 /// string.
 #[test]
 fn eval_f_json_keeps_a_number() {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
     d.comb(Path::new("/"))
         .args(["eval", "-f", "json", "{{ 1 + 1 }}"])
         .assert()
@@ -243,7 +273,7 @@ fn eval_f_json_keeps_a_number() {
 /// nothing under text.
 #[test]
 fn eval_f_json_of_an_absent_value_is_null() {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
     d.comb(Path::new("/"))
         .args(["eval", "-f", "json", "{{ none }}"])
         .assert()
@@ -255,7 +285,7 @@ fn eval_f_json_of_an_absent_value_is_null() {
 /// does; the `e.j` suffix spells json.
 #[test]
 fn eval_f_sh_and_the_json_suffix() {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
     d.comb(Path::new("/"))
         .args(["eval", "-f", "sh", "{{ {'a': 'x y'} }}"])
         .assert()
@@ -271,7 +301,7 @@ fn eval_f_sh_and_the_json_suffix() {
 /// A format `eval` has no use for is refused, naming the ones it has.
 #[test]
 fn eval_refuses_a_format_it_does_not_have() {
-    let d = TestDaemon::spawn();
+    let d = TestDaemon::serve();
     d.comb(Path::new("/"))
         .args(["eval", "-f", "csv", "{{ 1 }}"])
         .assert()
