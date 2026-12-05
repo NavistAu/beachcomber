@@ -402,7 +402,11 @@ pub(super) fn nearness(root: &Dir) -> i64 {
 /// the union of what each instance says, so it is complete only at `~`, the
 /// same as a namespace read.
 pub(super) fn answers_field(merged: &Option<MergedRead>, target: &Key) -> bool {
-    target.is_field() && lookup_merged(merged, &target.path).is_some_and(|v| !v.is_object())
+    target.is_field()
+        && merged.as_ref().is_some_and(|m| {
+            crate::provider::lookup_segments(&m.fields, &target.path)
+                .is_some_and(|v| !matches!(v, crate::provider::Value::Object(_)))
+        })
 }
 
 /// The instance chains of every demanded Source, climbed together nearest

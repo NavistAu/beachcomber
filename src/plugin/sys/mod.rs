@@ -221,7 +221,10 @@ fn scan_interfaces(preferred: &dyn Fn(&str) -> bool) -> Scan {
         // SAFETY: a node of the list `getifaddrs` returned, not yet freed.
         let entry = unsafe { &*curr };
         curr = entry.ifa_next;
-        // SAFETY: each node's name is a NUL-terminated string.
+        if entry.ifa_name.is_null() {
+            continue;
+        }
+        // SAFETY: each node's non-null name is a NUL-terminated string.
         let name = unsafe { CStr::from_ptr(entry.ifa_name) }
             .to_string_lossy()
             .into_owned();
@@ -240,8 +243,8 @@ fn scan_interfaces(preferred: &dyn Fn(&str) -> bool) -> Scan {
         // SAFETY: a non-null `ifa_addr` is a `sockaddr` of its family.
         let family = i32::from(unsafe { (*entry.ifa_addr).sa_family });
         if family == libc::AF_INET {
-            // SAFETY: an AF_INET address is a `sockaddr_in`.
-            let addr = unsafe { &*entry.ifa_addr.cast::<libc::sockaddr_in>() };
+            // SAFETY: an AF_INET address is a `sockaddr_in`; read_unaligned avoids alignment UB.
+            let addr = unsafe { std::ptr::read_unaligned(entry.ifa_addr.cast::<libc::sockaddr_in>()) };
             let ip = Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
             if !ip.is_loopback()
                 && !ip.is_link_local()
@@ -251,8 +254,8 @@ fn scan_interfaces(preferred: &dyn Fn(&str) -> bool) -> Scan {
                 scan.ip = ip.to_string();
             }
         } else if family == libc::AF_INET6 && scan.ipv6.is_empty() {
-            // SAFETY: an AF_INET6 address is a `sockaddr_in6`.
-            let addr = unsafe { &*entry.ifa_addr.cast::<libc::sockaddr_in6>() };
+            // SAFETY: an AF_INET6 address is a `sockaddr_in6`; read_unaligned avoids alignment UB.
+            let addr = unsafe { std::ptr::read_unaligned(entry.ifa_addr.cast::<libc::sockaddr_in6>()) };
             let ipv6 = Ipv6Addr::from(addr.sin6_addr.s6_addr);
             // Not loopback and not link-local (fe80::/10).
             if !ipv6.is_loopback() && ipv6.segments()[0] & 0xffc0 != 0xfe80 {

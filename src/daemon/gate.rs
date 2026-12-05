@@ -28,9 +28,21 @@ pub fn spawn_gate_poll(
         let mut due: HashMap<String, Instant> = HashMap::new();
         let mut running: HashSet<String> = HashSet::new();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut swapped = registry.subscribe();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            if registry.current().gates().is_empty() && running.is_empty() {
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    res = swapped.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+            }
             tokio::select! {
                 _ = cancel.cancelled() => return,
                 _ = tick.tick() => {

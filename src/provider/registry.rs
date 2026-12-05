@@ -629,6 +629,9 @@ impl ProviderRegistry {
     pub fn callers_of(
         &self,
     ) -> HashMap<crate::scheduler::lifecycle::Key, Vec<crate::scheduler::lifecycle::Key>> {
+        if self.callees.is_empty() {
+            return HashMap::new();
+        }
         use crate::provider::source_call::instance_key;
         let mut out: HashMap<_, Vec<_>> = HashMap::new();
         for entry in self.callees.iter() {

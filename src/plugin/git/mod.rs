@@ -902,6 +902,9 @@ fn ref_oid(dirs: &GitDirs, branch: &str) -> Option<String> {
 }
 
 fn merge_base(dir: &Path, rev: &str, executor: &dyn GitExecutor) -> Option<String> {
+    if rev.is_empty() || rev.starts_with('-') {
+        return None;
+    }
     let fork_point = executor.run_git(
         dir,
         vec![

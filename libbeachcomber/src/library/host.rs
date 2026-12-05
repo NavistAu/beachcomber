@@ -171,6 +171,9 @@ fn interfaces() -> MjValue {
         // SAFETY: a node of the list `getifaddrs` returned, not yet freed.
         let ifa = unsafe { &*p };
         p = ifa.ifa_next;
+        if ifa.ifa_name.is_null() {
+            continue;
+        }
         let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }
             .to_string_lossy()
             .into_owned();
@@ -183,13 +186,13 @@ fn interfaces() -> MjValue {
         let addr = unsafe {
             match i32::from((*ifa.ifa_addr).sa_family) {
                 libc::AF_INET => {
-                    let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                    let sin = std::ptr::read_unaligned(ifa.ifa_addr.cast::<libc::sockaddr_in>());
                     Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
                         sin.sin_addr.s_addr,
                     ))))
                 }
                 libc::AF_INET6 => {
-                    let sin6 = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
+                    let sin6 = std::ptr::read_unaligned(ifa.ifa_addr.cast::<libc::sockaddr_in6>());
                     Some(IpAddr::V6(v6(sin6.sin6_addr.s6_addr)))
                 }
                 _ => None,
