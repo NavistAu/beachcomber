@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-06
+
 ### Added
 
 - **`--no-autostart` global CLI flag.** Refuses to auto-spawn a daemon when the resolved socket is not serving; wired through Lua and Node subprocess backends for `autostart: false` parity.

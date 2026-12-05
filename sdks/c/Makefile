@@ -31,7 +31,7 @@ CFLAGS  += -D_POSIX_C_SOURCE=200809L
 
 # No separate ABI version — the shared library, this binding, and `comb`
 # itself all carry the workspace version (see Task 3.1 of the plan above).
-VERSION ?= 0.10.1
+VERSION ?= 0.11.0
 
 # ---------------------------------------------------------------------------
 # libbeachcomber (the cdylib) — same locations libbeachcomber.pc(.in)
