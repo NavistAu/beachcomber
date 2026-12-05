@@ -137,7 +137,9 @@ Until then, a Source that calls it fails with `plugin(): not trusted: comb trust
 `comb get -v`, `comb check` and the daemon's log. The daemon opens a private copy of exactly the bytes it checked,
 so a library swapped after the check is not what runs.
 
-## What needs no trust
+## Live config reloads and `comb put`
 
-Your own `config.toml` and `conf.d/`, comb's shipped `defaults/`, and any `comb put`: you wrote them, comb shipped
-them, or a process already running as you made them.
+- **Your own `config.toml` and `conf.d/`:** Loaded at startup without prompting, and read-only live edits (formatting, intervals, non-acting templates) reload immediately with no prompt. If a live reload adds or edits an **acting line** (`_.exec`, `_.execa`, `_.url`, `_.plugin`, remote `listening`) in a file not yet approved at its current content, comb keeps running the **prior trusted definition** (so your prompt never breaks) and prints a warning pointing to `comb trust <file>`. Approving the file applies the edit immediately.
+- **Runtime `comb put`:** Read-only `put`s (data read by formatting templates, or read-only `:template`/`:macro` overrides) apply immediately. If a `put` introduces an acting `:template`/`:macro`, or overrides data read by an acting template, comb falls back to the **prior trusted template or underlying `:source` value** and warns on stderr (or refuses the acting call if no prior trusted version exists).
+- **Untrusted `.comb.toml` `var` and `macro`:** `var.<name>` and `macro.<name>` definitions in an untrusted `.comb.toml` follow the same rule as templates — read-only parts apply immediately, while acting calls inside them (or imported from them) stay off until `comb trust <file>`, falling back to the last cached value with a stderr warning when one exists.
+- **Shipped `defaults/`:** Always trusted without prompting.

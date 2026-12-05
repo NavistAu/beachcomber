@@ -154,7 +154,7 @@ The `comb get` subcommand resolves the socket path (`--socket` → `[daemon] soc
 
 **Step 2: Socket connection**
 
-The client opens a Unix stream to the socket. For a one-shot `comb get`, this is a fresh connection. For `ClientSession` consumers (prompts, status bars), the connection is reused.
+The client opens a Unix stream to the socket and verifies peer credentials (`getpeereid` on macOS/BSD, `SO_PEERCRED` on Linux) against `getuid()`; the server enforces the same peer-UID check on `accept()`, binds the socket `0600` inside a verified non-symlink `0700` directory owned by `getuid()`, and opens the pidfile with `O_NOFOLLOW`. For a one-shot `comb get`, this is a fresh connection. For `ClientSession` consumers (prompts, status bars), the connection is reused.
 
 **Step 3: Request serialisation**
 

@@ -1884,7 +1884,7 @@ See `docs/competitive-landscape.md` for detailed numbers.
 
 Watchman knows *that* files changed. It does not know *what a git branch is*, what battery percentage means, or how to assemble prompt data. It is plumbing, not porcelain.
 
-beachcomber operates at a higher abstraction layer. The daemon internally uses the `notify` crate (which uses FSEvents/inotify directly) rather than depending on Watchman, keeping the dependency footprint small. A 88MB C++ daemon is a steep dependency for a prompt tool.
+beachcomber operates at a higher abstraction layer. The daemon talks to FSEvents directly on macOS and inotify (via `notify`) on Linux rather than depending on Watchman, keeping the dependency footprint small. A 88MB C++ daemon is a steep dependency for a prompt tool.
 
 **beachcomber vs Watchman:** Complementary, not competitive. Watchman is infrastructure for build systems. beachcomber is a caching layer for shell state.
 
@@ -1949,7 +1949,7 @@ With beachcomber, [starship](https://starship.rs) reads git state from a cache i
 
 [Watchman](https://facebook.github.io/watchman/) tells you *which files changed*. beachcomber tells you *what the git status is*, *what the battery percentage is*, *which kubernetes context is active*. Watchman is a lower-level primitive — it produces events, not interpreted state.
 
-Building on Watchman would mean beachcomber is also responsible for maintaining a Watchman installation, handling its failure modes, and adding 88MB+ to your system. The `notify` crate beachcomber uses talks to FSEvents/inotify directly, achieving the same result without the dependency.
+Building on Watchman would mean beachcomber is also responsible for maintaining a Watchman installation, handling its failure modes, and adding 88MB+ to your system. Talking to FSEvents directly on macOS and inotify via `notify` on Linux achieves the same result without the dependency.
 
 ### How much memory does the daemon use?
 

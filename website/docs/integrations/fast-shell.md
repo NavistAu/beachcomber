@@ -43,7 +43,7 @@ the function in the shell itself.
 
 The function runs `command comb` itself, which is slower but never different, for:
 
-- every command other than `get` and `eval`, and any `-v`;
+- every command other than `get` and `eval`, plus `get --stdin` (and `io`), and any `-v`;
 - a usage error, so the binary prints it;
 - the first call after the resolver went (an upgraded `comb`, the daemon stopped); the next prompt attaches again;
 - in bash, a read that needs your whole environment while a function is exported (`export -f`): only bash can hand

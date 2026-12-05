@@ -10,15 +10,15 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
       by running the binary against them; see `CHANGELOG.md` Unreleased → Docs). What it did not do: for each claim in
       `website/docs/reference/` and `website/docs/internals/`, name the test that asserts it, and add one where none
       does. Goal: the next 0.6.1-class docs-said-X / code-did-Y bug fails a test before a user finds it.
-- [ ] **Sub-millisecond shell reads.** `eval "$(comb init zsh|bash|fish)"` wraps `comb` in a shell function that
+- [x] **Sub-millisecond shell reads.** `eval "$(comb init zsh|bash|fish)"` wraps `comb` in a shell function that
       sends `get`/`eval` to one shared per-user resolver over a FIFO pair, falling back to the binary. Design:
-      `docs/superpowers/specs/2026-11-15-shell-resolver-design.md`. Later: tmux, starship, editors.
+      `docs/superpowers/specs/2026-11-15-shell-resolver-design.md`. Remaining follow-up: tmux, starship, editors.
 
 ### General
 
-- [ ] **A project file's macro libraries are imported under the importer's trust, not their file's.** A
-      `.comb.toml` that imports a macro library takes it into the importer's standing; the library's own file is not
-      in the approval closure.
+- [x] **Untrusted `.comb.toml` macro libraries no longer run acting calls under the importer's trust.** An untrusted
+      project file's `macro.<name>` (and `var.<name>`) applies read-only parts immediately while blocking acting calls
+      until `comb trust <file>`.
 - [ ] **Precompute a directory's values before the prompt asks.** (Measured with `.comb.toml`, release build: the
       first read in a new directory with a project file is 0.22 ms over the socket against 0.17 ms without one, and the
       same within noise through `comb get`; the project file adds no lag worth precomputing for.) Entering a directory with a project file, or

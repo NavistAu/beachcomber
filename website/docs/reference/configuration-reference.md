@@ -152,6 +152,12 @@ A file has two top-level tables (and its [`schema`](#schema-and-migration)). Any
 | `budget` | duration, ≥ 1ms | `50ms` | How long a read of an out-of-date record waits for its Source's run before answering with what is stored, for every Source whose `return` has no `budget(...)` |
 | `env_file` | path | `env` beside `config.toml` | `KEY=VALUE` lines loaded into the daemon's environment at startup; blanks and `#` comments skipped, one pair of quotes stripped |
 | `idle_shutdown` | duration, whole seconds, ≥ 1s | unset: stay resident | How long with no client before the daemon exits; the next client starts a new one |
+| `max_read_bytes` | integer (bytes, ≥ 1024) | `4194304` (4 MiB) | Maximum bytes read by the `read` filter (regular files only) |
+| `max_request_bytes` | integer (bytes, ≥ 1024) | `16777216` (16 MiB) | Maximum NDJSON request line length accepted on the socket |
+| `max_connections` | integer (≥ 1) | `256` | Maximum concurrent client socket connections |
+| `max_glob_entries` | integer (≥ 16) | `10000` | Maximum paths returned by a single `glob` call |
+| `template_fuel` | integer (≥ 1000) | `500000` | MiniJinja execution fuel cap per template render |
+| `max_http_bytes` | integer (bytes, ≥ 1024) | `10485760` (10 MiB) | Maximum HTTP response body size for `_.url()` |
 | `watchdog_interval` | duration, whole seconds, ≥ 1s | unset: no watchdog | How often the watchdog checks the scheduler's heartbeat |
 | `watchdog_threshold` | duration, whole seconds | 3 × `watchdog_interval` | How stale the heartbeat may get before the daemon exits for its supervisor to restart. Needs an interval and may not be below it |
 

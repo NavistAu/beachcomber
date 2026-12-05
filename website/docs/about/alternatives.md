@@ -67,7 +67,7 @@ All of these are independently computing the same answers to the same questions.
 
 **What beachcomber does that watchman doesn't:** Watchman knows files changed; it doesn't know what a git branch is, what battery percentage means, or how to assemble prompt data. It's plumbing, not porcelain. beachcomber caches interpreted state and serves it to consumers.
 
-**Integration potential:** beachcomber could use watchman as a filesystem event backend instead of raw FSEvents/inotify. The tradeoff: watchman is a heavy dependency (C++ daemon, 88MB+ baseline memory) with its own failure modes. beachcomber already uses the `notify` crate which talks to FSEvents/inotify directly — simpler and lighter.
+**Integration potential:** beachcomber could use watchman as a filesystem event backend instead of raw FSEvents/inotify. The tradeoff: watchman is a heavy dependency (C++ daemon, 88MB+ baseline memory) with its own failure modes. beachcomber talks to FSEvents directly on macOS and inotify via `notify` on Linux — simpler and lighter.
 
 **Relationship:** Complementary, not competitive. Different layers of the stack. beachcomber operates at a higher abstraction level.
 

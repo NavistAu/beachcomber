@@ -15,7 +15,7 @@ With beachcomber, starship reads git state from a cache instead of invoking gito
 
 Watchman tells you *which files changed*. beachcomber tells you *what the git status is*, *what the battery percentage is*, *which kubernetes context is active*. Watchman is a lower-level primitive — it produces events, not interpreted state.
 
-Building on Watchman would mean beachcomber is also responsible for maintaining a Watchman installation, handling its failure modes, and adding 88MB+ to your system. The `notify` crate beachcomber uses talks to FSEvents/inotify directly, achieving the same result without the dependency.
+Building on Watchman would mean beachcomber is also responsible for maintaining a Watchman installation, handling its failure modes, and adding 88MB+ to your system. Talking to FSEvents directly on macOS and inotify via `notify` on Linux achieves the same result without the dependency.
 
 ### How much memory does the daemon use?
 
