@@ -1381,6 +1381,57 @@ fn an_unknown_key_in_bare_daemon_is_an_error() {
     );
 }
 
+#[test]
+fn daemon_limits_table_is_validated_and_loaded() {
+    let valid = "\
+[daemon.limits]
+max_read_bytes = 8388608
+max_request_bytes = 33554432
+max_connections = 512
+max_glob_entries = 20000
+template_fuel = 1000000
+max_http_bytes = 20971520
+";
+    assert_eq!(seeded_errors(valid), Vec::<String>::new());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let main = write(tmp.path(), "config.toml", valid);
+    let config = Config::load_from(&main);
+    assert!(config.errors().is_empty(), "{:?}", config.errors());
+    assert_eq!(config.daemon().max_read_bytes(), 8_388_608);
+    assert_eq!(config.daemon().max_request_bytes(), 33_554_432);
+    assert_eq!(config.daemon().max_connections(), 512);
+    assert_eq!(config.daemon().max_glob_entries(), 20_000);
+    assert_eq!(config.daemon().template_fuel(), 1_000_000);
+    assert_eq!(config.daemon().max_http_bytes(), 20_971_520);
+
+    for (bad, want) in [
+        ("[daemon]\nlimits = 3\n", "[daemon.limits] must be a table"),
+        (
+            "[daemon.limits]\nmax_read_bytes = 512\n",
+            "[daemon.limits] max_read_bytes must be at least 1024, got 512",
+        ),
+        (
+            "[daemon.limits]\nmax_connections = 0\n",
+            "[daemon.limits] max_connections must be at least 1, got 0",
+        ),
+        (
+            "[daemon.limits]\ntemplate_fuel = 999\n",
+            "[daemon.limits] template_fuel must be at least 1000, got 999",
+        ),
+        (
+            "[daemon.limits]\nmax_http_bytes = \"10mb\"\n",
+            "[daemon.limits] max_http_bytes must be an integer, not string",
+        ),
+        (
+            "[daemon.limits]\nunknown_cap = 42\n",
+            "unknown key 'unknown_cap' in [daemon.limits]",
+        ),
+    ] {
+        assert_eq!(seeded_errors(bad), vec![want.to_string()]);
+    }
+}
+
 /// A mistyped setting is an error the user sees, not a silent default: at
 /// load, through the layers the `Config` was composed from.
 #[test]

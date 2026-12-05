@@ -356,6 +356,7 @@ impl Reader {
         for (key, value) in table {
             match key.as_str() {
                 "providers" | "plugin" => {}
+                "limits" => self.daemon_limits(value),
                 "socket_path" | "env_file" => match value.as_str() {
                     Some("") => self.err(format!("[daemon] {key} must not be empty")),
                     Some(path) => {
@@ -414,6 +415,35 @@ impl Reader {
                     }
                 }
                 _ => self.err(format!("unknown key '{key}' in [daemon]")),
+            }
+        }
+    }
+
+    /// `[daemon.limits]`: resource and safety caps. Closed set of positive
+    /// integer keys, each checked against its minimum floor.
+    fn daemon_limits(&mut self, limits: &toml::Value) {
+        let Some(table) = limits.as_table() else {
+            return self.err("[daemon.limits] must be a table".into());
+        };
+        for (key, value) in table {
+            let min = match key.as_str() {
+                "max_read_bytes" | "max_request_bytes" | "max_http_bytes" => 1024,
+                "max_connections" | "max_glob_entries" => 1,
+                "template_fuel" => 1000,
+                _ => {
+                    self.err(format!("unknown key '{key}' in [daemon.limits]"));
+                    continue;
+                }
+            };
+            match value.as_integer() {
+                Some(n) if n >= min => {}
+                Some(n) => self.err(format!(
+                    "[daemon.limits] {key} must be at least {min}, got {n}"
+                )),
+                None => self.err(format!(
+                    "[daemon.limits] {key} must be an integer, not {}",
+                    value.type_str()
+                )),
             }
         }
     }

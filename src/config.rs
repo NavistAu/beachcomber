@@ -245,6 +245,15 @@ pub struct DaemonConfig {
     /// `Config::client` is one.
     #[serde(default = "empty_table")]
     pub plugin: toml::Value,
+    /// `[daemon.limits]`: resource and safety caps applied by the daemon and
+    /// template engine.
+    #[serde(default)]
+    pub limits: LimitsConfig,
+}
+
+/// `[daemon.limits]`: configurable resource and safety caps.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LimitsConfig {
     /// Maximum bytes read by the `read` filter (default: 4 MiB).
     pub max_read_bytes: Option<u64>,
     /// Maximum NDJSON request line size in bytes (default: 16 MiB).
@@ -294,12 +303,7 @@ impl Default for DaemonConfig {
             budget: None,
             providers: empty_table(),
             plugin: empty_table(),
-            max_read_bytes: None,
-            max_request_bytes: None,
-            max_connections: None,
-            max_glob_entries: None,
-            template_fuel: None,
-            max_http_bytes: None,
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -309,34 +313,40 @@ impl DaemonConfig {
     pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
 
     pub fn max_read_bytes(&self) -> u64 {
-        self.max_read_bytes
+        self.limits
+            .max_read_bytes
             .unwrap_or(libbeachcomber::engine::DEFAULT_MAX_READ_BYTES)
     }
 
     pub fn max_request_bytes(&self) -> usize {
-        self.max_request_bytes
+        self.limits
+            .max_request_bytes
             .unwrap_or(Self::DEFAULT_MAX_REQUEST_BYTES)
             .max(1024)
     }
 
     pub fn max_connections(&self) -> usize {
-        self.max_connections
+        self.limits
+            .max_connections
             .unwrap_or(Self::DEFAULT_MAX_CONNECTIONS)
             .max(1)
     }
 
     pub fn max_glob_entries(&self) -> usize {
-        self.max_glob_entries
+        self.limits
+            .max_glob_entries
             .unwrap_or(libbeachcomber::engine::DEFAULT_MAX_GLOB_ENTRIES)
     }
 
     pub fn template_fuel(&self) -> u64 {
-        self.template_fuel
+        self.limits
+            .template_fuel
             .unwrap_or(libbeachcomber::engine::DEFAULT_TEMPLATE_FUEL)
     }
 
     pub fn max_http_bytes(&self) -> u64 {
-        self.max_http_bytes
+        self.limits
+            .max_http_bytes
             .unwrap_or(crate::boundaries::http::DEFAULT_MAX_HTTP_BYTES)
     }
 
@@ -915,6 +925,32 @@ impl Config {
             plugin.insert("path".into(), toml::Value::Array(dirs.collect()));
             daemon.insert("plugin".into(), toml::Value::Table(plugin));
         }
+        let mut limits = toml::Table::new();
+        limits.insert(
+            "max_read_bytes".into(),
+            toml::Value::Integer(d.max_read_bytes() as i64),
+        );
+        limits.insert(
+            "max_request_bytes".into(),
+            toml::Value::Integer(d.max_request_bytes() as i64),
+        );
+        limits.insert(
+            "max_connections".into(),
+            toml::Value::Integer(d.max_connections() as i64),
+        );
+        limits.insert(
+            "max_glob_entries".into(),
+            toml::Value::Integer(d.max_glob_entries() as i64),
+        );
+        limits.insert(
+            "template_fuel".into(),
+            toml::Value::Integer(d.template_fuel() as i64),
+        );
+        limits.insert(
+            "max_http_bytes".into(),
+            toml::Value::Integer(d.max_http_bytes() as i64),
+        );
+        daemon.insert("limits".into(), toml::Value::Table(limits));
         let mut out = toml::Table::new();
         out.insert("daemon".into(), toml::Value::Table(daemon));
         toml::Value::Table(out)
