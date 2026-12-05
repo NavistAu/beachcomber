@@ -182,7 +182,7 @@ impl SharedRead {
     fn read(&self, generation: u64, read: impl FnOnce() -> Response) -> Arc<Frame> {
         let mut made = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, frame)) = made.as_ref()
-            && *at == generation
+            && *at >= generation
         {
             return Arc::clone(frame);
         }
@@ -462,5 +462,33 @@ mod tests {
             frame_identity(&frame(group.clone(), json!({"g": {"h": at(2, Some("b"))}}))),
             "a group's leaf named age_ms is a leaf, not an age"
         );
+    }
+
+    #[test]
+    fn shared_read_reuses_frame_at_same_or_newer_generation_and_refreshes_on_advance() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let shared = SharedRead::default();
+        let calls = AtomicUsize::new(0);
+        let mk = |n: u64| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Response {
+                data: Some(serde_json::json!(n)),
+                ..Response::miss()
+            }
+        };
+
+        let f1 = shared.read(1, || mk(10));
+        let f1_again = shared.read(1, || mk(99));
+        assert!(Arc::ptr_eq(&f1, &f1_again));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let f2 = shared.read(2, || mk(20));
+        assert!(!Arc::ptr_eq(&f1, &f2));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // A lagging watch woken at generation 1 reuses the newer generation 2 frame.
+        let f1_lag = shared.read(1, || mk(99));
+        assert!(Arc::ptr_eq(&f2, &f1_lag));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

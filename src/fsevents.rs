@@ -343,10 +343,15 @@ impl notify::Watcher for FsEvents {
     }
 
     fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
-        if self.watched.remove(path).is_none() {
+        let Some(was) = self.watched.remove(path) else {
             return Err(notify::Error::watch_not_found().add_path(path.into()));
+        };
+        let started = self.start();
+        if started.is_err() {
+            // what is watched stays what the running stream covers
+            self.watched.insert(path.to_path_buf(), was);
         }
-        self.start()
+        started
     }
 
     fn kind() -> notify::WatcherKind {
