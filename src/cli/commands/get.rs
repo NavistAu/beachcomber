@@ -155,6 +155,12 @@ pub fn run_get(
                         traced.log,
                         traced.value.clone(),
                     ));
+                } else {
+                    for line in &traced.log {
+                        if line.origin == "trust" {
+                            eprintln!("warning: {}", line.msg);
+                        }
+                    }
                 }
                 if traced.value.is_none() {
                     outcome = outcome.max(Outcome::Miss);

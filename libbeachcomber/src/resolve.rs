@@ -769,12 +769,20 @@ impl<'a> Resolver<'a> {
             (&rendered, &untrusted, last_good)
             && m.contains("is not trusted")
         {
-            crate::library::log::raise_at(
-                crate::protocol::Level::Warn,
-                None,
-                Some(key),
-                &format!("{m}; its last value stands"),
-            );
+            let msg = format!("{m}; its last value stands");
+            if crate::library::log::wanted(crate::protocol::Level::Warn) {
+                crate::library::log::raise_at(
+                    crate::protocol::Level::Warn,
+                    None,
+                    Some(key),
+                    &msg,
+                );
+            } else {
+                let mut line =
+                    crate::protocol::LogLine::new(crate::protocol::Level::Warn, "trust", msg);
+                line.key = Some(key.to_string());
+                self.log.push(line);
+            }
             rendered = Ok(Some(data));
         }
         self.stack.pop();
