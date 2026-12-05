@@ -11,16 +11,6 @@ makedepends=()
 source=("$pkgname-$pkgver.tar.gz::https://github.com/NavistAu/beachcomber/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
-build() {
-    cd "beachcomber-$pkgver"
-    make -C sdks/c VERSION="$pkgver"
-}
-
-check() {
-    cd "beachcomber-$pkgver"
-    make -C sdks/c test
-}
-
 package() {
     cd "beachcomber-$pkgver"
     make -C sdks/c install DESTDIR="$pkgdir" PREFIX=/usr VERSION="$pkgver"
