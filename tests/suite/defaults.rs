@@ -907,3 +907,69 @@ fn comb_check_config_fails_an_unwritable_defaults_directory() {
 }
 
 // ── comb init --write-config is gone ─────────────────────────────────────────
+
+#[test]
+fn agent_skill_matches_cli_and_references() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let skill_dir = root.join("skills/comb");
+    let skill_md = std::fs::read_to_string(skill_dir.join("SKILL.md"))
+        .expect("skills/comb/SKILL.md must exist");
+
+    // 1. Frontmatter and conciseness.
+    assert!(
+        skill_md.starts_with("---\nname: comb\ndescription:"),
+        "SKILL.md must start with YAML frontmatter naming `comb`"
+    );
+    let line_count = skill_md.lines().count();
+    assert!(
+        line_count <= 150,
+        "SKILL.md should stay concise (<= 150 lines), got {line_count}"
+    );
+
+    // 2. Every linked reference file exists.
+    let mut ref_count = 0usize;
+    for line in skill_md.lines() {
+        if let Some(start) = line.find("(references/")
+            && let Some(end) = line[start + 1..].find(')')
+        {
+            let rel = &line[start + 1..start + 1 + end];
+            assert!(
+                skill_dir.join(rel).is_file(),
+                "SKILL.md links missing reference file: {rel}"
+            );
+            ref_count += 1;
+        }
+    }
+    assert!(ref_count >= 4, "expected at least 4 reference links");
+
+    // 3. Every `comb <subcommand>` in code blocks is a real CLI subcommand.
+    let help = std::process::Command::new(env!("CARGO_BIN_EXE_comb"))
+        .arg("--help")
+        .output()
+        .expect("comb --help must run");
+    assert!(help.status.success(), "comb --help failed");
+    let help_text = String::from_utf8_lossy(&help.stdout);
+
+    let mut in_fence = false;
+    let mut checked = 0usize;
+    for line in skill_md.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence || !trimmed.starts_with("comb ") {
+            continue;
+        }
+        if let Some(raw_cmd) = trimmed.split_whitespace().nth(1) {
+            let cmd = raw_cmd.split('.').next().unwrap_or(raw_cmd);
+            assert!(
+                help_text.contains(&format!("  {cmd} "))
+                    || help_text.contains(&format!("  {cmd}\n")),
+                "SKILL.md references `comb {cmd}` which is not in `comb --help`:\n{help_text}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 8, "expected to verify >= 8 CLI commands, checked {checked}");
+}

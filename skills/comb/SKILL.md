@@ -1,6 +1,6 @@
 ---
 name: comb
-description: Use when reading, configuring, debugging, or integrating beachcomber (`comb`) — including `comb get`/`put`/`persist`/`rm`/`eval`/`watch`/`check`/`status`/`reload`/`kill`, custom providers and Sources, Jinja templates, hierarchical facets (`:final`, `:eval`, `:comb`, `:template`, `:cache`), `.comb.toml` project configs, shell prompts/tmux/statusbars, or beachcomber SDKs (Python, Node.js, Go, Ruby, Lua).
+description: Use when reading, configuring, debugging, or integrating beachcomber (`comb`) — including `comb get`/`put`/`persist`/`rm`/`eval`/`watch`/`refresh`/`check`/`status`/`kill`, custom providers and Sources, Jinja templates, hierarchical facets (`:final`, `:eval`, `:comb`, `:template`, `:cache`), `.comb.toml` project configs, shell prompts/tmux/statusbars, or beachcomber SDKs (Python, Node.js, Go, Ruby, Lua).
 ---
 
 # beachcomber (`comb`)
@@ -48,9 +48,9 @@ comb rm tools:eval:memo.prompt      # evicts cached template memo
 # Evaluate an ad-hoc Jinja template over multiple keys in one request
 comb eval '{{ git.branch }}{% if git.dirty %}*{% endif %} on {{ hostname.short }}'
 
-# Validate config, reload, inspect cache, and stop daemon
+# Validate config, refresh a key, inspect cache, and stop daemon
 comb check config                   # validate config.toml, conf.d/*.toml, .comb.toml
-comb reload                         # reload config and evict in-memory secret cache
+comb refresh git.branch             # force-rerun Sources for a key immediately
 comb status                         # table of cached values, age, poll, TTL
 comb kill                           # gracefully stop the daemon (auto-starts on next read)
 ```

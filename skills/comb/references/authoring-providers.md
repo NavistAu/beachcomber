@@ -84,7 +84,7 @@ Never hardcode credentials in TOML or rely on `[daemon] env_file` for secrets. `
 - Automatically redacted from daemon logs, error messages, and `comb get -vv`.
 - Configured under `[daemon.secrets]` using one of four backends:
   - `env`: harvests `COMB_SECRET_<PROVIDER>[_<SOURCE>]_<NAME>` at startup and scrubs them from `std::env`.
-  - `file`: `0600`-enforced `KEY=VALUE` file (reloadable via `comb reload`).
+  - `file`: `0600`-enforced `KEY=VALUE` file (reloaded automatically on config reload without restarting the daemon).
   - `shuhi`: delegates vault/password-manager resolution (`op://`, Vault, SOPS) to a named `shuhi` set.
   - `cmd`: invokes an external command for `(provider, source, name)` and reads stdout into memory.
 
@@ -103,4 +103,4 @@ template.git = "{{ git.branch }}{% if git.dirty %}*{% endif %}"
 A `.comb.toml` in any directory configures `[client.providers.*]` and `[daemon.providers.<p>.sources.<s>]` for that directory and below (nearest file wins; watched automatically).
 - **Safe reads work untrusted:** providers, `env`, `_.read`, `_.lup`, `_.glob`, `which`, `pgrep`, local `'port' | listening`.
 - **Acting calls require explicit user trust:** `_.exec()`, `_.execa()`, `_.url()`, `_.plugin()`, `_.secret()`, and remote `'host:port' | listening` fail until the user runs `comb trust <path>`.
-- Always validate edits with `comb check config` (and `comb reload` for global config/secret changes).
+- Always validate edits with `comb check config` (the daemon watches config files and reloads automatically).

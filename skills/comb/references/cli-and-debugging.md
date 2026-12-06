@@ -13,7 +13,7 @@
 | `comb refresh <key>` | `comb r` | Trigger recomputation of daemon Sources for `<key>` |
 | `comb status` | `comb s` | Inspect cached rows, source, path, age, poll, TTL |
 | `comb check [subject]` | `comb c` | Run health/config checks (`config`, `daemon`, `providers`, `cache`, `watches`, `timers`) |
-| `comb reload` | — | Reload config files and evict in-memory secret cache |
+| `comb refresh <key>` | `r` | Re-execute the Sources a key demands at the answering directory |
 | `comb kill` | `comb k` | Gracefully stop the running daemon |
 | `comb trust <path>` | — | Review and approve a project `.comb.toml` (`--list` to inspect; `comb untrust <path>` to revoke) |
 
