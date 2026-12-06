@@ -1,3 +1,5 @@
+%global debug_package %{nil}
+
 Name:           libbeachcomber-devel
 Version:        %{version}
 Release:        1%{?dist}
