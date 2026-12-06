@@ -13,7 +13,7 @@ use std::time::Duration;
 
 /// Wire protocol version. Semver: minor = additive, major = breaking.
 /// See `website/docs/reference/protocol-reference.md` for what counts as additive vs breaking.
-pub const PROTOCOL_VERSION: &str = "2.0";
+pub const PROTOCOL_VERSION: &str = "2.1";
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -123,6 +123,10 @@ pub enum Request {
         /// ([`Response::log`]). Absent is none, and costs nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         log: Option<Level>,
+        /// True when `path` is already a physical canonical path (e.g. from
+        /// `getcwd`), allowing the daemon to skip `realpath`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        physical: bool,
     },
     Refresh {
         key: String,
@@ -613,6 +617,7 @@ mod tests {
             force: false,
             wait: Wait::Budget,
             log: None,
+            physical: false,
         };
         assert_eq!(
             serde_json::to_value(&get).unwrap(),
@@ -643,6 +648,7 @@ mod tests {
             force: true,
             wait,
             log: None,
+            physical: false,
         };
         for request in [
             get,
@@ -656,6 +662,7 @@ mod tests {
                 force: false,
                 wait: Wait::Budget,
                 log: Some(Level::Debug),
+                physical: true,
             },
             Request::Hello {},
             Request::Introspect {
@@ -727,6 +734,7 @@ mod tests {
                 force: false,
                 wait: Wait::For(Duration::from_millis(1500)),
                 log: None,
+                physical: false,
             })
             .unwrap()["wait"],
             serde_json::json!("1s500ms")
@@ -743,6 +751,7 @@ mod tests {
             force: false,
             wait,
             log: None,
+            physical: false,
         };
         assert_eq!(get(Wait::Budget).beyond_timeout(), Some(Duration::ZERO));
         assert_eq!(

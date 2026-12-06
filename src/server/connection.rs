@@ -122,7 +122,8 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             force,
             wait,
             log,
-        } => handle_get(ctx, registry, key, path.as_deref(), *force, *wait, *log).await,
+            physical,
+        } => handle_get(ctx, registry, key, path.as_deref(), *force, *wait, *log, *physical).await,
         Request::Refresh { key, path } => handle_refresh(ctx, registry, key, path.as_deref()).await,
         Request::Put {
             key,

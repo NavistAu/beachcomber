@@ -417,8 +417,10 @@ struct RetiredAt {
     at: HashMap<(String, String), u64>,
 }
 
-/// The instances a run called: (provider, source) to the roots reached.
-pub type CalleeMap = HashMap<(String, String), Vec<Option<String>>>;
+/// The instances a run called: `(provider, source)` to each `(root, changed_at)`
+/// observed at call time. Recording `changed_at` when the call ran catches a
+/// callee that changes after the call but before the caller stores its record.
+pub type CalleeMap = HashMap<(String, String), Vec<(Option<String>, Option<tokio::time::Instant>)>>;
 
 impl Default for ProviderRegistry {
     fn default() -> Self {
@@ -638,7 +640,7 @@ impl ProviderRegistry {
             let (provider, source, root) = entry.key();
             let caller = instance_key(provider, source, root.as_deref());
             for ((cp, cs), roots) in entry.value() {
-                for callee_root in roots {
+                for (callee_root, _) in roots {
                     out.entry(instance_key(cp, cs, callee_root.as_deref()))
                         .or_default()
                         .push(caller.clone());
@@ -677,7 +679,7 @@ impl ProviderRegistry {
             );
             if let Some(called) = self.callees.get(&key) {
                 for ((cp, cs), roots) in called.iter() {
-                    for root in roots {
+                    for (root, _) in roots {
                         pending
                             .push((cp.clone(), crate::query::Instance::new(cs, root.as_deref())));
                     }

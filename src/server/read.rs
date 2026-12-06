@@ -558,13 +558,14 @@ pub(super) async fn handle_get(
     force: bool,
     wait: Wait,
     log: Option<Level>,
+    physical: bool,
 ) -> Response {
     let (cache, scheduler) = (&ctx.cache, &ctx.scheduler);
     // One source-aware plan drives the whole request: provider, resolved
     // path, parsed target, and the warming demand. Get and Watch both
     // build this so they share identical key semantics.
     let requested = path;
-    let mut plan = match QueryPlan::build(key, requested, registry) {
+    let mut plan = match QueryPlan::build_with(key, requested, physical, registry) {
         Ok(plan) => plan,
         Err(msg) => return Response::error(msg),
     };
@@ -576,7 +577,7 @@ pub(super) async fn handle_get(
         .await;
     let registry = match &swapped {
         Some(next) => {
-            plan = match QueryPlan::build(key, requested, next) {
+            plan = match QueryPlan::build_with(key, requested, physical, next) {
                 Ok(plan) => plan,
                 Err(msg) => return Response::error(msg),
             };

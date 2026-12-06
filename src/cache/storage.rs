@@ -167,7 +167,20 @@ pub struct CacheEntry {
     /// one, is in the `memo` map; a memo of absence has the stamp alone. Its
     /// stored keys are in the `<p>:cache` entry at the same path.
     pub memos: BTreeMap<String, PutStamp>,
+    /// Recent alternate hashes kept for each template leaf on a `<p>:memo`
+    /// entry (bounded LRU, newest first).
+    pub alt_memos: HashMap<String, Vec<AltMemo>>,
     pub created_at: Instant,
+}
+
+/// An alternate recent memo entry kept beside the primary memo for a template
+/// leaf so alternating environments (e.g. `$KUBECONFIG`, `$AWS_PROFILE`) in
+/// one directory share hits without thrashing a single slot.
+#[derive(Debug, Clone)]
+pub struct AltMemo {
+    pub data: Option<Value>,
+    pub stamp: PutStamp,
+    pub keys: HashMap<String, Value>,
 }
 
 impl CacheEntry {
@@ -180,6 +193,7 @@ impl CacheEntry {
             configs: Vec::new(),
             puts: BTreeMap::new(),
             memos: BTreeMap::new(),
+            alt_memos: HashMap::new(),
             created_at: now,
         }
     }

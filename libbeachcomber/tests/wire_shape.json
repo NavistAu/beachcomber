@@ -1,5 +1,5 @@
 {
-  "protocol_version": "2.0",
+  "protocol_version": "2.1",
   "shape": {
     "enums": {
       "introspect_subject": [
@@ -82,6 +82,7 @@
         "log": "string",
         "op": "get",
         "path": "string",
+        "physical": "bool",
         "wait": "string"
       },
       "hello": {

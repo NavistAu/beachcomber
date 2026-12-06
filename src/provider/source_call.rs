@@ -102,11 +102,19 @@ fn is_running(provider: &str, source: &str) -> bool {
 }
 
 /// Note, against the run in progress on this thread, that it called
-/// `provider`'s `source` at the instances of `chain`.
-fn note_call(provider: &str, source: &str, chain: &[Dir]) {
+/// `provider`'s `source` at the instances of `chain`, stamping each root with
+/// the callee's `changed_at` observed at call time.
+fn note_call(cache: &Cache, provider: &str, source: &str, chain: &[Dir]) {
     RUNNING.with(|r| {
         if let Some(frame) = r.borrow_mut().last_mut() {
-            let roots = chain.iter().cloned().map(Dir::into_address).collect();
+            let roots = chain
+                .iter()
+                .map(|dir| {
+                    let addr = dir.address().map(str::to_string);
+                    let seen_at = cache.changed_at(provider, addr.as_deref(), source);
+                    (addr, seen_at)
+                })
+                .collect();
             frame.called.insert((provider.into(), source.into()), roots);
         }
     });
@@ -256,7 +264,7 @@ fn warm_chain(
     arrived: tokio::time::Instant,
 ) -> Result<Vec<Dir>, Unwarmed> {
     if registry.is_disabled(provider) || registry.is_source_disabled(provider, source) {
-        note_call(provider, source, &[]);
+        note_call(cache, provider, source, &[]);
         return Ok(Vec::new());
     }
     let entry = Dir::named(entry, registry.home());
@@ -289,7 +297,7 @@ fn warm_chain(
             Ok(_) => {}
         }
     }
-    note_call(provider, source, &chain);
+    note_call(cache, provider, source, &chain);
     Ok(chain)
 }
 
@@ -317,10 +325,7 @@ pub fn record_state(
 }
 
 /// Whether a callee of the instance at `root`, or of its callees, changed
-/// since the instance's record was stored. `seen` stops a ring of calls.
-// shortcut: a callee that changes while its caller runs, after the call, is
-// older than the caller's record and goes unseen until the caller's next run;
-// stamp each call with the callee's value if that window matters.
+/// since the caller observed it. `seen` stops a ring of calls.
 fn callee_moved(
     registry: &ProviderRegistry,
     cache: &Cache,
@@ -337,17 +342,11 @@ fn callee_moved(
         return false;
     }
     seen.push(key);
-    let Some(stored) = cache
-        .get_source(provider, root, source)
-        .map(|r| r.last_refreshed)
-    else {
-        return false;
-    };
     called.iter().any(|((p, s), roots)| {
-        roots.iter().any(|r| {
+        roots.iter().any(|(r, seen_at)| {
             let r = r.as_deref();
             cache.record_state(p, r, s) == RecordState::Invalid
-                || cache.changed_at(p, r, s).is_some_and(|at| at > stored)
+                || cache.changed_at(p, r, s) != *seen_at
                 || callee_moved(registry, cache, p, s, r, seen)
         })
     })

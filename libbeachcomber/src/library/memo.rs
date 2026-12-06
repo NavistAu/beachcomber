@@ -64,6 +64,9 @@ pub struct Memo {
     /// The lines the render that stored it raised, sent only to a read that
     /// asks for its log.
     pub log: Vec<crate::protocol::LogLine>,
+    /// Alternate recent hashes kept for this leaf (e.g. shells alternating
+    /// `$KUBECONFIG` or `$AWS_PROFILE` in the same directory).
+    pub alts: Vec<Memo>,
 }
 
 impl Memo {
@@ -79,6 +82,11 @@ impl Memo {
             log: half
                 .get("log")
                 .and_then(|l| serde_json::from_value(l.clone()).ok())
+                .unwrap_or_default(),
+            alts: half
+                .get("alts")
+                .and_then(JsonValue::as_array)
+                .map(|arr| arr.iter().filter_map(Memo::from_half).collect())
                 .unwrap_or_default(),
         })
     }
@@ -126,21 +134,37 @@ impl Leaf {
         }
     }
 
-    /// Whether the memo answers for a leaf whose inputs hash to `hash`, never
-    /// with `--force`: a live memo stored under the same hash; and for a
-    /// reader that waits nothing (`--wait 0`), a stale one under the same
-    /// hash or one whose hash its expiry dropped, rather than a render. A
-    /// memo within its ttl whose hash was dropped was invalidated, and is a
-    /// miss for every reader.
-    fn takes(&self, hash: u64) -> bool {
-        let Some(memo) = self.memo.as_ref().filter(|_| !self.force) else {
+    /// Whether the memo (or one of its recent alternate hashes) answers for a
+    /// leaf whose inputs hash to `hash`, never with `--force`: a live memo
+    /// stored under the same hash; and for a reader that waits nothing
+    /// (`--wait 0`), a stale one under the same hash or one whose hash its
+    /// expiry dropped, rather than a render. If an alternate hash matches, it
+    /// is promoted into `self.memo` so downstream hit/log/age reporting sees it.
+    fn takes(&mut self, hash: u64) -> bool {
+        if self.force {
+            return false;
+        }
+        let target = hex(hash);
+        let matches = |memo: &Memo| {
+            let equal = memo.hash.as_deref() == Some(target.as_str());
+            if !memo.stale {
+                equal
+            } else {
+                self.wait == Wait::For(Duration::ZERO) && (equal || memo.hash.is_none())
+            }
+        };
+        let Some(memo) = self.memo.as_ref() else {
             return false;
         };
-        let equal = memo.hash.as_deref() == Some(hex(hash).as_str());
-        if !memo.stale {
-            return equal;
+        if matches(memo) {
+            return true;
         }
-        self.wait == Wait::For(Duration::ZERO) && (equal || memo.hash.is_none())
+        if let Some(pos) = memo.alts.iter().position(matches) {
+            let matched = self.memo.as_mut().unwrap().alts.swap_remove(pos);
+            self.memo = Some(matched);
+            return true;
+        }
+        false
     }
 }
 
@@ -511,6 +535,7 @@ mod tests {
             age_ms: 7,
             data,
             log: Vec::new(),
+            alts: Vec::new(),
         }
     }
 
@@ -746,6 +771,7 @@ mod tests {
                 age_ms: 1,
                 data: None,
                 log: Vec::new(),
+                alts: Vec::new(),
             })
         };
         let takes =
@@ -860,6 +886,7 @@ mod tests {
                 age_ms: 4,
                 data: Some(json!("prod")),
                 log: Vec::new(),
+                alts: Vec::new(),
             })
         );
         assert_eq!(
@@ -870,6 +897,7 @@ mod tests {
                 age_ms: 4,
                 data: None,
                 log: Vec::new(),
+                alts: Vec::new(),
             })
         );
         assert_eq!(Memo::from_half(&json!("x")), None);

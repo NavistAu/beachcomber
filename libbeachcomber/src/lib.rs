@@ -647,7 +647,7 @@ impl Client {
         force: bool,
         wait: Wait,
     ) -> Result<resolve::Got, CombError> {
-        self.call(&get_request(key, path, force, wait, None)?)
+        self.call(&get_request(key, path, force, wait, None, false)?)
             .map(parse_node)
     }
 
@@ -838,7 +838,7 @@ impl resolve::Fetch for Session {
         wait: Wait,
     ) -> Result<Option<resolve::Got>, resolve::FetchError> {
         fetched(
-            get_request(key, path, force, wait, self.log)
+            get_request(key, path, force, wait, self.log, self.physical)
                 .and_then(|request| self.call(&request))
                 .map(parse_node),
         )
@@ -960,6 +960,9 @@ pub struct Session {
     allow_exec: bool,
     /// The least level of log line each `get` asks for ([`Session::set_log`]).
     log: Option<protocol::Level>,
+    /// Whether `path` on later `get` requests is already a physical path
+    /// (e.g. from `getcwd`), letting the daemon skip `realpath`.
+    physical: bool,
     /// An exchange failed (a timeout, a hang-up): whatever answer may still
     /// come is not the next request's, so the session is not to be kept.
     broken: bool,
@@ -975,6 +978,7 @@ impl Session {
             refused: None,
             context: None,
             log: None,
+            physical: false,
             broken: false,
         }
     }
@@ -984,6 +988,12 @@ impl Session {
     /// default, asks for none.
     pub fn set_log(&mut self, level: Option<protocol::Level>) {
         self.log = level;
+    }
+
+    /// Mark later `get` paths on this session as already physical (from
+    /// `getcwd`), allowing the daemon to skip `realpath`.
+    pub fn set_physical(&mut self, physical: bool) {
+        self.physical = physical;
     }
 
     /// Whether the connection is still open and in step: nothing waiting to
@@ -1144,6 +1154,7 @@ fn get_request(
     force: bool,
     wait: Wait,
     log: Option<protocol::Level>,
+    physical: bool,
 ) -> Result<Request, CombError> {
     Ok(Request::Get {
         key: key.to_string(),
@@ -1151,6 +1162,7 @@ fn get_request(
         force,
         wait,
         log,
+        physical,
     })
 }
 

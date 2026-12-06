@@ -140,6 +140,7 @@ pub fn run_get(
     let mut outcome = Outcome::Done;
     let level = super::verbose::level(verbose);
     session.set_log(level);
+    session.set_physical(path.is_some_and(|p| p == cwd && !cwd.is_empty()));
     if let Some(level) = level {
         super::verbose::trace_client(level);
     }
@@ -215,6 +216,7 @@ pub fn run_get(
     }
     if level.is_some() {
         session.set_log(None);
+        session.set_physical(false);
         let defs = (verbose >= 2).then(|| super::verbose::Defs::of((daemon.config)()));
         let metas: Vec<Meta<'_>> = reads
             .into_iter()
