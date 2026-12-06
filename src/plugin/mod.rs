@@ -61,6 +61,7 @@ macro_rules! symbols {
 use symbols;
 
 pub mod git;
+pub mod sql;
 pub mod sys;
 
 /// The plugins compiled in, each answered by its name before any search path:

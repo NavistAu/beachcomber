@@ -211,6 +211,7 @@ pub fn daemon_engine_env_with_secrets(
             Ok(MjValue::from(Serde(result)))
         },
     );
+    let secrets_for_sql = secrets.clone();
     jinja.add_function(
         "secret",
         move |args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
@@ -236,6 +237,99 @@ pub fn daemon_engine_env_with_secrets(
                 .resolve(&scope, name)
                 .map_err(|e| op_error(format!("secret(): {}", secrets.redact(&e))))?;
             Ok(MjValue::from(value))
+        },
+    );
+    jinja.add_function(
+        "sql",
+        move |args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
+            let positional = args.as_slice();
+            if positional.len() > 4 {
+                return Err(op_error(
+                    "sql(): takes at most 4 positional arguments (dsn, query, params, opts)",
+                ));
+            }
+            let dsn_val = positional
+                .first()
+                .cloned()
+                .or(kwargs.get::<Option<MjValue>>("dsn")?)
+                .ok_or_else(|| op_error("sql(): needs a dsn and a query"))?;
+            let query_val = positional
+                .get(1)
+                .cloned()
+                .or(kwargs.get::<Option<MjValue>>("query")?)
+                .ok_or_else(|| op_error("sql(): needs a dsn and a query"))?;
+            let params_val = positional
+                .get(2)
+                .cloned()
+                .or(kwargs.get::<Option<MjValue>>("params")?);
+            let opts_val = positional
+                .get(3)
+                .cloned()
+                .or(kwargs.get::<Option<MjValue>>("opts")?);
+            kwargs.assert_all_used()?;
+
+            let (Some(dsn), Some(query)) = (dsn_val.as_str(), query_val.as_str()) else {
+                return Err(op_error("sql(): dsn and query must be strings"));
+            };
+            let ctx = ctx();
+            if let Some(refused) = ctx.untrusted_refusal("sql") {
+                return Err(op_error(refused));
+            }
+
+            let params: Vec<serde_json::Value> = match params_val {
+                None => Vec::new(),
+                Some(v) if v.is_undefined() || v.is_none() => Vec::new(),
+                Some(v) if v.kind() == ValueKind::Seq => serde_json::to_value(&v)
+                    .ok()
+                    .and_then(|j| j.as_array().cloned())
+                    .ok_or_else(|| op_error("sql(): params must be a JSON-serializable list"))?,
+                Some(_) => return Err(op_error("sql(): params must be a list")),
+            };
+
+            let mut timeout: Option<std::time::Duration> = None;
+            let mut max_rows: Option<usize> = None;
+            if let Some(v) = opts_val
+                && !v.is_undefined()
+                && !v.is_none()
+            {
+                if v.kind() != ValueKind::Map {
+                    return Err(op_error("sql(): opts must be an object"));
+                }
+                if let Ok(t) = v.get_attr("timeout")
+                    && !t.is_undefined()
+                    && !t.is_none()
+                {
+                    if let Some(s) = t.as_str() {
+                        let d = libbeachcomber::duration::parse(s).ok_or_else(|| {
+                            op_error(format!("sql(): opts.timeout '{s}' is not a valid duration"))
+                        })?;
+                        timeout = Some(d);
+                    } else if let Some(n) = t.as_i64() {
+                        if n <= 0 {
+                            return Err(op_error("sql(): opts.timeout must be positive"));
+                        }
+                        timeout = Some(std::time::Duration::from_secs(n as u64));
+                    } else {
+                        return Err(op_error("sql(): opts.timeout must be a duration or integer"));
+                    }
+                }
+                if let Ok(m) = v.get_attr("max_rows")
+                    && !m.is_undefined()
+                    && !m.is_none()
+                {
+                    let n = m
+                        .as_i64()
+                        .filter(|&n| n > 0)
+                        .ok_or_else(|| op_error("sql(): opts.max_rows must be a positive integer"))?;
+                    max_rows = Some(n as usize);
+                }
+            }
+
+            let opts = crate::plugin::sql::SqlOptions::clamped(timeout, max_rows);
+            let home = ctx.env.get("HOME").map(String::as_str);
+            let rows = crate::plugin::sql::execute_sql(dsn, query, &params, opts, home)
+                .map_err(|e| op_error(secrets_for_sql.redact(&e)))?;
+            Ok(MjValue::from(Serde(serde_json::Value::Array(rows))))
         },
     );
     libbeachcomber::library::gather(&mut jinja);

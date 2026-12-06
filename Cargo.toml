@@ -50,10 +50,20 @@ similar = "2"
 glob = "0.3"
 sha2 = "0.11"
 aho-corasick = "1"
+base64 = "0.23"
 rusqlite = { version = "0.32", features = ["bundled"] }
+tokio-postgres = { version = "0.7", optional = true }
+tokio-postgres-rustls = { version = "0.13", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+webpki-roots = { version = "0.26", optional = true }
+mysql_async = { version = "0.34", default-features = false, features = ["default-rustls"], optional = true }
 libbeachcomber = { path = "libbeachcomber", version = "0.11.0" }
 
 [features]
+default = ["sql-sqlite", "sql-postgres", "sql-mysql"]
+sql-sqlite = []
+sql-postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:webpki-roots"]
+sql-mysql = ["dep:mysql_async"]
 test-helpers = []
 
 [dev-dependencies]
