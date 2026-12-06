@@ -33,6 +33,9 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
       client templates with nearest-compose-file detection (`compose.yaml`, `docker-compose.yml`, etc.) and
       per-project running/total/unhealthy/services state.
       Spec: `docs/superpowers/specs/2026-12-06-docker-compose-provider-design.md`.
+- [x] **`comb inspect [path]`.** Shorthand for `comb status --tree` scoped to `[path]`'s ancestor chain (defaulting to
+      `cwd`), showing every rendered template and warm provider visible there in one shot (`-f human|table|json|sh|...`,
+      plus format suffixes like `comb inspect.j`).
 
 ### High Priority
 
@@ -56,8 +59,6 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### CLI Ergonomics
 
-- [x] `comb inspect <path>` — shorthand for `comb status --tree` scoped to `<path>`'s ancestor chain (defaulting to
-      `cwd`), showing every rendered template and warm provider visible there in one shot (`-f human|table|json|sh|...`).
 - [ ] `comb ui` — live TUI as a sister binary. `watch comb status` works but can't render nested-object values and has
       no interactivity; a proper TUI could add controls (force refresh, inspect lifecycle state, drill into a value).
       Keep TUI dependencies out of `comb` itself: separate `comb-ui` binary, dispatched git-style (`comb ui` execs
