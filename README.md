@@ -428,23 +428,26 @@ The daemon exits on SIGINT (Ctrl+C) with a graceful shutdown sequence.
 2. `BEACHCOMBER_SOCKET` environment variable, if set
 3. `/tmp/beachcomber-<uid>/sock` — stable per-user default; no session-scoped environment (`$TMPDIR`, `$XDG_RUNTIME_DIR`) is consulted, so every shell, sandbox, and container of one user reaches the same single daemon
 
-### `comb p` (put) `<key> <json-data> [--ttl <duration>] [--path <path>] [--global]`
+### `comb p` (put), `comb persist`, and `comb rm`
 
-Write static data at any node of the tree. The key is `namespace` or `namespace.node…`, the same dotted address `comb g` takes. External processes can use this to expose state to prompt/statusline consumers without writing a Source.
+Write ephemeral (`:put`) or durable (`:persist`) data at any node of the tree, or remove overlays with `comb rm`. Every writable stage (`:final`, `:template`, `:comb`) has non-destructive `:put > :persist` tiers: an ephemeral `comb put` shadows `comb persist` without deleting it, and removing or expiring `:put` exposes `:persist` again.
 
 ```sh
 comb p myapp '{"status":"healthy","version":"1.2.3"}'
 comb p myapp.deploy.count 3                                # any node, any JSON below the root
-comb p myapp '{"status":"healthy"}' --ttl 30s             # live 30s, stale 30s more, gone at about 60s
-comb p myapp '{"status":"building"}' --path ~/project     # a directory instead of the cwd
+comb p myapp '{"status":"healthy"}' --ttl 30s              # live 30s, stale 30s more, gone at about 60s
+comb p myapp '{"status":"building"}' --path ~/project      # a directory instead of the cwd
 comb p myapp '{"status":"ok"}' --global                    # the global entry ($HOME)
-comb p myapp '{"status":"ok"}' --persist                   # survive daemon restarts
+comb persist myapp '{"status":"ok"}' --global              # survive daemon restarts (backed by [daemon.persist])
 echo '{"status":"ok"}' | comb p myapp -                    # read JSON from stdin (1 MB / 1s bound)
-comb p myapp null                                          # remove the node (null means absent)
+comb p myapp:final.status '"maintenance"'                  # hard override bypassing :eval and :comb
 comb p myapp:template.greeting '"hello {{ env.USER }}"'    # a template — comb g myapp.greeting renders it
+comb rm myapp                                              # remove both :put and :persist at cwd
+comb rm myapp:put                                          # remove only ephemeral :put (reveals :persist)
+comb rm myapp:eval:memo.greeting                           # evict cached template memo
 ```
 
-> Acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, remote `listening`) written via `comb put` to `:template`/`:macro`, or data `put`s read by acting templates, are untrusted: a prior trusted template/value continues running with a stderr warning (or fails if none exists).
+> Acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, `_.secret`, `_.sql`, remote `listening`) written via `comb put`/`comb persist` to `:template`/`:macro`, or data `put`s read by acting templates, are untrusted: a prior trusted template/value continues running with a stderr warning (or fails if none exists).
 
 ### `comb io <put-key> <get-key>`
 
@@ -597,35 +600,43 @@ The suffix is appended to the command (`g`, `w`, `s`) with a dot separator. It a
 
 ## Layers and Field Metadata
 
-A field's value is the first layer that has it, in this order: the effective **template** (rendered in your shell), then **`put`** (what `comb put` and the `config:` seeds stored), then the **Source** (what the provider computed). Nothing merges implicitly: a layer's value replaces the one below it at its node, and `null` means absent, never `""`. Removing a layer shows the one below at once. Each layer is a facet of the provider with the provider's own shape, readable at any depth:
+A bare key `foo.bar` resolves `foo:final.bar` through a hierarchical facet cascade:
+
+```text
+:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source ) )
+```
+
+Nothing merges implicitly across stages: a layer's value replaces the one below it at its node, and `null` means absent, never `""`. Value facets (`:final`, `:eval*`, `:comb*`) always return values; code facets (`:template*`, `:macro`) always return template source text. Removing a layer exposes the one below at once. Each stage or tier is addressable via chained `:` facets:
 
 | Key | Reads |
 |---|---|
-| `git.branch` | the first layer that has it |
-| `git:template.branch` | the template text, unrendered |
-| `scanline:macro.rate` | a macro library's text, which a client template imports (`[client.providers.<p>] macro.<name>`) |
-| `kubecontext:memo.context` | the value a template leaf's `\| cache()` stored, served in place of rendering it while it is valid (read-only) |
-| `git:put.branch` | what `put` and `config:` seeds stored (read-only) |
-| `git:source.branch` | what the Source computed, even where a `put` hides it (read-only) |
-| `git:cache.branch` | the daemon's metadata about `git.branch` |
+| `git.branch` / `git:final.branch` | the resolved value (`:final:put > :final:persist > :eval > :comb`) |
+| `git:eval.branch` / `git:eval:live.branch` | the rendered template value (`:eval` uses `:memo` when fresh; `:eval:live` skips memo) |
+| `kubecontext:memo.context` (`:eval:memo`) | the cached value a template leaf's `\| cache()` stored (multi-hash LRU of up to 8 hashes; evict with `comb rm`) |
+| `git:template.branch` (`:template:put`, `:template:persist`, `:template:config`) | the template text, unrendered |
+| `scanline:macro.rate` (`:template._.macro.*`) | a macro library's text, imported by client templates (`[client.providers.<p>] macro.<name>`) |
+| `git:comb.branch` | the daemon data stage (`:put > :persist > :source`) |
+| `git:put.branch` / `git:persist.branch` | what `comb put` / `comb persist` stored under `:comb` |
+| `git:source.branch` | what the Source computed, even where a `put` or `persist` hides it (read-only) |
+| `git:cache.branch` (or `<layer>:cache`) | the daemon's metadata about `git.branch` (or a specific layer) |
 
 `git:cache` mirrors `git`: a leaf answers with an object, a whole node answers with the tree of its leaves' answers.
 
 | `:cache` key | Meaning |
 |---|---|
 | `age_ms` | Milliseconds since the value was last computed (0 for a rendered template) |
-| `source` | What answered: `put`, `template`, `memo` (a template leaf's stored value), `config(<file>)`, `computed(<line>)`, or `source(<name>)`, e.g. `source(head)` |
+| `source` | What answered: `put`, `persist`, `template`, `memo` (a template leaf's stored value), `config(<file>)`, `computed(<line>)`, or `source(<name>)`, e.g. `source(head)` |
 | `poll`, `watch`, `decay` | The lifecycle the entry registered with: poll `{interval, count}`, watched paths, decay steps before eviction |
 | `hash` | What the record's validity is checked against: a Source's inputs as its run stamped them, or the hash a memo was stored under, until an invalidation drops it |
 
 ```sh
 comb g.j git:cache.branch .   # → {"age_ms": 1240, "source": "source(head)", ...}
-comb g.j git:source .         # the Source's whole answer, ignoring any put over it
+comb g.j git:source .         # the Source's whole answer, ignoring any put/persist over it
 ```
 
 `age_ms` and `source` are derived at the read, as is `executing` on a Source's record (`true` while a run of its instance is in flight), and none of them can be written. The one `:cache` key you can put is a decay prototype: `comb put '*:cache._.decay' 3` sets the decay depth (default 4) for every provider, `comb put 'git:cache._.decay' 6` for one, and `--path` scopes either to a directory and below.
 
-Only a colon in the provider's own segment names a facet (`git:cache.branch`), and the six above are the only facets: `git:notes` or `git:memos` is `invalid facet key` on every command, `comb put` included. Below the provider's segment a colon is an ordinary character (`mise.cargo:cargo-nextest`), so `git.branch:age` is a miss. Keys take jinja's subscripts too: `p.list[0]`, and `'mise["go:golang.org/x/tools/gopls"]'` for a name holding a `.`.
+Only a colon in the provider's own segment names a facet (`git:cache.branch`, `git:template:put.branch`); an unknown facet name is `invalid facet key` on every command, `comb put` included. Below the provider's segment a colon is an ordinary character (`mise.cargo:cargo-nextest`), so `git.branch:age` is a miss. Keys take jinja's subscripts too: `p.list[0]`, and `'mise["go:golang.org/x/tools/gopls"]'` for a name holding a `.`.
 
 ---
 
@@ -698,6 +709,17 @@ timeout = "10s"
 # max_glob_entries = 10000       # paths returned by a single glob call (≥ 1)
 # template_fuel = 500000         # MiniJinja execution fuel cap per render (≥ 1000)
 # max_http_bytes = 10485760      # HTTP response body cap for _.url() in bytes (≥ 1024)
+
+# [daemon.persist]
+# engine = "json"                # "json" (default, puts.json) or "sqlite" (WAL-mode persist.db)
+# path = "~/.local/state/beachcomber/persist.db"
+
+# [daemon.secrets]
+# env_prefix = "COMB_SECRET_"    # harvested & scrubbed from std::env at startup
+# file = "~/.config/beachcomber/secrets"   # 0600-enforced KEY=VALUE file
+# ttl_secs = 300                 # in-memory secret cache TTL
+# shuhi_sets = { mydb = "mydb" } # provider or provider.source -> shuhi set
+# cmd = ["my-secret-helper"]     # escape-hatch argv invoked with provider/source/name
 
 
 # ─── Retuning a shipped Source ─────────────────────────────────────────────────
@@ -806,7 +828,7 @@ return = "{{ result | poll('86400s') }}"
 
 A `data` line, and a provider's `result` and `return` lines, may call a Source (`daemon.providers.<provider>.sources.<source>()`; a Source also calls a sibling, `sources.<source>()`), as in `return = "{{ result | merge(daemon.providers.gitstats.sources.repo()) | facet('template', template) }}"`. A call gives the called Source's stored record as a read from the same directory would find it. A Source with nothing stored is run inline, once, by the read or refresh that needs it, and is kept warm while it is called; its own failure is the caller's miss. Sources that call each other in a ring are a load error; were one run anyway, it fails the read with `sources: <p>.<s> calls itself`.
 
-**The engine.** A Source's lines can call `exec` (a string under `sh -c`, or a list as argv), `execa`, `url`, `plugin` (on `[daemon.plugin] path`), `read`, `stat`, `lup`, `fromjson` (including `fromjson(strict=false)`), `fromini`, `merge`, `map` over objects, `pluck`, `dirname`, `tojson`, and native read-only checks `_.os`, `_.net`, `which`, `pgrep`, and `listening`; the full table is in the [configuration reference](https://beachcomber.sh/docs/reference/configuration-reference#the-engine--what-a-sources-lines-can-call). **Decay is data**: `[daemon.providers._.cache._] decay = 4` ships in `defaults/00-comb.toml`, and `[daemon.providers.<p>.cache._] decay = N` or `comb put '<p>:cache._.decay' N` sets it for one provider (1 to 16). **An edit under `providers` reloads in place**; only the bare `[daemon]`/`[client]` keys (including `[daemon.limits]`) restart the daemon.
+**The engine.** A Source's lines can call `exec` (a string under `sh -c`, or a list as argv), `execa`, `url`, `plugin` (on `[daemon.plugin] path`), `secret` (scoped per provider/source via `[daemon.secrets]`), `sql` (read-only SQLite, Postgres, and MySQL/MariaDB with `?` placeholders), `read`, `stat`, `lup`, `fromjson` (including `fromjson(strict=false)`), `fromini`, `merge`, `map` over objects, `pluck`, `dirname`, `tojson`, and native read-only checks `_.os`, `_.net`, `which`, `pgrep`, and `listening`; the full table is in the [configuration reference](https://beachcomber.sh/docs/reference/configuration-reference#the-engine--what-a-sources-lines-can-call). **Decay is data**: `[daemon.providers._.cache._] decay = 4` ships in `defaults/00-comb.toml`, and `[daemon.providers.<p>.cache._] decay = N` or `comb put '<p>:cache._.decay' N` sets it for one provider (1 to 16). **An edit under `providers` reloads in place**; only the bare `[daemon]`/`[client]` keys (including `[daemon.limits]`) restart the daemon.
 
 A table named `_` (`[daemon.providers.<name>.sources._]`, `[daemon.providers._.sources._]`) is a prototype: the defaults for every Source below it, never a Source itself. Prototypes apply to config Sources, and to a built-in Source's `return` only through `| super`: a built-in with no `return` of its own keeps its Rust schedule.
 
@@ -979,9 +1001,9 @@ A `comb g` namespace need not have a Source behind it: a provider named only in 
 | `ssh` | `defaults/ssh.toml` | `agent`, `keys`, `identities`, `forwarded` | `ssh-add -l` on `$SSH_AUTH_SOCK` (30s memo) |
 | `gpg` | `defaults/gpg.toml` | `agent`, `keys`, `cached` | `gpg-connect-agent --no-autostart` on `$GNUPGHOME` (30s memo) |
 | `kerberos` | `defaults/kerberos.toml` | `ticket`, `principal` | `klist` on `$KRB5CCNAME` (30s memo) |
-| `docker` | `defaults/docker.toml` | `context`, `running`, `count` | `docker` CLI on `$DOCKER_CONTEXT` / `$DOCKER_HOST` (30s memo) |
-| `podman` | `defaults/podman.toml` | `context`, `running`, `count` | `podman` CLI on `$CONTAINER_CONNECTION` (30s memo) |
-| `containers` | `defaults/containers.toml` | `engine`, `running`, `count` | Aggregates `podman` (preferred) and `docker` |
+| `docker` | `defaults/docker.toml` | `context`, `running`, `count`, `compose.*` | `docker` CLI on `$DOCKER_CONTEXT` / `$DOCKER_HOST` + nearest compose file |
+| `podman` | `defaults/podman.toml` | `context`, `running`, `count`, `compose.*` | `podman` CLI on `$CONTAINER_CONNECTION` + nearest compose file |
+| `containers` | `defaults/containers.toml` | `engine`, `running`, `count`, `compose.*` | Aggregates `podman` (preferred) and `docker` |
 
 Only `python` and `terraform` have a daemon provider of the same name, so only there does `comb g <namespace>` return cached fields deep-merged with rendered ones. `aws` and `gcloud` are templates only: their data lives in the differently named `aws_profiles` and `gcloud_configs` namespaces, which the templates reach through `comb.*` refs, and `comb g aws` is just the rendered template tree. `conda`, `op`, `kubecontext` and `talos` are templates only too, over the environment or a command. `kubecontext` and `talos` call the tool the shell would run — `kubectl config current-context`, `talosctl config info` — so they honour the shell's own `$KUBECONFIG`/`$TALOSCONFIG`, and the field names are unchanged: `comb g kubecontext.context` still prints the active context. Because they spawn a process, they render only where `_.exec()` is enabled — `comb get`/`eval`, or an SDK client constructed with `exec` on; anywhere else the field is the error `exec() is disabled in this context`.
 
@@ -1882,7 +1904,7 @@ Connect with `SOCK_STREAM`. Each message is a JSON object followed by `\n`. Each
 
 ### Operations
 
-**`hello`:** Version negotiation. Clients should send this as the first op on any new connection. Returns `{"ok":true,"data":{"daemon_version":"0.11.0","protocol_version":"2.0"},"age_ms":0}` (JSON key order is not part of the contract). `protocol_version` follows semver (major.minor) and is independent of the daemon binary version.
+**`hello`:** Version negotiation. Clients should send this as the first op on any new connection. Returns `{"ok":true,"data":{"daemon_version":"0.12.0","protocol_version":"2.1"},"age_ms":0}` (JSON key order is not part of the contract). `protocol_version` follows semver (major.minor) and is independent of the daemon binary version.
 
 **`get`:** Read a cached value. If the key has never been computed, the daemon executes the provider synchronously before returning. Successive calls are served from cache until the value's refresh interval elapses. `ok: true` with no `data` key is a miss: the provider exists but returned no value (e.g., a git provider queried outside a repository).
 

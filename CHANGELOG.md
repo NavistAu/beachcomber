@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Hierarchical facets, `:eval`, `comb persist`, `comb rm`, and `PersistStore` (`json` + `sqlite`).** Replaced the flat 6-facet model with the explicit hierarchy `:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source ) )`, with `:cache` as a per-layer metadata suffix and macros under `:template._.macro.*` (keeping `:macro` as a shorthand). Every writable stage (`:final`, `:template`, `:comb`) has non-destructive `:put > :persist` tiers so ephemeral `comb put` shadows `comb persist` without deleting it. Added `comb persist` (replacing `comb put --persist`), `comb rm` (tier-targeted removal and `:eval:memo` eviction), and configurable `[daemon.persist]` storage (`engine = "json"` or `"sqlite"` with WAL mode). Decision: `DEC-261206164000`.
+- **Scoped secrets backends (`[daemon.secrets]` + `_.secret()`).** Added `_.secret(name)` for daemon Sources, automatically scoped to `(provider, source)` with fallback to provider-wide `(provider, *)`. Ships four built-in `SecretBackend`s: `env` (configurable `env_prefix`, default `COMB_SECRET_`, harvested at single-threaded daemon startup and scrubbed from `std::env` so `env.*` and `_.exec()` children never see secrets), `0600`-enforced `file`, `shuhi`, and `cmd`. Includes in-memory-only TTL caching, output-leak refusal before caching/returning Source results, Aho-Corasick error redaction (`[REDACTED]`), and `.comb.toml` untrusted-file gating.
+- **Built-in read-only `_.sql()` plugin.** Added `_.sql(dsn, query, params?, opts?)` behind default-enabled Cargo features `sql-sqlite`, `sql-postgres`, and `sql-mysql` (MySQL + MariaDB). Normalizes `?` positional placeholders across all drivers (rewriting `?` → `$1, $2, ...` for Postgres outside literals and comments), enforces read-only execution at the driver/transaction level (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`, `BEGIN READ ONLY`, `START TRANSACTION READ ONLY`), applies connect/query timeouts and `max_rows`/BLOB safety caps, redacts DSN credentials from errors, and maintains lightweight per-DSN connection pooling.
+- **Installable `comb` agent skill (`skills/comb/`) + docs page.** Added a standard Agent Skill (`skills/comb/SKILL.md` + `skills/comb/references/*.md`), a website integration guide (`website/docs/integrations/agent-skill.md`), and a CI drift test verifying every CLI subcommand in `SKILL.md` against `comb --help`.
+- **Runtime polish (Protocol `2.1`).**
+  - **Multi-hash memos:** Each memoised leaf keeps a bounded LRU of up to 8 `hash -> MemoRecord` entries (`alts` on wire memo records) so shells alternating `$KUBECONFIG`/`$AWS_PROFILE` share memo hits without thrashing.
+  - **Callee freshness & `callee_moved` fix:** Writing/removing `:comb:put` or `:comb:persist` overlays bumps callee freshness for dependent callers, and `CalleeMap` stamps callee `changed_at` at `note_call` time to close the `callee_moved` race.
+  - **`getcwd` physical-path `realpath` skip:** Added additive `physical: bool` on wire `get` (`PROTOCOL_VERSION = "2.1"`) and `Session::set_physical` so physical `getcwd` paths skip `realpath` on warm reads.
+- **Project-scoped Docker / Podman Compose state.** Extended `defaults/docker.toml`, `defaults/podman.toml`, and `defaults/containers.toml` with `*.compose.{file,project,running,count,total,unhealthy,healthy,services}` detecting the nearest compose file (`compose.yaml`, `docker-compose.yml`, etc.).
+
+### Changed
+
+- **`comb put --persist` replaced by `comb persist` and `comb rm`.** `comb put` writes only to the ephemeral `:put` tier; durable writes use `comb persist`, and removal/eviction uses `comb rm <key>` (or `null` writes on the addressed tier).
+- **Wire protocol bumped to `2.1`** (additive: optional `physical` flag on `get`, optional `alts` array on memo records, chained facet keys).
+
 ## [0.11.0] - 2026-12-06
 
 ### Added

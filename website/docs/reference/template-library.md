@@ -47,7 +47,7 @@ Each item has a tier, and the tier says where it is available.
 | io | files, the process table, sockets, the network's settings | yes | yes | no |
 | exec (`exec`, `execa`) | processes | when `exec` is allowed | yes | no |
 | memo | the template leaf being rendered | a template leaf; in `-f` and `comb eval` they pass their input through | no: a load error | no |
-| daemon | the network, plugins | refused: `_.url() runs only in a Source's lines` | yes | no |
+| daemon | the network, plugins, secrets, SQL | refused: `_.url() runs only in a Source's lines` (same for `plugin`, `secret`, `sql`) | yes | no |
 
 One io item reaches past this machine: `'host:port' | listening` for a host other than loopback is the network, and
 runs only where `_.url()` does, in a Source's lines (elsewhere: `listening(): a host other than this one is the
@@ -349,3 +349,10 @@ space keeps the other column. With colour off the row is its characters only. Pa
 ```
 
 With `NO_COLOR` set to something in the render's environment, no item emits an escape sequence, `hyperlink` included.
+
+### Daemon-only functions (`_.secret`, `_.sql`)
+
+Available inside daemon Sources (and refused in untrusted `.comb.toml` files):
+
+- **`_.secret(name)`** — resolves a scoped secret from `[daemon.secrets]` for the calling `(provider, source)` (falling back to provider-wide `(provider, *)`). Returns a plain string for interpolation (e.g. `'Bearer ' ~ _.secret('token')` or passing a DSN to `_.sql`). Secrets are never stored in `:comb`/`:eval` caches, never exposed via `env.*` or `_.exec()` children, refused if they would leak into a Source's output, and scrubbed as `[REDACTED]` in error messages and logs.
+- **`_.sql(dsn, query, params=[], opts={})`** — runs a strictly read-only parameterized SQL query against `sqlite://`, `postgres://`, or `mysql://` (including `mariadb://`) and returns a list of row objects keyed by column name. Uses `?` positional placeholders across all drivers (rewritten to `$1, $2, ...` for Postgres outside string literals and comments). `opts` accepts `timeout` (default `3s`, max `30s`) and `max_rows` (default `500`, max `5000`). Mutations (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`) are rejected by the database engine (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`, `BEGIN READ ONLY`, `START TRANSACTION READ ONLY`), and DSN credentials are redacted from errors.

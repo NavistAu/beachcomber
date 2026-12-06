@@ -102,7 +102,7 @@ comb get prompt.mode
 DARK
 ```
 
-The raw text is readable the same way: `comb get prompt:template` prints the expressions unrendered.
+The raw text is readable the same way: `comb get prompt:template` prints the expressions unrendered (and `:template:put`, `:template:persist`, `:template:config` inspect each tier individually; `:eval` / `:eval:live` read the rendered value; `:final:put` / `:final:persist` hard-override `:eval` and `:comb`).
 
 ## Commands in templates
 

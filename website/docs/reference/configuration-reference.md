@@ -87,7 +87,7 @@ serving.
 | An edit to | Takes effect by |
 |---|---|
 | anything under `[daemon.providers]` or `[client.providers]` | reloading in place, within seconds; puts are untouched |
-| a bare `[daemon]` key or `[daemon.plugin]` | the daemon exiting; the next read starts one on the new settings. Puts and the cache are lost, except `--persist` puts |
+| a bare `[daemon]` key, `[daemon.plugin]`, `[daemon.persist]`, or `[daemon.secrets]` | the daemon exiting; the next read starts one on the new settings. Ephemeral puts and the cache are lost; `:persist` entries reload from `[daemon.persist]` |
 | the env file | `comb kill`; the next read starts a daemon that loads it |
 
 On an in-place reload, a Source whose `root`, `data` or `result` changed is evicted and runs on its next read; one whose
@@ -184,6 +184,40 @@ Resource and safety caps applied by the daemon and template engine:
 [daemon.limits]
 max_read_bytes = 8388608
 template_fuel = 1000000
+```
+
+## `[daemon.persist]`
+
+Storage engine for durable entries written by `comb persist`:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `engine` | `"json"` or `"sqlite"` | `"json"` | `"json"` writes atomically to `puts.json`; `"sqlite"` uses a WAL-mode SQLite database |
+| `path` | path (`~/` expanded) | `$XDG_CACHE_HOME/beachcomber/puts.json` (`json`) or `$XDG_STATE_HOME/beachcomber/persist.db` (`sqlite`) | Override storage file path |
+
+```toml
+[daemon.persist]
+engine = "sqlite"
+```
+
+## `[daemon.secrets]`
+
+Scoped secrets resolution for `_.secret(name)` in daemon Sources. Secrets are scoped to `(provider, source)` with fallback to provider-wide `(provider, *)`, cached in memory only, refused from leaking into Source outputs, and redacted (`[REDACTED]`) from errors and logs.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `env_prefix` | string | `"COMB_SECRET_"` | Prefix for `env` (harvested & scrubbed from `std::env` at daemon startup) and `file` backends |
+| `file` | path (`~/` expanded) | unset | Path to a `0600`-checked `KEY=VALUE` secrets file (refused if group/world-readable) |
+| `shuhi_sets` | table (`provider` or `provider.source` → set) | `{}` | Map providers or Sources to named `shuhi` sets |
+| `cmd` | list of strings (argv) | unset | Escape-hatch command invoked with provider/source/name; reads secret from stdout |
+| `ttl_secs` | integer (seconds) | `300` | In-memory secret cache TTL |
+
+```toml
+[daemon.secrets]
+env_prefix = "COMB_SECRET_"
+file = "~/.config/beachcomber/secrets"
+ttl_secs = 300
+shuhi_sets = { mydb = "mydb" }
 ```
 
 ## `[daemon.plugin]`

@@ -52,7 +52,7 @@ Other fields vary per op. A field the op does not take is refused, never ignored
 {"ok": true, "data": {"branch": "main", "dirty": true}, "age_ms": 1240}
 {"ok": true, "data": "main", "age_ms": 1240}
 {"ok": true}
-{"ok": false, "error": "invalid facet key: a:b:c (a facet is template, macro, memo, put, source or cache)"}
+{"ok": false, "error": "invalid facet key: a:b:c (a facet is final, eval, comb, template, macro, memo, put, persist, source or cache (or a chained layer like template:put, eval:live, final:put))"}
 ```
 
 **Fields:**
@@ -80,7 +80,7 @@ A key is a **head** and an **address** below it. The head is `<provider>` or a f
 - `[n]` — an array index, the same segment as `.n`: `p.list[0]` is `p.list.0`; a negative index counts from the end (`p.list[-1]`, `p.list.-1`);
 - `['…']` or `["…"]` — a quoted segment, where a backslash escapes only the quote and the backslash: `mise['go:golang.org/x/tools/gopls']`.
 
-Only a colon in the head names a facet; below it a colon is an ordinary character, so `git.branch:age` is an ordinary miss. The facets are a closed set — `template`, `macro`, `memo`, `put`, `source` and `cache` — and any other name after the colon, a second colon in the head or an empty provider before it is `invalid facet key: <head> (a facet is template, macro, memo, put, source or cache)`, on every op. Anything else the grammar cannot read is `invalid key: <key>`: an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, an index that is not a canonical decimal (`[01]`).
+Only a colon in the head names a facet; below it a colon is an ordinary character, so `git.branch:age` is an ordinary miss. Facets form a closed hierarchical set — `:final`, `:eval`, `:comb`, `:template`, `:macro`, `:memo`, `:put`, `:persist`, `:source`, `:cache`, and chained layer addresses (`:final:put`, `:final:persist`, `:eval:memo`, `:eval:live`, `:template:put`, `:template:persist`, `:template:config`, `:comb:put`, `:comb:persist`, `:comb:source`, plus `:cache` as a per-layer metadata suffix) — and any unknown facet name or empty provider before the colon is `invalid facet key: <head> (…)`, on every op. Anything else the grammar cannot read is `invalid key: <key>`: an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, an index that is not a canonical decimal (`[01]`).
 
 Every address the daemon or a client prints is in **canonical form**, so it can be sent back as a key: bare segments joined by `.`, and a segment that is empty or holds `.`, `[` or `]` written `['…']`.
 
@@ -128,10 +128,10 @@ Version negotiation. Clients should send this as the first op on any new connect
 Response:
 
 ```json
-{"ok":true,"data":{"daemon_version":"0.11.0","protocol_version":"2.0"},"age_ms":0}
+{"ok":true,"data":{"daemon_version":"0.12.0","protocol_version":"2.1"},"age_ms":0}
 ```
 
-`protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.0` from comb 0.11.0: `1.0` had not moved since `hello` was added, though ops were added and the wire broke. A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.0, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.
+`protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.1` from comb 0.12.0 (additive over `2.0`: optional `physical` flag on `get`, optional `alts` array on memo records, and chained facet keys). A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.1, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.
 
 ### `get`
 
@@ -146,6 +146,7 @@ Read a value.
 - `force` (optional, default `false`) — re-execute every Source the key demands, at every instance the read reaches, whether or not it was stale, past the failback backoff. Nothing is evicted first: a run that fails leaves the last good value, which the read answers. The client renders a cached template past its memo on a forced read, so a read whose answer has a template half is answered on a namespace with no Source too; a static namespace (a facet included) with no template half is an error: `cannot --force static namespace '<name>': no source to re-execute from`.
 - `wait` (optional) — how long the read waits for a run it needs: a duration (`"0"`, `"50ms"`, `"2s"`, `"1m30s"`; a bare number is seconds) or `"forever"`. Absent (or `null`), the read waits its **budget**. Anything else, a boolean included, is an invalid request (``invalid wait `soon`: …``).
 - `log` (optional) — the least level of log line the answer carries: `"debug"`, `"info"`, `"warn"`, `"error"` or `"fatal"`. Absent, it carries none, at no cost; this is what `comb get -v` sends (`-v` `warn`, `-vv` `info`, `-vvv` `debug`). The response's `log` then holds, for each Source instance the read reached and each one its provider's lines call: the lines its latest stored run raised (`_.log.debug/info/warn`), and, while the instance is failing, an `error` with its last failure (the read is served the last good value) or a `fatal` when `_.log.fatal` stopped it. A run keeps `info` and `warn` lines; it keeps `debug` lines while a read with `log: "debug"` has asked for that provider within the last 12 minutes (an instance's default Active window), so the run after that read has them. An evicted instance's lines go with its record. A failed run leaves the stored run's lines as they were.
+- `physical` (optional, default `false`, protocol `2.1`) — hint that `path` is already a canonical physical path (e.g. from `getcwd`), allowing the daemon to skip `realpath` canonicalization on warm reads.
 
 A record is valid while it is within its lifetime and its stat inputs (the files its Source declares, stat'd on the read) are as its run found them, and a valid record is served as is, as is an instance in failback backoff. Otherwise the read runs the instance's Source (or takes the run in flight, when that run sees the inputs as they are) and waits:
 
@@ -211,6 +212,7 @@ A template leaf whose expression pipes through `| cache()` has its value stored 
   and answers a refused leaf with the memo's `data` when there is one, with a warning. A leaf from an untrusted file
   carries this object even with no memo (then it holds only `untrusted`, and is no memo). Omitted otherwise.
 - `log` — the lines the render that stored the memo raised (as a `get`'s [`log`](#response-format) lines), sent only to a `get` that asked for a `log`; omitted when there are none. A client that takes the memo replays them as the read's own, with `origin` `memo`.
+- `alts` (optional, protocol `2.1`) — bounded LRU of up to 7 alternate `{hash, stale, age_ms, data?, log?}` memo records stored under different input hashes for the same leaf (e.g. shells alternating `$KUBECONFIG` or `$AWS_PROFILE`). The client checks the primary `hash` first and then `alts`.
 
 A memo is found as a static record is: up the chain from the requested path, nearest first, so a memo stored at a directory serves the directories below it. It is read only through its template: with no template at an address there is no memo half. The daemon does not decide a hit: the client compares the hash with its own and takes the memo only when they are equal and the memo is not stale.
 
