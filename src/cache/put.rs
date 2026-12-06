@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::provider::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -28,9 +28,14 @@ impl std::error::Error for PutError {}
 /// any address the removal left holding nothing. Every other layer — Source
 /// maps and configuration seeds — is left alone, so the layer below a removed put
 /// shows through at once. Returns whether anything was removed.
-fn drop_put_subtree(entry: &mut CacheEntry, node: &str, keep: bool) -> bool {
+fn drop_overlay_subtree(
+    map: &mut Option<Box<CacheSourceEntry>>,
+    stamps: &mut BTreeMap<String, PutStamp>,
+    node: &str,
+    keep: bool,
+) -> bool {
     let mut removed = false;
-    if let Some(src) = entry.put.as_mut() {
+    if let Some(src) = map.as_mut() {
         if node.is_empty() {
             removed |= !src.fields.is_empty();
             src.fields.clear();
@@ -38,12 +43,12 @@ fn drop_put_subtree(entry: &mut CacheEntry, node: &str, keep: bool) -> bool {
             removed |= crate::provider::remove_path(&mut src.fields, node).is_some();
         }
         if src.fields.is_empty() && !keep {
-            entry.put = None;
+            *map = None;
         }
     }
-    entry.puts.retain(|addr, _| !is_at_or_below(addr, node));
-    let held = entry.put.as_ref().map(|src| &src.fields);
-    entry.puts.retain(|addr, _| {
+    stamps.retain(|addr, _| !is_at_or_below(addr, node));
+    let held = map.as_ref().map(|src| &src.fields);
+    stamps.retain(|addr, _| {
         held.is_some_and(|fields| {
             if addr.is_empty() {
                 !fields.is_empty()
@@ -55,22 +60,20 @@ fn drop_put_subtree(entry: &mut CacheEntry, node: &str, keep: bool) -> bool {
     removed
 }
 
-/// Drop the leaves of the put address `node` that no deeper put address owns.
-/// Each put address keeps the lifecycle its own put set, so a deeper address
-/// (and its stamp) survives the expiry of one above it. Returns whether
-/// anything was removed.
-fn drop_put_address(entry: &mut CacheEntry, node: &str) -> bool {
-    let deeper: Vec<String> = entry
-        .puts
+fn drop_overlay_address(
+    map: &mut Option<Box<CacheSourceEntry>>,
+    stamps: &mut BTreeMap<String, PutStamp>,
+    node: &str,
+) -> bool {
+    let deeper: Vec<String> = stamps
         .keys()
         .filter(|addr| *addr != node && is_at_or_below(addr, node))
         .cloned()
         .collect();
     if deeper.is_empty() {
-        return drop_put_subtree(entry, node, false);
+        return drop_overlay_subtree(map, stamps, node, false);
     }
-    let kept: Vec<(String, Value)> = entry
-        .put
+    let kept: Vec<(String, Value)> = map
         .as_ref()
         .map(|src| {
             deeper
@@ -82,25 +85,45 @@ fn drop_put_address(entry: &mut CacheEntry, node: &str) -> bool {
                 .collect()
         })
         .unwrap_or_default();
-    let stamps: Vec<(String, PutStamp)> = deeper
+    let kept_stamps: Vec<(String, PutStamp)> = deeper
         .iter()
-        .filter_map(|addr| entry.puts.get(addr).map(|s| (addr.clone(), s.clone())))
+        .filter_map(|addr| stamps.get(addr).map(|s| (addr.clone(), s.clone())))
         .collect();
-    let removed = drop_put_subtree(entry, node, true);
-    if let Some(src) = entry.put.as_mut() {
+    let removed = drop_overlay_subtree(map, stamps, node, true);
+    if let Some(src) = map.as_mut() {
         for (addr, v) in kept {
             crate::provider::insert_path(&mut src.fields, &addr, v);
         }
         if src.fields.is_empty() {
-            entry.put = None;
+            *map = None;
         }
     }
-    entry.puts.extend(stamps);
+    stamps.extend(kept_stamps);
     removed
+}
+
+fn drop_put_subtree(entry: &mut CacheEntry, node: &str, keep: bool) -> bool {
+    drop_overlay_subtree(&mut entry.put, &mut entry.puts, node, keep)
+}
+
+fn drop_put_address(entry: &mut CacheEntry, node: &str) -> bool {
+    drop_overlay_address(&mut entry.put, &mut entry.puts, node)
 }
 
 fn drop_put_subtree_all(entry: &mut CacheEntry, node: &str) -> bool {
     drop_put_subtree(entry, node, false)
+}
+
+fn drop_persist_subtree(entry: &mut CacheEntry, node: &str, keep: bool) -> bool {
+    drop_overlay_subtree(&mut entry.persist, &mut entry.persists, node, keep)
+}
+
+fn drop_persist_address(entry: &mut CacheEntry, node: &str) -> bool {
+    drop_overlay_address(&mut entry.persist, &mut entry.persists, node)
+}
+
+fn drop_persist_subtree_all(entry: &mut CacheEntry, node: &str) -> bool {
+    drop_persist_subtree(entry, node, false)
 }
 
 /// Apply one static write to an entry already under a write guard.
@@ -112,30 +135,24 @@ fn apply_static_write(
     interval_secs: Option<u64>,
     now: Instant,
 ) {
-    let is_put = *origin == Origin::Put;
-    if is_put {
-        // A put states the value at its own address: whatever the put map held
-        // there, and every address below it, goes first. The put map is
-        // kept only when there is something to fill it with; otherwise it
-        // would survive the drop and never be written, leaving a phantom empty
-        // static map (and, at the root, an entry the caller's emptiness check
-        // would no longer remove).
-        //
-        // An array element being written is emptied in place instead:
-        // removing it would close the array up and shift the element after it
-        // into the address being written.
+    let is_overlay = matches!(*origin, Origin::Put | Origin::Persist);
+    if is_overlay {
+        let (map, stamps) = match *origin {
+            Origin::Put => (&mut entry.put, &mut entry.puts),
+            Origin::Persist => (&mut entry.persist, &mut entry.persists),
+            _ => unreachable!(),
+        };
         let element = !leaves.is_empty()
-            && entry
-                .put
+            && map
                 .as_ref()
                 .is_some_and(|src| is_array_element(&src.fields, node));
         if element {
-            entry.puts.retain(|addr, _| !is_at_or_below(addr, node));
-            if let Some(src) = entry.put.as_mut() {
+            stamps.retain(|addr, _| !is_at_or_below(addr, node));
+            if let Some(src) = map.as_mut() {
                 crate::provider::insert_path(&mut src.fields, node, Value::Object(HashMap::new()));
             }
         } else {
-            drop_put_subtree(entry, node, !leaves.is_empty());
+            drop_overlay_subtree(map, stamps, node, !leaves.is_empty());
         }
     }
 
@@ -146,24 +163,25 @@ fn apply_static_write(
     if leaves.is_empty() {
         return;
     }
-    if is_put {
-        // A value standing in the way of `node` is about to become an object
-        // (`provider::insert_path`): the address that stamped it no longer
-        // states that value. An array the next segment indexes is written
-        // into, not replaced, and keeps its stamp.
+    if is_overlay {
+        let (map, stamps) = match *origin {
+            Origin::Put => (&entry.put, &mut entry.puts),
+            Origin::Persist => (&entry.persist, &mut entry.persists),
+            _ => unreachable!(),
+        };
         let mut at = node.to_string();
         while let Some(up) = libbeachcomber::key::parent(&at).filter(|up| !up.is_empty()) {
             let below = libbeachcomber::key::last(&at).unwrap_or_default();
             at = up;
-            let held = entry.put.as_ref().map(|src| &src.fields);
+            let held = map.as_ref().map(|src| &src.fields);
             if held
                 .and_then(|fields| crate::provider::lookup_path(fields, &at))
                 .is_some_and(|v| in_the_way(v, &below))
             {
-                entry.puts.remove(&at);
+                stamps.remove(&at);
             }
         }
-        entry.puts.insert(
+        stamps.insert(
             node.to_string(),
             PutStamp {
                 written: now,
@@ -174,15 +192,15 @@ fn apply_static_write(
     let src = entry.map_or_insert(origin, || CacheSourceEntry {
         fields: HashMap::new(),
         last_refreshed: now,
-        // The `put` map's freshness is its address stamps' to own.
-        expected_interval_secs: (!is_put).then_some(interval_secs).flatten(),
+        // The `put`/`persist` map's freshness is its address stamps' to own.
+        expected_interval_secs: (!is_overlay).then_some(interval_secs).flatten(),
         validity: None,
     });
     for (tail, v) in leaves {
         crate::provider::insert_path(&mut src.fields, &tail, v);
     }
     src.last_refreshed = now;
-    if !is_put && interval_secs.is_some() {
+    if !is_overlay && interval_secs.is_some() {
         src.expected_interval_secs = interval_secs;
     }
 }
@@ -216,20 +234,21 @@ fn in_the_way(value: &Value, segment: &str) -> bool {
 /// Record the freshness of every leaf of a put value at `tail`, from the put
 /// address that governs it: the nearest at or above it, `above` being the one
 /// governing `tail`'s parent. A leaf no stamp covers keeps the map's own.
-pub(super) fn note_put_records(
-    entry: &CacheEntry,
+pub(super) fn note_stamp_records(
+    stamps: &BTreeMap<String, PutStamp>,
+    origin: Origin,
     at: &Option<Arc<str>>,
     records: &mut HashMap<String, RecordFreshness>,
     tail: &str,
     value: &Value,
     above: Option<&PutStamp>,
 ) {
-    let stamp = entry.puts.get(tail).or(above);
+    let stamp = stamps.get(tail).or(above);
     match value {
         Value::Object(map) if !map.is_empty() => {
             for (k, v) in map {
                 let below = libbeachcomber::key::push(tail, k);
-                note_put_records(entry, at, records, &below, v, stamp);
+                note_stamp_records(stamps, origin.clone(), at, records, &below, v, stamp);
             }
         }
         _ => {
@@ -237,7 +256,7 @@ pub(super) fn note_put_records(
                 records.insert(
                     tail.to_string(),
                     RecordFreshness {
-                        source: Origin::Put,
+                        source: origin,
                         entry: at.clone(),
                         last_refreshed: stamp.written,
                         expected_interval_secs: stamp.interval_secs,
@@ -290,11 +309,13 @@ impl Cache {
         if node.is_empty() && !matches!(value, Value::Object(_)) {
             return Err(PutError::RootNotObject);
         }
-        if *origin == Origin::Put && self.renew_put(namespace, path, node, &value, interval_secs) {
+        if matches!(*origin, Origin::Put | Origin::Persist)
+            && self.renew_overlay(namespace, path, origin, node, &value, interval_secs)
+        {
             return Ok(());
         }
-        if *origin == Origin::Put && !namespace.contains(':') {
-            self.write_put_schedule(namespace, path, node, &value, interval_secs);
+        if matches!(*origin, Origin::Put | Origin::Persist) && !namespace.contains(':') {
+            self.write_overlay_schedule(namespace, path, origin, node, &value, interval_secs);
         }
         let mut leaves = Vec::new();
         walk_leaves(node, value, &mut leaves);
@@ -324,21 +345,18 @@ impl Cache {
         if let Some(ref watchers) = self.watchers {
             watchers.notify(namespace, path);
         }
+        if matches!(*origin, Origin::Put | Origin::Persist) && !namespace.contains(':') {
+            self.note_comb_overlay_change(namespace);
+        }
         self.memos_follow_write(namespace, node);
         Ok(())
     }
 
-    /// An equal put is a renewal: when the put map already holds exactly `value`
-    /// at `node`, stamped at that address alone (nothing deeper) with this
-    /// `interval_secs`, only the clock moves. Watchers are not woken, memos
-    /// stay, and the schedule in `:cache` (the same one) is left as it is.
-    /// Returns whether the write was one. `value` is already normalised, a
-    /// `null` leaf absent, as the store holds it; the comparison is with the
-    /// put map alone, never a merged read.
-    fn renew_put(
+    fn renew_overlay(
         &self,
         namespace: &str,
         path: Option<&str>,
+        origin: &Origin,
         node: &str,
         value: &Value,
         interval_secs: Option<u64>,
@@ -347,19 +365,23 @@ impl Cache {
             return false;
         };
         let entry = &mut *entry;
-        let Some(src) = entry.put.as_mut() else {
+        let (map, stamps) = match *origin {
+            Origin::Put => (&mut entry.put, &mut entry.puts),
+            Origin::Persist => (&mut entry.persist, &mut entry.persists),
+            _ => return false,
+        };
+        let Some(src) = map.as_mut() else {
             return false;
         };
         let equal = match value {
             Value::Object(map) if node.is_empty() => src.fields == *map,
             _ => crate::provider::lookup_path(&src.fields, node) == Some(value),
         };
-        let alone = entry
-            .puts
+        let alone = stamps
             .keys()
             .all(|a| a == node || !is_at_or_below(a, node));
         let now = Instant::now();
-        match entry.puts.get_mut(node) {
+        match stamps.get_mut(node) {
             Some(stamp) if equal && alone && stamp.interval_secs == interval_secs => {
                 stamp.written = now;
                 src.last_refreshed = now;
@@ -370,11 +392,8 @@ impl Cache {
     }
 
     /// Remove the `put` subtree at `node` — the dotted tail below `namespace`,
-    /// `""` for the namespace root. The layers below (Sources, `config:` seeds)
-    /// are untouched and show through at once. The entry is dropped when no
-    /// map remains.
-    ///
-    /// Returns whether anything was removed.
+    /// `""` for the namespace root. The layers below (`persist`, Sources,
+    /// `config:` seeds) are untouched and show through at once.
     pub fn remove_put(&self, namespace: &str, path: Option<&str>, node: &str) -> bool {
         self.remove_put_with(namespace, path, node, drop_put_subtree_all)
     }
@@ -385,20 +404,67 @@ impl Cache {
         self.remove_put_with(namespace, path, node, drop_put_address)
     }
 
+    /// Remove the `persist` subtree at `node`, leaving `put`, Sources, and
+    /// config seeds untouched.
+    pub fn remove_persist(&self, namespace: &str, path: Option<&str>, node: &str) -> bool {
+        self.remove_persist_with(namespace, path, node, drop_persist_subtree_all)
+    }
+
+    /// Evict one persist address on expiry.
+    pub fn evict_persist(&self, namespace: &str, path: Option<&str>, node: &str) -> bool {
+        self.remove_persist_with(namespace, path, node, drop_persist_address)
+    }
+
+    fn remove_persist_with(
+        &self,
+        namespace: &str,
+        path: Option<&str>,
+        node: &str,
+        drop: fn(&mut CacheEntry, &str) -> bool,
+    ) -> bool {
+        let key = make_cache_key(namespace, path);
+        if !namespace.contains(':') {
+            self.drop_overlay_schedule(namespace, path, &Origin::Persist, node, drop);
+        }
+        let mut removed = false;
+        if let dashmap::Entry::Occupied(mut occupied) = self.entries.entry(key) {
+            removed = drop(occupied.get_mut(), node);
+            if occupied.get().holds_no_map() {
+                occupied.remove();
+            }
+        }
+        if removed && let Some(ref watchers) = self.watchers {
+            watchers.notify(namespace, path);
+        }
+        if removed {
+            if !namespace.contains(':') {
+                self.note_comb_overlay_change(namespace);
+            }
+            self.memos_follow_write(namespace, node);
+        }
+        removed
+    }
+
     /// Write the schedule of a put into `<namespace>:cache` in its `put`
     /// map, ahead of the put itself: a ttl'd put is a poll of no count (live
     /// for its ttl, never polled) that decays in one step as long. The put replaces whatever stood at `node` and below
     /// it, so their schedules go first. A root put has no address of its own, so
     /// each top-level key carries the schedule.
-    fn write_put_schedule(
+    fn write_overlay_schedule(
         &self,
         namespace: &str,
         path: Option<&str>,
+        origin: &Origin,
         node: &str,
         value: &Value,
         ttl_secs: Option<u64>,
     ) {
-        self.drop_put_schedule(namespace, path, node, drop_put_subtree_all);
+        let drop_fn = match *origin {
+            Origin::Put => drop_put_subtree_all,
+            Origin::Persist => drop_persist_subtree_all,
+            _ => return,
+        };
+        self.drop_overlay_schedule(namespace, path, origin, node, drop_fn);
         let Some(ttl_secs) = ttl_secs else {
             return;
         };
@@ -408,15 +474,13 @@ impl Cache {
                 ("poll".to_string(), poll_key(ttl_secs, 0)),
                 ("decay".to_string(), Value::Int(1)),
             ]));
-            self.write_static(&facet, path, &Origin::Put, &address, stored, None)
+            self.write_static(&facet, path, origin, &address, stored, None)
                 .expect("a stored schedule is a well-formed put");
         }
     }
 
-    /// Mark the put just written at `node` (`value`, as written) persisted:
-    /// `persist: true` beside its schedule in `<namespace>:cache`, where the
-    /// next put to the address, its removal or its expiry drops it with the
-    /// schedule.
+    /// Mark the persisted put just written at `node` (`value`, as written)
+    /// persisted: `persist: true` beside its schedule in `<namespace>:cache`.
     pub fn mark_persisted(&self, namespace: &str, path: Option<&str>, node: &str, value: &Value) {
         if namespace.contains(':') {
             return;
@@ -427,7 +491,7 @@ impl Cache {
                 .entries
                 .get(&make_cache_key(&facet, path))
                 .and_then(|entry| {
-                    match crate::provider::lookup_path(&entry.put.as_ref()?.fields, &address)? {
+                    match crate::provider::lookup_path(&entry.persist.as_ref()?.fields, &address)? {
                         Value::Object(keys) => Some(keys.clone()),
                         _ => None,
                     }
@@ -437,12 +501,12 @@ impl Cache {
             self.write_static(
                 &facet,
                 path,
-                &Origin::Put,
+                &Origin::Persist,
                 &address,
                 Value::Object(keys),
                 None,
             )
-            .expect("a stored schedule is a well-formed put");
+            .expect("a stored schedule is a well-formed persist");
         }
     }
 
@@ -487,10 +551,11 @@ impl Cache {
     /// Remove the stored schedule of the put at `node` from
     /// `<namespace>:cache`, never the `_` prototypes beside it. The root has no
     /// schedule of its own: it is every top-level key's.
-    fn drop_put_schedule(
+    fn drop_overlay_schedule(
         &self,
         namespace: &str,
         path: Option<&str>,
+        origin: &Origin,
         node: &str,
         drop: fn(&mut CacheEntry, &str) -> bool,
     ) {
@@ -501,8 +566,7 @@ impl Cache {
         let entry = occupied.get_mut();
         let addresses: Vec<String> = if node.is_empty() {
             entry
-                .put
-                .as_ref()
+                .map_of(origin)
                 .map(|src| src.fields.keys().cloned().collect())
                 .unwrap_or_default()
         } else {
@@ -514,6 +578,16 @@ impl Cache {
         if occupied.get().holds_no_map() {
             occupied.remove();
         }
+    }
+
+    fn drop_put_schedule(
+        &self,
+        namespace: &str,
+        path: Option<&str>,
+        node: &str,
+        drop: fn(&mut CacheEntry, &str) -> bool,
+    ) {
+        self.drop_overlay_schedule(namespace, path, &Origin::Put, node, drop);
     }
 
     fn remove_put_with(
@@ -540,6 +614,9 @@ impl Cache {
             watchers.notify(namespace, path);
         }
         if removed {
+            if !namespace.contains(':') {
+                self.note_comb_overlay_change(namespace);
+            }
             self.memos_follow_write(namespace, node);
         }
         removed

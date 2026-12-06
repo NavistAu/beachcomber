@@ -3,7 +3,7 @@ use beachcomber::cli::commands::daemon::run_daemon;
 use beachcomber::cli::commands::get::{run_get, split_keys_and_path};
 use beachcomber::cli::commands::init::run_init;
 use beachcomber::cli::commands::kill::run_kill;
-use beachcomber::cli::commands::put::run_put;
+use beachcomber::cli::commands::put::{run_put, run_rm};
 use beachcomber::cli::commands::refresh::run_refresh;
 use beachcomber::cli::commands::watch::run_watch;
 use beachcomber::cli::connect::Daemon;
@@ -235,12 +235,12 @@ enum Commands {
         #[arg(long)]
         tree: bool,
     },
-    /// Put data at any node, replacing what is there; null data removes the node
+    /// Put ephemeral data at any node (in-memory, shadows :persist); null data removes only the :put tier
     #[command(visible_alias = "p")]
     Put {
-        /// Node to write (e.g., "myapp" or "myapp.deploy.status")
+        /// Node to write (e.g., "myapp.deploy.status", "tools:template.prompt", or "tools:final.prompt")
         key: String,
-        /// JSON data (an object at the root, any JSON below it), or `-` to read it from stdin (at most 1 MB, to EOF within 1s); `null` removes the node's put, dropping the entry when none remain; provider records are untouched
+        /// JSON data (an object at the root, any JSON below it), or `-` to read it from stdin (at most 1 MB, to EOF within 1s); `null` removes the node's `:put` tier
         data: String,
         /// Directory to address, the same as --path; it starts with /, ~ or .
         #[arg(
@@ -249,8 +249,42 @@ enum Commands {
             value_parser = trailing_dir
         )]
         at: Option<String>,
+        /// Expire the node: current for this long (e.g., "30s", "5m"), then kept as long again, then removed
+        #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
+        ttl: Option<std::time::Duration>,
         #[command(flatten)]
-        opts: PutOpts,
+        path: PathArgs,
+    },
+    /// Persist data across daemon restarts (shadowed by ephemeral `comb put`); null data removes only the :persist tier
+    Persist {
+        /// Node to persist (e.g., "myapp.env", "tools:template.prompt", or "tools:final.prompt")
+        key: String,
+        /// JSON data, or `-` to read it from stdin; `null` removes the node's `:persist` tier
+        data: String,
+        /// Directory to address, the same as --path; it starts with /, ~ or .
+        #[arg(
+            value_name = "PATH",
+            conflicts_with_all = ["path", "global"],
+            value_parser = trailing_dir
+        )]
+        at: Option<String>,
+        /// Expire the persisted node after this duration (e.g., "30m", "24h")
+        #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
+        ttl: Option<std::time::Duration>,
+        #[command(flatten)]
+        path: PathArgs,
+    },
+    /// Remove user overlays (`:put` / `:persist`) or evict a cached `:eval:memo`
+    Rm {
+        /// Layer or node to remove (e.g., "myapp.status", "myapp:put.status", "tools:final:put.prompt", "tools:eval:memo.prompt")
+        key: String,
+        /// Directory to address, the same as --path; it starts with /, ~ or .
+        #[arg(
+            value_name = "PATH",
+            conflicts_with_all = ["path", "global"],
+            value_parser = trailing_dir
+        )]
+        at: Option<String>,
         #[command(flatten)]
         path: PathArgs,
     },
@@ -661,7 +695,7 @@ fn run(cli: Cli) -> Outcome {
             key,
             data,
             at,
-            opts: PutOpts { ttl, persist },
+            ttl,
             path: PathArgs { path, global },
         } => {
             let effective_path = match cli_path(global, path.or(at)) {
@@ -673,9 +707,40 @@ fn run(cli: Cli) -> Outcome {
                 &key,
                 &data,
                 ttl,
-                persist,
+                false,
                 effective_path.as_deref(),
             )
+        }
+        Commands::Persist {
+            key,
+            data,
+            at,
+            ttl,
+            path: PathArgs { path, global },
+        } => {
+            let effective_path = match cli_path(global, path.or(at)) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            run_put(
+                &daemon(),
+                &key,
+                &data,
+                ttl,
+                true,
+                effective_path.as_deref(),
+            )
+        }
+        Commands::Rm {
+            key,
+            at,
+            path: PathArgs { path, global },
+        } => {
+            let effective_path = match cli_path(global, path.or(at)) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            run_rm(&daemon(), &key, effective_path.as_deref())
         }
         Commands::Refresh {
             key,

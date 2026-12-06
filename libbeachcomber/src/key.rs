@@ -328,7 +328,10 @@ pub fn field_error(segment: &str) -> Option<&'static str> {
 /// abstract provider's decay prototype. The same rule decides a config table's
 /// provider name, so a key names exactly the providers that can exist.
 pub fn check_head(head: &str) -> Result<(), String> {
-    if head == "*:cache" {
+    if matches!(
+        head,
+        "*:cache" | "*:comb:source:cache" | "*:template" | "*:template:put" | "*:template:persist"
+    ) {
         return Ok(());
     }
     let base = head.split_once(':').map_or(head, |(base, _)| base);
@@ -338,58 +341,165 @@ pub fn check_head(head: &str) -> Result<(), String> {
     }
 }
 
-/// A facet: what a colon in a key's head names (`git:cache`), a part of the
-/// tree that is about the provider rather than its data. The set is closed.
-/// Every facet has the provider's shape.
+/// A facet: what one or more colons in a key's head name (`git:cache`,
+/// `tools:template:put`, `tools:eval:live`, `tools:final:put`).
+///
+/// The hierarchical cascade is:
+/// `:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source ) )`
+///
+/// Unambiguous single-colon shorthands (`:put`, `:persist`, `:source`, `:memo`,
+/// `:cache`) map onto their canonical forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Facet {
-    /// `<p>:template`: the templates the client renders.
-    Template,
-    /// `<p>:macro`: the macro libraries a client template imports, each a
-    /// text of `{% macro %}` definitions at `<p>:macro.<name>`.
-    Macro,
-    /// `<p>:memo`: the values `| cache()` stored for the template leaves,
-    /// each at its leaf's address. Written only by the `memo` op; read only
-    /// through its template.
+    /// `<p>:final`: explicit form of the default resolved value.
+    Final,
+    /// `<p>:final:put`: ephemeral hard override bypassing `:eval` and `:comb`.
+    FinalPut,
+    /// `<p>:final:persist`: persisted hard override bypassing `:eval` and `:comb`.
+    FinalPersist,
+    /// `<p>:eval`: client-evaluated value stage (`:eval:memo > :eval:live`).
+    Eval,
+    /// `<p>:eval:memo` (shorthand `<p>:memo`): cached render of the active template.
     Memo,
-    /// `<p>:put`: what `put` and the `config:` seeds stored. Read-only.
+    /// `<p>:eval:live`: fresh evaluation of `:template`, bypassing `:eval:memo`.
+    EvalLive,
+    /// `<p>:comb`: merged daemon stage (`:comb:put > :comb:persist > :comb:source`).
+    Comb,
+    /// `<p>:comb:put` (shorthand `<p>:put`): ephemeral value put.
     Put,
-    /// `<p>:source`: what the provider's Sources produced. Read-only.
+    /// `<p>:comb:persist` (shorthand `<p>:persist`): persisted value.
+    Persist,
+    /// `<p>:comb:source` (shorthand `<p>:source`): daemon Source records.
     Source,
-    /// `<p>:cache`: the daemon's metadata. Only a `_.decay` is written.
+    /// `<p>:template`: winning template source string (`:put > :persist > :config`).
+    Template,
+    /// `<p>:template:put`: ephemeral template override.
+    TemplatePut,
+    /// `<p>:template:persist`: persisted template override.
+    TemplatePersist,
+    /// `<p>:template:config`: config-defined template.
+    TemplateConfig,
+    /// `<p>:macro`: legacy alias for `<p>:template._.macro.<name>`.
+    Macro,
+    /// `<p>:cache` (or `<p>:<layer>:cache`): cache metadata/policy.
     Cache,
 }
 
 impl Facet {
-    /// Every facet, in the order the docs list them.
-    pub const ALL: [Facet; 6] = [
-        Facet::Template,
-        Facet::Macro,
+    /// Every facet variant.
+    pub const ALL: [Facet; 16] = [
+        Facet::Final,
+        Facet::FinalPut,
+        Facet::FinalPersist,
+        Facet::Eval,
         Facet::Memo,
+        Facet::EvalLive,
+        Facet::Comb,
         Facet::Put,
+        Facet::Persist,
         Facet::Source,
+        Facet::Template,
+        Facet::TemplatePut,
+        Facet::TemplatePersist,
+        Facet::TemplateConfig,
+        Facet::Macro,
         Facet::Cache,
     ];
 
     /// What every refusal of a facet name says the facets are.
-    pub const LIST: &'static str = "a facet is template, macro, memo, put, source or cache";
+    pub const LIST: &'static str = "a facet is final, eval, comb, template, macro, memo, put, persist, source or cache (or a chained layer like template:put, eval:live, final:put)";
 
-    /// The name a key writes after the colon.
+    /// The canonical name a key writes after the provider colon.
     pub fn name(self) -> &'static str {
         match self {
-            Facet::Template => "template",
-            Facet::Macro => "macro",
+            Facet::Final => "final",
+            Facet::FinalPut => "final:put",
+            Facet::FinalPersist => "final:persist",
+            Facet::Eval => "eval",
             Facet::Memo => "memo",
+            Facet::EvalLive => "eval:live",
+            Facet::Comb => "comb",
             Facet::Put => "put",
+            Facet::Persist => "persist",
             Facet::Source => "source",
+            Facet::Template => "template",
+            Facet::TemplatePut => "template:put",
+            Facet::TemplatePersist => "template:persist",
+            Facet::TemplateConfig => "template:config",
+            Facet::Macro => "macro",
             Facet::Cache => "cache",
         }
     }
 
-    /// The facet `name` names, or `None` for a name outside the set.
-    pub fn from_name(name: &str) -> Option<Facet> {
-        Self::ALL.into_iter().find(|facet| facet.name() == name)
+    /// The fully qualified canonical layer name shown in `-vv` and docs.
+    pub fn canonical_name(self) -> &'static str {
+        match self {
+            Facet::Memo => "eval:memo",
+            Facet::Put => "comb:put",
+            Facet::Persist => "comb:persist",
+            Facet::Source => "comb:source",
+            other => other.name(),
+        }
     }
+
+    /// The facet `name` names (accepting both canonical chained forms and
+    /// unambiguous single-colon shorthands), or `None` for anything outside
+    /// the closed set.
+    pub fn from_name(name: &str) -> Option<Facet> {
+        match name {
+            "final" => Some(Facet::Final),
+            "final:put" => Some(Facet::FinalPut),
+            "final:persist" => Some(Facet::FinalPersist),
+            "eval" => Some(Facet::Eval),
+            "eval:memo" | "memo" => Some(Facet::Memo),
+            "eval:live" => Some(Facet::EvalLive),
+            "comb" => Some(Facet::Comb),
+            "comb:put" | "put" => Some(Facet::Put),
+            "comb:persist" | "persist" => Some(Facet::Persist),
+            "comb:source" | "source" => Some(Facet::Source),
+            "template" => Some(Facet::Template),
+            "template:put" => Some(Facet::TemplatePut),
+            "template:persist" => Some(Facet::TemplatePersist),
+            "template:config" => Some(Facet::TemplateConfig),
+            "macro" => Some(Facet::Macro),
+            "cache"
+            | "final:put:cache"
+            | "final:persist:cache"
+            | "comb:source:cache"
+            | "comb:put:cache"
+            | "comb:persist:cache"
+            | "eval:memo:cache"
+            | "template:put:cache"
+            | "template:persist:cache" => Some(Facet::Cache),
+            _ => None,
+        }
+    }
+}
+
+/// If `head` ends with a `:cache` suffix, return `(base, target_layer)` where
+/// `target_layer` is `None` for bare `<p>:cache` and `Some(layer)` for a
+/// per-layer cache address like `<p>:comb:put:cache` or `<p>:eval:memo:cache`.
+pub fn split_cache_layer(head: &str) -> Option<(&str, Option<Facet>)> {
+    let (base, rest) = head.split_once(':')?;
+    if base.is_empty() {
+        return None;
+    }
+    if rest == "cache" {
+        return Some((base, None));
+    }
+    let layer_str = rest.strip_suffix(":cache")?;
+    let layer = match layer_str {
+        "final:put" => Facet::FinalPut,
+        "final:persist" => Facet::FinalPersist,
+        "comb:source" => Facet::Source,
+        "comb:put" => Facet::Put,
+        "comb:persist" => Facet::Persist,
+        "eval:memo" => Facet::Memo,
+        "template:put" => Facet::TemplatePut,
+        "template:persist" => Facet::TemplatePersist,
+        _ => return None,
+    };
+    Some((base, Some(layer)))
 }
 
 /// Split a head into its base and the [`Facet`] after its colon: `git` is
@@ -653,9 +763,7 @@ mod tests {
         ] {
             assert_eq!(
                 parse_facet(bad),
-                Err(format!(
-                    "invalid facet key: {bad} (a facet is template, macro, memo, put, source or cache)"
-                )),
+                Err(format!("invalid facet key: {bad} ({})", Facet::LIST)),
                 "{bad}"
             );
         }

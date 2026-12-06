@@ -3,7 +3,7 @@
 use super::Ctx;
 use super::answer::{Answered, answer_read, resolve_halves};
 use super::cache_facet::cache_facet_response;
-use crate::cache::{Cache, Layers, MergedRead};
+use crate::cache::{Cache, MergedRead};
 use crate::protocol::{Response, Wait};
 use crate::provider::registry::ProviderRegistry;
 use crate::provider::source_call::instance_key;
@@ -95,7 +95,7 @@ pub(super) async fn next_instance(
 /// The Sources a plan reads, for the instances that matter to its layers: the
 /// `put` layer is what `put` wrote, so no Source is involved.
 pub(super) fn read_demand(plan: &QueryPlan) -> crate::query::SourceDemand {
-    if plan.layers == Layers::Put {
+    if plan.layers.skips_warming() {
         crate::query::SourceDemand::Sources(Vec::new())
     } else {
         plan.demand.clone()

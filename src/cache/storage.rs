@@ -150,6 +150,8 @@ pub struct CacheEntry {
     /// The `put` map: every value a `put` wrote here. Boxed, as `memo` is, to
     /// keep an entry with neither small: a read clones what it finds.
     pub put: Option<Box<CacheSourceEntry>>,
+    /// Persisted user overlays (`persist` tier, shadowed by `put`).
+    pub persist: Option<Box<CacheSourceEntry>>,
     /// The memo map, on a `<p>:memo` entry (its values) or a `<p>:cache` entry
     /// (their stored keys).
     pub memo: Option<Box<CacheSourceEntry>>,
@@ -162,6 +164,8 @@ pub struct CacheEntry {
     /// The `put` map holds the values; this holds when each address was
     /// written and how long it is valid for.
     pub puts: BTreeMap<String, PutStamp>,
+    /// One stamp per address a `persist` wrote at (`""` for the namespace root).
+    pub persists: BTreeMap<String, PutStamp>,
     /// On a `<p>:memo` entry, one stamp per template leaf with a memo here
     /// (its canonical address): the memo's record. Its value, when it has
     /// one, is in the `memo` map; a memo of absence has the stamp alone. Its
@@ -189,9 +193,11 @@ impl CacheEntry {
         Self {
             sources: HashMap::new(),
             put: None,
+            persist: None,
             memo: None,
             configs: Vec::new(),
             puts: BTreeMap::new(),
+            persists: BTreeMap::new(),
             memos: BTreeMap::new(),
             alt_memos: HashMap::new(),
             created_at: now,
@@ -210,8 +216,9 @@ impl CacheEntry {
             .iter()
             .map(|(file, src)| (Origin::Config(file.clone()), src));
         let memo = self.memo.iter().map(|src| (Origin::Memo, &**src));
+        let persist = self.persist.iter().map(|src| (Origin::Persist, &**src));
         let put = self.put.iter().map(|src| (Origin::Put, &**src));
-        sources.chain(configs).chain(memo).chain(put)
+        sources.chain(configs).chain(memo).chain(persist).chain(put)
     }
 
     /// Whether it holds no map at all.
@@ -219,6 +226,7 @@ impl CacheEntry {
         self.sources.is_empty()
             && self.configs.is_empty()
             && self.memo.is_none()
+            && self.persist.is_none()
             && self.put.is_none()
     }
 
@@ -227,6 +235,7 @@ impl CacheEntry {
         match origin {
             Origin::Source(name) => self.sources.get(name),
             Origin::Put => self.put.as_deref(),
+            Origin::Persist => self.persist.as_deref(),
             Origin::Memo => self.memo.as_deref(),
             Origin::Config(file) => self.configs.iter().find(|(f, _)| f == file).map(|(_, s)| s),
             Origin::Computed(_) => None,
@@ -238,6 +247,7 @@ impl CacheEntry {
         match origin {
             Origin::Source(name) => self.sources.get_mut(name),
             Origin::Put => self.put.as_deref_mut(),
+            Origin::Persist => self.persist.as_deref_mut(),
             Origin::Memo => self.memo.as_deref_mut(),
             Origin::Config(file) => self
                 .configs
@@ -258,6 +268,7 @@ impl CacheEntry {
         match origin {
             Origin::Source(name) => self.sources.entry(name.clone()).or_insert_with(make),
             Origin::Put => self.put.get_or_insert_with(|| Box::new(make())),
+            Origin::Persist => self.persist.get_or_insert_with(|| Box::new(make())),
             Origin::Memo => self.memo.get_or_insert_with(|| Box::new(make())),
             Origin::Config(file) => {
                 let at = match self.configs.iter().position(|(f, _)| f == file) {
@@ -305,6 +316,16 @@ impl CacheEntry {
         let mut at = tail.to_string();
         loop {
             if let Some((addr, _)) = self.puts.get_key_value(&at) {
+                return Some(addr.as_str());
+            }
+            at = libbeachcomber::key::parent(&at)?;
+        }
+    }
+
+    pub(super) fn persist_address_for(&self, tail: &str) -> Option<&str> {
+        let mut at = tail.to_string();
+        loop {
+            if let Some((addr, _)) = self.persists.get_key_value(&at) {
                 return Some(addr.as_str());
             }
             at = libbeachcomber::key::parent(&at)?;
@@ -377,6 +398,9 @@ pub struct Cache {
     /// When each Source record last took a value unlike the one before it,
     /// by entry and Source: a caller stored before then read an older one.
     changed: DashMap<(CacheKey, String), Instant>,
+    /// When a `:comb:put` or `:comb:persist` overlay on a provider last
+    /// changed, so Sources that read `comb.<provider>` rerun on next read.
+    comb_overlay_changed: DashMap<String, Instant>,
 }
 
 impl Default for Cache {
@@ -434,6 +458,7 @@ impl Cache {
             barrier: std::sync::OnceLock::new(),
             put_store: std::sync::OnceLock::new(),
             changed: DashMap::new(),
+            comb_overlay_changed: DashMap::new(),
         }
     }
 
@@ -447,6 +472,7 @@ impl Cache {
             barrier: std::sync::OnceLock::new(),
             put_store: std::sync::OnceLock::new(),
             changed: DashMap::new(),
+            comb_overlay_changed: DashMap::new(),
         }
     }
 
@@ -615,6 +641,14 @@ impl Cache {
             } else {
                 address
             }
+        } else if *origin == Origin::Persist {
+            let entry = self.entries.get(&make_cache_key(provider, at))?;
+            let address = entry.persist_address_for(tail)?.to_string();
+            if address.is_empty() {
+                head.to_string()
+            } else {
+                address
+            }
         } else {
             head.to_string()
         };
@@ -713,12 +747,28 @@ impl Cache {
         }
     }
 
-    /// When the record `source` wrote at `(provider, path)` last took a value
-    /// unlike the one before it; `None` when it has none.
+    /// Record that a `:comb:put` or `:comb:persist` overlay on `provider`
+    /// changed so dependent callers reading `comb.<provider>` rerun.
+    pub(super) fn note_comb_overlay_change(&self, provider: &str) {
+        self.comb_overlay_changed
+            .insert(provider.to_string(), Instant::now());
+    }
+
+    /// When the record `source` wrote at `(provider, path)` (or a `:comb`
+    /// user overlay on `provider`) last took a value unlike the one before it;
+    /// `None` when neither has changed.
     pub fn changed_at(&self, provider: &str, path: Option<&str>, source: &str) -> Option<Instant> {
-        self.changed
+        let src = self
+            .changed
             .get(&(make_cache_key(provider, path), source.to_string()))
-            .map(|at| *at)
+            .map(|at| *at);
+        let overlay = self.comb_overlay_changed.get(provider).map(|at| *at);
+        match (src, overlay) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     /// Remove a single source's contribution from the (provider, path) entry.

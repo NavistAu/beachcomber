@@ -476,24 +476,63 @@ pub(super) fn answer_read(
     merged: Option<MergedRead>,
     log: bool,
 ) -> Answered {
+    use crate::cache::Layers;
     let provider = &target.provider;
-    if layers != crate::cache::Layers::All
-        || crate::query::parse_facet(provider).ok().flatten().is_some()
-    {
+    let is_facet = crate::query::parse_facet(provider).ok().flatten().is_some();
+    if is_facet {
         return Answered {
             merged,
             half: TemplateHalf::default(),
         };
     }
-    answer(
-        cache,
-        registry,
-        provider,
-        &target.path,
-        requested,
-        merged,
-        log,
-    )
+    match layers {
+        Layers::All => {
+            // Check `:final` hard overrides (`:final:put > :final:persist`) first:
+            // when present at this leaf, they short-circuit `:eval` and `:comb`.
+            let final_ns = format!("{provider}:final");
+            if let Some(final_merged) =
+                cache.read_merged(&final_ns, requested, &[], registry, Layers::All)
+            {
+                let has_target = if target.path.is_empty() {
+                    !final_merged.fields.is_empty()
+                } else {
+                    crate::provider::lookup_path(&final_merged.fields, target.rest()).is_some()
+                };
+                if has_target {
+                    return Answered {
+                        merged: Some(final_merged),
+                        half: TemplateHalf::default(),
+                    };
+                }
+            }
+            answer(
+                cache,
+                registry,
+                provider,
+                &target.path,
+                requested,
+                merged,
+                log,
+            )
+        }
+        Layers::Eval => answer(cache, registry, provider, &target.path, requested, None, log),
+        Layers::EvalLive => {
+            let mut res = answer(cache, registry, provider, &target.path, requested, None, log);
+            res.half.memo = None;
+            res.half.var_memo = None;
+            res
+        }
+        Layers::Comb
+        | Layers::Put
+        | Layers::Persist
+        | Layers::Config
+        | Layers::Source
+        | Layers::NoPut
+        | Layers::Cache => Answered {
+            merged,
+            half: TemplateHalf::default(),
+        },
+    }
 }
 
 #[cfg(test)]

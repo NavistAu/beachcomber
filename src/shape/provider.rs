@@ -1511,7 +1511,7 @@ mod tests {
             .unwrap_err();
         assert!(
             err.contains(
-                "facet(): 'demo' is not a facet (a facet is template, macro, memo, put, source or cache)"
+                &format!("facet(): 'demo' is not a facet ({})", libbeachcomber::key::Facet::LIST)
             ),
             "{err}"
         );

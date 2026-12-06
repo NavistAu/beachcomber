@@ -89,6 +89,65 @@ pub fn run_put(
     }
 }
 
+/// Remove user overlays (`:put`, `:persist`) or evict a cached `:eval:memo` at
+/// `key`. Addressing a stage (`foo.bar`, `foo:final.bar`, `foo:template.bar`)
+/// clears both its `:put` and `:persist` tiers; addressing a specific tier
+/// (`foo:put.bar`, `foo:persist.bar`, `foo:final:put.bar`, `foo:eval:memo.bar`)
+/// clears only that tier.
+pub fn run_rm(
+    daemon: &crate::cli::connect::Daemon<'_>,
+    key: &str,
+    path: Option<&str>,
+) -> Outcome {
+    use libbeachcomber::key::Facet;
+    let (head, _) = match libbeachcomber::key::split_key(key) {
+        Ok(split) => split,
+        Err(msg) => {
+            crate::cli::report::error(key, msg);
+            return Outcome::Error;
+        }
+    };
+    let (_, facet) = match libbeachcomber::key::split_facet(head) {
+        Ok(pair) => pair,
+        Err(msg) => {
+            crate::cli::report::error(key, msg);
+            return Outcome::Error;
+        }
+    };
+    let targets: Vec<bool> = match facet {
+        None | Some(Facet::Comb | Facet::Final | Facet::Template | Facet::Macro) => {
+            vec![false, true]
+        }
+        Some(Facet::Put | Facet::FinalPut | Facet::TemplatePut | Facet::Memo | Facet::Cache) => {
+            vec![false]
+        }
+        Some(Facet::Persist | Facet::FinalPersist | Facet::TemplatePersist) => vec![true],
+        Some(Facet::Source | Facet::TemplateConfig | Facet::Eval | Facet::EvalLive) => {
+            crate::cli::report::error(key, format_args!("{head} is read-only and cannot be removed"));
+            return Outcome::Error;
+        }
+    };
+    let socket_path = match crate::cli::connect::connect(daemon) {
+        Ok(socket) => socket,
+        Err(outcome) => return outcome,
+    };
+    let client = crate::client::Client::new(socket_path);
+    for persist in targets {
+        match client.put(key, serde_json::Value::Null, None, path, persist) {
+            Ok(response) if response.ok => {}
+            Ok(response) => {
+                crate::cli::report::error(key, response.error.unwrap_or_default());
+                return Outcome::Error;
+            }
+            Err(e) => {
+                crate::cli::report::daemon_unreachable(e);
+                return Outcome::Error;
+            }
+        }
+    }
+    Outcome::Done
+}
+
 /// What a put of `key` now hides, or is hidden by, as its `layers` say: at
 /// each leaf, a put that answers over a Source's record hides it; a template
 /// (or its memo) that answers over a put leaves the put unread. A key the

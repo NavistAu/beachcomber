@@ -46,13 +46,25 @@ impl Key {
         libbeachcomber::key::check_head(head)?;
         let (base, facet) = libbeachcomber::key::split_facet(head)?;
         let (provider, layers) = match facet {
-            Some(Facet::Put) => (base, Layers::Put),
-            Some(Facet::Source) => (base, Layers::Source),
-            Some(Facet::Cache) => (base, Layers::Cache),
-            None | Some(Facet::Template | Facet::Macro | Facet::Memo) => (head, Layers::All),
+            None | Some(Facet::Final) => (base.to_string(), Layers::All),
+            Some(Facet::FinalPut) => (format!("{base}:final"), Layers::Put),
+            Some(Facet::FinalPersist) => (format!("{base}:final"), Layers::Persist),
+            Some(Facet::Eval) => (base.to_string(), Layers::Eval),
+            Some(Facet::EvalLive) => (base.to_string(), Layers::EvalLive),
+            Some(Facet::Memo) => (format!("{base}:memo"), Layers::All),
+            Some(Facet::Comb) => (base.to_string(), Layers::Comb),
+            Some(Facet::Put) => (base.to_string(), Layers::Put),
+            Some(Facet::Persist) => (base.to_string(), Layers::Persist),
+            Some(Facet::Source) => (base.to_string(), Layers::Source),
+            Some(Facet::Template) => (format!("{base}:template"), Layers::All),
+            Some(Facet::TemplatePut) => (format!("{base}:template"), Layers::Put),
+            Some(Facet::TemplatePersist) => (format!("{base}:template"), Layers::Persist),
+            Some(Facet::TemplateConfig) => (format!("{base}:template"), Layers::Config),
+            Some(Facet::Macro) => (format!("{base}:macro"), Layers::All),
+            Some(Facet::Cache) => (base.to_string(), Layers::Cache),
         };
         let key = Key {
-            provider: provider.to_string(),
+            provider,
             address: libbeachcomber::key::format_address(&path),
             path,
         };
@@ -950,9 +962,7 @@ mod tests {
             let err = QueryPlan::build(key, None, &reg).unwrap_err();
             assert_eq!(
                 err,
-                format!(
-                    "invalid facet key: {head} (a facet is template, macro, memo, put, source or cache)"
-                ),
+                format!("invalid facet key: {head} ({})", libbeachcomber::key::Facet::LIST),
                 "{key}"
             );
         }
