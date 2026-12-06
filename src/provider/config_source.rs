@@ -35,9 +35,9 @@
 //! and a cycle through others is an error when it runs.
 
 use crate::engine::{CallFn, Calls, PluginSet, daemon_engine_env, daemon_engine_env_with_secrets};
-use crate::secrets::SecretManager;
 use crate::provider::source_call::{Called, Running, calls_in};
 use crate::provider::{FieldSchema, Source, SourceMetadata, SourceResult, Value};
+use crate::secrets::SecretManager;
 use libbeachcomber::engine::{EngineCtx, with_ctx};
 use libbeachcomber::eval::{
     Finding, Known, Line, LineError, Probe, eval_line_with, lint, refs_in, undeclared_names,

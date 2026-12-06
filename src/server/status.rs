@@ -62,7 +62,10 @@ pub(super) async fn handle_status(ctx: &Ctx, registry: &Arc<ProviderRegistry>) -
         // A put row is looked up only when its address carries a ttl
         // (`Cache::list_rows` leaves its kind unset); without one it
         // stays static, whatever put sits above it.
-        let is_put = matches!(*origin, crate::cache::Origin::Put | crate::cache::Origin::Persist);
+        let is_put = matches!(
+            *origin,
+            crate::cache::Origin::Put | crate::cache::Origin::Persist
+        );
         // A memo row is a `<p>:memo` row; its lifecycle is `<p>`'s,
         // at its own address.
         let is_memo = *origin == crate::cache::Origin::Memo;

@@ -133,7 +133,10 @@ fn client_get_reports_daemon_rejection() {
     match client.get("a:b:c.x", None) {
         Err(ResolveError::Fetch(FetchError::Rejected(msg))) => assert_eq!(
             msg,
-            format!("invalid facet key: a:b:c ({})", libbeachcomber::key::Facet::LIST),
+            format!(
+                "invalid facet key: a:b:c ({})",
+                libbeachcomber::key::Facet::LIST
+            ),
         ),
         other => panic!("expected a rejection, got {other:?}"),
     }

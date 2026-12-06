@@ -2,7 +2,6 @@ use crate::boundaries::library::TrustedLoader;
 use crate::cache::{Cache, Layers};
 use crate::config::Config;
 use crate::engine::PluginSet;
-use crate::secrets::SecretManager;
 use crate::provider::config_source::{
     ConfigSource, DaemonRead, data_warnings, lint_lines, load_probe,
 };
@@ -13,6 +12,7 @@ use crate::provider::{
 };
 use crate::query::Found;
 use crate::scheduler::lifecycle::{DEFAULT_FAILBACK_COUNT, DEFAULT_FAILBACK_INTERVAL_SECS};
+use crate::secrets::SecretManager;
 use crate::shape::decorators::EngineDefaults;
 use crate::shape::provider::ProviderLines;
 use dashmap::DashMap;

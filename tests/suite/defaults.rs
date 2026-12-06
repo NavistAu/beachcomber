@@ -971,5 +971,8 @@ fn agent_skill_matches_cli_and_references() {
             checked += 1;
         }
     }
-    assert!(checked >= 8, "expected to verify >= 8 CLI commands, checked {checked}");
+    assert!(
+        checked >= 8,
+        "expected to verify >= 8 CLI commands, checked {checked}"
+    );
 }

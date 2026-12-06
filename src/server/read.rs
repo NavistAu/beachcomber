@@ -550,6 +550,7 @@ pub(super) fn lookup_merged(
 /// `get`: the key's plan, then each demanded Source brought up to date along
 /// its instance chain, nearest first, and the halves assembled from what is
 /// stored.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_get(
     ctx: &Ctx,
     registry: &Arc<ProviderRegistry>,

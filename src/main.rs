@@ -722,14 +722,7 @@ fn run(cli: Cli) -> Outcome {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_put(
-                &daemon(),
-                &key,
-                &data,
-                ttl,
-                true,
-                effective_path.as_deref(),
-            )
+            run_put(&daemon(), &key, &data, ttl, true, effective_path.as_deref())
         }
         Commands::Rm {
             key,

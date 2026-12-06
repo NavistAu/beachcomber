@@ -377,9 +377,7 @@ impl Cache {
             Value::Object(map) if node.is_empty() => src.fields == *map,
             _ => crate::provider::lookup_path(&src.fields, node) == Some(value),
         };
-        let alone = stamps
-            .keys()
-            .all(|a| a == node || !is_at_or_below(a, node));
+        let alone = stamps.keys().all(|a| a == node || !is_at_or_below(a, node));
         let now = Instant::now();
         match stamps.get_mut(node) {
             Some(stamp) if equal && alone && stamp.interval_secs == interval_secs => {

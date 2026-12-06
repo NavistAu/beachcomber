@@ -2329,7 +2329,15 @@ mod tests {
     fn a_put_entry_is_not_renewed_by_reads() {
         let mut lifecycle = LifecycleRegistry::new();
         let t0 = Instant::now();
-        apply_put_written(&mut lifecycle, &Origin::Put, "build", None, "status", Some(10), t0);
+        apply_put_written(
+            &mut lifecycle,
+            &Origin::Put,
+            "build",
+            None,
+            "status",
+            Some(10),
+            t0,
+        );
 
         // No read path touches a put key: the only API that renews an entry is
         // `on_demand`, and `apply_put_written` is its only put caller. The
@@ -2348,7 +2356,15 @@ mod tests {
         assert_eq!(actions.evictions, vec![put_key(None, "status")]);
 
         // The next put starts it over.
-        apply_put_written(&mut lifecycle, &Origin::Put, "build", None, "status", Some(10), t0);
+        apply_put_written(
+            &mut lifecycle,
+            &Origin::Put,
+            "build",
+            None,
+            "status",
+            Some(10),
+            t0,
+        );
         assert_eq!(put_keys(&lifecycle), vec!["status"]);
     }
 
@@ -2357,9 +2373,25 @@ mod tests {
         let mut lifecycle = LifecycleRegistry::new();
         let t0 = Instant::now();
         for node in ["a", "a.b", "ab", "c"] {
-            apply_put_written(&mut lifecycle, &Origin::Put, "build", None, node, Some(10), t0);
+            apply_put_written(
+                &mut lifecycle,
+                &Origin::Put,
+                "build",
+                None,
+                node,
+                Some(10),
+                t0,
+            );
         }
-        apply_put_written(&mut lifecycle, &Origin::Put, "build", Some("/p"), "a", Some(10), t0);
+        apply_put_written(
+            &mut lifecycle,
+            &Origin::Put,
+            "build",
+            Some("/p"),
+            "a",
+            Some(10),
+            t0,
+        );
 
         // A put with no ttl at `a` drops `a` and `a.b`, not `ab`, `c` or the
         // same node at another path.
@@ -3075,7 +3107,15 @@ mod tests {
             node: "n".into(),
             ..key("")
         };
-        apply_put_written(&mut lifecycle, &Origin::Put, "p", None, "n", Some(60), Instant::now());
+        apply_put_written(
+            &mut lifecycle,
+            &Origin::Put,
+            "p",
+            None,
+            "n",
+            Some(60),
+            Instant::now(),
+        );
 
         let after = load(format!(
             "{}{}{}",

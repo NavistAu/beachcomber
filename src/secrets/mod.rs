@@ -199,8 +199,8 @@ fn check_mode_0600(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::metadata(path)
-            .map_err(|e| format!("secret file {}: {e}", path.display()))?;
+        let meta =
+            std::fs::metadata(path).map_err(|e| format!("secret file {}: {e}", path.display()))?;
         let mode = meta.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(format!(
@@ -427,10 +427,7 @@ impl SecretManager {
 
     /// Evict all cached secrets (called on `comb reload`).
     pub fn clear_cache(&self) {
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// Scrub all resolved secrets from `text` (logs, errors, `-vv` traces).
@@ -511,7 +508,10 @@ mod tests {
     #[test]
     fn env_backend_enforces_provider_and_source_scoping() {
         let vars = HashMap::from([
-            ("COMB_SECRET_MYDB_DSN".to_string(), "pg://shared".to_string()),
+            (
+                "COMB_SECRET_MYDB_DSN".to_string(),
+                "pg://shared".to_string(),
+            ),
             (
                 "COMB_SECRET_MYDB_PENDING_DSN".to_string(),
                 "pg://pending".to_string(),
@@ -642,7 +642,9 @@ result.val = "{{ data }}"
         let res = safe.execute(None).unwrap();
         assert_eq!(
             res.fields.get("len"),
-            Some(&crate::provider::Value::Int("super_secret_xyz987".len() as i64))
+            Some(&crate::provider::Value::Int(
+                "super_secret_xyz987".len() as i64
+            ))
         );
 
         // 2. Scrubbed from `env.*`: env_check sees 'scrubbed'.

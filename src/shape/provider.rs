@@ -1493,11 +1493,10 @@ mod tests {
             let errs = errors(&format!("[demo]\nreturn = \"{line}\""));
             assert_eq!(
                 errs,
-                vec![
-                    "[daemon.providers.demo] return: facet(): 'mine' is not a facet (a facet is \
-                     template, macro, memo, put, source or cache)"
-                        .to_string()
-                ],
+                vec![format!(
+                    "[daemon.providers.demo] return: facet(): 'mine' is not a facet ({})",
+                    libbeachcomber::key::Facet::LIST
+                )],
                 "{line}"
             );
         }
@@ -1510,9 +1509,10 @@ mod tests {
             )
             .unwrap_err();
         assert!(
-            err.contains(
-                &format!("facet(): 'demo' is not a facet ({})", libbeachcomber::key::Facet::LIST)
-            ),
+            err.contains(&format!(
+                "facet(): 'demo' is not a facet ({})",
+                libbeachcomber::key::Facet::LIST
+            )),
             "{err}"
         );
     }

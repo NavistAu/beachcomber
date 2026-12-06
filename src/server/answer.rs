@@ -515,9 +515,25 @@ pub(super) fn answer_read(
                 log,
             )
         }
-        Layers::Eval => answer(cache, registry, provider, &target.path, requested, None, log),
+        Layers::Eval => answer(
+            cache,
+            registry,
+            provider,
+            &target.path,
+            requested,
+            None,
+            log,
+        ),
         Layers::EvalLive => {
-            let mut res = answer(cache, registry, provider, &target.path, requested, None, log);
+            let mut res = answer(
+                cache,
+                registry,
+                provider,
+                &target.path,
+                requested,
+                None,
+                log,
+            );
             res.half.memo = None;
             res.half.var_memo = None;
             res

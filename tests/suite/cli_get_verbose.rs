@@ -380,7 +380,11 @@ fn a_put_says_what_it_hides_replaces_and_stops_keeping(d: &TestDaemon, home: &st
     );
     // `persist` and `put` are non-destructive tiers; putting over a persisted
     // key shadows it without warning that it was dropped.
-    let _ = d.comb(home).args(["persist", "q.a", "2"]).assert().success();
+    let _ = d
+        .comb(home)
+        .args(["persist", "q.a", "2"])
+        .assert()
+        .success();
     let shadowed = put(&["q.a", "3"]);
     assert!(shadowed.is_empty(), "{shadowed}");
     let hidden = put(&["t.x", r#""p""#]);

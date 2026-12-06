@@ -386,13 +386,10 @@ impl Cache {
         };
         // Remove any prior alt matching the hash being written now.
         alts.retain(|a| {
-            a.keys
-                .get("hash")
-                .and_then(|v| match v {
-                    Value::String(s) => Some(s.as_str()),
-                    _ => None,
-                })
-                != Some(new_hash)
+            a.keys.get("hash").and_then(|v| match v {
+                Value::String(s) => Some(s.as_str()),
+                _ => None,
+            }) != Some(new_hash)
         });
         let prev_keys = self
             .entries

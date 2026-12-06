@@ -94,11 +94,7 @@ pub fn run_put(
 /// clears both its `:put` and `:persist` tiers; addressing a specific tier
 /// (`foo:put.bar`, `foo:persist.bar`, `foo:final:put.bar`, `foo:eval:memo.bar`)
 /// clears only that tier.
-pub fn run_rm(
-    daemon: &crate::cli::connect::Daemon<'_>,
-    key: &str,
-    path: Option<&str>,
-) -> Outcome {
+pub fn run_rm(daemon: &crate::cli::connect::Daemon<'_>, key: &str, path: Option<&str>) -> Outcome {
     use libbeachcomber::key::Facet;
     let (head, _) = match libbeachcomber::key::split_key(key) {
         Ok(split) => split,
@@ -123,7 +119,10 @@ pub fn run_rm(
         }
         Some(Facet::Persist | Facet::FinalPersist | Facet::TemplatePersist) => vec![true],
         Some(Facet::Source | Facet::TemplateConfig | Facet::Eval | Facet::EvalLive) => {
-            crate::cli::report::error(key, format_args!("{head} is read-only and cannot be removed"));
+            crate::cli::report::error(
+                key,
+                format_args!("{head} is read-only and cannot be removed"),
+            );
             return Outcome::Error;
         }
     };

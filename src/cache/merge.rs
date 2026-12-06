@@ -102,7 +102,10 @@ impl Layers {
 
     /// Whether this read includes ephemeral puts (`Origin::Put`).
     pub fn includes_puts(self) -> bool {
-        matches!(self, Layers::All | Layers::Comb | Layers::Put | Layers::Cache)
+        matches!(
+            self,
+            Layers::All | Layers::Comb | Layers::Put | Layers::Cache
+        )
     }
 
     /// Whether this read should skip warming daemon Sources.

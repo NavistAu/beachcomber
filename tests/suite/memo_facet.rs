@@ -124,7 +124,11 @@ async fn memo_is_a_facet() {
     assert_eq!(
         r.error.as_deref(),
         Some(
-            format!("invalid facet key: demo:bogus ({})", libbeachcomber::key::Facet::LIST).as_str()
+            format!(
+                "invalid facet key: demo:bogus ({})",
+                libbeachcomber::key::Facet::LIST
+            )
+            .as_str()
         )
     );
 

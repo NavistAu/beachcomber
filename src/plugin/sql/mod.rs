@@ -498,13 +498,11 @@ async fn pg_connect(dsn: &str) -> Result<tokio_postgres::Client, String> {
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tls = tokio_postgres_rustls::MakeRustlsConnect::new(tls_cfg);
-        let (client, conn) = tokio::time::timeout(
-            DEFAULT_CONNECT_TIMEOUT,
-            tokio_postgres::connect(dsn, tls),
-        )
-        .await
-        .map_err(|_| "postgres connect timed out".to_string())?
-        .map_err(|e| format!("postgres connect failed: {e}"))?;
+        let (client, conn) =
+            tokio::time::timeout(DEFAULT_CONNECT_TIMEOUT, tokio_postgres::connect(dsn, tls))
+                .await
+                .map_err(|_| "postgres connect timed out".to_string())?
+                .map_err(|e| format!("postgres connect failed: {e}"))?;
         tokio::spawn(async move {
             let _ = conn.await;
         });
@@ -922,7 +920,10 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(blob_rows[0]["payload"], Json::String("3q2+7w==".to_string()));
+        assert_eq!(
+            blob_rows[0]["payload"],
+            Json::String("3q2+7w==".to_string())
+        );
 
         // Mutations are refused at the driver level.
         let err = execute_sql(
@@ -985,6 +986,9 @@ result.pending = "{{ data[0].n }}"
         );
         let src = load.registry.source("jobs", "queue").unwrap();
         let res = src.execute(None).unwrap();
-        assert_eq!(res.fields.get("pending"), Some(&crate::provider::Value::Int(2)));
+        assert_eq!(
+            res.fields.get("pending"),
+            Some(&crate::provider::Value::Int(2))
+        );
     }
 }

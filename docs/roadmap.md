@@ -6,30 +6,30 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### Target: 0.12
 
-- [ ] **Hierarchical facets, `:eval`, `persist`, `comb rm`, and `PersistStore` (`json` + `sqlite`).** Replace flat
+- [x] **Hierarchical facets, `:eval`, `persist`, `comb rm`, and `PersistStore` (`json` + `sqlite`).** Replace flat
       facets with
       `:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source ) )`,
       attach `:cache` as a per-layer metadata suffix, move macros under `:template._.macro.*`, clean up redundant CLI
       flags (`put --persist` → `comb persist`), and back persistence with a `PersistStore` trait (`json` and `sqlite`).
       Decision: `DEC-261206164000`; spec: `docs/superpowers/specs/2026-12-06-hierarchical-facets-design.md`.
-- [ ] **Scoped secrets backends (`[daemon.secrets]`).** `_.secret(name)` scoped per `(provider, source)` with
+- [x] **Scoped secrets backends (`[daemon.secrets]`).** `_.secret(name)` scoped per `(provider, source)` with
       `SecretBackend`s (`env` with configurable prefix defaulting to `COMB_SECRET_` harvested/scrubbed at startup,
       `0600` `file`, `shuhi`, and `cmd`), in-memory-only secret caching, output-leak refusal, and log/error redaction.
       Spec: `docs/superpowers/specs/2026-12-06-secrets-backend-design.md`.
-- [ ] **Built-in `_.sql()` plugin.** Compiled-in plugin with `sql-sqlite`, `sql-postgres`, and `sql-mysql`
+- [x] **Built-in `_.sql()` plugin.** Compiled-in plugin with `sql-sqlite`, `sql-postgres`, and `sql-mysql`
       (MySQL/MariaDB) Cargo features, normalized `?` placeholders, strictly read-only at the driver/transaction level,
       timeouts, row caps, and lightweight per-DSN connection pooling. Spec:
       `docs/superpowers/specs/2026-12-06-sql-plugin-design.md`.
-- [ ] **Installable `comb` agent skill (`skills/comb/`) + website docs page.** Standard Agent Skill (`SKILL.md` +
+- [x] **Installable `comb` agent skill (`skills/comb/`) + website docs page.** Standard Agent Skill (`SKILL.md` +
       `references/`) so coding agents know how to query, configure, and debug beachcomber safely, with a CI drift check
       against `comb --help` and a website docs page covering installation and usage.
       Spec: `docs/superpowers/specs/2026-12-06-agent-skill-design.md`.
-- [ ] **Runtime polish: multi-hash memos, callee freshness, and `realpath` skip.** (1) Bounded LRU of `hash -> MemoRecord`
+- [x] **Runtime polish: multi-hash memos, callee freshness, and `realpath` skip.** (1) Bounded LRU of `hash -> MemoRecord`
       per leaf so shells alternating `$KUBECONFIG`/`$AWS_PROFILE` share hits without thrashing. (2) `:comb:put` /
       `:comb:persist` invalidating dependent callers + fixing the `callee_moved` race in `src/provider/source_call.rs`.
       (3) `getcwd` physical-path hint through `resolve::Fetch::get` to skip `realpath` on warm reads (~4–10 µs saved).
       Spec: `docs/superpowers/specs/2026-12-06-runtime-polish-design.md`.
-- [ ] **`docker` / `containers`: project-scoped docker-compose state.** Extend `docker` / `podman` / `containers`
+- [x] **`docker` / `containers`: project-scoped docker-compose state.** Extend `docker` / `podman` / `containers`
       client templates with nearest-compose-file detection (`compose.yaml`, `docker-compose.yml`, etc.) and
       per-project running/total/unhealthy/services state.
       Spec: `docs/superpowers/specs/2026-12-06-docker-compose-provider-design.md`.

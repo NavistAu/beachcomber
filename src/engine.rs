@@ -310,17 +310,18 @@ pub fn daemon_engine_env_with_secrets(
                         }
                         timeout = Some(std::time::Duration::from_secs(n as u64));
                     } else {
-                        return Err(op_error("sql(): opts.timeout must be a duration or integer"));
+                        return Err(op_error(
+                            "sql(): opts.timeout must be a duration or integer",
+                        ));
                     }
                 }
                 if let Ok(m) = v.get_attr("max_rows")
                     && !m.is_undefined()
                     && !m.is_none()
                 {
-                    let n = m
-                        .as_i64()
-                        .filter(|&n| n > 0)
-                        .ok_or_else(|| op_error("sql(): opts.max_rows must be a positive integer"))?;
+                    let n = m.as_i64().filter(|&n| n > 0).ok_or_else(|| {
+                        op_error("sql(): opts.max_rows must be a positive integer")
+                    })?;
                     max_rows = Some(n as usize);
                 }
             }

@@ -962,7 +962,10 @@ mod tests {
             let err = QueryPlan::build(key, None, &reg).unwrap_err();
             assert_eq!(
                 err,
-                format!("invalid facet key: {head} ({})", libbeachcomber::key::Facet::LIST),
+                format!(
+                    "invalid facet key: {head} ({})",
+                    libbeachcomber::key::Facet::LIST
+                ),
                 "{key}"
             );
         }

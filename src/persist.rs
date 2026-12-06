@@ -500,13 +500,15 @@ mod tests {
             expires: Some(now - 10),
             ..entry("ns.dead", None)
         };
-        let (store, initial) = PutStore::open_with(crate::config::PersistEngine::Sqlite, db.clone());
+        let (store, initial) =
+            PutStore::open_with(crate::config::PersistEngine::Sqlite, db.clone());
         assert!(initial.is_empty());
         store.record("ns.live", Some("/proj"), Some(live.clone()));
         store.record("ns.dead", None, Some(dead));
 
         // Reopen: expired entry is filtered out, live entry survives.
-        let (store2, loaded) = PutStore::open_with(crate::config::PersistEngine::Sqlite, db.clone());
+        let (store2, loaded) =
+            PutStore::open_with(crate::config::PersistEngine::Sqlite, db.clone());
         assert_eq!(loaded, vec![live.clone()]);
         store2.record("ns.live", Some("/proj"), Some(live));
         store2.expire("ns.live", Some("/proj"));

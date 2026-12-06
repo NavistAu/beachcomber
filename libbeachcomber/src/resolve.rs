@@ -1681,7 +1681,15 @@ impl minijinja::value::Object for PartialEnv {
 /// (`exec`, `execa`, `url`, `plugin`, or `listening`). Read-only templates
 /// return `false` immediately without extra fetches.
 fn has_acting_call(src: &str) -> bool {
-    const NAMES: &[&str] = &["exec", "execa", "url", "plugin", "listening", "secret", "sql"];
+    const NAMES: &[&str] = &[
+        "exec",
+        "execa",
+        "url",
+        "plugin",
+        "listening",
+        "secret",
+        "sql",
+    ];
     let bytes = src.as_bytes();
     let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     NAMES.iter().any(|name| {
