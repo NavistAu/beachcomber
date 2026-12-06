@@ -162,6 +162,9 @@ enum Commands {
         /// Re-execute every source the key demands, each at the instance that answers for the directory; static records survive
         #[arg(long)]
         force: bool,
+        /// Synchronously validate input files, walked root directories, and tree-watch barriers before answering (default serves warm cache directly from memory)
+        #[arg(long)]
+        fresh: bool,
         /// How long to wait for a run the read needs before answering what is stored: a duration
         /// (`0` answers at once) or `forever`. Without it, a stored record waits its Source's
         /// budget, and a cold read or --force waits for the run
@@ -194,6 +197,9 @@ enum Commands {
         /// Re-execute every source the key demands, as `comb get --force`
         #[arg(long)]
         force: bool,
+        /// Synchronously validate input files, walked root directories, and tree-watch barriers, as `comb get --fresh`
+        #[arg(long)]
+        fresh: bool,
         /// How long to wait for a run the read needs, as `comb get --wait`
         #[arg(long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
         wait: Option<beachcomber::protocol::Wait>,
@@ -349,6 +355,9 @@ enum Commands {
         path: PathArgs,
         #[arg(short, long, default_value = "text", value_parser = eval_format, help = EVAL.help())]
         format: Format,
+        /// Synchronously validate input files, walked root directories, and tree-watch barriers, as `comb get --fresh`
+        #[arg(long)]
+        fresh: bool,
     },
     /// Detect installed tools and show integration snippets; with a shell,
     /// print the wrapper to `eval` in its rc file (`eval "$(comb init zsh)"`)
@@ -644,6 +653,7 @@ fn run(cli: Cli) -> Outcome {
             path,
             format,
             force,
+            fresh,
             wait,
             stdin,
             opts,
@@ -655,6 +665,7 @@ fn run(cli: Cli) -> Outcome {
             path,
             format,
             force,
+            fresh,
             wait,
             style,
             cli_verbose,
@@ -667,6 +678,7 @@ fn run(cli: Cli) -> Outcome {
             path,
             format,
             force,
+            fresh,
             wait,
             opts,
         } => read(
@@ -677,6 +689,7 @@ fn run(cli: Cli) -> Outcome {
             path,
             format,
             force,
+            fresh,
             wait,
             style,
             cli_verbose,
@@ -798,6 +811,7 @@ fn run(cli: Cli) -> Outcome {
             at,
             path: PathArgs { path, global },
             format,
+            fresh,
         } => {
             // `eval` is a query like `get`, so it addresses the same path: the
             // one given, the global entry, else the caller's directory.
@@ -810,6 +824,7 @@ fn run(cli: Cli) -> Outcome {
                 &template,
                 path.as_deref(),
                 format,
+                fresh,
                 style,
             )
         }
@@ -866,6 +881,7 @@ fn read(
     PathArgs { path, global }: PathArgs,
     format: Format,
     force: bool,
+    fresh: bool,
     wait: Option<beachcomber::protocol::Wait>,
     style: Style,
     verbose: u8,
@@ -899,6 +915,7 @@ fn read(
         effective_path.as_deref(),
         format,
         force,
+        fresh,
         wait.unwrap_or_default(),
         style,
         verbose,

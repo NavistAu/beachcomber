@@ -39,6 +39,7 @@ fn requests() -> Vec<Request> {
             wait: Wait::For(Duration::from_millis(50)),
             log: Some(Level::Debug),
             physical: true,
+            fresh: true,
         },
         Request::Refresh {
             key: "p".into(),

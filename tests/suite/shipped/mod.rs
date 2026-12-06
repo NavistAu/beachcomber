@@ -221,7 +221,7 @@ impl Served {
     /// waiting for any run the read makes: its `data`, or `None` for nothing
     /// there. A refusal fails the test.
     pub fn get(&self, key: &str, dir: Option<&Path>) -> Option<Value> {
-        let mut request = json!({"op": "get", "key": key, "wait": "forever"});
+        let mut request = json!({"op": "get", "key": key, "wait": "forever", "fresh": true});
         if let Some(dir) = dir {
             request["path"] = json!(dir);
         }

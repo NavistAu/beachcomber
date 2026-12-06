@@ -58,6 +58,7 @@ pub fn run_get(
     path: Option<&str>,
     format: Format,
     force: bool,
+    fresh: bool,
     wait: libbeachcomber::Wait,
     style: crate::cli::style::Style,
     verbose: u8,
@@ -177,6 +178,7 @@ pub fn run_get(
     let level = super::verbose::level(verbose);
     session.set_log(level);
     session.set_physical(path.is_some_and(|p| p == cwd && !cwd.is_empty()));
+    session.set_fresh(fresh);
     if let Some(level) = level {
         super::verbose::trace_client(level);
     }
@@ -253,6 +255,7 @@ pub fn run_get(
     if level.is_some() {
         session.set_log(None);
         session.set_physical(false);
+        session.set_fresh(false);
         let defs = (verbose >= 2).then(|| super::verbose::Defs::of((daemon.config)()));
         let metas: Vec<Meta<'_>> = reads
             .into_iter()

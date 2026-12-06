@@ -284,6 +284,22 @@ impl LocalIndex {
                 let Some(tpl_tbl) = ptbl.get("template").and_then(toml::Value::as_table) else {
                     continue;
                 };
+                // If any sibling template in this provider has a syntax/compile
+                // error (e.g. broken reload where the daemon keeps last-good),
+                // skip the whole provider so we fall through to the daemon.
+                let provider_broken = tpl_tbl.values().any(|v| {
+                    v.as_str().is_some_and(|expr| {
+                        env.template_from_str(expr).ok().is_none_or(|t| {
+                            t.undeclared_variables(false)
+                                .iter()
+                                .any(|u| u == "now" || u == "exec" || u == "lup")
+                        })
+                    })
+                });
+                if provider_broken {
+                    entries.retain(|(p, _), _| p != provider);
+                    continue;
+                }
                 for (field, fval) in tpl_tbl {
                     let Some(expr) = fval.as_str() else {
                         entries.remove(&(provider.clone(), field.clone()));

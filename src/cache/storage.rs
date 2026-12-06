@@ -776,6 +776,19 @@ impl Cache {
     /// inputs of its own Source, and a sibling that is overdue or changed says
     /// nothing about this one.
     pub fn record_state(&self, provider: &str, path: Option<&str>, source: &str) -> RecordState {
+        self.record_state_with(provider, path, source, true)
+    }
+
+    /// Like [`Self::record_state`], but when `fresh` is `false`, skips
+    /// per-read `stat()` syscalls on recorded input files (checking only
+    /// in-memory watcher invalidation, spent markers, and poll/TTL staleness).
+    pub fn record_state_with(
+        &self,
+        provider: &str,
+        path: Option<&str>,
+        source: &str,
+        fresh: bool,
+    ) -> RecordState {
         let (stale, validity) = {
             let Some(entry) = self.entries.get(&make_cache_key(provider, path)) else {
                 return RecordState::Cold;
@@ -785,8 +798,14 @@ impl Cache {
             };
             (record.is_stale(), record.validity.clone())
         };
-        // Stamped with no lock held: a stat is a syscall.
-        if validity.is_some_and(|v| v.check() == libbeachcomber::validity::Check::Invalid) {
+        let invalid = if fresh {
+            // Stamped with no lock held: a stat is a syscall.
+            validity.is_some_and(|v| v.check() == libbeachcomber::validity::Check::Invalid)
+        } else {
+            validity
+                .is_some_and(|v| v.check_events_only() == libbeachcomber::validity::Check::Invalid)
+        };
+        if invalid {
             RecordState::Invalid
         } else if stale {
             RecordState::Stale

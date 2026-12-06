@@ -237,6 +237,22 @@ impl Validity {
         self.check_at(Instant::now())
     }
 
+    /// Pure in-memory validity check (zero syscalls): returns `Check::Invalid`
+    /// only when a watcher tree event moved or the record was explicitly spent
+    /// (`Validity::spent()`). Skips `stat()`ing `inputs`.
+    pub fn check_events_only(&self) -> libbeachcomber::validity::Check {
+        use libbeachcomber::validity::Check;
+        if self.tree.as_ref().is_some_and(TreeStamp::moved) {
+            return Check::Invalid;
+        }
+        if self.inputs.is_empty()
+            && self.hash != libbeachcomber::validity::stamps_hash::<&std::path::Path>(&[])
+        {
+            return Check::Invalid;
+        }
+        Check::Valid
+    }
+
     fn check_at(&self, now: Instant) -> libbeachcomber::validity::Check {
         use libbeachcomber::fs::Stamp;
         use libbeachcomber::validity::Check;

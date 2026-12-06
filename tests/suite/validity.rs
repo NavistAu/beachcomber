@@ -57,6 +57,14 @@ impl Served {
     /// `key` at `dir` (the global entry for `None`), waiting for any run the
     /// read makes: what is under test is whether it makes one, not how fast.
     async fn get(&self, key: &str, dir: Option<&Path>) -> Json {
+        let mut request = json!({"op": "get", "key": key, "wait": "forever", "fresh": true});
+        if let Some(dir) = dir {
+            request["path"] = json!(dir);
+        }
+        self.ask(request).await
+    }
+
+    async fn get_cached(&self, key: &str, dir: Option<&Path>) -> Json {
         let mut request = json!({"op": "get", "key": key, "wait": "forever"});
         if let Some(dir) = dir {
             request["path"] = json!(dir);
@@ -326,6 +334,40 @@ const READS_NEAREST: &str = "[daemon.providers.r.sources.s]\n\
 /// With no `watch()`, a rewrite of the file `data` read is seen by the next
 /// read, every time; so is a `state.json` made nearer than the one it found;
 /// and while nothing changes, reads run nothing.
+/// Default `get` (`fresh: false`) serves warm cache entries directly from
+/// memory without `stat()`ing input files; `--fresh` (`fresh: true`) validates
+/// synchronously and immediately sees the change.
+#[tokio::test]
+async fn default_get_serves_warm_memory_without_stat_until_fresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("val");
+    std::fs::write(&file, "v1").unwrap();
+    age(&file);
+    let toml = format!(
+        "[daemon.providers.fast.sources.s]\n\
+         data = \"{{{{ '{}' | read }}}}\"\n\
+         result.v = \"{{{{ data }}}}\"\n\
+         return = \"{{{{ result | poll('60s') }}}}\"\n",
+        file.display()
+    );
+    let s = serve(&toml);
+
+    // Cold read populates cache.
+    assert_eq!(s.get_cached("fast.v", None).await["data"], json!("v1"));
+    let first_written = s.written("fast", "s");
+
+    // Modify file on disk (no watcher on this test server).
+    std::fs::write(&file, "v2-updated").unwrap();
+
+    // Default read (`fresh: false`) returns warm memory without stat'ing.
+    assert_eq!(s.get_cached("fast.v", None).await["data"], json!("v1"));
+    assert_eq!(s.written("fast", "s"), first_written);
+
+    // `--fresh` (`fresh: true`) synchronously stats the file and re-runs.
+    assert_eq!(s.get("fast.v", None).await["data"], json!("v2-updated"));
+    assert_ne!(s.written("fast", "s"), first_written);
+}
+
 #[tokio::test]
 async fn a_file_the_lines_read_is_checked_by_the_next_read() {
     let dir = tempfile::tempdir().unwrap();

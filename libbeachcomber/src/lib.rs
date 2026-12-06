@@ -647,7 +647,7 @@ impl Client {
         force: bool,
         wait: Wait,
     ) -> Result<resolve::Got, CombError> {
-        self.call(&get_request(key, path, force, wait, None, false)?)
+        self.call(&get_request(key, path, force, wait, None, false, false)?)
             .map(parse_node)
     }
 
@@ -838,7 +838,7 @@ impl resolve::Fetch for Session {
         wait: Wait,
     ) -> Result<Option<resolve::Got>, resolve::FetchError> {
         fetched(
-            get_request(key, path, force, wait, self.log, self.physical)
+            get_request(key, path, force, wait, self.log, self.physical, self.fresh)
                 .and_then(|request| self.call(&request))
                 .map(parse_node),
         )
@@ -963,6 +963,9 @@ pub struct Session {
     /// Whether `path` on later `get` requests is already a physical path
     /// (e.g. from `getcwd`), letting the daemon skip `realpath`.
     physical: bool,
+    /// Whether later `get` requests synchronously validate inputs/roots/barriers
+    /// (`--fresh`) instead of serving warm memory directly.
+    fresh: bool,
     /// An exchange failed (a timeout, a hang-up): whatever answer may still
     /// come is not the next request's, so the session is not to be kept.
     broken: bool,
@@ -979,6 +982,7 @@ impl Session {
             context: None,
             log: None,
             physical: false,
+            fresh: false,
             broken: false,
         }
     }
@@ -994,6 +998,12 @@ impl Session {
     /// `getcwd`), allowing the daemon to skip `realpath`.
     pub fn set_physical(&mut self, physical: bool) {
         self.physical = physical;
+    }
+
+    /// Enable or disable synchronous input/root/barrier validation (`--fresh`)
+    /// on later `get` requests for this session.
+    pub fn set_fresh(&mut self, fresh: bool) {
+        self.fresh = fresh;
     }
 
     /// Whether the connection is still open and in step: nothing waiting to
@@ -1155,6 +1165,7 @@ fn get_request(
     wait: Wait,
     log: Option<protocol::Level>,
     physical: bool,
+    fresh: bool,
 ) -> Result<Request, CombError> {
     Ok(Request::Get {
         key: key.to_string(),
@@ -1163,6 +1174,7 @@ fn get_request(
         wait,
         log,
         physical,
+        fresh,
     })
 }
 

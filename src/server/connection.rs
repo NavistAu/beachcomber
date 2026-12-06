@@ -123,6 +123,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             wait,
             log,
             physical,
+            fresh,
         } => {
             handle_get(
                 ctx,
@@ -133,6 +134,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
                 *wait,
                 *log,
                 *physical,
+                *fresh,
             )
             .await
         }

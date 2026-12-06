@@ -127,6 +127,12 @@ pub enum Request {
         /// `getcwd`), allowing the daemon to skip `realpath`.
         #[serde(default, skip_serializing_if = "is_false")]
         physical: bool,
+        /// When true (`--fresh`), synchronously validate recorded input files,
+        /// walked root directories, and tree-watch barriers before answering.
+        /// Default (`false`) serves warm cache entries directly from memory and
+        /// relies on background file watchers and poll timers for invalidation.
+        #[serde(default, skip_serializing_if = "is_false")]
+        fresh: bool,
     },
     Refresh {
         key: String,
@@ -618,6 +624,7 @@ mod tests {
             wait: Wait::Budget,
             log: None,
             physical: false,
+            fresh: false,
         };
         assert_eq!(
             serde_json::to_value(&get).unwrap(),
@@ -649,6 +656,7 @@ mod tests {
             wait,
             log: None,
             physical: false,
+            fresh: false,
         };
         for request in [
             get,
@@ -663,6 +671,7 @@ mod tests {
                 wait: Wait::Budget,
                 log: Some(Level::Debug),
                 physical: true,
+                fresh: false,
             },
             Request::Hello {},
             Request::Introspect {
@@ -735,6 +744,7 @@ mod tests {
                 wait: Wait::For(Duration::from_millis(1500)),
                 log: None,
                 physical: false,
+                fresh: false,
             })
             .unwrap()["wait"],
             serde_json::json!("1s500ms")
@@ -752,6 +762,7 @@ mod tests {
             wait,
             log: None,
             physical: false,
+            fresh: false,
         };
         assert_eq!(get(Wait::Budget).beyond_timeout(), Some(Duration::ZERO));
         assert_eq!(

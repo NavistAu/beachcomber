@@ -78,6 +78,7 @@
     "request": {
       "get": {
         "force": "bool",
+        "fresh": "bool",
         "key": "string",
         "log": "string",
         "op": "get",

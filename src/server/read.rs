@@ -25,14 +25,15 @@ use tracing::warn;
 /// only the first request for a directory, and the first after a marker on
 /// its walk came or went, pays for the render, on the blocking pool; a kept
 /// root, and a test Source's own, resolve in place.
-pub(super) async fn root_for(
+pub(super) async fn root_for_with(
     registry: &Arc<ProviderRegistry>,
     provider: &str,
     source: &str,
     dir: &str,
+    fresh: bool,
 ) -> Result<(Found, bool), String> {
     if registry.renders_root(provider, source) {
-        if let Some(kept) = registry.kept_root(provider, source, dir) {
+        if let Some(kept) = registry.kept_root_with(provider, source, dir, fresh) {
             return Ok((kept, false));
         }
         let (registry, provider, source, dir) = (
@@ -70,6 +71,17 @@ pub(super) async fn next_instance(
     source: &str,
     memo: &mut RootMemo,
 ) -> Result<Option<Dir>, String> {
+    next_instance_with(walk, registry, provider, source, memo, true).await
+}
+
+pub(super) async fn next_instance_with(
+    walk: &mut InstanceWalk,
+    registry: &Arc<ProviderRegistry>,
+    provider: &str,
+    source: &str,
+    memo: &mut RootMemo,
+    fresh: bool,
+) -> Result<Option<Dir>, String> {
     let answer = match walk.ask() {
         Ask::Done => return Ok(None),
         Ask::Home => Found::Home,
@@ -81,7 +93,8 @@ pub(super) async fn next_instance(
             match memo.known.get(&key) {
                 Some(known) => known.clone(),
                 None => {
-                    let (found, rendered) = root_for(registry, provider, source, &dir).await?;
+                    let (found, rendered) =
+                        root_for_with(registry, provider, source, &dir, fresh).await?;
                     memo.rendered |= rendered;
                     memo.known.insert(key, found.clone());
                     found
@@ -145,6 +158,8 @@ async fn chain(
 pub(super) struct Read {
     /// `--force`: a run that begins now, past the failback backoff.
     force: bool,
+    /// `--fresh`: synchronously validate inputs, walked root dirs, and tree barriers.
+    fresh: bool,
     /// How long the read waits for each run it needs.
     wait: Wait,
     /// When the read began: every wait counts from here.
@@ -152,9 +167,10 @@ pub(super) struct Read {
 }
 
 impl Read {
-    fn new(force: bool, wait: Wait) -> Self {
+    fn new(force: bool, fresh: bool, wait: Wait) -> Self {
         Self {
             force,
+            fresh,
             wait,
             began: tokio::time::Instant::now(),
         }
@@ -215,12 +231,13 @@ pub(super) fn start_for_read(
     } else {
         // A valid instance is the common read: answered before anything
         // shared is locked.
-        Want::for_read(crate::provider::source_call::record_state(
+        Want::for_read(crate::provider::source_call::record_state_with(
             registry,
             cache,
             provider,
             source_name,
             root,
+            read.fresh,
         ))?
     };
     // A record it has is waited for up to the Source's budget; a cold one,
@@ -244,7 +261,7 @@ pub(super) async fn hear_tree(
     root: Option<&str>,
     read: Read,
 ) {
-    if read.force {
+    if read.force || !read.fresh {
         return;
     }
     if let Some(barrier) =
@@ -456,10 +473,20 @@ pub(super) async fn climb(
     };
     let stops_early = by_default && plan.target.is_field();
     let mut pending = Vec::new();
+    let climb_fresh = matches!(mode, Climb::Warm(r) if r.fresh);
     loop {
         for w in walking.iter_mut() {
             if w.next.is_none() && !w.over {
-                match next_instance(&mut w.walk, registry, provider, &w.name, &mut memo).await? {
+                match next_instance_with(
+                    &mut w.walk,
+                    registry,
+                    provider,
+                    &w.name,
+                    &mut memo,
+                    climb_fresh,
+                )
+                .await?
+                {
                     Some(root) => w.next = Some(root),
                     None => w.over = true,
                 }
@@ -560,6 +587,7 @@ pub(super) async fn handle_get(
     wait: Wait,
     log: Option<Level>,
     physical: bool,
+    fresh: bool,
 ) -> Response {
     let (cache, scheduler) = (&ctx.cache, &ctx.scheduler);
     // One source-aware plan drives the whole request: provider, resolved
@@ -644,7 +672,7 @@ pub(super) async fn handle_get(
     }
     // How long the read waits for each run it needs: its budgets
     // count from now.
-    let read = Read::new(force, wait);
+    let read = Read::new(force, fresh, wait);
     let debug_started = log == Some(Level::Debug) && registry.logs.want_debug(provider_name);
 
     // The instance chains, climbed together nearest first ([`climb`]):
@@ -1016,7 +1044,7 @@ mod tests {
             "demo",
             "s",
             None,
-            Read::new(false, Wait::Budget),
+            Read::new(false, true, Wait::Budget),
         );
         settle(pending.into_iter().collect()).await
     }
@@ -1137,7 +1165,7 @@ mod tests {
             )
             .unwrap();
         let (registry, cache) = (Arc::new(registry), Arc::new(Cache::new()));
-        let read = Read::new(false, Wait::For(Duration::ZERO));
+        let read = Read::new(false, true, Wait::For(Duration::ZERO));
         let pending =
             start_for_read(&registry, &cache, "g", "s", None, read).expect("a cold instance runs");
         let run = pending.run.clone();

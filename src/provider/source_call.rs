@@ -314,9 +314,30 @@ pub fn record_state(
     source: &str,
     root: Option<&str>,
 ) -> RecordState {
-    let own = cache.record_state(provider, root, source);
+    record_state_with(registry, cache, provider, source, root, true)
+}
+
+/// Like [`record_state`], but when `fresh` is `false`, skips per-read `stat()`
+/// syscalls on both this Source's and its callees' recorded inputs.
+pub fn record_state_with(
+    registry: &ProviderRegistry,
+    cache: &Cache,
+    provider: &str,
+    source: &str,
+    root: Option<&str>,
+    fresh: bool,
+) -> RecordState {
+    let own = cache.record_state_with(provider, root, source, fresh);
     if own == RecordState::Valid
-        && callee_moved(registry, cache, provider, source, root, &mut Vec::new())
+        && callee_moved(
+            registry,
+            cache,
+            provider,
+            source,
+            root,
+            fresh,
+            &mut Vec::new(),
+        )
     {
         RecordState::Invalid
     } else {
@@ -332,6 +353,7 @@ fn callee_moved(
     provider: &str,
     source: &str,
     root: Option<&str>,
+    fresh: bool,
     seen: &mut Vec<Key>,
 ) -> bool {
     let Some(called) = registry.callees_of(provider, source, root) else {
@@ -345,9 +367,9 @@ fn callee_moved(
     called.iter().any(|((p, s), roots)| {
         roots.iter().any(|(r, seen_at)| {
             let r = r.as_deref();
-            cache.record_state(p, r, s) == RecordState::Invalid
+            cache.record_state_with(p, r, s, fresh) == RecordState::Invalid
                 || cache.changed_at(p, r, s) != *seen_at
-                || callee_moved(registry, cache, p, s, r, seen)
+                || callee_moved(registry, cache, p, s, r, fresh, seen)
         })
     })
 }

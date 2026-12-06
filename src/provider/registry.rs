@@ -730,15 +730,29 @@ impl ProviderRegistry {
     /// marker created or removed in one moves its mtime, and the root is
     /// dropped, to be rendered again.
     pub fn kept_root(&self, provider: &str, source: &str, dir: &str) -> Option<Found> {
+        self.kept_root_with(provider, source, dir, true)
+    }
+
+    /// Like [`Self::kept_root`], but when `fresh` is `false`, returns the kept
+    /// root directly from memory without `stat()`ing the walked directories.
+    pub fn kept_root_with(
+        &self,
+        provider: &str,
+        source: &str,
+        dir: &str,
+        fresh: bool,
+    ) -> Option<Found> {
         let key = (provider.to_string(), source.to_string(), dir.to_string());
         let (found, walked) = {
             let kept = self.roots.get(&key)?;
             (kept.found.clone(), kept.walked.clone())
         };
-        // Stamped with no lock held: a stat is a syscall.
-        if walked.is_some_and(|w| w.check() == libbeachcomber::validity::Check::Invalid) {
-            self.roots.remove(&key);
-            return None;
+        if fresh {
+            // Stamped with no lock held: a stat is a syscall.
+            if walked.is_some_and(|w| w.check() == libbeachcomber::validity::Check::Invalid) {
+                self.roots.remove(&key);
+                return None;
+            }
         }
         Some(found)
     }
