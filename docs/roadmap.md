@@ -36,9 +36,11 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 - [x] **`comb inspect [path]`.** Shorthand for `comb status --tree` scoped to `[path]`'s ancestor chain (defaulting to
       `cwd`), showing every rendered template and warm provider visible there in one shot (`-f human|table|json|sh|...`,
       plus format suffixes like `comb inspect.j`).
-- [x] **Client-local fast path & pure-memory warm reads (`--fresh`).** Pure-file Sources (including `git.sources.head`)
-      and pure client templates evaluate in-process with zero daemon IPC when no overlay marker exists; daemon warm
-      reads serve directly from memory by default and reserve synchronous `stat()`/`Barrier` validation for `--fresh`.
+- [x] **Client-local fast path.** Pure-file Sources (including `git.sources.head`) and pure client templates evaluate
+      in-process with zero daemon IPC when no overlay marker exists.
+- [x] **Event-driven validity for a warm read (`--fresh`).** Default warm reads serve directly from memory (skipping
+      per-read `kept_root` dir `stat`s, `record_state` input `stat`s, and `Barrier`), relying on file watchers/poll for
+      invalidation; synchronous validation is opt-in via `--fresh` (`fresh: true`).
 
 ### High Priority
 
@@ -95,9 +97,6 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 - [ ] Hyperfine benchmarks — before/after comparisons for tmux status bar refresh and p10k prompt render with
       beachcomber vs native tools. Publish results on the website.
-- [x] **Event-driven validity for a warm read.** Default warm reads now serve directly from memory (skipping per-read
-      `kept_root` dir `stat`s, `record_state` input `stat`s, and `Barrier`), relying on file watchers/poll for
-      invalidation; synchronous validation is opt-in via `--fresh` (`fresh: true`).
 - [ ] **Track the suite's speed in CI.** The 10s target holds on one 12-core Mac, and CI's runners are slower and vary,
       so neither a fixed number nor a cutoff works there. Keep each run's nextest junit report (total and per test),
       compare it with recent runs on the same runner type, and flag a run or a test that is well over its own history,
