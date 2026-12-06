@@ -991,4 +991,43 @@ result.pending = "{{ data[0].n }}"
             Some(&crate::provider::Value::Int(2))
         );
     }
+
+    #[test]
+    fn options_clamping_blob_limit_and_dsn_edge_cases() {
+        let clamped_low = SqlOptions::clamped(Some(Duration::from_millis(1)), Some(0));
+        assert_eq!(clamped_low.timeout, Duration::from_millis(50));
+        assert_eq!(clamped_low.max_rows, 1);
+
+        let clamped_high = SqlOptions::clamped(Some(Duration::from_secs(999)), Some(999_999));
+        assert_eq!(clamped_high.timeout, MAX_QUERY_TIMEOUT);
+        assert_eq!(clamped_high.max_rows, HARD_MAX_ROWS);
+
+        assert_eq!(
+            redact_dsn("postgres://host:5432/db"),
+            "postgres://host:5432/db"
+        );
+        assert_eq!(
+            redact_dsn("postgres://tokenonly@host:5432/db"),
+            "postgres://[REDACTED]@host:5432/db"
+        );
+
+        let big = vec![0u8; MAX_BLOB_BYTES + 1];
+        assert!(encode_blob(&big).unwrap_err().contains("safety limit"));
+
+        assert_eq!(
+            rewrite_qmark_to_dollar("SELECT 'it''s ?' AS \"a\"\"?\" WHERE x = ?"),
+            "SELECT 'it''s ?' AS \"a\"\"?\" WHERE x = $1"
+        );
+        assert!(
+            execute_sql(
+                "oracle://host/db",
+                "SELECT 1",
+                &[],
+                SqlOptions::default(),
+                None
+            )
+            .unwrap_err()
+            .contains("unsupported SQL DSN scheme")
+        );
+    }
 }

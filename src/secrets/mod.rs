@@ -37,7 +37,8 @@ impl SecretScope {
     pub fn from_origin(origin: &str) -> Self {
         match origin.split_once('.') {
             Some((p, s)) if !s.is_empty() => Self::new(p, Some(s)),
-            _ => Self::new(origin, None::<String>),
+            Some((p, _)) => Self::new(p, None::<String>),
+            None => Self::new(origin, None::<String>),
         }
     }
 }
@@ -671,5 +672,212 @@ result.val = "{{ data }}"
         let snoop = reg.source("other", "snoop").unwrap();
         let err = snoop.execute(None).unwrap_err();
         assert!(err.contains("not found"), "got: {err}");
+    }
+
+    #[test]
+    fn scope_from_origin_handles_empty_source_suffix() {
+        assert_eq!(
+            SecretScope::from_origin("api.fetch"),
+            SecretScope::new("api", Some("fetch"))
+        );
+        assert_eq!(
+            SecretScope::from_origin("api."),
+            SecretScope::new("api", None::<String>)
+        );
+        assert_eq!(
+            SecretScope::from_origin("api"),
+            SecretScope::new("api", None::<String>)
+        );
+    }
+
+    #[test]
+    fn file_backend_parses_comments_blank_lines_and_quote_styles() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("secrets");
+            std::fs::write(
+                &path,
+                "\n# comment line\n\
+                 COMB_SECRET_APP_DOUBLE=\"double_val\"\n\
+                 COMB_SECRET_APP_SINGLE='single_val'\n\
+                 COMB_SECRET_APP_PLAIN=plain_val\n\
+                 COMB_SECRET_APP_MISMATCH=\"half\n\
+                 BADLINE_NO_EQUALS\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+            let backend = FileSecretBackend::new("COMB_SECRET_", path);
+            let scope = SecretScope::new("app", None::<String>);
+            assert_eq!(
+                backend.resolve(&scope, "double").unwrap().as_deref(),
+                Some("double_val")
+            );
+            assert_eq!(
+                backend.resolve(&scope, "single").unwrap().as_deref(),
+                Some("single_val")
+            );
+            assert_eq!(
+                backend.resolve(&scope, "plain").unwrap().as_deref(),
+                Some("plain_val")
+            );
+            assert_eq!(
+                backend.resolve(&scope, "mismatch").unwrap().as_deref(),
+                Some("\"half")
+            );
+        }
+    }
+
+    #[test]
+    fn shuhi_and_cmd_backends_and_manager_cache_lifecycle() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            // 1. ShuhiSecretBackend::set_for precedence + resolve (success & error).
+            let dir = tempfile::TempDir::new().unwrap();
+            let fake_shuhi = dir.path().join("fake-shuhi");
+            std::fs::write(
+                &fake_shuhi,
+                "#!/bin/sh\n\
+                 set_name=\"$1\"\n\
+                 if [ \"$set_name\" = \"failset\" ]; then echo 'boom' >&2; exit 1; fi\n\
+                 printf 'shuhi_%s_%s' \"$set_name\" \"$8\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&fake_shuhi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let mut shuhi = ShuhiSecretBackend::new(HashMap::from([
+                ("mydb".to_string(), "db-default".to_string()),
+                ("mydb.special".to_string(), "db-special".to_string()),
+                ("broken".to_string(), "failset".to_string()),
+            ]));
+            shuhi.binary = fake_shuhi.to_string_lossy().into_owned();
+
+            assert_eq!(
+                shuhi.set_for(&SecretScope::new("mydb", Some("special"))),
+                Some("db-special")
+            );
+            assert_eq!(
+                shuhi.set_for(&SecretScope::new("mydb", Some("other"))),
+                Some("db-default")
+            );
+            assert_eq!(
+                shuhi.set_for(&SecretScope::new("unmapped", None::<String>)),
+                None
+            );
+            assert_eq!(
+                shuhi
+                    .resolve(&SecretScope::new("mydb", Some("special")), "dsn")
+                    .unwrap()
+                    .as_deref(),
+                Some("shuhi_db-special_DSN")
+            );
+            assert!(
+                shuhi
+                    .resolve(&SecretScope::new("broken", None::<String>), "dsn")
+                    .unwrap_err()
+                    .contains("boom")
+            );
+
+            // 2. CmdSecretBackend (empty, success, failure).
+            let empty_cmd = CmdSecretBackend::new(vec![]);
+            assert_eq!(
+                empty_cmd
+                    .resolve(&SecretScope::new("p", None::<String>), "k")
+                    .unwrap(),
+                None
+            );
+            let ok_cmd = CmdSecretBackend::new(vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "printf 'cmd_%s_%s' \"$1\" \"$3\"".to_string(),
+                "_".to_string(),
+            ]);
+            assert_eq!(
+                ok_cmd
+                    .resolve(&SecretScope::new("svc", Some("src")), "tok")
+                    .unwrap()
+                    .as_deref(),
+                Some("cmd_svc_tok")
+            );
+            let bad_cmd = CmdSecretBackend::new(vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "echo 'cmd err' >&2; exit 2".to_string(),
+            ]);
+            assert!(
+                bad_cmd
+                    .resolve(&SecretScope::new("svc", None::<String>), "tok")
+                    .unwrap_err()
+                    .contains("cmd err")
+            );
+
+            // 3. Redactor minimum length (3 ignored, 4 recorded) and deduplication.
+            let mut r = Redactor::empty();
+            r.record("abc");
+            assert!(!r.contains_secret("abc"));
+            r.record("abcd");
+            r.record("abcd");
+            assert_eq!(r.values.len(), 1);
+            assert_eq!(r.redact("x abcd y"), "x [REDACTED] y");
+
+            // 4. SecretManager TTL caching, expiry, clear_cache, and from_config.
+            struct CountingBackend(Arc<AtomicUsize>);
+            impl SecretBackend for CountingBackend {
+                fn resolve(
+                    &self,
+                    _scope: &SecretScope,
+                    _name: &str,
+                ) -> Result<Option<String>, String> {
+                    let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+                    Ok(Some(format!("val_{n}")))
+                }
+            }
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mgr = SecretManager::new(
+                vec![Box::new(CountingBackend(calls.clone()))],
+                Duration::from_secs(60),
+            );
+            let scope = SecretScope::new("p", None::<String>);
+            assert_eq!(mgr.resolve(&scope, "k").unwrap(), "val_1");
+            assert_eq!(mgr.resolve(&scope, "k").unwrap(), "val_1"); // cache hit
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            mgr.clear_cache();
+            assert_eq!(mgr.resolve(&scope, "k").unwrap(), "val_2"); // re-fetched after clear
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+            // Zero TTL expires immediately.
+            let mgr_zero = SecretManager::new(
+                vec![Box::new(CountingBackend(calls.clone()))],
+                Duration::ZERO,
+            );
+            assert_eq!(mgr_zero.resolve(&scope, "k").unwrap(), "val_3");
+            assert_eq!(mgr_zero.resolve(&scope, "k").unwrap(), "val_4");
+
+            // from_config wires shuhi_sets and cmd.
+            let cfg = crate::config::SecretsConfig {
+                env_prefix: None,
+                file: None,
+                cmd: Some(vec![
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    "printf 'from_cmd'".to_string(),
+                ]),
+                shuhi_sets: HashMap::from([("s".to_string(), "set1".to_string())]),
+                ttl_secs: Some(60),
+            };
+            let built = SecretManager::from_config(&cfg, None, None);
+            assert_eq!(built.backends.len(), 2);
+            assert_eq!(
+                built
+                    .resolve(&SecretScope::new("other", None::<String>), "k")
+                    .unwrap(),
+                "from_cmd"
+            );
+        }
     }
 }

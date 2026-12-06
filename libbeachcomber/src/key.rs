@@ -768,4 +768,56 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn hierarchical_facets_canonical_names_and_cache_layer_split() {
+        for (input, expected, canonical) in [
+            ("final", Facet::Final, "final"),
+            ("final:put", Facet::FinalPut, "final:put"),
+            ("final:persist", Facet::FinalPersist, "final:persist"),
+            ("eval", Facet::Eval, "eval"),
+            ("eval:memo", Facet::Memo, "eval:memo"),
+            ("memo", Facet::Memo, "eval:memo"),
+            ("eval:live", Facet::EvalLive, "eval:live"),
+            ("comb", Facet::Comb, "comb"),
+            ("comb:put", Facet::Put, "comb:put"),
+            ("put", Facet::Put, "comb:put"),
+            ("comb:persist", Facet::Persist, "comb:persist"),
+            ("persist", Facet::Persist, "comb:persist"),
+            ("comb:source", Facet::Source, "comb:source"),
+            ("source", Facet::Source, "comb:source"),
+            ("template", Facet::Template, "template"),
+            ("template:put", Facet::TemplatePut, "template:put"),
+            (
+                "template:persist",
+                Facet::TemplatePersist,
+                "template:persist",
+            ),
+            ("template:config", Facet::TemplateConfig, "template:config"),
+            ("macro", Facet::Macro, "macro"),
+            ("cache", Facet::Cache, "cache"),
+        ] {
+            assert_eq!(
+                Facet::from_name(input),
+                Some(expected),
+                "from_name({input})"
+            );
+            assert_eq!(
+                expected.canonical_name(),
+                canonical,
+                "canonical_name({expected:?})"
+            );
+        }
+        assert_eq!(split_cache_layer("git:cache"), Some(("git", None)));
+        assert_eq!(
+            split_cache_layer("git:comb:source:cache"),
+            Some(("git", Some(Facet::Source)))
+        );
+        assert_eq!(
+            split_cache_layer("git:template:put:cache"),
+            Some(("git", Some(Facet::TemplatePut)))
+        );
+        assert_eq!(split_cache_layer("git:put"), None);
+        assert_eq!(split_cache_layer("git"), None);
+    }
 }
