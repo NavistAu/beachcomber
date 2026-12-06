@@ -321,7 +321,7 @@ fn every_shipped_template_compiles() {
             }
         }
     }
-    assert_eq!(checked, 54, "every shipped template and var is covered");
+    assert_eq!(checked, 84, "every shipped template and var is covered");
 }
 
 /// A shipped Source is documented where it is written: the line under its

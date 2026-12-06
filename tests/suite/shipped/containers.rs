@@ -33,10 +33,10 @@ fn env_with(names: &[&str]) -> Env {
     for name in names {
         let body = match *name {
             "docker" => {
-                "case \"$1\" in\n context) echo \"${DOCKER_CONTEXT:-orbstack}\" ;;\n ps) echo \"docker $*\" >> \"$STUB_LOG\"; printf '%s' \"$STUB_IDS\"; exit ${STUB_EXIT:-0} ;;\nesac"
+                "case \"$1\" in\n context) echo \"${DOCKER_CONTEXT:-orbstack}\" ;;\n ps) echo \"docker $*\" >> \"$STUB_LOG\"; printf '%s' \"$STUB_IDS\"; exit ${STUB_EXIT:-0} ;;\n compose) echo \"docker $*\" >> \"$STUB_LOG\"; printf '%s' \"$STUB_COMPOSE\"; exit ${STUB_COMPOSE_EXIT:-0} ;;\nesac"
             }
             "podman" => {
-                "case \"$1\" in\n system) echo '[{\"Name\":\"other\",\"Default\":false},{\"Name\":\"podman-machine-default\",\"Default\":true}]' ;;\n ps) echo \"podman $*\" >> \"$STUB_LOG\"; printf '%s' \"$P_IDS\"; exit ${P_EXIT:-0} ;;\nesac"
+                "case \"$1\" in\n system) echo '[{\"Name\":\"other\",\"Default\":false},{\"Name\":\"podman-machine-default\",\"Default\":true}]' ;;\n ps) echo \"podman $*\" >> \"$STUB_LOG\"; printf '%s' \"$P_IDS\"; exit ${P_EXIT:-0} ;;\n compose) echo \"podman $*\" >> \"$STUB_LOG\"; printf '%s' \"$P_COMPOSE\"; exit ${P_COMPOSE_EXIT:-0} ;;\nesac"
             }
             "kubectl" => "echo \"kubectl $*\" >> \"$STUB_LOG\"; printf ctx-1",
             "talosctl" => {
@@ -55,6 +55,10 @@ fn env_with(names: &[&str]) -> Env {
 
 impl Env {
     fn get(&self, key: &str, vars: &[(&str, &str)]) -> Value {
+        self.get_in(&self.s.daemon.home, key, vars)
+    }
+
+    fn get_in(&self, cwd: &std::path::Path, key: &str, vars: &[(&str, &str)]) -> Value {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_comb"));
         cmd.env_clear();
         crate::common::daemon::isolate(
@@ -75,7 +79,7 @@ impl Env {
         .env("STUB_LOG", &self.log)
         .envs(vars.iter().copied());
         let out = cmd
-            .current_dir(&self.s.daemon.home)
+            .current_dir(cwd)
             .args(["get", "-f", "json", key])
             .output()
             .unwrap();
@@ -263,4 +267,121 @@ fn kubecontext_and_talos_are_gated_on_the_tool() {
     let e = env_with(&["kubectl", "talosctl"]);
     assert_eq!(e.get("kubecontext.context", &[]), json!("ctx-1"));
     assert_eq!(e.get("talos.context", &[]), json!("admin@talos"));
+}
+
+/// Project-scoped compose state: absent outside a compose project; inside one,
+/// parses both NDJSON and JSON-array `compose ps` output, distinguishes a
+/// stopped stack (`running: false, count: 0`) from an unreachable engine
+/// (runtime fields absent, `file`/`project` present), and delegates through
+/// `containers.compose`.
+#[test]
+fn docker_and_containers_compose_state() {
+    let e = env_with(&["docker", "podman"]);
+    // Outside any compose project: absent and no compose CLI invoked.
+    assert_eq!(e.get("docker.compose", &[]), Value::Null);
+    assert_eq!(e.get("containers.compose", &[]), Value::Null);
+    assert_eq!(e.runs(), 0);
+
+    let proj = e.s.daemon.home.join("my-stack");
+    let sub = proj.join("nested");
+    std::fs::create_dir_all(&sub).unwrap();
+    let compose_file = proj.join("compose.yaml");
+    std::fs::write(&compose_file, "services:\n  api: {}\n").unwrap();
+    let compose_file_str = std::fs::canonicalize(&compose_file)
+        .unwrap()
+        .display()
+        .to_string();
+
+    // 1. Running stack (NDJSON output), 2 running + 1 exited, all healthy.
+    let ndjson = concat!(
+        "{\"Service\":\"api\",\"Project\":\"myapp\",\"State\":\"running\",\"Health\":\"healthy\"}\n",
+        "{\"Service\":\"db\",\"Project\":\"myapp\",\"State\":\"running\",\"Health\":\"healthy\"}\n",
+        "{\"Service\":\"worker\",\"Project\":\"myapp\",\"State\":\"exited\",\"Health\":\"\"}\n",
+    );
+    let got = e.get_in(
+        &sub,
+        "docker.compose",
+        &[("STUB_COMPOSE", ndjson), ("DOCKER_CONFIG", "/compose-0")],
+    );
+    assert_eq!(
+        got,
+        json!({
+            "file": compose_file_str,
+            "project": "myapp",
+            "running": true,
+            "count": 2,
+            "total": 3,
+            "healthy": true,
+            "services": {"api": "running", "db": "running", "worker": "exited"},
+        })
+    );
+
+    // 2. Unhealthy container (JSON array output): `healthy: false`, `unhealthy: 1`.
+    let arr = r#"[{"Service":"api","Project":"myapp","State":"running","Health":"unhealthy"}]"#;
+    let got = e.get_in(
+        &sub,
+        "docker.compose",
+        &[("STUB_COMPOSE", arr), ("DOCKER_CONFIG", "/compose-1")],
+    );
+    assert_eq!(
+        got,
+        json!({
+            "file": compose_file_str,
+            "project": "myapp",
+            "running": true,
+            "count": 1,
+            "total": 1,
+            "unhealthy": 1,
+            "healthy": false,
+            "services": {"api": "running"},
+        })
+    );
+
+    // 3. Stack is down (empty stdout, exit 0): `running: false`, `count: 0`, `total: 0`.
+    let got = e.get_in(
+        &sub,
+        "docker.compose",
+        &[("STUB_COMPOSE", ""), ("DOCKER_CONFIG", "/compose-2")],
+    );
+    assert_eq!(
+        got,
+        json!({
+            "file": compose_file_str,
+            "project": "my-stack",
+            "running": false,
+            "count": 0,
+            "total": 0,
+            "services": {},
+        })
+    );
+
+    // 4. Engine unreachable (`compose ps` exits 1): `file` and `project` stay, runtime fields absent.
+    let got = e.get_in(
+        &sub,
+        "docker.compose",
+        &[("STUB_COMPOSE_EXIT", "1"), ("DOCKER_CONFIG", "/compose-3")],
+    );
+    assert_eq!(
+        got,
+        json!({
+            "file": compose_file_str,
+            "project": "my-stack",
+        })
+    );
+
+    // 5. `containers.compose` delegates to active engine (podman down -> docker active).
+    let got = e.get_in(
+        &sub,
+        "containers.compose",
+        &[
+            ("STUB_IDS", "a1\n"),
+            ("P_COMPOSE_EXIT", "125"),
+            ("STUB_COMPOSE", ndjson),
+            ("DOCKER_CONFIG", "/compose-4"),
+            ("CONTAINER_HOST", "/compose-4"),
+        ],
+    );
+    assert_eq!(got["project"], json!("myapp"));
+    assert_eq!(got["count"], json!(2));
+    assert_eq!(got["healthy"], json!(true));
 }
