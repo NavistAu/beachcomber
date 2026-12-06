@@ -169,6 +169,14 @@ pub fn run_daemon(
     if env_count > 0 {
         tracing::info!("Loaded {env_count} environment variables from env file");
     }
+    // Harvest scoped secrets from the process environment while single-threaded
+    // and scrub them from `std::env` so `env.*` and `_.exec()` never see them.
+    // SAFETY: still single-threaded before tokio runtime creation.
+    let secret_count =
+        unsafe { crate::secrets::harvest_process_env(config.daemon().secrets.env_prefix()) };
+    if secret_count > 0 {
+        tracing::info!("Harvested {secret_count} scoped secret variable(s) from environment");
+    }
 
     let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
     let outcome = rt.block_on(async {

@@ -171,13 +171,20 @@ const LIBRARY_EXT: &str = if cfg!(target_os = "macos") {
 };
 
 /// libbeachcomber's engine environment plus the daemon-only functions:
-/// `_.url(address, method='GET', headers={}, body=none, timeout='10s')` and
-/// `_.plugin(name, symbol, args...)`.
+/// `_.url(address, method='GET', headers={}, body=none, timeout='10s')`,
+/// `_.plugin(name, symbol, args...)`, and `_.secret(name)`.
 ///
-/// Both block: `url` until the response or `timeout`, `plugin` for as long
-/// as the library takes. A render through this environment must run on a
+/// All block as needed. A render through this environment must run on a
 /// blocking thread. `plugin` expands a `~` by the render's `HOME`.
 pub fn daemon_engine_env(plugins: Arc<PluginSet>) -> Environment<'static> {
+    daemon_engine_env_with_secrets(plugins, Arc::new(crate::secrets::SecretManager::default()))
+}
+
+/// [`daemon_engine_env`] backed by a specific [`crate::secrets::SecretManager`].
+pub fn daemon_engine_env_with_secrets(
+    plugins: Arc<PluginSet>,
+    secrets: Arc<crate::secrets::SecretManager>,
+) -> Environment<'static> {
     let mut jinja = engine_env();
     jinja.add_function("url", url);
     jinja.add_function(
@@ -202,6 +209,33 @@ pub fn daemon_engine_env(plugins: Arc<PluginSet>) -> Environment<'static> {
                 .map_err(|e| op_error(format!("plugin(): arguments are not JSON: {e}")))?;
             let result = plugins.call(&name, symbol, &json_args).map_err(op_error)?;
             Ok(MjValue::from(Serde(result)))
+        },
+    );
+    jinja.add_function(
+        "secret",
+        move |args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
+            kwargs.assert_all_used()?;
+            let [name] = args.as_slice() else {
+                return Err(op_error("secret(): needs a secret name"));
+            };
+            let Some(name) = name.as_str() else {
+                return Err(op_error("secret(): name must be a string"));
+            };
+            let ctx = ctx();
+            if let Some(refused) = ctx.untrusted_refusal("secret") {
+                return Err(op_error(refused));
+            }
+            let origin = ctx
+                .origin
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_default();
+            let scope = crate::secrets::SecretScope::from_origin(&origin);
+            let value = secrets
+                .resolve(&scope, name)
+                .map_err(|e| op_error(format!("secret(): {}", secrets.redact(&e))))?;
+            Ok(MjValue::from(value))
         },
     );
     libbeachcomber::library::gather(&mut jinja);

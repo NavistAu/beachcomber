@@ -252,6 +252,37 @@ pub struct DaemonConfig {
     /// `[daemon.persist]`: persistence engine (`json` or `sqlite`) and path.
     #[serde(default)]
     pub persist: PersistConfig,
+    /// `[daemon.secrets]`: scoped secrets backends (`env`, `file`, `shuhi`, `cmd`).
+    #[serde(default)]
+    pub secrets: SecretsConfig,
+}
+
+/// Configuration for `[daemon.secrets]`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SecretsConfig {
+    /// Prefix for the prescriptive `env` and `file` backends.
+    /// Defaults to `"COMB_SECRET_"`.
+    pub env_prefix: Option<String>,
+    /// Optional path to a `0600`-checked `KEY=VALUE` secrets file.
+    pub file: Option<String>,
+    /// Optional command argv template for the `cmd` escape-hatch backend.
+    pub cmd: Option<Vec<String>>,
+    /// Optional provider (or `provider.source`) -> `shuhi` set name mapping.
+    #[serde(default)]
+    pub shuhi_sets: std::collections::HashMap<String, String>,
+    /// Cache TTL in seconds for resolved secrets (default: 300s).
+    pub ttl_secs: Option<u64>,
+}
+
+impl SecretsConfig {
+    pub fn env_prefix(&self) -> &str {
+        self.env_prefix.as_deref().unwrap_or("COMB_SECRET_")
+    }
+
+    pub fn ttl(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.ttl_secs.unwrap_or(300))
+    }
 }
 
 /// Persistence storage backend for `comb persist`.
@@ -325,6 +356,7 @@ impl Default for DaemonConfig {
             plugin: empty_table(),
             limits: LimitsConfig::default(),
             persist: PersistConfig::default(),
+            secrets: SecretsConfig::default(),
         }
     }
 }

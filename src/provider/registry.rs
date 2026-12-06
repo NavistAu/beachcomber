@@ -2,6 +2,7 @@ use crate::boundaries::library::TrustedLoader;
 use crate::cache::{Cache, Layers};
 use crate::config::Config;
 use crate::engine::PluginSet;
+use crate::secrets::SecretManager;
 use crate::provider::config_source::{
     ConfigSource, DaemonRead, data_warnings, lint_lines, load_probe,
 };
@@ -44,6 +45,8 @@ pub struct ConfigSources {
     /// The plugin libraries the Sources' lines call, on the configured search
     /// path.
     pub plugins: Option<Arc<PluginSet>>,
+    /// The scoped secrets manager for this registry's Sources.
+    pub secrets: Option<Arc<SecretManager>>,
 }
 
 /// The registry the daemon is serving from, and the one place it is swapped.
@@ -359,6 +362,8 @@ pub struct ProviderRegistry {
     /// stays loaded for the daemon's life and is never closed under a running
     /// call.
     plugins: Option<Arc<PluginSet>>,
+    /// The scoped secrets manager for this registry's Sources.
+    secrets: Arc<SecretManager>,
     /// What each config Source is made of, apart from when it runs: its `root`,
     /// `data` and `result` lines as resolved, `_` prototypes included. A reload
     /// compares them to tell a Source whose body changed from one that was only
@@ -451,6 +456,7 @@ impl ProviderRegistry {
             runs: Arc::default(),
             callees: DashMap::new(),
             plugins: None,
+            secrets: Arc::new(SecretManager::default()),
             definitions: HashMap::new(),
             retirements: Arc::default(),
             born: std::sync::atomic::AtomicU64::new(0),
@@ -1020,13 +1026,22 @@ impl ProviderRegistry {
                 Vec::new()
             });
         let plugins = Arc::new(PluginSet::new(search, Arc::new(TrustedLoader::new())));
-        let env = Arc::new(env.clone());
-        let (out, build_errors) = self.build_sources(config, providers, &plugins, &env, None);
+        let secrets = SecretManager::from_daemon_load(&config.daemon().secrets, env);
+        let secret_prefix = config.daemon().secrets.env_prefix();
+        let scrubbed_env: HashMap<String, String> = env
+            .iter()
+            .filter(|(k, _)| !k.starts_with(secret_prefix))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let env = Arc::new(scrubbed_env);
+        let (out, build_errors) =
+            self.build_sources(config, providers, &plugins, &secrets, &env, None);
         errors.extend(build_errors);
         (
             ConfigSources {
                 providers: out,
                 plugins: Some(plugins),
+                secrets: Some(secrets),
             },
             errors,
         )
@@ -1039,6 +1054,7 @@ impl ProviderRegistry {
         config: &Config,
         providers: &toml::Table,
         plugins: &Arc<PluginSet>,
+        secrets: &Arc<SecretManager>,
         env: &Arc<HashMap<String, String>>,
         scope: Option<&crate::provider::config_source::Scope>,
     ) -> (Vec<(String, Vec<ConfigSource>)>, Vec<String>) {
@@ -1073,7 +1089,7 @@ impl ProviderRegistry {
                     self.reader.clone(),
                     &probe,
                 ) {
-                    Ok(source) => built.push(source),
+                    Ok(source) => built.push(source.with_secrets(secrets.clone())),
                     Err(e) => errors.extend(e),
                 }
             }
@@ -1273,8 +1289,14 @@ impl ProviderRegistry {
             dir: overlay.scope.clone(),
             untrusted: overlay.untrusted.clone(),
         };
-        let (built, errors) =
-            self.build_sources(config, &table, plugins, &self.vars.clone(), Some(&scope));
+        let (built, errors) = self.build_sources(
+            config,
+            &table,
+            plugins,
+            &self.secrets,
+            &self.vars.clone(),
+            Some(&scope),
+        );
         let built = Arc::new((
             built
                 .into_iter()
@@ -1314,6 +1336,7 @@ impl ProviderRegistry {
             rendered_roots: base.rendered_roots.clone(),
             data_calls: base.data_calls.clone(),
             plugins: base.plugins.clone(),
+            secrets: base.secrets.clone(),
             definitions: base.definitions.clone(),
             home: base.home.clone(),
             gates: self.gates.clone(),
@@ -1508,11 +1531,15 @@ impl ProviderRegistry {
             ConfigSources {
                 providers: built,
                 plugins,
+                secrets,
             },
             source_errors,
         ) = registry.config_sources(config, vars);
         errors.extend(source_errors);
         registry.plugins = plugins;
+        if let Some(secrets) = secrets {
+            registry.secrets = secrets;
+        }
         // Each Source's `data` line, for the warnings below.
         let data_lines: Vec<(String, String)> = built
             .iter()
@@ -1743,6 +1770,7 @@ impl ProviderRegistry {
             runs: Arc::clone(&self.runs),
             callees: self.callees.clone(),
             plugins: self.plugins.clone(),
+            secrets: self.secrets.clone(),
             definitions: self.definitions.clone(),
             retirements: Arc::clone(&self.retirements),
             born: std::sync::atomic::AtomicU64::new(self.epoch()),

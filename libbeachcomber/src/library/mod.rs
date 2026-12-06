@@ -195,6 +195,8 @@ pub const ITEMS: &[Item] = &[
     item!("cache", Filter, Memo, memo::add_cache),
     item!("url", Function, Daemon, add_url_refusal),
     item!("plugin", Function, Daemon, add_plugin_refusal),
+    item!("secret", Function, Daemon, add_secret_refusal),
+    item!("sql", Function, Daemon, add_sql_refusal),
 ];
 
 /// The item called `name`.
@@ -324,6 +326,24 @@ fn add_plugin_refusal(env: &mut Environment<'_>) {
         "plugin",
         |_: Rest<MjValue>, _: Kwargs| -> Result<MjValue, Error> {
             Err(op_error("_.plugin() runs only in a Source's lines"))
+        },
+    );
+}
+
+fn add_secret_refusal(env: &mut Environment<'_>) {
+    env.add_function(
+        "secret",
+        |_: Rest<MjValue>, _: Kwargs| -> Result<MjValue, Error> {
+            Err(op_error("_.secret() runs only in a Source's lines"))
+        },
+    );
+}
+
+fn add_sql_refusal(env: &mut Environment<'_>) {
+    env.add_function(
+        "sql",
+        |_: Rest<MjValue>, _: Kwargs| -> Result<MjValue, Error> {
+            Err(op_error("_.sql() runs only in a Source's lines"))
         },
     );
 }

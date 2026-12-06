@@ -34,7 +34,8 @@
 //! stored is run once, and the call waits for it. A Source cannot call itself,
 //! and a cycle through others is an error when it runs.
 
-use crate::engine::{CallFn, Calls, PluginSet, daemon_engine_env};
+use crate::engine::{CallFn, Calls, PluginSet, daemon_engine_env, daemon_engine_env_with_secrets};
+use crate::secrets::SecretManager;
 use crate::provider::source_call::{Called, Running, calls_in};
 use crate::provider::{FieldSchema, Source, SourceMetadata, SourceResult, Value};
 use libbeachcomber::engine::{EngineCtx, with_ctx};
@@ -203,6 +204,7 @@ pub struct ConfigSource {
     meta: SourceMetadata,
     env: Arc<HashMap<String, String>>,
     plugins: Arc<PluginSet>,
+    secrets: Arc<SecretManager>,
     reader: Arc<dyn DaemonRead>,
     /// The providers the `data` line reads through `comb` or by plain name,
     /// each once.
@@ -479,6 +481,7 @@ impl ConfigSource {
             meta,
             env,
             plugins,
+            secrets: Arc::new(SecretManager::default()),
             reader,
             comb_providers,
             plain,
@@ -486,6 +489,12 @@ impl ConfigSource {
             calls,
             said_capped: AtomicBool::new(false),
         })
+    }
+
+    /// Attach a [`SecretManager`] to this Source (used by `ProviderRegistry`).
+    pub fn with_secrets(mut self, secrets: Arc<SecretManager>) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     /// The `data` line, as resolved.
@@ -511,7 +520,7 @@ impl ConfigSource {
         };
         // A root is no run's input: what the walk finds is kept per directory
         // (`ProviderRegistry`'s kept roots), not checked as a record's files.
-        let jinja = daemon_engine_env(self.plugins.clone());
+        let jinja = daemon_engine_env_with_secrets(self.plugins.clone(), self.secrets.clone());
         let context = MjValue::from_pairs([
             ("env", MjValue::from(Serde(&*self.env))),
             ("_", self.underscore(&jinja)),
@@ -521,7 +530,7 @@ impl ConfigSource {
             source_ctx(&self.env, Some(dir.into()), None, origin, self.untrusted()),
             || eval_line_with(&jinja, line, context),
         )
-        .map_err(|e| stage_error(&self.spec, "root", e))?;
+        .map_err(|e| self.secrets.redact(&stage_error(&self.spec, "root", e)))?;
         match rendered {
             None => Ok(None),
             Some(Json::String(s)) if s.is_empty() => Ok(None),
@@ -647,12 +656,12 @@ impl ConfigSource {
         if e.fatal {
             crate::provider::source_call::mark_fatal();
         }
-        stage_error(&self.spec, stage, e)
+        self.secrets.redact(&stage_error(&self.spec, stage, e))
     }
 
     /// The `data` and `result` lines, rendered in the run's context.
     fn render_lines(&self, path: Option<&str>) -> Result<SourceResult, String> {
-        let mut jinja = daemon_engine_env(self.plugins.clone());
+        let mut jinja = daemon_engine_env_with_secrets(self.plugins.clone(), self.secrets.clone());
         if !self.calls.is_empty() {
             let (reader, dir) = (self.reader.clone(), path.map(str::to_string));
             let call: CallFn =
@@ -689,15 +698,17 @@ impl ConfigSource {
             ("_", self.underscore(&jinja)),
         ]);
 
-        match &self.spec.result {
+        let result = match &self.spec.result {
             ResultSpec::Whole(line) => {
                 let stage = |e: LineError| self.line_error("result", e);
                 match eval_line_with(&jinja, line, result_context.clone()).map_err(stage)? {
-                    Some(Json::Object(map)) => Ok(SourceResult::from_json_object(&map)),
-                    None => Ok(SourceResult::new()),
-                    Some(other) => Err(stage(
-                        format!("a whole node must be an object, got {}", kind(&other)).into(),
-                    )),
+                    Some(Json::Object(map)) => SourceResult::from_json_object(&map),
+                    None => SourceResult::new(),
+                    Some(other) => {
+                        return Err(stage(
+                            format!("a whole node must be an object, got {}", kind(&other)).into(),
+                        ));
+                    }
                 }
             }
             ResultSpec::Fields(pairs) => {
@@ -709,9 +720,19 @@ impl ConfigSource {
                         out.insert(name.clone(), v);
                     }
                 }
-                Ok(out)
+                out
             }
+        };
+        if let Ok(serialized) = serde_json::to_string(&result.fields)
+            && self.secrets.contains_secret(&serialized)
+        {
+            return Err(stage_error(
+                &self.spec,
+                "result",
+                "output refused: would leak a resolved secret",
+            ));
         }
+        Ok(result)
     }
 }
 
