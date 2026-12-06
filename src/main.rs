@@ -235,6 +235,19 @@ enum Commands {
         #[arg(long)]
         tree: bool,
     },
+    /// Show everything visible for a directory (shorthand for `comb status --tree` scoped to PATH)
+    Inspect {
+        /// Directory to inspect (defaults to the current working directory)
+        path: Option<String>,
+        #[arg(long, short = 'f', default_value = "human", value_parser = status_format, help = STATUS.help())]
+        format: Format,
+        /// Additional `comb status --filter` predicates
+        #[arg(long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        filter: Vec<String>,
+        /// Show every row (drop the default facet=-, value!=- and shadowed=false filters)
+        #[arg(long, short = 'a')]
+        all: bool,
+    },
     /// Put ephemeral data at any node (in-memory, shadows :persist); null data removes only the :put tier
     #[command(visible_alias = "p")]
     Put {
@@ -691,6 +704,28 @@ fn run(cli: Cli) -> Outcome {
             depth,
             tree,
         ),
+        Commands::Inspect {
+            path,
+            format,
+            filter,
+            all,
+        } => {
+            let resolved = match path {
+                Some(p) => match cli_path(false, Some(p)) {
+                    Ok(p) => p,
+                    Err(code) => return code,
+                },
+                None => None,
+            };
+            beachcomber::cli::commands::status::run_inspect(
+                &daemon(),
+                resolved.as_deref(),
+                &format,
+                &filter,
+                all,
+                style,
+            )
+        }
         Commands::Put {
             key,
             data,

@@ -56,11 +56,8 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### CLI Ergonomics
 
-- [ ] `comb inspect <path>` (working name) — dump every applicable provider's fields for the given directory in one
-      shot. Every provider evaluated against the path; single command replaces "ask every provider one at a time".
-      Useful for "what does beachcomber know about this dir right now?" as a diagnostic, onboarding, and
-      integration-authoring tool. Format-aware output (json/text/human). Naming bikeshed: `inspect`, `dump`, `snapshot`,
-      `all`, `info`.
+- [x] `comb inspect <path>` — shorthand for `comb status --tree` scoped to `<path>`'s ancestor chain (defaulting to
+      `cwd`), showing every rendered template and warm provider visible there in one shot (`-f human|table|json|sh|...`).
 - [ ] `comb ui` — live TUI as a sister binary. `watch comb status` works but can't render nested-object values and has
       no interactivity; a proper TUI could add controls (force refresh, inspect lifecycle state, drill into a value).
       Keep TUI dependencies out of `comb` itself: separate `comb-ui` binary, dispatched git-style (`comb ui` execs

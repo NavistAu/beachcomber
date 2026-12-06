@@ -299,6 +299,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("daemon", "d"),
     ("get", "g"),
     ("status", "s"),
+    ("inspect", "inspect"),
     ("put", "p"),
     ("refresh", "r"),
     ("watch", "w"),
@@ -314,7 +315,7 @@ fn formats_of(command: &str) -> Option<&'static Formats> {
         "get" | "g" => Some(&GET),
         "watch" | "w" => Some(&WATCH),
         "eval" | "e" => Some(&EVAL),
-        "status" | "s" => Some(&STATUS),
+        "status" | "s" | "inspect" => Some(&STATUS),
         _ => None,
     }
 }
