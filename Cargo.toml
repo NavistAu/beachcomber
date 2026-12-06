@@ -49,6 +49,8 @@ thiserror = "2.0.18"
 similar = "2"
 glob = "0.3"
 sha2 = "0.11"
+aho-corasick = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 libbeachcomber = { path = "libbeachcomber", version = "0.11.0" }
 
 [features]

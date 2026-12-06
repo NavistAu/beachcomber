@@ -25,9 +25,10 @@ async fn replay_persisted_puts(
     cache: &Arc<Cache>,
     registry: &RegistryHandle,
     scheduler: &crate::scheduler::SchedulerHandle,
+    engine: crate::config::PersistEngine,
     file: PathBuf,
 ) {
-    let (store, entries) = crate::persist::PutStore::open(file);
+    let (store, entries) = crate::persist::PutStore::open_with(engine, file);
     cache.set_put_store(store);
     let registry = registry.current();
     let now = crate::persist::now_ms();
@@ -248,7 +249,14 @@ async fn run_daemon_with_cancel(
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
 
     if let Some(file) = config.puts_file() {
-        replay_persisted_puts(&cache, &registry, &handle, file.to_path_buf()).await;
+        replay_persisted_puts(
+            &cache,
+            &registry,
+            &handle,
+            config.daemon().persist.engine,
+            file.to_path_buf(),
+        )
+        .await;
     }
 
     // Start watchdog if configured.

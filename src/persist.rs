@@ -90,9 +90,174 @@ fn migrate_strings(data: &mut serde_json::Value, from: i64) {
     }
 }
 
-/// The daemon's persisted puts and the file they live in.
-pub struct PutStore {
+/// Internal persistence backend boundary (`json` file or `sqlite` DB).
+pub trait PersistStore: Send + Sync {
+    fn load_all(&self) -> Vec<Persisted>;
+    fn save_all(&self, entries: &[Persisted]);
+}
+
+/// JSON file persistence backend (default: `~/.cache/beachcomber/puts.json`).
+pub struct JsonPersistStore {
     file: PathBuf,
+}
+
+impl JsonPersistStore {
+    pub fn new(file: PathBuf) -> Self {
+        Self { file }
+    }
+}
+
+impl PersistStore for JsonPersistStore {
+    fn load_all(&self) -> Vec<Persisted> {
+        match std::fs::read(&self.file) {
+            Ok(bytes) => match serde_json::from_slice::<Vec<Persisted>>(&bytes) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    warn!("persisted puts {} ignored: {e}", self.file.display());
+                    Vec::new()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                warn!("persisted puts {} ignored: {e}", self.file.display());
+                Vec::new()
+            }
+        }
+    }
+
+    fn save_all(&self, entries: &[Persisted]) {
+        let tmp = self
+            .file
+            .with_extension(format!("json.{}.tmp", std::process::id()));
+        let written = (|| {
+            if let Some(dir) = self.file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&tmp, serde_json::to_vec(entries)?)?;
+            std::fs::rename(&tmp, &self.file)
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            warn!(
+                "could not write persisted puts {}: {e}",
+                self.file.display()
+            );
+        }
+    }
+}
+
+/// SQLite persistence backend (`~/.cache/beachcomber/persist.db`).
+pub struct SqlitePersistStore {
+    file: PathBuf,
+}
+
+impl SqlitePersistStore {
+    pub fn new(file: PathBuf) -> Self {
+        Self { file }
+    }
+
+    fn open_conn(&self) -> Result<rusqlite::Connection, rusqlite::Error> {
+        if let Some(dir) = self.file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let conn = rusqlite::Connection::open(&self.file)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS persisted_puts (
+                 key TEXT NOT NULL,
+                 path TEXT NOT NULL,
+                 data TEXT NOT NULL,
+                 expires INTEGER,
+                 schema INTEGER NOT NULL,
+                 PRIMARY KEY (key, path)
+             );",
+        )?;
+        Ok(conn)
+    }
+}
+
+impl PersistStore for SqlitePersistStore {
+    fn load_all(&self) -> Vec<Persisted> {
+        if !self.file.exists() {
+            return Vec::new();
+        }
+        let conn = match self.open_conn() {
+            Ok(c) => c,
+            Err(e) => {
+                warn!("persisted sqlite {} ignored: {e}", self.file.display());
+                return Vec::new();
+            }
+        };
+        let mut stmt = match conn.prepare(
+            "SELECT key, path, data, expires, schema FROM persisted_puts ORDER BY rowid ASC",
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                warn!("persisted sqlite {} ignored: {e}", self.file.display());
+                return Vec::new();
+            }
+        };
+        let rows = match stmt.query_map([], |row| {
+            let key: String = row.get(0)?;
+            let path: String = row.get(1)?;
+            let data_str: String = row.get(2)?;
+            let expires: Option<i64> = row.get(3)?;
+            let schema: i64 = row.get(4)?;
+            Ok((key, path, data_str, expires, schema))
+        }) {
+            Ok(r) => r,
+            Err(e) => {
+                warn!("persisted sqlite {} ignored: {e}", self.file.display());
+                return Vec::new();
+            }
+        };
+        let mut out = Vec::new();
+        for item in rows.flatten() {
+            let (key, path, data_str, expires, schema) = item;
+            if let Ok(data) = serde_json::from_str::<serde_json::Value>(&data_str) {
+                out.push(Persisted {
+                    key,
+                    path: (!path.is_empty()).then_some(path),
+                    data,
+                    expires: expires.and_then(|v| u64::try_from(v).ok()),
+                    schema,
+                });
+            }
+        }
+        out
+    }
+
+    fn save_all(&self, entries: &[Persisted]) {
+        let res: Result<(), Box<dyn std::error::Error>> = (|| {
+            let mut conn = self.open_conn()?;
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM persisted_puts", [])?;
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO persisted_puts (key, path, data, expires, schema) VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?;
+                for e in entries {
+                    let path = e.path.as_deref().unwrap_or("");
+                    let data = serde_json::to_string(&e.data)?;
+                    let expires = e.expires.and_then(|v| i64::try_from(v).ok());
+                    stmt.execute(rusqlite::params![e.key, path, data, expires, e.schema])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(e) = res {
+            warn!(
+                "could not write persisted sqlite {}: {e}",
+                self.file.display()
+            );
+        }
+    }
+}
+
+/// The daemon's persisted puts and the backend they live in.
+pub struct PutStore {
+    backend: Box<dyn PersistStore>,
     entries: Mutex<Vec<Persisted>>,
 }
 
@@ -109,20 +274,19 @@ impl PutStore {
     /// config schema ([`Persisted::migrated`]). The caller replays them
     /// through the put path, which records each again.
     pub fn open(file: PathBuf) -> (Self, Vec<Persisted>) {
-        let entries = match std::fs::read(&file) {
-            Ok(bytes) => match serde_json::from_slice::<Vec<Persisted>>(&bytes) {
-                Ok(entries) => entries,
-                Err(e) => {
-                    warn!("persisted puts {} ignored: {e}", file.display());
-                    Vec::new()
-                }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => {
-                warn!("persisted puts {} ignored: {e}", file.display());
-                Vec::new()
-            }
+        Self::open_with(crate::config::PersistEngine::Json, file)
+    }
+
+    /// Open a persistence store backed by `engine` (`json` or `sqlite`) at `file`.
+    pub fn open_with(
+        engine: crate::config::PersistEngine,
+        file: PathBuf,
+    ) -> (Self, Vec<Persisted>) {
+        let backend: Box<dyn PersistStore> = match engine {
+            crate::config::PersistEngine::Json => Box::new(JsonPersistStore::new(file)),
+            crate::config::PersistEngine::Sqlite => Box::new(SqlitePersistStore::new(file)),
         };
+        let entries = backend.load_all();
         let now = now_ms();
         let live = entries
             .into_iter()
@@ -130,7 +294,7 @@ impl PutStore {
             .map(Persisted::migrated)
             .collect();
         let store = Self {
-            file,
+            backend,
             entries: Mutex::new(Vec::new()),
         };
         (store, live)
@@ -192,23 +356,7 @@ impl PutStore {
     /// so a reader never sees half a file. A failure is logged: the puts stand
     /// in the cache either way.
     fn write(&self, entries: &[Persisted]) {
-        let tmp = self
-            .file
-            .with_extension(format!("json.{}.tmp", std::process::id()));
-        let written = (|| {
-            if let Some(dir) = self.file.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            std::fs::write(&tmp, serde_json::to_vec(entries)?)?;
-            std::fs::rename(&tmp, &self.file)
-        })();
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp);
-            warn!(
-                "could not write persisted puts {}: {e}",
-                self.file.display()
-            );
-        }
+        self.backend.save_all(entries);
     }
 }
 
@@ -337,5 +485,33 @@ mod tests {
         };
         store.record("ns.a", None, Some(other.clone()));
         assert_eq!(read(&file), vec![other]);
+    }
+
+    #[test]
+    fn sqlite_persist_store_round_trips_drops_expired_and_expires_by_key() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("beachcomber/persist.db");
+        let now = now_ms();
+        let live = Persisted {
+            expires: Some(now + 120_000),
+            ..entry("ns.live", Some("/proj"))
+        };
+        let dead = Persisted {
+            expires: Some(now - 10),
+            ..entry("ns.dead", None)
+        };
+        let (store, initial) = PutStore::open_with(crate::config::PersistEngine::Sqlite, db.clone());
+        assert!(initial.is_empty());
+        store.record("ns.live", Some("/proj"), Some(live.clone()));
+        store.record("ns.dead", None, Some(dead));
+
+        // Reopen: expired entry is filtered out, live entry survives.
+        let (store2, loaded) = PutStore::open_with(crate::config::PersistEngine::Sqlite, db.clone());
+        assert_eq!(loaded, vec![live.clone()]);
+        store2.record("ns.live", Some("/proj"), Some(live));
+        store2.expire("ns.live", Some("/proj"));
+
+        let (_, after) = PutStore::open_with(crate::config::PersistEngine::Sqlite, db);
+        assert!(after.is_empty());
     }
 }

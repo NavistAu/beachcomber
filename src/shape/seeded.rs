@@ -355,7 +355,7 @@ impl Reader {
         };
         for (key, value) in table {
             match key.as_str() {
-                "providers" | "plugin" => {}
+                "providers" | "plugin" | "persist" | "secrets" => {}
                 "limits" => self.daemon_limits(value),
                 "socket_path" | "env_file" => match value.as_str() {
                     Some("") => self.err(format!("[daemon] {key} must not be empty")),

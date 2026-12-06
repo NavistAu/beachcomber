@@ -249,6 +249,26 @@ pub struct DaemonConfig {
     /// template engine.
     #[serde(default)]
     pub limits: LimitsConfig,
+    /// `[daemon.persist]`: persistence engine (`json` or `sqlite`) and path.
+    #[serde(default)]
+    pub persist: PersistConfig,
+}
+
+/// Persistence storage backend for `comb persist`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PersistEngine {
+    #[default]
+    Json,
+    Sqlite,
+}
+
+/// `[daemon.persist]`: persistence engine and optional custom file path.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PersistConfig {
+    #[serde(default)]
+    pub engine: PersistEngine,
+    pub path: Option<String>,
 }
 
 /// `[daemon.limits]`: configurable resource and safety caps.
@@ -304,6 +324,7 @@ impl Default for DaemonConfig {
             providers: empty_table(),
             plugin: empty_table(),
             limits: LimitsConfig::default(),
+            persist: PersistConfig::default(),
         }
     }
 }
@@ -1512,9 +1533,24 @@ impl Config {
             .join("puts.json")
     }
 
-    /// Keep persisted puts in [`Config::puts_path`], as `comb daemon` does.
+    /// Keep persisted puts in [`Config::resolved_persist_path`], as `comb daemon` does.
     pub fn persist_puts(&mut self) {
-        self.puts_file = Some(Self::puts_path());
+        self.puts_file = Some(self.resolved_persist_path());
+    }
+
+    /// The resolved path for the persistence store, honouring `[daemon.persist]
+    /// path` and defaulting to `puts.json` (for `json`) or `persist.db` (for
+    /// `sqlite`) in the cache directory.
+    pub fn resolved_persist_path(&self) -> PathBuf {
+        if let Some(p) = self.daemon.persist.path.as_deref()
+            && let Ok(expanded) = home_relative(p)
+        {
+            return expanded;
+        }
+        match self.daemon.persist.engine {
+            PersistEngine::Json => Self::puts_path(),
+            PersistEngine::Sqlite => Self::puts_path().with_file_name("persist.db"),
+        }
     }
 
     /// The file this daemon keeps persisted puts in, if any.
