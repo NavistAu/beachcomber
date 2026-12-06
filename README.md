@@ -362,7 +362,17 @@ comb g --global myapp.status
 
 # Field metadata — the :cache facet mirrors the tree
 comb g.j git:cache.branch .    # → {"age_ms": 1240, "source": "source(head)", ...}
+
+# Provenance and logs on stderr (stdout is unchanged)
+comb g -v git.branch .         # answering layer + warn/error/fatal lines
+comb g -vv git.branch .        # full layer chain, Source config origins, info lines
+comb g -vvv git.branch .       # full :cache metadata + debug lines
+
+# Put stdin and read in one connection (same as `comb io`)
+echo '{"session_id":"s1","pct":42}' | comb g mybar.line --stdin 'sess.{session_id}' --ttl 5m
 ```
+
+Global flags on every client command include `--socket <path>`, `--no-autostart` (fail instead of auto-spawning a daemon when the socket is not serving), `--color=auto|always|never`, and `--ascii`.
 
 **Exit codes:**
 - `0` — success, a miss included in every format: `text` prints nothing, `json` prints `null`, and a miss among several keys holds its place
@@ -428,9 +438,23 @@ comb p myapp.deploy.count 3                                # any node, any JSON 
 comb p myapp '{"status":"healthy"}' --ttl 30s             # live 30s, stale 30s more, gone at about 60s
 comb p myapp '{"status":"building"}' --path ~/project     # a directory instead of the cwd
 comb p myapp '{"status":"ok"}' --global                    # the global entry ($HOME)
+comb p myapp '{"status":"ok"}' --persist                   # survive daemon restarts
+echo '{"status":"ok"}' | comb p myapp -                    # read JSON from stdin (1 MB / 1s bound)
 comb p myapp null                                          # remove the node (null means absent)
 comb p myapp:template.greeting '"hello {{ env.USER }}"'    # a template — comb g myapp.greeting renders it
 ```
+
+> Acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, remote `listening`) written via `comb put` to `:template`/`:macro`, or data `put`s read by acting templates, are untrusted: a prior trusted template/value continues running with a stderr warning (or fails if none exists).
+
+### `comb io <put-key> <get-key>`
+
+Put a JSON object from stdin at `<put-key>` and read `<get-key>` over the same connection — built for hosts (like statuslines) that pipe fresh JSON on every call. The parsed JSON object is bound in templates as `input` (`{{ input.session_id }}`), and `{field}` placeholders in either key are filled from top-level string/number fields of the input.
+
+```sh
+echo '{"session_id":"s1","cost":0.12}' | comb io 'claude.{session_id}' claude.statusline --ttl 10m
+```
+
+Accepts `put`'s `--ttl`, `--persist`, and `--path` (global by default) plus `get`'s `-f`, `--wait`, `--force`, `--strict`, and `-v`. Also available as `comb get <get-key> --stdin <put-key>`, `bc_io` / `bc_session_io` in the C ABI, and `io(...)` in every SDK.
 
 A write **replaces** whatever a put left at that node: `comb p myapp '{"b":2}'` states all of `myapp`, and `comb p myapp.b 2` replaces only `myapp.b`. `comb p myapp null` removes the node and writes nothing; `data` is required, so a put without it is a usage error. A `put` never removes a record a provider's Source produces; it layers over it and hides it at that directory until the put is removed. `data` at a namespace root must be a JSON object; below the root, any JSON. A `:template` leaf must be a string: `comb p myapp:template.a 5` is refused.
 
@@ -489,15 +513,29 @@ comb e '{% if git.dirty %}*{{ git.branch }}{% else %}{{ git.branch }}{% endif %}
 comb e '{{ git.branch | truncate(20) }}' .
 ```
 
-### `comb i` (init)
+### `comb i` (init) `[bash|zsh|fish]`
 
-Detect configured tools (by their config files or env vars) and print shell integration snippets tailored to your environment.
+With a shell name, prints shell integration that routes `comb get` and `comb eval` through a per-user shared resolver (~0.2–0.5 ms per call, no process fork per read), plus `comb_into VAR ARGS…` in bash and zsh. Pass `--install` to add the line to your shell's rc file. Without a shell name, detects configured tools and prints integration snippets.
 
 ```sh
-comb i
-# Detects: starship, p10k, tmux, neovim, polybar, waybar, sketchybar, oh-my-zsh
-# Prints ready-to-paste integration snippets for each detected tool.
+eval "$(comb init zsh)"        # fast shell resolver (~0.2 ms reads; also bash, `comb init fish | source`)
+comb init zsh --install        # append to ~/.zshrc automatically
+comb i                         # detect starship, p10k, tmux, neovim, polybar, waybar, sketchybar, oh-my-zsh
 ```
+
+See [Faster shell calls](website/docs/integrations/fast-shell.md) for details.
+
+### `comb trust` / `comb untrust` `<path>`
+
+Review and approve (or revoke) untrusted `.comb.toml` project configs, plugin libraries (`.so`/`.dylib`), or live-reloaded acting edits to `config.toml` / `conf.d/`. Untrusted files may still read data, but acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, remote `listening`) will not run until approved.
+
+```sh
+comb trust .comb.toml          # inspect acting lines and approve exact content + includes
+comb trust --list              # list all trusted files and plugins
+comb untrust .comb.toml        # revoke approval
+```
+
+Approvals are stored in `$XDG_STATE_HOME/beachcomber/trust.json` (mode `0600`). See [Trust](website/docs/concepts/trust.md).
 
 ### `comb k` (kill)
 
@@ -653,6 +691,14 @@ timeout = "10s"
 # Default: "50ms"
 # budget = "50ms"
 
+# [daemon.limits]
+# max_read_bytes = 4194304       # read filter cap in bytes (≥ 1024; regular files only)
+# max_request_bytes = 16777216   # NDJSON socket request line cap in bytes (≥ 1024)
+# max_connections = 256          # concurrent client socket connections (≥ 1)
+# max_glob_entries = 10000       # paths returned by a single glob call (≥ 1)
+# template_fuel = 500000         # MiniJinja execution fuel cap per render (≥ 1000)
+# max_http_bytes = 10485760      # HTTP response body cap for _.url() in bytes (≥ 1024)
+
 
 # ─── Retuning a shipped Source ─────────────────────────────────────────────────
 # A shipped Source is a config Source: any line of it can be set in a later
@@ -732,7 +778,22 @@ return = "{{ result | poll('86400s') }}"
 
 > A Source's schedule is its `return` line (`poll`, `watch`, `ttl`). The `[providers]` root, `[lifecycle]`, `[failback]` and `[tree]` tables, and the `scope`, `marker`, `poll_*`, `fsevent_*`, `failback_*`, `budget_*` keys are config errors, and so is `enabled` anywhere but `[daemon.providers.<name>]`.
 
-**`[daemon.providers.<name>] enabled = false`** switches a provider off, shipped or the user's, Sources or templates alone. It sets the provider's `result` to `"{{ {} }}"` and its `return` to `"{{ result }}"`, and none of its Sources is selected, called or run: a `get` of it is a miss (no data, no template half), and its Sources are not run, polled, watched or refreshed (`comb refresh <name>` is `nothing to refresh: <name> is disabled`, `get --force` is an error). A call to one of its Sources from another line is a miss. The `<name>:template` facet is still seeded and readable, and a `put` under the name is still read. `enabled = false` wins over a `result` or `return` set on the same provider. A later layer may set `enabled = true`; it must be a boolean, it is an error on `[daemon.providers._]`, and on a name nothing gives a provider.
+**`[daemon.limits]` section:**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `max_read_bytes` | integer (≥ 1024) | `4194304` (4 MiB) | Maximum bytes read by the `read` filter (regular files only) |
+| `max_request_bytes` | integer (≥ 1024) | `16777216` (16 MiB) | Maximum NDJSON request line length accepted on the socket |
+| `max_connections` | integer (≥ 1) | `256` | Maximum concurrent client socket connections |
+| `max_glob_entries` | integer (≥ 1) | `10000` | Maximum paths returned by a single `glob` call |
+| `template_fuel` | integer (≥ 1000) | `500000` | MiniJinja execution fuel cap per template render |
+| `max_http_bytes` | integer (≥ 1024) | `10485760` (10 MiB) | Maximum HTTP response body size for `_.url()` |
+
+**`[daemon.providers.<name>] enabled`** switches a provider (or an individual Source under `[daemon.providers.<name>.sources.<source>]`) on or off. Set `enabled = false` to disable statically, or use a polled check table (`enabled.template = "{{ 'docker' | which }}"`, `enabled.poll = "30s"`) that renders `none`/`false`/`0`/empty to disable without restarting the daemon. When disabled, a `get` is a miss, Sources are not run, polled, watched, or refreshed (`comb refresh <name>` returns `nothing to refresh: <name> is disabled`), and a later layer may override it back to `enabled = true`.
+
+**Shared template bindings (`var.<name>`):** Under `[client.providers.<p>]` (or `[client.providers._]` for all providers), `var.<name> = "{{ ... }}"` computes a value once per read and only when a rendered leaf references `<name>`. Cached vars memoise at `<p>:memo.var.<name>`.
+
+**Project-local config (`.comb.toml`) and trust:** Drop a `.comb.toml` (optionally with `include = [".comb/*.toml"]`) in any directory to overlay `[client.providers.*]` templates, `[daemon.providers.<p>] template`, or project-rooted Sources for that directory and below. Project files, plugin libraries, live-reloaded acting edits to `config.toml`/`conf.d/`, and acting `comb put`s require approval (`comb trust <path>`) before running `_.exec`, `_.execa`, `_.url`, `_.plugin`, or remote `listening`; when a prior trusted definition or value exists, it continues running with a warning on stderr until approved.
 
 **`[daemon.providers.<name>.sources.<source>]` section (config Sources):**
 
@@ -745,7 +806,7 @@ return = "{{ result | poll('86400s') }}"
 
 A `data` line, and a provider's `result` and `return` lines, may call a Source (`daemon.providers.<provider>.sources.<source>()`; a Source also calls a sibling, `sources.<source>()`), as in `return = "{{ result | merge(daemon.providers.gitstats.sources.repo()) | facet('template', template) }}"`. A call gives the called Source's stored record as a read from the same directory would find it. A Source with nothing stored is run inline, once, by the read or refresh that needs it, and is kept warm while it is called; its own failure is the caller's miss. Sources that call each other in a ring are a load error; were one run anyway, it fails the read with `sources: <p>.<s> calls itself`.
 
-**The engine.** A Source's lines can call `exec` (a string under `sh -c`, or a list as argv), `url`, `plugin` (on `[daemon.plugin] path`), `read`, `stat`, `lup`, `fromjson`, `fromini`, `merge`, `map` over objects, `pluck`, `dirname` and `tojson`; the full table is in the [configuration reference](https://beachcomber.sh/docs/reference/configuration-reference#the-engine--what-a-sources-lines-can-call). **Decay is data**: `[daemon.providers._.cache._] decay = 4` ships in `defaults/00-comb.toml`, and `[daemon.providers.<p>.cache._] decay = N` or `comb put '<p>:cache._.decay' N` sets it for one provider (1 to 16). **An edit under `providers` reloads in place**; only the bare `[daemon]`/`[client]` keys restart the daemon.
+**The engine.** A Source's lines can call `exec` (a string under `sh -c`, or a list as argv), `execa`, `url`, `plugin` (on `[daemon.plugin] path`), `read`, `stat`, `lup`, `fromjson` (including `fromjson(strict=false)`), `fromini`, `merge`, `map` over objects, `pluck`, `dirname`, `tojson`, and native read-only checks `_.os`, `_.net`, `which`, `pgrep`, and `listening`; the full table is in the [configuration reference](https://beachcomber.sh/docs/reference/configuration-reference#the-engine--what-a-sources-lines-can-call). **Decay is data**: `[daemon.providers._.cache._] decay = 4` ships in `defaults/00-comb.toml`, and `[daemon.providers.<p>.cache._] decay = N` or `comb put '<p>:cache._.decay' N` sets it for one provider (1 to 16). **An edit under `providers` reloads in place**; only the bare `[daemon]`/`[client]` keys (including `[daemon.limits]`) restart the daemon.
 
 A table named `_` (`[daemon.providers.<name>.sources._]`, `[daemon.providers._.sources._]`) is a prototype: the defaults for every Source below it, never a Source itself. Prototypes apply to config Sources, and to a built-in Source's `return` only through `| super`: a built-in with no `return` of its own keeps its Rust schedule.
 
@@ -914,6 +975,13 @@ A `comb g` namespace need not have a Source behind it: a provider named only in 
 | `op` | `defaults/op.toml` | `service_account` (bool) | whether `$OP_SERVICE_ACCOUNT_TOKEN` is set — never the token itself |
 | `kubecontext` | `defaults/kubecontext.toml` | `context`, `namespace` | `_.exec('kubectl config …')` |
 | `talos` | `defaults/talos.toml` | `context` | `_.exec(['talosctl', 'config', 'info', …])` |
+| `tools` | `defaults/tools.toml` | `langs`, `list`, `versions`, `prompt`, `style.*` | Project markers (`Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml`, …) + `mise` or tool version commands on `PATH` |
+| `ssh` | `defaults/ssh.toml` | `agent`, `keys`, `identities`, `forwarded` | `ssh-add -l` on `$SSH_AUTH_SOCK` (30s memo) |
+| `gpg` | `defaults/gpg.toml` | `agent`, `keys`, `cached` | `gpg-connect-agent --no-autostart` on `$GNUPGHOME` (30s memo) |
+| `kerberos` | `defaults/kerberos.toml` | `ticket`, `principal` | `klist` on `$KRB5CCNAME` (30s memo) |
+| `docker` | `defaults/docker.toml` | `context`, `running`, `count` | `docker` CLI on `$DOCKER_CONTEXT` / `$DOCKER_HOST` (30s memo) |
+| `podman` | `defaults/podman.toml` | `context`, `running`, `count` | `podman` CLI on `$CONTAINER_CONNECTION` (30s memo) |
+| `containers` | `defaults/containers.toml` | `engine`, `running`, `count` | Aggregates `podman` (preferred) and `docker` |
 
 Only `python` and `terraform` have a daemon provider of the same name, so only there does `comb g <namespace>` return cached fields deep-merged with rendered ones. `aws` and `gcloud` are templates only: their data lives in the differently named `aws_profiles` and `gcloud_configs` namespaces, which the templates reach through `comb.*` refs, and `comb g aws` is just the rendered template tree. `conda`, `op`, `kubecontext` and `talos` are templates only too, over the environment or a command. `kubecontext` and `talos` call the tool the shell would run — `kubectl config current-context`, `talosctl config info` — so they honour the shell's own `$KUBECONFIG`/`$TALOSCONFIG`, and the field names are unchanged: `comb g kubecontext.context` still prints the active context. Because they spawn a process, they render only where `_.exec()` is enabled — `comb get`/`eval`, or an SDK client constructed with `exec` on; anywhere else the field is the error `exec() is disabled in this context`.
 
@@ -938,6 +1006,14 @@ Only `python` and `terraform` have a daemon provider of the same name, so only t
 // comb g.j python .         (cached fields plus the two rendered templates)
 { "venv": true, "local_venv_name": ".venv", "venv_version": "3.12.1", "venv_name": ".venv", "version": "3.12.1" }
 ```
+
+### Package Managers
+
+| Provider | Root | Fields | Invalidation |
+|---|---|---|---|
+| `brew`, `apt`, `dnf`, `pacman`, `apk` | none | `count` (int), `packages` (list), `checked` (timestamp); `at` when opt-in `refresh` is enabled | hourly poll + package list file watches (brew, apt, apk); auto-disabled when the tool is not on `PATH` |
+
+Outdated-package counts are read from each manager's local state with no network and no `sudo`. For `brew`, `dnf`, and `pacman`, an opt-in daily `refresh` Source is shipped disabled (`[daemon.providers.brew.sources.refresh] enabled = true`).
 
 ---
 
@@ -1782,6 +1858,7 @@ Connect with `SOCK_STREAM`. Each message is a JSON object followed by `\n`. Each
 | `path` | string | Absolute directory the request addresses; omitted, the global entry. A path that is not absolute is refused. |
 | `force` | bool | (`get` only) Trigger immediate recomputation before returning. |
 | `wait` | string | (`get` only) How long to wait for a run the read needs before answering what is stored: a duration (`"0"`, `"50ms"`, `"2s"`) or `"forever"`. Omitted, a stored record waits its Source's budget and a cold read waits for its run. |
+| `log` | string | (`get` only, optional) Minimum log level (`"warn"`, `"info"`, `"debug"`) to include in the additive `log` response array (used by `comb get -v/-vv/-vvv`). |
 
 ### Response Format
 
@@ -1800,6 +1877,8 @@ Connect with `SOCK_STREAM`. Each message is a JSON object followed by `\n`. Each
 | `data` | any | Result: object (full provider) or scalar (single field); omitted on a miss |
 | `age_ms` | int | Milliseconds since the cached value was last computed |
 | `error` | string | Error message when `ok` is false |
+| `log` | array | Optional additive array of `{level, msg, origin, count?, path?, key?}` lines when requested on `get` or emitted as warnings on `put` |
+| `var` / `var_memo` / `untrusted` | object / string | Optional additive fields attached alongside template halves for shared `var.<name>` bindings, their memos, and untrusted-origin metadata |
 
 ### Operations
 
