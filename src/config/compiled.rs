@@ -385,6 +385,14 @@ pub(super) enum Watched {
 /// them for this one says ([`Watch::of`]): a resolver worker is told it with
 /// each request, and a config loaded at the same generation is current.
 static GENERATION: std::sync::Mutex<Option<(PathBuf, u64)>> = std::sync::Mutex::new(None);
+
+/// Return the current compiled-config `(path, generation)` if set by the resolver.
+pub fn current_generation() -> Option<(PathBuf, u64)> {
+    GENERATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
 /// The generation the remembered config was loaded at.
 static LOADED_AT: std::sync::Mutex<Option<(PathBuf, u64)>> = std::sync::Mutex::new(None);
 

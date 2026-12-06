@@ -401,6 +401,20 @@ pub struct Cache {
     /// When a `:comb:put` or `:comb:persist` overlay on a provider last
     /// changed, so Sources that read `comb.<provider>` rerun on next read.
     comb_overlay_changed: DashMap<String, Instant>,
+    /// Per-socket directory holding zero-byte overlay marker files
+    /// (`<socket>.overlays/<provider>`) so client-local fast-path reads can
+    /// verify no `:put`/`:persist` overlay exists without a socket round trip.
+    overlay_dir: std::sync::OnceLock<std::path::PathBuf>,
+}
+
+/// Overlay marker directory path derived from a daemon socket path (stored in
+/// the temp directory keyed by socket path hash so the socket directory itself
+/// has no extra entries).
+pub fn overlay_dir_for_socket(socket_path: &std::path::Path) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    socket_path.hash(&mut hasher);
+    std::env::temp_dir().join(format!("beachcomber-overlays-{:016x}", hasher.finish()))
 }
 
 impl Default for Cache {
@@ -459,6 +473,7 @@ impl Cache {
             put_store: std::sync::OnceLock::new(),
             changed: DashMap::new(),
             comb_overlay_changed: DashMap::new(),
+            overlay_dir: std::sync::OnceLock::new(),
         }
     }
 
@@ -473,6 +488,39 @@ impl Cache {
             put_store: std::sync::OnceLock::new(),
             changed: DashMap::new(),
             comb_overlay_changed: DashMap::new(),
+            overlay_dir: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Configure the per-socket overlay marker directory (`<socket>.overlays`)
+    /// and reset any stale markers from a prior run.
+    pub fn set_overlay_dir(&self, dir: std::path::PathBuf) {
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = self.overlay_dir.set(dir);
+    }
+
+    /// Update `<overlay_dir>/<base_provider>` to reflect whether any `:put` or
+    /// `:persist` overlay currently exists for `base_provider` across `:comb`,
+    /// `:final`, `:template`, or `:macro`.
+    pub(super) fn sync_overlay_marker(&self, namespace: &str) {
+        let Some(dir) = self.overlay_dir.get() else {
+            return;
+        };
+        let base = namespace.split(':').next().unwrap_or(namespace);
+        if base.is_empty() || base.contains(['/', '\\']) || base == "." || base == ".." {
+            return;
+        }
+        let has_any = self.entries.iter().any(|entry| {
+            let ns = entry.key().split('\0').next().unwrap_or("");
+            let entry_base = ns.split(':').next().unwrap_or(ns);
+            entry_base == base && (entry.value().put.is_some() || entry.value().persist.is_some())
+        });
+        let marker = dir.join(base);
+        if has_any {
+            let _ = std::fs::write(&marker, b"");
+        } else {
+            let _ = std::fs::remove_file(&marker);
         }
     }
 

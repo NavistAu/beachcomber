@@ -2,6 +2,7 @@ pub mod commands;
 pub mod config_origins;
 pub mod connect;
 pub mod exit;
+pub mod local_fast;
 pub mod output_format;
 pub mod report;
 pub mod resolver;

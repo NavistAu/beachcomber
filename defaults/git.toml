@@ -17,10 +17,13 @@ root = "{{ _.lup('.git', root=true) | dirname }}"
 # lockfile (`.git/HEAD.lock`) wakes nothing.
 
 [daemon.providers.git.sources.head]
-# The branch HEAD is on, or that it is detached: `<gitdir>/HEAD`, with no process.
-data = "{{ _.plugin('git', 'head', _.lup('.git', root=true) | dirname) if _.lup('.git', root=true) }}"
-result.branch = "{{ data.branch }}"
-result.detached = "{{ data.detached }}"
+# The branch HEAD is on, or that it is detached: pure file read of `<gitdir>/HEAD`
+# (no subprocess, no plugin — eligible for client-local fast-path evaluation).
+# Tries `<dot>/HEAD` directly first so normal `.git` directories never stat `.git`
+# itself (creating `.git/HEAD.lock` or `.git/index` won't invalidate `head`).
+data = """{% set dot = _.lup('.git', root=true) %}{% if dot %}{% set direct = (dot ~ '/HEAD') | read %}{% if direct is defined %}{{ direct | trim }}{% else %}{% set st = dot | stat %}{% if st and st.kind == 'file' %}{% set line = (dot | read | default('')) | trim %}{% set rel = line[7:] | trim if line[:7] == 'gitdir:' else '' %}{% set gd = ((dot | dirname) ~ '/' ~ rel if rel[:1] != '/' else rel) if rel else '' %}{{ (gd ~ '/HEAD') | read | default('-') | trim if gd else '' }}{% else %}{{ '-' }}{% endif %}{% endif %}{% endif %}"""
+result.branch = "{{ data[16:] if data[:16] == 'ref: refs/heads/' }}"
+result.detached = "{{ (data[:16] != 'ref: refs/heads/') and (data | length in [40, 64]) if data is string and (data | length > 0) }}"
 # Run again when HEAD changes; a failure is retried every minute, three times. The nearest repository answers alone.
 return = "{{ result | watch('.git/HEAD') | failback('60s', 3) | budget('100ms') | nearest }}"
 

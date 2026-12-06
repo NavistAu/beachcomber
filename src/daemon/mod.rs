@@ -182,6 +182,7 @@ async fn run_daemon_with_cancel(
 ) {
     let watchers = Arc::new(WatcherRegistry::new());
     let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    cache.set_overlay_dir(crate::cache::overlay_dir_for_socket(&socket_path));
     // The daemon's own environment: what every config Source's lines see as
     // `env`, and what its commands inherit. Inside a running runtime nothing
     // may set it, so the env file is already in it: `comb daemon` loaded it

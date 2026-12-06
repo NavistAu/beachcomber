@@ -345,8 +345,11 @@ impl Cache {
         if let Some(ref watchers) = self.watchers {
             watchers.notify(namespace, path);
         }
-        if matches!(*origin, Origin::Put | Origin::Persist) && !namespace.contains(':') {
-            self.note_comb_overlay_change(namespace);
+        if matches!(*origin, Origin::Put | Origin::Persist) {
+            if !namespace.contains(':') {
+                self.note_comb_overlay_change(namespace);
+            }
+            self.sync_overlay_marker(namespace);
         }
         self.memos_follow_write(namespace, node);
         Ok(())
@@ -438,6 +441,7 @@ impl Cache {
             if !namespace.contains(':') {
                 self.note_comb_overlay_change(namespace);
             }
+            self.sync_overlay_marker(namespace);
             self.memos_follow_write(namespace, node);
         }
         removed
@@ -615,6 +619,7 @@ impl Cache {
             if !namespace.contains(':') {
                 self.note_comb_overlay_change(namespace);
             }
+            self.sync_overlay_marker(namespace);
             self.memos_follow_write(namespace, node);
         }
         removed

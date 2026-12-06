@@ -48,7 +48,14 @@ fn read(ctx: &EngineCtx, path: &MjValue) -> Result<MjValue, Error> {
     ctx.touch(&full);
     let mut file = match std::fs::File::open(&full) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(UNDEFINED),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(UNDEFINED);
+        }
         Err(e) => return Err(op_error(format!("read(): {}: {e}", full.display()))),
     };
     let meta = file
