@@ -111,12 +111,14 @@ set -g status-interval 5
 # Left: session name and hostname
 set -g status-left '[#S] #(comb g hostname.short) | '
 
-# Right: git branch, load, battery, kubernetes context
-set -g status-right '#(comb g git.branch "#{pane_current_path}") | load:#(comb g load.one) | bat:#(comb g battery.percent)%% | #(comb g kubecontext.context)'
+# Right: one `comb e` call renders git, load, battery, and kube together (1 subprocess, not 4)
+set -g status-right '#(comb e "{{ [git.branch, (\"load:\" ~ load.one) if load.one, (\"bat:\" ~ battery.percent ~ \"%\") if battery.percent, kubecontext.context] | select | join(\" | \") }}" -p "#{pane_current_path}")'
 
 # Optional: increase the space available for the right status
 set -g status-right-length 120
 ```
+
+For cleaner configs (and reuse across panes), move the expression into a `[client.providers.tmux.template]` entry in `~/.config/beachcomber/config.toml` and call `#(comb g tmux.right "#{pane_current_path}")`.
 
 ### Expected output
 
@@ -126,7 +128,7 @@ With the example above the right side of the status bar will look roughly like:
 main | load:0.42 | bat:87% | prod-cluster
 ```
 
-Fields that return no data (for example, `git.branch` when the pane is not inside a git repository) will be empty strings. You can wrap them in tmux conditionals or simply accept the extra `|` separator.
+Absent fields (for example, `git.branch` outside a repository or `kubecontext.context` when unset) are filtered out by `| select`, so no dangling `|` separators appear.
 
 ## oh-my-tmux
 
@@ -159,7 +161,8 @@ The quickest integration is to add `comb g` calls directly into the oh-my-tmux s
 
 tmux_conf_theme_status_left=' #S | #(comb g hostname.short) '
 
-tmux_conf_theme_status_right=' #(comb g git.branch "#{pane_current_path}") | load #(comb g load.one) | bat #(comb g battery.percent)%% | #(comb g kubecontext.context) | %R '
+# One `comb e` call instead of four separate `#(comb g ...)` subprocesses
+tmux_conf_theme_status_right=' #(comb e "{{ [git.branch, (\"load \" ~ load.one) if load.one, (\"bat \" ~ battery.percent ~ \"%\") if battery.percent, kubecontext.context] | select | join(\" | \") }}" -p "#{pane_current_path}") | %R '
 ```
 
 This works alongside oh-my-tmux's built-in variables. The beachcomber queries return from cache nearly instantly; the built-in variables continue to fork as before.

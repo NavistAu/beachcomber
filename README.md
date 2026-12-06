@@ -1043,21 +1043,19 @@ Outdated-package counts are read from each manager's local state with no network
 
 ### zsh prompt (precmd hook)
 
-The most common use case. Use `precmd` to refresh prompt variables before each prompt draw. A persistent `ClientSession` amortizes the connection cost across multiple queries — three fields for the price of one connection.
+The most common use case. Use `precmd` with a single variadic `comb g.s` call to fetch all prompt fields in one process and one socket round trip (pair with `eval "$(comb init zsh)"` for ~0.2 ms reads).
 
 ```zsh
 # ~/.zshrc
 precmd() {
-    local branch dirty untracked
-    branch=$(comb g git.branch . 2>/dev/null)
-    dirty=$(comb g git.dirty . 2>/dev/null)
-    untracked=$(comb g git.untracked . 2>/dev/null)
+    local branch="" dirty="" untracked=""
+    eval "$(comb g.s git.branch git.dirty git.untracked . 2>/dev/null)"
 
     local git_part=""
     if [[ -n "$branch" ]]; then
         git_part="%F{blue}${branch}%f"
         [[ "$dirty" == "true" ]] && git_part+="*"
-        [[ "$untracked" -gt 0 ]] && git_part+="?"
+        [[ "${untracked:-0}" -gt 0 ]] && git_part+="?"
         git_part+=" "
     fi
 
@@ -1067,13 +1065,13 @@ precmd() {
 
 ### tmux status bar (format string replacement)
 
-[tmux](https://github.com/tmux/tmux) evaluates `#(command)` format strings to populate the status bar. Each `#()` is a subprocess — beachcomber makes these essentially free because the daemon is already running.
+[tmux](https://github.com/tmux/tmux) evaluates `#(command)` format strings to populate the status bar. Combine multiple fields into one `comb e` call (or a `[client.providers.tmux]` template) so tmux spawns a single subprocess per side:
 
 ```tmux
 # ~/.tmux.conf
 
-# Battery percentage and git branch in right status
-set -g status-right '#(comb g battery.percent)%% bat | #(comb g git.branch .)'
+# Right: battery and git branch in one `comb e` call (1 subprocess, not 2)
+set -g status-right '#(comb e "{{ [(battery.percent ~ \"% bat\") if battery.percent, git.branch] | select | join(\" | \") }}" -p "#{pane_current_path}")'
 
 # Left: session name + kubernetes context
 set -g status-left '[#S] #(comb g kubecontext.context)'
@@ -1088,27 +1086,23 @@ The simple `#()` approach shown above is already a major improvement over shelli
 
 ### bash prompt (PROMPT_COMMAND)
 
-[bash](https://www.gnu.org/software/bash/) runs `PROMPT_COMMAND` before each prompt. `eval` the `key='value'` sh output from a whole-provider query into prefixed locals to minimize subprocess calls.
+[bash](https://www.gnu.org/software/bash/) runs `PROMPT_COMMAND` before each prompt. Fetch every field you need in a single variadic `comb g.s` call and `eval` its shell-quoted `name='value'` output into pre-declared locals:
 
 ```bash
 # ~/.bashrc
 __beachcomber_prompt() {
-    # One query for the whole git namespace. `.s` output is key='value' lines,
-    # shell-quoted, so eval it into prefixed locals rather than parsing by hand.
-    local git_branch="" git_dirty=""
-    eval "$(comb g.s git . 2>/dev/null | sed 's/^/local git_/')"
+    local branch="" dirty="" context=""
+    eval "$(comb g.s git.branch git.dirty kubecontext.context . 2>/dev/null)"
 
     local git_part=""
-    if [[ -n "$git_branch" ]]; then
-        git_part="(${git_branch}"
-        [[ "$git_dirty" == true ]] && git_part+="*"
+    if [[ -n "$branch" ]]; then
+        git_part="(${branch}"
+        [[ "$dirty" == true ]] && git_part+="*"
         git_part+=") "
     fi
 
-    local kube
-    kube=$(comb g kubecontext.context 2>/dev/null)
     local kube_part=""
-    [[ -n "$kube" ]] && kube_part="[${kube}] "
+    [[ -n "$context" ]] && kube_part="[${context}] "
 
     PS1="${kube_part}${git_part}\w \$ "
 }
@@ -1118,14 +1112,15 @@ PROMPT_COMMAND=__beachcomber_prompt
 
 ### fish prompt function
 
-[fish](https://fishshell.com)'s `fish_prompt` function is called before each prompt. fish has no subshell penalty for command substitutions, so this is already efficient.
+[fish](https://fishshell.com)'s `fish_prompt` function is called before each prompt. A single variadic `comb g` call returns one line per key (preserving empty lines on a miss):
 
 ```fish
 # ~/.config/fish/functions/fish_prompt.fish
 function fish_prompt
-    set -l branch (comb g git.branch . 2>/dev/null)
-    set -l dirty (comb g git.dirty . 2>/dev/null)
-    set -l battery (comb g battery.percent 2>/dev/null)
+    set -l vals (comb g git.branch git.dirty battery.percent . 2>/dev/null)
+    set -l branch "$vals[1]"
+    set -l dirty "$vals[2]"
+    set -l battery "$vals[3]"
 
     set -l git_info ""
     if test -n "$branch"
@@ -1135,7 +1130,7 @@ function fish_prompt
 
     set -l bat_info ""
     if test -n "$battery"
-        set bat_info " $battery%%"
+        set bat_info " $battery%"
     end
 
     echo -n (set_color blue)(prompt_pwd)(set_color normal)$git_info$bat_info" > "
@@ -1169,22 +1164,19 @@ Outside LuaJIT — on PUC Lua 5.1–5.4, which has no `ffi` — the SDK falls ba
 ```toml
 # ~/.config/starship.toml
 
-# Replace starship's built-in git_branch with a beachcomber-backed one
+# Replace starship's built-in git modules with one beachcomber-backed module
 [git_branch]
 disabled = true
 
-[custom.git_branch]
-command = "comb g git.branch ."
+[git_status]
+disabled = true
+
+[custom.git]
+command = '''comb e '{{ git.branch }}{{ "*" if git.dirty }}' -p .'''
 when = "comb g git.branch ."
 format = "[$output]($style) "
 style = "bold blue"
-description = "Git branch via beachcomber"
-
-[custom.git_dirty]
-command = 'test "$(comb g git.dirty .)" = "true" && echo "*"'
-when = "comb g git.dirty ."
-format = "[$output]($style)"
-style = "bold red"
+description = "Git branch and dirty state via beachcomber"
 
 [custom.kube]
 command = "comb g kubecontext.context"

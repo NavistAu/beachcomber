@@ -68,9 +68,9 @@ starship module custom.git_branch
 
 If the module is configured correctly and `comb g` returns data, this prints the formatted module output. If it prints nothing, the `when` condition evaluated to empty — see the Troubleshooting section.
 
-## Git modules
+## Git module
 
-Disable the built-in git modules and replace them with cache-backed equivalents:
+Disable the built-in git modules and replace them with a single cache-backed `[custom.git]` module. Using `comb e` (or a named `[client.providers.prompt]` template) renders branch, dirty indicator, and stash count in one `comb` invocation instead of spawning separate modules for each field:
 
 ```toml
 [git_branch]
@@ -79,29 +79,15 @@ disabled = true
 [git_status]
 disabled = true
 
-[custom.git_branch]
-command = "comb g git.branch ."
+[custom.git]
+command = '''comb e '{{ git.branch }}{{ "*" if git.dirty }}{{ " stash:" ~ git.stash_count if git.stash_count }}' -p .'''
 when = "comb g git.branch ."
 format = "[$output]($style) "
 style = "bold blue"
-description = "Git branch via beachcomber"
-
-[custom.git_dirty]
-command = 'test "$(comb g git.dirty .)" = "true" && echo "*"'
-when = "comb g git.branch ."
-format = "[$output]($style)"
-style = "bold red"
-description = "Git dirty indicator via beachcomber"
-
-[custom.git_stash]
-command = "comb g git.stash_count ."
-when = "comb g git.stash_count ."
-format = '[stash:$output]($style) '
-style = "yellow"
-description = "Git stash count via beachcomber"
+description = "Git branch, dirty state, and stash count via beachcomber"
 ```
 
-The `git_dirty` module uses a small shell expression because the raw value is `true` or `false` — the test converts it to a displayable `*` character or suppresses output entirely.
+If you want separate styles per indicator (e.g. a red `*` or yellow stash count), put the styled template in `[client.providers.prompt.template]` using `| fg(...)` and read it with `command = "comb g prompt.git ."`.
 
 Rooted providers (git, terraform, mise, asdf) answer for a directory. The `.` shown above names the directory starship runs the command in; with no path argument `comb` addresses the same directory.
 
