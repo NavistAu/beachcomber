@@ -1,9 +1,41 @@
 [daemon.providers.battery.sources.state]
-# The battery, from the sys plugin: `pmset -g batt` on macOS; on Linux the first battery in /sys/class/power_supply, status_raw as the kernel writes it, and the estimate from the driver or from the energy (or charge) over the rate. A machine with no battery has no fields. Polled every 30 seconds while read; backed off from a minute after repeated failures.
+# The battery, from the sys plugin: `pmset -g batt` on macOS; on Linux the first battery in /sys/class/power_supply, status_raw as the kernel writes it, and the estimate from the driver or from the energy (or charge) over the rate. A machine with no battery has no fields. Core fields (`percent`, `charging`, `status`) are persisted to the `history` store for 10 years (unlimited rows) while jittery fields (`status_raw`, `time_remaining_secs`) stay unpersisted. Polled every 30 seconds while read; backed off from a minute after repeated failures.
 data = "{{ _.plugin('sys', 'battery') }}"
-result.percent = "{{ data.percent }}"
-result.charging = "{{ data.charging }}"
-result.status = "{{ data.status }}"
+result.percent = "{{ data.percent | persist('history', max_age='10y', max_rows=0) }}"
+result.charging = "{{ data.charging | persist('history', max_age='10y', max_rows=0) }}"
+result.status = "{{ data.status | persist('history', max_age='10y', max_rows=0) }}"
 result.status_raw = "{{ data.status_raw }}"
 result.time_remaining_secs = "{{ data.time_remaining_secs }}"
 return = "{{ result | poll('30s', 4) | failback('60s', 3) }}"
+
+[client.providers.battery]
+# Recent charge/discharge direction (`charging`, `discharging`, or `holding`) derived from the last 15 minutes of persisted `battery.percent` history; absent when fewer than 2 samples exist or the machine has no battery.
+template.trend = '''{%- set out = namespace(val=none) -%}
+{%- if comb.battery.percent is number -%}
+  {%- set d = _.history('battery.percent', since='15m') | delta -%}
+  {%- if d is number -%}
+    {%- if d > 0 -%}
+      {%- set out.val = 'charging' -%}
+    {%- elif d < 0 -%}
+      {%- set out.val = 'discharging' -%}
+    {%- else -%}
+      {%- set out.val = 'holding' -%}
+    {%- endif -%}
+  {%- endif -%}
+{%- endif -%}
+{{- out.val -}}'''
+# Percentage change per hour over the last 30 minutes (negative while discharging, positive while charging); absent when fewer than 2 samples exist.
+template.rate_per_hour = "{{ (_.history('battery.percent', since='30m') | rate('1h')) if comb.battery.percent is number }}"
+# Estimated seconds remaining until empty (discharging) or full (charging): prefers the OS-reported `time_remaining_secs` when present, otherwise computes from `battery.percent` and `battery.rate_per_hour`.
+template.estimated_remaining_secs = '''{%- set out = namespace(val=none) -%}
+{%- if comb.battery.time_remaining_secs is number -%}
+  {%- set out.val = comb.battery.time_remaining_secs -%}
+{%- elif comb.battery.percent is number -%}
+  {%- set r = battery.rate_per_hour -%}
+  {%- if r is number and r < 0 -%}
+    {%- set out.val = ((comb.battery.percent / (-r)) * 3600) | round | int -%}
+  {%- elif r is number and r > 0 and comb.battery.percent < 100 -%}
+    {%- set out.val = (((100 - comb.battery.percent) / r) * 3600) | round | int -%}
+  {%- endif -%}
+{%- endif -%}
+{{- out.val -}}'''

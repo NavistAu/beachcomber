@@ -321,7 +321,7 @@ fn every_shipped_template_compiles() {
             }
         }
     }
-    assert_eq!(checked, 84, "every shipped template and var is covered");
+    assert_eq!(checked, 90, "every shipped template and var is covered");
 }
 
 /// A shipped Source is documented where it is written: the line under its
@@ -975,4 +975,363 @@ fn agent_skill_matches_cli_and_references() {
         checked >= 8,
         "expected to verify >= 8 CLI commands, checked {checked}"
     );
+}
+
+// ── battery & github shipped history / pseudo-rollup defaults ────────────────
+
+struct FixtureFetch {
+    templates: HashMap<String, serde_json::Value>,
+    values: HashMap<String, serde_json::Value>,
+    history: HashMap<String, Vec<libbeachcomber::protocol::HistoryEntry>>,
+    memos: Vec<libbeachcomber::resolve::MemoWrite>,
+}
+
+impl FixtureFetch {
+    fn from_shipped(file: &str, provider: &str) -> Self {
+        let (_, body) = SHIPPED
+            .iter()
+            .find(|(n, _)| *n == file)
+            .unwrap_or_else(|| panic!("{file} must be in SHIPPED"));
+        let parsed: toml::Value = toml::from_str(body).unwrap();
+        let tpl_table = parsed["client"]["providers"][provider]["template"]
+            .as_table()
+            .unwrap_or_else(|| panic!("{file}: missing [client.providers.{provider}.template]"));
+        let mut templates = HashMap::new();
+        for (field, val) in tpl_table {
+            templates.insert(
+                format!("{provider}.{field}"),
+                serde_json::to_value(val).unwrap(),
+            );
+        }
+        Self {
+            templates,
+            values: HashMap::new(),
+            history: HashMap::new(),
+            memos: Vec::new(),
+        }
+    }
+}
+
+impl libbeachcomber::resolve::Fetch for FixtureFetch {
+    fn get(
+        &mut self,
+        key: &str,
+        _path: Option<&str>,
+        _force: bool,
+        _wait: libbeachcomber::Wait,
+    ) -> Result<Option<libbeachcomber::resolve::Got>, libbeachcomber::resolve::FetchError> {
+        let data = self.values.get(key).cloned();
+        let template = self.templates.get(key).cloned();
+        if data.is_none() && template.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(libbeachcomber::resolve::Got {
+            data,
+            template,
+            ..Default::default()
+        }))
+    }
+
+    fn memo(
+        &mut self,
+        write: &libbeachcomber::resolve::MemoWrite,
+    ) -> Result<(), libbeachcomber::resolve::FetchError> {
+        self.memos.push(write.clone());
+        Ok(())
+    }
+
+    fn history(
+        &mut self,
+        query: &libbeachcomber::library::host::HistoryQuery,
+    ) -> Result<Vec<libbeachcomber::protocol::HistoryEntry>, libbeachcomber::resolve::FetchError>
+    {
+        Ok(self.history.get(&query.key).cloned().unwrap_or_default())
+    }
+}
+
+#[test]
+fn battery_defaults_compute_trend_rate_and_eta_from_history() {
+    use libbeachcomber::protocol::HistoryEntry;
+    use libbeachcomber::resolve::{Inputs, Slot, resolve};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    // Source persists percent, charging, status with 10y / unlimited rows,
+    // leaving status_raw and time_remaining_secs unpersisted.
+    let registry = crate::common::registry::with_shipped_defaults();
+    let state = registry
+        .source("battery", "state")
+        .expect("battery.state registered");
+    for persisted in ["percent", "charging", "status"] {
+        assert_eq!(
+            state.persist_store(Some(persisted)),
+            Some(Some("history".to_string())),
+            "battery.{persisted} must persist to history store"
+        );
+    }
+    for unpersisted in ["status_raw", "time_remaining_secs"] {
+        assert_eq!(
+            state.persist_store(Some(unpersisted)),
+            None,
+            "battery.{unpersisted} must remain unpersisted"
+        );
+    }
+
+    let now_ms: u64 = 1_750_000_000_000;
+    let now = UNIX_EPOCH + Duration::from_millis(now_ms);
+    let env = HashMap::new();
+    let inputs = Inputs {
+        cwd: "/",
+        env: &env,
+        slot: Slot::Global,
+        force: false,
+        wait: libbeachcomber::Wait::Budget,
+        allow_exec: false,
+        now,
+    };
+
+    // 1. Discharging (-5% over 30m => -10%/hr, 50% remaining => 5h = 18000s).
+    let mut fetch = FixtureFetch::from_shipped("battery.toml", "battery");
+    fetch.values.insert("battery.percent".into(), json!(50));
+    fetch.values.insert("battery.charging".into(), json!(false));
+    fetch.history.insert(
+        "battery.percent".into(),
+        vec![
+            HistoryEntry {
+                at: now_ms,
+                value: json!(50),
+            },
+            HistoryEntry {
+                at: now_ms - 30 * 60 * 1000,
+                value: json!(55),
+            },
+        ],
+    );
+    assert_eq!(
+        resolve("battery.trend", &inputs, &mut fetch).unwrap(),
+        Some(json!("discharging"))
+    );
+    assert_eq!(
+        resolve("battery.rate_per_hour", &inputs, &mut fetch).unwrap(),
+        Some(json!(-10))
+    );
+    assert_eq!(
+        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        Some(json!(18000))
+    );
+
+    // 2. OS time_remaining_secs takes precedence over rate-based ETA.
+    fetch
+        .values
+        .insert("battery.time_remaining_secs".into(), json!(4200));
+    assert_eq!(
+        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        Some(json!(4200))
+    );
+
+    // 3. Charging (+10% over 30m => +20%/hr, 80% => 20% left => 1h = 3600s).
+    fetch.values.remove("battery.time_remaining_secs");
+    fetch.values.insert("battery.percent".into(), json!(80));
+    fetch.values.insert("battery.charging".into(), json!(true));
+    fetch.history.insert(
+        "battery.percent".into(),
+        vec![
+            HistoryEntry {
+                at: now_ms,
+                value: json!(80),
+            },
+            HistoryEntry {
+                at: now_ms - 30 * 60 * 1000,
+                value: json!(70),
+            },
+        ],
+    );
+    assert_eq!(
+        resolve("battery.trend", &inputs, &mut fetch).unwrap(),
+        Some(json!("charging"))
+    );
+    assert_eq!(
+        resolve("battery.rate_per_hour", &inputs, &mut fetch).unwrap(),
+        Some(json!(20))
+    );
+    assert_eq!(
+        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        Some(json!(3600))
+    );
+
+    // 4. Holding (delta == 0 => trend "holding", ETA absent).
+    fetch.values.insert("battery.charging".into(), json!(false));
+    fetch.history.insert(
+        "battery.percent".into(),
+        vec![
+            HistoryEntry {
+                at: now_ms,
+                value: json!(80),
+            },
+            HistoryEntry {
+                at: now_ms - 10 * 60 * 1000,
+                value: json!(80),
+            },
+        ],
+    );
+    assert_eq!(
+        resolve("battery.trend", &inputs, &mut fetch).unwrap(),
+        Some(json!("holding"))
+    );
+    assert_eq!(
+        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        None
+    );
+
+    // 5. Fewer than 2 history points => all derived fields gracefully absent.
+    fetch.history.insert(
+        "battery.percent".into(),
+        vec![HistoryEntry {
+            at: now_ms,
+            value: json!(80),
+        }],
+    );
+    assert_eq!(resolve("battery.trend", &inputs, &mut fetch).unwrap(), None);
+    assert_eq!(
+        resolve("battery.rate_per_hour", &inputs, &mut fetch).unwrap(),
+        None
+    );
+    assert_eq!(
+        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        None
+    );
+
+    // 6. No battery (comb.battery.percent absent) => all derived fields absent.
+    fetch.values.clear();
+    assert_eq!(resolve("battery.trend", &inputs, &mut fetch).unwrap(), None);
+    assert_eq!(
+        resolve("battery.rate_per_hour", &inputs, &mut fetch).unwrap(),
+        None
+    );
+    assert_eq!(
+        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn github_defaults_load_disabled_and_parse_pseudo_rollup_templates() {
+    use beachcomber::provider::registry::ProviderRegistry;
+    use libbeachcomber::protocol::HistoryEntry;
+    use libbeachcomber::resolve::{Inputs, Slot, resolve};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    // Shipped in SHIPPED and disabled by default.
+    let (_, body) = SHIPPED
+        .iter()
+        .find(|(n, _)| *n == "github.toml")
+        .expect("github.toml must be in SHIPPED");
+    let parsed: toml::Value = toml::from_str(body).expect("github.toml parses");
+    assert_eq!(
+        parsed["daemon"]["providers"]["github"]["enabled"].as_bool(),
+        Some(false),
+        "github.toml must ship disabled by default"
+    );
+
+    let default_load = ProviderRegistry::load(
+        &beachcomber::config::Config::from_layers(beachcomber::daemon::defaults::shipped_layers()),
+        &std::env::vars().collect(),
+    );
+    assert_eq!(default_load.errors, Vec::<String>::new());
+    assert_eq!(default_load.warnings, Vec::<String>::new());
+    assert!(
+        default_load.registry.is_disabled("github"),
+        "github must be disabled by default"
+    );
+
+    // When opted in, github loads cleanly with stars persisted to history.
+    let mut layers = beachcomber::daemon::defaults::shipped_layers();
+    layers.push((
+        std::path::PathBuf::from("/config.toml"),
+        toml::from_str("[daemon.providers.github]\nenabled = true\n").unwrap(),
+    ));
+    let enabled_load = ProviderRegistry::load(
+        &beachcomber::config::Config::from_layers(layers),
+        &std::env::vars().collect(),
+    );
+    assert_eq!(enabled_load.errors, Vec::<String>::new());
+    assert_eq!(enabled_load.warnings, Vec::<String>::new());
+    assert!(
+        !enabled_load.registry.is_disabled("github"),
+        "github must be enabled when opted in"
+    );
+    let gh = enabled_load
+        .registry
+        .source("github", "stars")
+        .expect("github.stars registers when enabled");
+    assert_eq!(
+        gh.persist_store(Some("stars")),
+        Some(Some("history".to_string())),
+        "github.stars must persist to history store"
+    );
+
+    // Pseudo-rollup client templates render deltas and emit persist directives.
+    let now_ms: u64 = 1_750_000_000_000;
+    let now = UNIX_EPOCH + Duration::from_millis(now_ms);
+    let env = HashMap::new();
+    let inputs = Inputs {
+        cwd: "/",
+        env: &env,
+        slot: Slot::Global,
+        force: false,
+        wait: libbeachcomber::Wait::Budget,
+        allow_exec: false,
+        now,
+    };
+
+    let mut fetch = FixtureFetch::from_shipped("github.toml", "github");
+    fetch.history.insert(
+        "github.stars".into(),
+        vec![
+            HistoryEntry {
+                at: now_ms,
+                value: json!(112),
+            },
+            HistoryEntry {
+                at: now_ms - 12 * 3600 * 1000,
+                value: json!(100),
+            },
+        ],
+    );
+    fetch.history.insert(
+        "github.stars_delta_1d".into(),
+        vec![
+            HistoryEntry {
+                at: now_ms,
+                value: json!(12),
+            },
+            HistoryEntry {
+                at: now_ms - 86_400_000,
+                value: json!(15),
+            },
+            HistoryEntry {
+                at: now_ms - 2 * 86_400_000,
+                value: json!(18),
+            },
+        ],
+    );
+
+    for (key, expected) in [
+        ("github.stars_delta_1d", json!(12)),
+        ("github.stars_delta_7d", json!(12)),
+        ("github.stars_delta_30d", json!(45)),
+    ] {
+        fetch.memos.clear();
+        let res = resolve(key, &inputs, &mut fetch).unwrap();
+        assert_eq!(res, Some(expected), "{key}");
+        assert_eq!(fetch.memos.len(), 1, "{key}: expected one memo write");
+        let memo = &fetch.memos[0];
+        let persist = memo
+            .persist
+            .as_ref()
+            .unwrap_or_else(|| panic!("{key}: expected persist directive on memo"));
+        assert_eq!(persist.store.as_deref(), Some("history"), "{key}");
+        assert_eq!(persist.max_rows, Some(365), "{key}");
+        assert_eq!(persist.max_age.as_deref(), Some("1y"), "{key}");
+        assert_eq!(persist.dedupe, Some(false), "{key}");
+    }
 }

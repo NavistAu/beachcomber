@@ -1,0 +1,43 @@
+# Opt-in GitHub repository stars provider with composable pseudo-rollup history.
+# Disabled by default because it makes network requests to `api.github.com`.
+# To enable, add to your config.toml:
+#   [daemon.providers.github]
+#   enabled = true
+# To authenticate (higher rate limits or private repos), override `data` in
+# `[daemon.providers.github.sources.stars]` with an `Authorization` header using
+# `_.secret('token')`.
+[daemon.providers.github]
+enabled = false
+
+[daemon.providers.github.sources._]
+# Scoped to git repositories whose `.git/config` references a `github.com` remote.
+# Outside a GitHub repository this renders nothing, so no Source instance is created.
+root = '''{%- set dot = _.lup('.git', root=true) -%}
+{%- if dot -%}
+  {%- set cfg = (dot ~ '/config') | read | default('') -%}
+  {%- if 'github.com' in cfg -%}{{ dot | dirname }}{%- endif -%}
+{%- endif -%}'''
+
+[daemon.providers.github.sources.stars]
+# Current repository star count from the GitHub REST API, polled hourly and persisted to the `history` store for 7 days so raw hourly samples age out while the daily/weekly/monthly pseudo-rollups below keep a full year of deltas.
+data = '''{%- set out = namespace(val=none) -%}
+{%- set dot = _.lup('.git', root=true) -%}
+{%- set cfg = (dot ~ '/config') | read | default('') if dot else '' -%}
+{%- set m = cfg | regex_search('github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?(?:\s|$)') -%}
+{%- if m -%}
+  {%- set out.val = _.url('https://api.github.com/repos/' ~ m[1] ~ '/' ~ m[2], headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'beachcomber'}, timeout='10s') | fromjson -%}
+{%- endif -%}
+{{- out.val -}}'''
+result.stars = "{{ data.stargazers_count | persist('history', max_age='7d') }}"
+return = "{{ result | poll('1h', 4) | failback('10m', 3) | nearest }}"
+
+[client.providers.github]
+# Daily star delta from the last 24 hours of `github.stars` history, memoised for 24h and logged for 1 year (up to 365 daily snapshots) as a composable pseudo-rollup.
+template.stars_delta_1d = "{{ _.history('github.stars', since='24h') | delta | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) }}"
+# Weekly star delta from the last 7 days of `github.stars` history, memoised for 24h and logged for 1 year.
+template.stars_delta_7d = "{{ _.history('github.stars', since='7d') | delta | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) }}"
+# 30-day star delta rolled up from persisted `github.stars_delta_1d` snapshots (since raw `github.stars` only retains 7d), memoised for 24h and logged for 1 year.
+template.stars_delta_30d = '''{%- set vals = _.history('github.stars_delta_1d', since='30d', store='history', layer='eval:memo') | values | select('number') | list -%}
+{%- set s = namespace(total=0) -%}
+{%- for v in vals -%}{%- set s.total = s.total + v -%}{%- endfor -%}
+{{ (s.total if vals | length > 0) | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) }}'''
