@@ -462,21 +462,26 @@ async fn attach_latest_layers(
 
     if plan.target.is_field() {
         let tpath = plan.target.path.clone();
-        let dir_q = dir.clone();
         let found = tokio::task::spawn_blocking(move || {
-            super::history::query_latest_for_target(&mgr, &reg, &prov, &tpath, dir_q.as_deref())
+            super::history::query_latest_field_target_with_path(
+                &mgr,
+                &reg,
+                &prov,
+                &tpath,
+                dir.as_deref(),
+            )
         })
         .await
         .ok()
         .flatten();
-        let Some((val, recorded_at)) = found else {
+        let Some((val, recorded_at, matched_path)) = found else {
             return;
         };
         let age_ms = u128::from(crate::persist::now_ms().saturating_sub(recorded_at));
         let mut record = LayerRecord {
             label: ":comb:latest".to_string(),
             facet: None,
-            path: dir,
+            path: matched_path,
             value: val,
             age_ms,
             answered: false,
@@ -524,13 +529,12 @@ async fn attach_latest_layers(
         return;
     }
 
-    let dir_q = dir.clone();
     let found = tokio::task::spawn_blocking(move || {
         fields
             .into_iter()
             .filter_map(|f| {
-                super::history::query_latest_field(&mgr, &reg, &prov, &f, dir_q.as_deref())
-                    .map(|(v, at)| (f, v, at))
+                super::history::query_latest_field_with_path(&mgr, &reg, &prov, &f, dir.as_deref())
+                    .map(|(v, at, matched_path)| (f, v, at, matched_path))
             })
             .collect::<Vec<_>>()
     })
@@ -548,12 +552,12 @@ async fn attach_latest_layers(
             serde_json::Map::new()
         }
     };
-    for (field, val, recorded_at) in found {
+    for (field, val, recorded_at, matched_path) in found {
         let age_ms = u128::from(now.saturating_sub(recorded_at));
         let record = LayerRecord {
             label: ":comb:latest".to_string(),
             facet: None,
-            path: dir.clone(),
+            path: matched_path,
             value: val,
             age_ms,
             answered: false,

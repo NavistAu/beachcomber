@@ -984,3 +984,163 @@ result.level = "{{{{ data | int | persist('history') }}}}"
         "expected :comb:latest answering row in chain: {chain:?}"
     );
 }
+
+#[test]
+fn cli_comb_get_vv_latest_reports_matched_row_path_from_subdirectory() {
+    let h = Home::new();
+    let val_file = h.home.join("global_sensor.txt");
+    std::fs::write(&val_file, "42").unwrap();
+
+    let nested_sub = h.home.join("nested/sub");
+    std::fs::create_dir_all(&nested_sub).unwrap();
+
+    let repo_root = h.home.join("repo");
+    let repo_sub = repo_root.join("a/b");
+    std::fs::create_dir_all(&repo_sub).unwrap();
+    let marker_file = repo_root.join("marker.txt");
+    std::fs::write(&marker_file, "99").unwrap();
+
+    h.write_config(&format!(
+        r#"
+[daemon.providers.gsensor.sources.state]
+data = "{{{{ '{global_path}' | read | trim }}}}"
+result.level = "{{{{ data | int | persist('history') }}}}"
+
+[daemon.providers.rsensor.sources.scoped]
+root = "{{{{ _.lup('marker.txt') | dirname }}}}"
+data = "{{{{ 'marker.txt' | read | trim }}}}"
+result.val = "{{{{ data | int | persist('history') }}}}"
+"#,
+        global_path = val_file.display()
+    ));
+
+    {
+        let d = h.daemon();
+        assert_eq!(
+            get(&d, "gsensor.level", Some(nested_sub.to_str().unwrap())),
+            Some(json!(42))
+        );
+        assert_eq!(
+            get(&d, "rsensor.val", Some(repo_sub.to_str().unwrap())),
+            Some(json!(99))
+        );
+
+        poll_until(
+            "gsensor.level persisted to history",
+            "at least 1 history entry",
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || {
+                history(
+                    &d,
+                    "gsensor.level",
+                    &HistoryOptions {
+                        store: Some("history"),
+                        ..Default::default()
+                    },
+                )
+            },
+            |rows| !rows.is_empty(),
+        );
+        poll_until(
+            "rsensor.val persisted to history",
+            "at least 1 history entry",
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || {
+                history(
+                    &d,
+                    "rsensor.val",
+                    &HistoryOptions {
+                        path: Some(repo_sub.to_str().unwrap()),
+                        store: Some("history"),
+                        ..Default::default()
+                    },
+                )
+            },
+            |rows| !rows.is_empty(),
+        );
+
+        // Warm query of global Source from ~/nested/sub without --global:
+        // both `source(state)` and `:comb:latest` must report path `~`.
+        let g_warm = d
+            .comb(&nested_sub)
+            .args(["get", "-vv", "-f", "json", "gsensor.level"])
+            .output()
+            .unwrap();
+        assert!(g_warm.status.success());
+        let g_meta: Value = serde_json::from_slice(&g_warm.stderr).expect("valid JSON stderr");
+        let g_chain = g_meta["_"]["chain"].as_array().expect("chain array");
+        let g_latest = g_chain
+            .iter()
+            .find(|r| r["layer"] == ":comb:latest")
+            .expect("expected :comb:latest in warm chain");
+        assert_eq!(
+            g_latest["path"],
+            json!("~"),
+            "global :comb:latest must report path '~', not caller cwd: {g_chain:?}"
+        );
+
+        // Warm query of repo-scoped Source from ~/repo/a/b without --global:
+        // `:comb:latest` must report `~/repo`, matching `source(scoped)`.
+        let r_warm = d
+            .comb(&repo_sub)
+            .args(["get", "-vv", "-f", "json", "rsensor.val"])
+            .output()
+            .unwrap();
+        assert!(r_warm.status.success());
+        let r_meta: Value = serde_json::from_slice(&r_warm.stderr).expect("valid JSON stderr");
+        let r_chain = r_meta["_"]["chain"].as_array().expect("chain array");
+        let r_latest = r_chain
+            .iter()
+            .find(|r| r["layer"] == ":comb:latest")
+            .expect("expected :comb:latest in warm scoped chain");
+        assert_eq!(
+            r_latest["path"],
+            json!("~/repo"),
+            "scoped :comb:latest must report matched ancestor '~/repo', not caller cwd: {r_chain:?}"
+        );
+    }
+
+    // Remove input files so both Sources fail on cold start after restart.
+    std::fs::remove_file(&val_file).unwrap();
+    std::fs::remove_file(&marker_file).unwrap();
+
+    let d2 = h.daemon();
+
+    // Cold fallback query of global Source from ~/nested/sub without --global.
+    let g_cold = d2
+        .comb(&nested_sub)
+        .args(["get", "-vv", "-f", "json", "gsensor.level"])
+        .output()
+        .unwrap();
+    assert!(g_cold.status.success());
+    assert_eq!(String::from_utf8_lossy(&g_cold.stdout).trim(), "42");
+    let g_meta: Value = serde_json::from_slice(&g_cold.stderr).expect("valid JSON stderr");
+    let g_chain = g_meta["_"]["chain"].as_array().expect("chain array");
+    assert!(
+        g_chain.iter().any(|r| r["layer"] == ":comb:latest"
+            && r["answered"] == true
+            && r["path"] == "~"
+            && r["value"] == 42),
+        "expected cold global :comb:latest with path '~': {g_chain:?}"
+    );
+
+    // Cold fallback query of repo-scoped Source from ~/repo/a/b without --global.
+    let r_cold = d2
+        .comb(&repo_sub)
+        .args(["get", "-vv", "-f", "json", "rsensor.val"])
+        .output()
+        .unwrap();
+    assert!(r_cold.status.success());
+    assert_eq!(String::from_utf8_lossy(&r_cold.stdout).trim(), "99");
+    let r_meta: Value = serde_json::from_slice(&r_cold.stderr).expect("valid JSON stderr");
+    let r_chain = r_meta["_"]["chain"].as_array().expect("chain array");
+    assert!(
+        r_chain.iter().any(|r| r["layer"] == ":comb:latest"
+            && r["answered"] == true
+            && r["path"] == "~/repo"
+            && r["value"] == 99),
+        "expected cold scoped :comb:latest with path '~/repo': {r_chain:?}"
+    );
+}

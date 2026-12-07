@@ -764,13 +764,13 @@ impl SqliteStore {
         });
     }
 
-    fn query_latest(
+    fn query_latest_with_path(
         &self,
         layer: &str,
         key: &str,
         path: Option<&str>,
         now: u64,
-    ) -> Option<(serde_json::Value, u64)> {
+    ) -> Option<(serde_json::Value, u64, Option<String>)> {
         let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let conn = match self.ensure_conn(&mut guard, false) {
             Ok(Some(c)) => c,
@@ -809,7 +809,8 @@ impl SqliteStore {
             }
             let val = parse_opt_json(data)?;
             let at = u64::try_from(recorded_at).unwrap_or(0);
-            return Some((val, at));
+            let matched_path = (!cand.is_empty()).then_some(cand);
+            return Some((val, at, matched_path));
         }
         None
     }
@@ -1207,6 +1208,20 @@ impl PersistManager {
         }
     }
 
+    /// Query the latest live value, its `recorded_at` timestamp, and the
+    /// matched row's path (`None` for global) for `(layer, key)` walking
+    /// ancestor paths nearest-first.
+    pub fn query_latest_with_path(
+        &self,
+        store: Option<&str>,
+        layer: &str,
+        key: &str,
+        path: Option<&str>,
+    ) -> Option<(serde_json::Value, u64, Option<String>)> {
+        let target = self.resolve_store(store)?;
+        target.query_latest_with_path(layer, key, path, now_ms())
+    }
+
     /// Query the latest live value and its `recorded_at` timestamp for
     /// `(layer, key)` walking ancestor paths nearest-first.
     pub fn query_latest(
@@ -1216,8 +1231,8 @@ impl PersistManager {
         key: &str,
         path: Option<&str>,
     ) -> Option<(serde_json::Value, u64)> {
-        let target = self.resolve_store(store)?;
-        target.query_latest(layer, key, path, now_ms())
+        self.query_latest_with_path(store, layer, key, path)
+            .map(|(val, at, _)| (val, at))
     }
 
     /// Query historical samples matching `q`, walking ancestor paths

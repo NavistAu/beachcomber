@@ -371,6 +371,20 @@ pub(super) async fn handle_history_facet(
 }
 
 /// Query the latest persisted `:comb:source` value for `(provider, field)` from
+/// its configured store, returning `(value, recorded_at_ms, matched_path)`.
+pub(crate) fn query_latest_field_with_path(
+    mgr: &PersistManager,
+    registry: &ProviderRegistry,
+    provider: &str,
+    field: &str,
+    path: Option<&str>,
+) -> Option<(Json, u64, Option<String>)> {
+    let store_opt = source_persist_store(registry, provider, field)?;
+    let key = libbeachcomber::key::join(provider, field);
+    mgr.query_latest_with_path(store_opt.as_deref(), "comb:source", &key, path)
+}
+
+/// Query the latest persisted `:comb:source` value for `(provider, field)` from
 /// its configured store, returning `(value, recorded_at_ms)`.
 pub(crate) fn query_latest_field(
     mgr: &PersistManager,
@@ -379,9 +393,32 @@ pub(crate) fn query_latest_field(
     field: &str,
     path: Option<&str>,
 ) -> Option<(Json, u64)> {
-    let store_opt = source_persist_store(registry, provider, field)?;
-    let key = libbeachcomber::key::join(provider, field);
-    mgr.query_latest(store_opt.as_deref(), "comb:source", &key, path)
+    query_latest_field_with_path(mgr, registry, provider, field, path).map(|(v, at, _)| (v, at))
+}
+
+/// Query `:comb:latest` for a field target (supporting nested segments inside a
+/// persisted object field), returning `(value, recorded_at_ms, matched_path)`.
+pub(crate) fn query_latest_field_target_with_path(
+    mgr: &PersistManager,
+    registry: &ProviderRegistry,
+    provider: &str,
+    target_path: &[String],
+    path: Option<&str>,
+) -> Option<(Json, u64, Option<String>)> {
+    for split in (1..=target_path.len()).rev() {
+        let addr = libbeachcomber::key::format_address(&target_path[..split]);
+        if let Some((val, at, matched_path)) =
+            query_latest_field_with_path(mgr, registry, provider, &addr, path)
+        {
+            if split == target_path.len() {
+                return Some((val, at, matched_path));
+            }
+            if let Some(nested) = walk_json(&val, &target_path[split..]) {
+                return Some((nested.clone(), at, matched_path));
+            }
+        }
+    }
+    None
 }
 
 /// Query `:comb:latest` for a whole provider or field path (supporting nested
