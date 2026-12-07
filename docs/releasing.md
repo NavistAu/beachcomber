@@ -54,7 +54,9 @@ Commit steps 1–3 to `develop` and push it. Then open a PR from `develop` into 
 
 ```sh
 git push origin develop
-gh pr create --base main --head develop --title "Release vX.Y.Z" --fill
+# Use the release's CHANGELOG.md section as the PR body (not `--fill`, which dumps a wall of commits):
+awk '/^## \[X\.Y\.Z\]/{found=1; next} /^## \[/{if(found) exit} found' CHANGELOG.md \
+  | gh pr create --base main --head develop --title "Release vX.Y.Z" --body-file -
 ```
 
 `main` is protected: the PR cannot merge until **all CI jobs** pass:
