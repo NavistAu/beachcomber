@@ -535,6 +535,10 @@ fn persist(
         return Ok(piped);
     }
 
+    if let Some(refused) = ctx.untrusted_refusal("persist") {
+        return Err(op_error(refused));
+    }
+
     let [store, max_rows, max_age, dedupe] = arguments(
         "persist",
         args,
@@ -1097,5 +1101,37 @@ mod tests {
             "unexpected error: {err}"
         );
         assert!(leaf.persist.is_none());
+    }
+
+    #[test]
+    fn persist_filter_refuses_untrusted_project_file() {
+        // Client leaf from an untrusted project file
+        let ctx = client(&[], None);
+        ctx.set_untrusted(Some("/repo/.comb.toml".into()));
+        let (out, leaf) = leaf_render(ctx.clone(), None, false, "'val' | cache() | persist()");
+        let err = out.unwrap_err();
+        assert!(
+            err.contains("persist() is off: /repo/.comb.toml is not trusted"),
+            "unexpected error: {err}"
+        );
+        assert!(leaf.persist.is_none());
+        assert!(ctx.take_persist().is_none());
+
+        // Daemon Source render from an untrusted project file
+        let daemon_ctx = ctx_with(&[], None);
+        daemon_ctx.set_untrusted(Some("/repo/.comb.toml".into()));
+        let err = with_ctx(daemon_ctx.clone(), || {
+            engine_env()
+                .compile_expression("42 | persist('history')")
+                .unwrap()
+                .eval(())
+                .unwrap_err()
+                .to_string()
+        });
+        assert!(
+            err.contains("persist() is off: /repo/.comb.toml is not trusted"),
+            "unexpected error: {err}"
+        );
+        assert!(daemon_ctx.take_persist().is_none());
     }
 }
