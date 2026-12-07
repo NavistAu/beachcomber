@@ -87,7 +87,7 @@ fn source_field_persist_survives_daemon_restart_via_latest_fallback() {
     h.write_config(&format!(
         r#"
 [daemon.providers.sensor.sources.state]
-data = "{{{{ '{path}' | read | trim }}}}"
+data = "{{{{ ('{path}' | read or _.fail('missing')) | trim }}}}"
 result.level = "{{{{ data | int | persist('history') }}}}"
 result.raw = "{{{{ data }}}}"
 "#,
@@ -352,7 +352,7 @@ fn sql_store_alias_reads_history_table_read_only() {
     h.write_config(&format!(
         r#"
 [daemon.providers.sensor.sources.state]
-data = "{{{{ '{path}' | read | trim }}}}"
+data = "{{{{ ('{path}' | read or _.fail('missing')) | trim }}}}"
 result.level = "{{{{ data | int | persist('history') }}}}"
 
 [daemon.providers.report.sources.reader]
@@ -903,7 +903,7 @@ fn cli_comb_get_vv_shows_comb_latest_layer() {
     h.write_config(&format!(
         r#"
 [daemon.providers.sensor.sources.state]
-data = "{{{{ '{path}' | read | trim }}}}"
+data = "{{{{ ('{path}' | read or _.fail('missing')) | trim }}}}"
 result.level = "{{{{ data | int | persist('history') }}}}"
 "#,
         path = val_file.display()
@@ -1005,12 +1005,12 @@ fn cli_comb_get_vv_latest_reports_matched_row_path_from_subdirectory() {
     h.write_config(&format!(
         r#"
 [daemon.providers.gsensor.sources.state]
-data = "{{{{ '{global_path}' | read | trim }}}}"
+data = "{{{{ ('{global_path}' | read or _.fail('missing')) | trim }}}}"
 result.level = "{{{{ data | int | persist('history') }}}}"
 
 [daemon.providers.rsensor.sources.scoped]
 root = "{{{{ _.lup('marker.txt') | dirname }}}}"
-data = "{{{{ 'marker.txt' | read | trim }}}}"
+data = "{{{{ ('marker.txt' | read or _.fail('missing')) | trim }}}}"
 result.val = "{{{{ data | int | persist('history') }}}}"
 "#,
         global_path = val_file.display()
@@ -1144,5 +1144,217 @@ result.val = "{{{{ data | int | persist('history') }}}}"
             && r["path"] == "~/repo"
             && r["value"] == 99),
         "expected cold scoped :comb:latest with path '~/repo': {r_chain:?}"
+    );
+}
+
+#[test]
+fn warm_persisted_source_returning_none_does_not_resurrect_stale_latest() {
+    let h = Home::new();
+    let val_file = h.home.join("status.txt");
+    std::fs::write(&val_file, "present").unwrap();
+
+    h.write_config(&format!(
+        r#"
+[daemon.providers.live_check.sources.state]
+persist = "history"
+data = "{{{{ '{path}' | read | trim }}}}"
+result.status = "{{{{ data if data else none }}}}"
+result.always = "{{{{ 'ok' }}}}"
+"#,
+        path = val_file.display()
+    ));
+
+    let d = h.daemon();
+    assert_eq!(get(&d, "live_check.status", None), Some(json!("present")));
+    poll_until(
+        "live_check.status persisted to history",
+        "at least 1 history entry",
+        Duration::from_secs(5),
+        Duration::from_millis(20),
+        || {
+            history(
+                &d,
+                "live_check.status",
+                &HistoryOptions {
+                    store: Some("history"),
+                    ..Default::default()
+                },
+            )
+        },
+        |rows| !rows.is_empty() && rows[0].value == json!("present"),
+    );
+
+    // Clear the file so the warm Source now legitimately returns `none` for `status`
+    // while still returning `always = "ok"`.
+    std::fs::write(&val_file, "").unwrap();
+    let force_out = d
+        .comb(&h.home)
+        .args(["get", "--force", "live_check.always", "--global"])
+        .output()
+        .unwrap();
+    assert!(force_out.status.success());
+
+    // Warm field read and whole-provider read must treat `status` as absent, NOT
+    // resurrect the stale `:comb:latest` value from SQLite.
+    assert_eq!(
+        get(&d, "live_check.status", None),
+        None,
+        "warm Source returning none must not resurrect stale :comb:latest"
+    );
+    assert_eq!(
+        get(&d, "live_check", None),
+        Some(json!({ "always": "ok" })),
+        "whole-provider warm read must not inject stale :comb:latest for absent field"
+    );
+    // Explicit `:latest` facet still serves the last recorded value.
+    assert_eq!(
+        get(&d, "live_check:latest.status", None),
+        Some(json!("present"))
+    );
+}
+
+#[test]
+fn comb_rm_eval_memo_tombstones_sqlite_and_validates_store() {
+    let h = Home::new();
+    let input_file = h.home.join("memo_in.txt");
+    std::fs::write(&input_file, "cached-v1").unwrap();
+
+    h.write_config(&format!(
+        r#"
+[client.providers.rm_memo.template]
+val = "{{{{ '{path}' | read | trim | cache('1h') | persist('history') }}}}"
+"#,
+        path = input_file.display()
+    ));
+
+    {
+        let d = h.daemon();
+        let first = resolve_client(&d, "rm_memo.val", None, false, Wait::Forever);
+        assert_eq!(first.value, Some(json!("cached-v1")));
+
+        poll_until(
+            "rm_memo.val persisted to eval:memo",
+            "at least 1 eval:memo entry",
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || {
+                history(
+                    &d,
+                    "rm_memo.val",
+                    &HistoryOptions {
+                        layer: Some("eval:memo"),
+                        store: Some("history"),
+                        ..Default::default()
+                    },
+                )
+            },
+            |rows| !rows.is_empty() && rows[0].value == json!("cached-v1"),
+        );
+
+        // Unknown --store must be rejected on `:eval:memo`.
+        let bad_store = d
+            .comb(&h.home)
+            .args([
+                "rm",
+                "--store",
+                "nonexistent",
+                "rm_memo:eval:memo.val",
+                "--global",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !bad_store.status.success(),
+            "comb rm --store nonexistent on :eval:memo must fail"
+        );
+        let bad_err = String::from_utf8_lossy(&bad_store.stderr);
+        assert!(
+            bad_err.contains("unknown persist store"),
+            "expected unknown persist store error, got:\n{bad_err}"
+        );
+
+        // Remove the memo (clears RAM and tombstones SQLite).
+        let rm_out = d
+            .comb(&h.home)
+            .args(["rm", "rm_memo:eval:memo.val", "--global"])
+            .output()
+            .unwrap();
+        assert!(
+            rm_out.status.success(),
+            "comb rm rm_memo:eval:memo.val failed: {}",
+            String::from_utf8_lossy(&rm_out.stderr)
+        );
+    }
+
+    // Restart daemon and verify the removed memo does NOT resurrect from SQLite.
+    let d2 = h.daemon();
+    let raw = fetch(&d2.socket.path, "rm_memo.val", None)
+        .unwrap()
+        .expect("expected template response");
+    assert!(
+        raw.memo.is_none(),
+        "removed :eval:memo must not resurrect after daemon restart: {:?}",
+        raw.memo
+    );
+}
+
+#[test]
+fn whole_result_persisted_source_supports_whole_provider_latest_history_and_cold_fallback() {
+    let h = Home::new();
+    let json_file = h.home.join("whole.json");
+    std::fs::write(&json_file, r#"{"alpha": 10, "beta": "hi"}"#).unwrap();
+
+    h.write_config(&format!(
+        r#"
+[daemon.providers.wholep.sources.all]
+persist = "history"
+data = "{{{{ '{path}' | read or _.fail('missing') }}}}"
+result = "{{{{ data | fromjson }}}}"
+"#,
+        path = json_file.display()
+    ));
+
+    {
+        let d = h.daemon();
+        assert_eq!(
+            get(&d, "wholep", None),
+            Some(json!({ "alpha": 10, "beta": "hi" }))
+        );
+        poll_until(
+            "wholep fields persisted to history",
+            "both alpha and beta persisted",
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || get(&d, "wholep:latest", None),
+            |v| v == &Some(json!({ "alpha": 10, "beta": "hi" })),
+        );
+
+        // Whole-provider `:history` discovers fields recorded by the Whole source.
+        let hist = get(&d, "wholep:history", None).expect("expected wholep:history object");
+        assert_eq!(hist["alpha"][0]["value"], json!(10));
+        assert_eq!(hist["beta"][0]["value"], json!("hi"));
+
+        // `comb get -vv wholep` attaches `:comb:latest` for discovered Whole fields.
+        let vv = d
+            .comb(&h.home)
+            .args(["get", "-vv", "wholep", "--global"])
+            .output()
+            .unwrap();
+        assert!(vv.status.success());
+        let vv_err = String::from_utf8_lossy(&vv.stderr);
+        assert!(
+            vv_err.contains(":comb:latest"),
+            "expected :comb:latest in wholep -vv stderr:\n{vv_err}"
+        );
+    }
+
+    // Remove input file so Source fails on cold start after restart.
+    std::fs::remove_file(&json_file).unwrap();
+
+    let d2 = h.daemon();
+    assert_eq!(
+        get(&d2, "wholep", None),
+        Some(json!({ "alpha": 10, "beta": "hi" })),
+        "cold-start whole-provider read must fall back to :comb:latest for ResultSpec::Whole"
     );
 }

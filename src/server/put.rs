@@ -187,12 +187,38 @@ async fn put_inner(
         Some(Facet::Cache) => (format!("{base}:cache"), persist),
         Some(Facet::Memo) => {
             if data.is_null() {
+                if let Some(target_store) = store_name {
+                    if target_store.trim().is_empty() {
+                        return Response::error("put: `store` name must not be empty");
+                    }
+                    if let Some(mgr) = cache.persist_manager()
+                        && mgr.store_path(target_store).is_none()
+                    {
+                        return Response::error(format!("unknown persist store '{target_store}'"));
+                    }
+                }
                 let effective_path: Option<String> =
                     match crate::query::Dir::requested(path, registry.home()) {
                         Ok(p) => p.into_address(),
                         Err(e) => return Response::error(e),
                     };
                 cache.evict_memo(base, effective_path.as_deref(), node);
+                if let Some(mgr) = cache.persist_manager() {
+                    let canonical_key = libbeachcomber::key::join(base, node);
+                    let store_owned = store_name.map(str::to_string);
+                    let path_owned = effective_path;
+                    let _ = tokio::task::spawn_blocking(move || match store_owned.as_deref() {
+                        Some(s) => {
+                            mgr.remove(Some(s), "eval:memo", &canonical_key, path_owned.as_deref())
+                        }
+                        None => mgr.remove_all_stores(
+                            "eval:memo",
+                            &canonical_key,
+                            path_owned.as_deref(),
+                        ),
+                    })
+                    .await;
+                }
                 return Response::miss();
             }
             return Response::error(format!(
@@ -359,8 +385,22 @@ async fn put_inner(
     if data.is_null() {
         if persist {
             cache.remove_persist(namespace, effective_path.as_deref(), node);
-            if let Some(store) = store {
-                store.record_in_store(store_name, &address, effective_path.as_deref(), None);
+            if store.is_some() {
+                let cache_bg = Arc::clone(cache);
+                let store_owned = store_name.map(str::to_string);
+                let address_owned = address.clone();
+                let path_owned = effective_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(store) = cache_bg.put_store() {
+                        store.record_in_store(
+                            store_owned.as_deref(),
+                            &address_owned,
+                            path_owned.as_deref(),
+                            None,
+                        );
+                    }
+                })
+                .await;
             }
         } else {
             cache.remove_put(namespace, effective_path.as_deref(), node);
@@ -434,7 +474,21 @@ async fn put_inner(
                 schema: crate::config::migrate::current(),
             };
             if write_store {
-                store.record_in_store(store_name, &address, effective_path.as_deref(), Some(kept));
+                let cache_bg = Arc::clone(cache);
+                let store_owned = store_name.map(str::to_string);
+                let address_owned = address.clone();
+                let path_owned = effective_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(store) = cache_bg.put_store() {
+                        store.record_in_store(
+                            store_owned.as_deref(),
+                            &address_owned,
+                            path_owned.as_deref(),
+                            Some(kept),
+                        );
+                    }
+                })
+                .await;
             } else {
                 store.seed_replayed(store_name.map(str::to_string), kept);
             }

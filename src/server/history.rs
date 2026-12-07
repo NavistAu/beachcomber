@@ -101,6 +101,23 @@ pub(crate) fn provider_has_persist(registry: &ProviderRegistry, provider: &str) 
     })
 }
 
+/// Return persisted field names for `source` of `provider`. For
+/// `ResultSpec::Whole` sources without an explicit `fields` allowlist,
+/// discovers recorded field names on demand from SQLite.
+pub(crate) fn source_persisted_fields(
+    mgr: &PersistManager,
+    source: &dyn crate::provider::Source,
+    provider: &str,
+    source_name: &str,
+) -> Vec<String> {
+    let fields = source.persisted_fields();
+    if !fields.is_empty() || !source.has_persist() {
+        return fields;
+    }
+    let store_opt = source.persist_store(None).flatten();
+    mgr.discover_source_fields(store_opt.as_deref(), provider, source_name)
+}
+
 /// Map a `:history` layer facet (`split_history_layer`) to its canonical layer string.
 fn facet_to_layer_name(facet: Option<Facet>) -> Option<&'static str> {
     match facet {
@@ -305,7 +322,9 @@ pub(super) async fn handle_history_facet(
             if let Some(meta) = registry.provider_metadata(&provider) {
                 for sm in &meta.sources {
                     if let Some(source) = registry.source(&provider, &sm.name) {
-                        for field in source.persisted_fields() {
+                        for field in
+                            source_persisted_fields(&mgr, source.as_ref(), &provider, &sm.name)
+                        {
                             if tree.contains_key(&field) {
                                 continue;
                             }
@@ -436,7 +455,7 @@ pub(crate) fn query_latest_for_target(
         let mut oldest_recorded_at: Option<u64> = None;
         for sm in &meta.sources {
             if let Some(source) = registry.source(provider, &sm.name) {
-                for field in source.persisted_fields() {
+                for field in source_persisted_fields(mgr, source.as_ref(), provider, &sm.name) {
                     if obj.contains_key(&field) {
                         continue;
                     }

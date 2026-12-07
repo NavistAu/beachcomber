@@ -271,20 +271,188 @@ struct MemoRow {
     deleted: bool,
 }
 
-/// A single named SQLite persistence store backed by the unified `records` table.
-struct SqliteStore {
+/// Maximum queued background writes per SQLite store before backpressure drops.
+const BG_WRITE_QUEUE_CAPACITY: usize = 1024;
+
+enum BackgroundOp {
+    Write {
+        write: Box<RecordWrite>,
+        policy: Option<RetentionPolicy>,
+        recorded_at: u64,
+    },
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+struct BgWriter {
+    tx: Option<std::sync::mpsc::SyncSender<BackgroundOp>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for BgWriter {
+    fn drop(&mut self) {
+        // Close the sender so the worker drains all queued writes in order and exits.
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Core state for a single named SQLite persistence store backed by the unified
+/// `records` table. Held inside `Arc` so the per-store background writer thread
+/// can share it without creating a reference cycle with [`BgWriter`].
+struct SqliteStoreCore {
     config: ResolvedStoreConfig,
     conn: Mutex<Option<rusqlite::Connection>>,
+}
+
+/// A single named SQLite persistence store with a lazily-started bounded
+/// single-writer background thread for FIFO async persistence.
+struct SqliteStore {
+    core: Arc<SqliteStoreCore>,
+    bg: Mutex<Option<BgWriter>>,
 }
 
 impl SqliteStore {
     fn new(config: ResolvedStoreConfig) -> Self {
         Self {
-            config,
-            conn: Mutex::new(None),
+            core: Arc::new(SqliteStoreCore {
+                config,
+                conn: Mutex::new(None),
+            }),
+            bg: Mutex::new(None),
         }
     }
 
+    fn config(&self) -> &ResolvedStoreConfig {
+        &self.core.config
+    }
+
+    fn default_policy(&self) -> RetentionPolicy {
+        self.core.default_policy()
+    }
+
+    fn load_overlays(&self) -> Vec<OverlayRow> {
+        self.core.load_overlays()
+    }
+
+    fn load_memos(&self) -> Vec<MemoRow> {
+        self.core.load_memos()
+    }
+
+    fn write_record(&self, write: &RecordWrite, policy: Option<RetentionPolicy>, recorded_at: u64) {
+        self.core.write_record(write, policy, recorded_at);
+    }
+
+    fn enqueue_background(
+        &self,
+        write: RecordWrite,
+        policy: Option<RetentionPolicy>,
+        recorded_at: u64,
+    ) {
+        let tx = {
+            let mut guard = self.bg.lock().unwrap_or_else(|e| e.into_inner());
+            let writer = guard.get_or_insert_with(|| {
+                let (tx, rx) =
+                    std::sync::mpsc::sync_channel::<BackgroundOp>(BG_WRITE_QUEUE_CAPACITY);
+                let core = Arc::clone(&self.core);
+                let thread_name = format!("persist-{}", core.config.name);
+                let handle = std::thread::Builder::new()
+                    .name(thread_name)
+                    .spawn(move || {
+                        while let Ok(op) = rx.recv() {
+                            match op {
+                                BackgroundOp::Write {
+                                    write,
+                                    policy,
+                                    recorded_at,
+                                } => core.write_record(&write, policy, recorded_at),
+                                BackgroundOp::Flush(ack) => {
+                                    let _ = ack.send(());
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                BgWriter {
+                    tx: handle.as_ref().map(|_| tx),
+                    handle,
+                }
+            });
+            writer.tx.clone()
+        };
+        if let Some(tx) = tx {
+            if let Err(err) = tx.try_send(BackgroundOp::Write {
+                write: Box::new(write),
+                policy,
+                recorded_at,
+            }) {
+                warn!(
+                    "dropping background persist write for store `{}`: {err}",
+                    self.core.config.name
+                );
+            }
+        } else {
+            self.core.write_record(&write, policy, recorded_at);
+        }
+    }
+
+    fn flush_background(&self) {
+        let tx = {
+            let guard = self.bg.lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().and_then(|w| w.tx.clone())
+        };
+        if let Some(tx) = tx {
+            let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+            if tx.send(BackgroundOp::Flush(ack_tx)).is_ok() {
+                let _ = ack_rx.recv();
+            }
+        }
+    }
+
+    fn remove_record(
+        &self,
+        layer: &str,
+        key: &str,
+        path: Option<&str>,
+        include_children: bool,
+        recorded_at: u64,
+    ) {
+        // Ensure any earlier background writes for this store have landed before
+        // inserting a tombstone so removal cannot be overtaken by a queued write.
+        self.flush_background();
+        self.core
+            .remove_record(layer, key, path, include_children, recorded_at);
+    }
+
+    fn query_latest_with_path(
+        &self,
+        layer: &str,
+        key: &str,
+        path: Option<&str>,
+        now: u64,
+    ) -> Option<(serde_json::Value, u64, Option<String>)> {
+        self.core.query_latest_with_path(layer, key, path, now)
+    }
+
+    fn query_history(&self, q: &HistoryQuery, now: u64) -> Vec<HistorySample> {
+        self.core.query_history(q, now)
+    }
+
+    fn discover_source_fields(&self, provider: &str, source_name: &str) -> Vec<String> {
+        self.core.discover_source_fields(provider, source_name)
+    }
+
+    fn prune_expired(&self, now: u64) {
+        self.core.prune_expired(now);
+    }
+
+    fn migrate_existing_on_open(&self) {
+        self.core.migrate_existing_on_open();
+    }
+}
+
+impl SqliteStoreCore {
     fn default_policy(&self) -> RetentionPolicy {
         RetentionPolicy {
             max_rows: self.config.max_rows,
@@ -916,6 +1084,61 @@ impl SqliteStore {
         Vec::new()
     }
 
+    fn discover_source_fields(&self, provider: &str, source_name: &str) -> Vec<String> {
+        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = match self.ensure_conn(&mut guard, false) {
+            Ok(Some(c)) => c,
+            Ok(None) => return Vec::new(),
+            Err(e) => {
+                warn!(
+                    "persisted sqlite {} ignored: {e}",
+                    self.config.path.display()
+                );
+                return Vec::new();
+            }
+        };
+        let mut stmt = match conn.prepare(
+            "SELECT DISTINCT key
+             FROM records
+             WHERE layer = 'comb:source'
+               AND source_name = ?1
+               AND deleted = 0",
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                warn!(
+                    "persisted sqlite {} query failed: {e}",
+                    self.config.path.display()
+                );
+                return Vec::new();
+            }
+        };
+        let rows = match stmt.query_map(rusqlite::params![source_name], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(r) => r,
+            Err(e) => {
+                warn!(
+                    "persisted sqlite {} query failed: {e}",
+                    self.config.path.display()
+                );
+                return Vec::new();
+            }
+        };
+        let mut fields = Vec::new();
+        for key in rows.flatten() {
+            if let Ok((head, rest)) = libbeachcomber::key::split_key(&key)
+                && head == provider
+                && !rest.is_empty()
+            {
+                fields.push(rest);
+            }
+        }
+        fields.sort();
+        fields.dedup();
+        fields
+    }
+
     fn prune_expired(&self, now: u64) {
         if !self.config.path.exists() {
             return;
@@ -928,11 +1151,13 @@ impl SqliteStore {
                 "DELETE FROM records WHERE expires IS NOT NULL AND expires <= ?1",
                 rusqlite::params![now_i64],
             )?;
-            // 2. `max_age` (`retain_until`) prunes old rows while preserving
-            //    the 1 most recent non-deleted row per `(layer, key, path, source_name)`.
+            // 2a. `max_age` (`retain_until`) prunes old live (`deleted = 0`) rows
+            //     while preserving the 1 most recent row per `(layer, key, path, source_name)`
+            //     when that latest row is live (`rn = 1 AND deleted = 0`).
             tx.execute(
                 "DELETE FROM records
-                 WHERE retain_until IS NOT NULL
+                 WHERE deleted = 0
+                   AND retain_until IS NOT NULL
                    AND retain_until < ?1
                    AND id NOT IN (
                        SELECT id FROM (
@@ -944,6 +1169,27 @@ impl SqliteStore {
                            FROM records
                        )
                        WHERE rn = 1 AND deleted = 0
+                   )",
+                rusqlite::params![now_i64],
+            )?;
+            // 2b. Prune expired tombstones (`deleted = 1`) only once no older live
+            //     row remains for the same `(layer, key, path, source_name)`, so a
+            //     shorter-retention tombstone can never be pruned while an older
+            //     longer-retention live row would be resurrected beneath it.
+            tx.execute(
+                "DELETE FROM records
+                 WHERE deleted = 1
+                   AND retain_until IS NOT NULL
+                   AND retain_until < ?1
+                   AND NOT EXISTS (
+                       SELECT 1 FROM records AS older
+                       WHERE older.layer = records.layer
+                         AND older.key = records.key
+                         AND older.path = records.path
+                         AND older.source_name = records.source_name
+                         AND older.deleted = 0
+                         AND (older.recorded_at < records.recorded_at
+                              OR (older.recorded_at = records.recorded_at AND older.id < records.id))
                    )",
                 rusqlite::params![now_i64],
             )?;
@@ -1173,22 +1419,28 @@ impl PersistManager {
         }
     }
 
-    /// Dispatch a write onto Tokio's blocking pool so async callers (sources,
-    /// memos) never block Tokio worker threads. Falls back to inline execution
-    /// if no Tokio runtime is active.
+    /// Stamp `recorded_at = now_ms()` on the caller thread and enqueue a write
+    /// onto the target store's bounded FIFO single-writer background thread so
+    /// async callers (sources, memos) never block Tokio worker threads and
+    /// consecutive writes land in strict submission order.
     pub fn write_in_background(
         self: &Arc<Self>,
         store: Option<String>,
         write: RecordWrite,
         policy: Option<RetentionPolicy>,
     ) {
-        let this = Arc::clone(self);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn_blocking(move || {
-                this.write(store.as_deref(), write, policy);
-            });
-        } else {
-            this.write(store.as_deref(), write, policy);
+        let recorded_at = now_ms();
+        if let Some(target) = self.resolve_store(store.as_deref()) {
+            target.enqueue_background(write, policy, recorded_at);
+        }
+    }
+
+    /// Block until all currently queued background writes across all stores
+    /// have been committed to SQLite.
+    #[cfg(test)]
+    pub fn flush_background(&self) {
+        for store in self.stores.values() {
+            store.flush_background();
         }
     }
 
@@ -1258,7 +1510,22 @@ impl PersistManager {
     /// Resolve the SQLite database path for a named store (used by
     /// `_.sql("store:<name>")`).
     pub fn store_path(&self, name: &str) -> Option<&Path> {
-        self.stores.get(name).map(|s| s.config.path.as_path())
+        self.stores.get(name).map(|s| s.config().path.as_path())
+    }
+
+    /// Discover persisted field names for `(provider, source_name)` recorded in
+    /// `store` (used for `ResultSpec::Whole` sources that have no static field
+    /// list).
+    pub fn discover_source_fields(
+        &self,
+        store: Option<&str>,
+        provider: &str,
+        source_name: &str,
+    ) -> Vec<String> {
+        let Some(target) = self.resolve_store(store) else {
+            return Vec::new();
+        };
+        target.discover_source_fields(provider, source_name)
     }
 
     /// Return the default retention policy for `store` (or the default store
@@ -2334,5 +2601,195 @@ mod tests {
             !default_db.exists(),
             "expiring history overlay must not create/touch default store"
         );
+    }
+
+    #[test]
+    fn prune_expired_preserves_tombstone_while_older_live_row_remains() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("history.db");
+        let stores = stores_map(vec![test_store_cfg(
+            "history",
+            db.clone(),
+            100,
+            MaxAge::Duration(std::time::Duration::from_secs(60)),
+            false,
+        )]);
+        let mgr = PersistManager::open(&stores, "history", None);
+        let t0 = now_ms();
+
+        // 1. Live row with unlimited retention (retain_until = NULL), followed by a
+        //    tombstone stamped with the store's finite 60s default max_age.
+        mgr.write_at(
+            Some("history"),
+            RecordWrite {
+                key: "svc.unlimited".into(),
+                path: None,
+                layer: "persist".into(),
+                source_name: String::new(),
+                data: Some(serde_json::json!("old-live")),
+                meta: None,
+                expires: None,
+                schema: 1,
+            },
+            Some(RetentionPolicy {
+                max_rows: 100,
+                max_age: MaxAge::Unlimited,
+                dedupe: false,
+            }),
+            t0,
+        );
+        mgr.resolve_store(Some("history")).unwrap().remove_record(
+            "persist",
+            "svc.unlimited",
+            None,
+            true,
+            t0 + 1_000,
+        );
+
+        // 2. Live row with finite 30s retention, followed by a tombstone with 60s retention.
+        mgr.write_at(
+            Some("history"),
+            RecordWrite {
+                key: "svc.finite".into(),
+                path: None,
+                layer: "persist".into(),
+                source_name: String::new(),
+                data: Some(serde_json::json!("short-live")),
+                meta: None,
+                expires: None,
+                schema: 1,
+            },
+            Some(RetentionPolicy {
+                max_rows: 100,
+                max_age: MaxAge::Duration(std::time::Duration::from_secs(30)),
+                dedupe: false,
+            }),
+            t0,
+        );
+        mgr.resolve_store(Some("history")).unwrap().remove_record(
+            "persist",
+            "svc.finite",
+            None,
+            true,
+            t0 + 1_000,
+        );
+
+        // Advance past both tombstones' retain_until (t0 + 61s) and prune.
+        mgr.prune_expired(t0 + 120_000);
+
+        // Unlimited-retention key must remain deleted (tombstone NOT pruned).
+        assert_eq!(
+            mgr.query_latest(Some("history"), "persist", "svc.unlimited", None),
+            None,
+            "tombstone must not be pruned while an older live row remains"
+        );
+        assert!(
+            mgr.load_all_overlays().is_empty(),
+            "deleted overlay must not resurrect after prune_expired"
+        );
+
+        // Finite-retention key had its older live row pruned first, so its expired
+        // tombstone was also cleanly removed in the same pass.
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let finite_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM records WHERE key = 'svc.finite'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            finite_rows, 0,
+            "expired tombstone with no remaining older live rows should be pruned"
+        );
+    }
+
+    #[test]
+    fn write_in_background_preserves_fifo_order() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("history.db");
+        let stores = stores_map(vec![test_store_cfg(
+            "history",
+            db,
+            100,
+            MaxAge::Unlimited,
+            false,
+        )]);
+        let mgr = Arc::new(PersistManager::open(&stores, "history", None));
+
+        for i in 0..25 {
+            mgr.write_in_background(
+                Some("history".to_string()),
+                RecordWrite {
+                    key: "seq.n".into(),
+                    path: None,
+                    layer: "comb:source".into(),
+                    source_name: "s".into(),
+                    data: Some(serde_json::json!(i)),
+                    meta: None,
+                    expires: None,
+                    schema: 1,
+                },
+                None,
+            );
+        }
+        mgr.flush_background();
+
+        let rows = mgr.query_history(&HistoryQuery {
+            key: "seq.n".into(),
+            path: None,
+            layer: Some("comb:source".into()),
+            source_name: None,
+            store: Some("history".into()),
+            limit: 50,
+            since_ms: None,
+            until_ms: None,
+        });
+        assert_eq!(rows.len(), 25);
+        let values: Vec<i64> = rows.iter().map(|r| r.value.as_i64().unwrap()).collect();
+        let expected: Vec<i64> = (0..25).rev().collect();
+        assert_eq!(
+            values, expected,
+            "background writes must land in strict FIFO order"
+        );
+    }
+
+    #[test]
+    fn discover_source_fields_scopes_to_provider_and_source() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("history.db");
+        let stores = stores_map(vec![test_store_cfg(
+            "history",
+            db,
+            100,
+            MaxAge::Unlimited,
+            false,
+        )]);
+        let mgr = PersistManager::open(&stores, "history", None);
+
+        for (key, source_name) in [
+            ("alpha.cpu", "whole"),
+            ("alpha.mem", "whole"),
+            ("alpha.other", "different"),
+            ("beta.cpu", "whole"),
+        ] {
+            mgr.write(
+                Some("history"),
+                RecordWrite {
+                    key: key.into(),
+                    path: None,
+                    layer: "comb:source".into(),
+                    source_name: source_name.into(),
+                    data: Some(serde_json::json!(1)),
+                    meta: None,
+                    expires: None,
+                    schema: 1,
+                },
+                None,
+            );
+        }
+
+        let fields = mgr.discover_source_fields(Some("history"), "alpha", "whole");
+        assert_eq!(fields, vec!["cpu".to_string(), "mem".to_string()]);
     }
 }

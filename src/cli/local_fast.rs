@@ -59,6 +59,8 @@ const DISALLOWED_CALLS: &[&str] = &[
     "cache",
     "log",
     "fail",
+    "history",
+    "persist",
 ];
 
 fn has_ident(src: &str, name: &str) -> bool {
@@ -112,6 +114,13 @@ fn provider_has_enable_gate(table: &toml::Table) -> bool {
         Some(toml::Value::Boolean(true)) => false,
         Some(_) => true,
     }
+}
+
+fn source_has_persist(proto: Option<&toml::Table>, stbl: &toml::Table) -> bool {
+    let effective = stbl
+        .get("persist")
+        .or_else(|| proto.and_then(|u| u.get("persist")));
+    matches!(effective, Some(v) if *v != toml::Value::Boolean(false))
 }
 
 /// Extract the inner expression if `src` is a single `{{ expr }}` tag (so we
@@ -207,10 +216,8 @@ impl LocalIndex {
                 let Some(sources) = ptbl.get("sources").and_then(toml::Value::as_table) else {
                     continue;
                 };
-                let proto_has_root = sources
-                    .get("_")
-                    .and_then(toml::Value::as_table)
-                    .is_some_and(|u| u.contains_key("root"));
+                let proto = sources.get("_").and_then(toml::Value::as_table);
+                let proto_has_root = proto.is_some_and(|u| u.contains_key("root"));
                 for (sname, sval) in sources {
                     if sname == "_" {
                         continue;
@@ -218,7 +225,7 @@ impl LocalIndex {
                     let Some(stbl) = sval.as_table() else {
                         continue;
                     };
-                    if provider_has_enable_gate(stbl) {
+                    if provider_has_enable_gate(stbl) || source_has_persist(proto, stbl) {
                         continue;
                     }
                     let Some(data) = stbl.get("data").and_then(toml::Value::as_str) else {
@@ -484,6 +491,91 @@ mod tests {
         eprintln!(
             "precompiled local_fast git.branch: {iters} calls in {:?} ({per_call_us:.2} µs/call), val={first:?}",
             elapsed
+        );
+    }
+
+    #[test]
+    fn local_fast_excludes_persisted_sources_and_history_or_persist_calls() {
+        let cfg = crate::config::Config::from_toml(
+            r#"
+[daemon.providers.plain.sources.s]
+data = "{{ 'a' }}"
+result.ok = "{{ data }}"
+
+[daemon.providers.direct_persist.sources.s]
+persist = true
+data = "{{ 'a' }}"
+result.val = "{{ data }}"
+
+[daemon.providers.named_persist.sources.s]
+persist = "history"
+data = "{{ 'a' }}"
+result.val = "{{ data }}"
+
+[daemon.providers.proto_persist.sources._]
+persist = true
+
+[daemon.providers.proto_persist.sources.inherited]
+data = "{{ 'a' }}"
+result.a = "{{ data }}"
+
+[daemon.providers.proto_persist.sources.opted_out]
+persist = false
+data = "{{ 'a' }}"
+result.b = "{{ data }}"
+
+[daemon.providers.filter_persist.sources.s]
+data = "{{ 'a' }}"
+result.val = "{{ data | persist('history') }}"
+
+[client.providers.tpl.template]
+hist = "{{ _.history('plain.ok') }}"
+ok = "{{ 'hello' }}"
+"#,
+        );
+        let index = LocalIndex::build(&cfg);
+
+        assert!(
+            index.entries.contains_key(&("plain".into(), "ok".into())),
+            "plain pure-file source should remain client-local eligible"
+        );
+        assert!(
+            !index
+                .entries
+                .contains_key(&("direct_persist".into(), "val".into())),
+            "source with persist = true must not use local fast path"
+        );
+        assert!(
+            !index
+                .entries
+                .contains_key(&("named_persist".into(), "val".into())),
+            "source with persist = 'history' must not use local fast path"
+        );
+        assert!(
+            !index
+                .entries
+                .contains_key(&("proto_persist".into(), "a".into())),
+            "source inheriting sources._.persist must not use local fast path"
+        );
+        assert!(
+            index
+                .entries
+                .contains_key(&("proto_persist".into(), "b".into())),
+            "source overriding persist = false may remain client-local eligible"
+        );
+        assert!(
+            !index
+                .entries
+                .contains_key(&("filter_persist".into(), "val".into())),
+            "source calling persist() filter must not use local fast path"
+        );
+        assert!(
+            !index.entries.contains_key(&("tpl".into(), "hist".into())),
+            "template calling _.history() must not use local fast path"
+        );
+        assert!(
+            index.entries.contains_key(&("tpl".into(), "ok".into())),
+            "pure client template should remain client-local eligible"
         );
     }
 }

@@ -509,27 +509,24 @@ async fn attach_latest_layers(
         return;
     }
 
-    let fields: Vec<String> = registry
-        .provider_metadata(&plan.provider)
-        .map(|meta| {
-            let mut seen = Vec::new();
+    let found = tokio::task::spawn_blocking(move || {
+        let mut fields = Vec::new();
+        if let Some(meta) = reg.provider_metadata(&prov) {
             for sm in &meta.sources {
-                if let Some(source) = registry.source(&plan.provider, &sm.name) {
-                    for f in source.persisted_fields() {
-                        if !seen.contains(&f) {
-                            seen.push(f);
+                if let Some(source) = reg.source(&prov, &sm.name) {
+                    for f in super::history::source_persisted_fields(
+                        &mgr,
+                        source.as_ref(),
+                        &prov,
+                        &sm.name,
+                    ) {
+                        if !fields.contains(&f) {
+                            fields.push(f);
                         }
                     }
                 }
             }
-            seen
-        })
-        .unwrap_or_default();
-    if fields.is_empty() {
-        return;
-    }
-
-    let found = tokio::task::spawn_blocking(move || {
+        }
         fields
             .into_iter()
             .filter_map(|f| {

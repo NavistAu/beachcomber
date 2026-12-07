@@ -664,6 +664,14 @@ impl Cache {
         entry.sources.get(source_name).cloned()
     }
 
+    /// Whether a live [`CacheSourceEntry`] exists in RAM for `(provider, path, source_name)`.
+    pub fn has_source(&self, provider: &str, path: Option<&str>, source_name: &str) -> bool {
+        let key = make_cache_key(provider, path);
+        self.entries
+            .get(&key)
+            .is_some_and(|entry| entry.sources.contains_key(source_name))
+    }
+
     /// The keys stored beside the record at `tail` of `provider`'s entry `at`,
     /// written by `label`: `poll`, `watch` and `decay` as its writer stored
     /// them. A Source stores them per top-level field; a put stores them at

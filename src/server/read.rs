@@ -249,10 +249,13 @@ pub(super) async fn start_for_read(
     let has_latest_fallback = if matches!(want, Want::Cold) && !read.force && source.has_persist() {
         if let Some(mgr) = cache.persist_manager() {
             let reg = Arc::clone(registry);
+            let src = Arc::clone(&source);
             let prov = provider.to_string();
-            let fields = source.persisted_fields();
+            let sname = source_name.to_string();
             let dir = root.map(str::to_string);
             tokio::task::spawn_blocking(move || {
+                let fields =
+                    super::history::source_persisted_fields(&mgr, src.as_ref(), &prov, &sname);
                 fields.iter().any(|f| {
                     super::history::query_latest_field(&mgr, &reg, &prov, f, dir.as_deref())
                         .is_some()
@@ -820,47 +823,78 @@ pub(super) async fn handle_get(
     }
     let mut response = resolve_halves(&merged, &plan.target, half);
     // `:comb:latest` fallback on cold miss / decay eviction / initial Source failure.
-    // Warm reads with data already present in memory never touch SQLite.
+    // Warm reads whose owning Source(s) already have a live `CacheSourceEntry` in RAM
+    // treat missing fields as legitimately absent and never touch SQLite.
     if matches!(
         plan.layers,
         crate::cache::Layers::All | crate::cache::Layers::Comb
     ) && super::history::provider_has_persist(registry, provider_name)
         && let Some(mgr) = cache.persist_manager()
     {
-        if response.data.is_none() {
-            let reg = Arc::clone(registry);
-            let prov = provider_name.to_string();
-            let tpath = plan.target.path.clone();
-            let dir = plan.requested_path.address().map(str::to_string);
-            if let Ok(Some((val, recorded_at))) = tokio::task::spawn_blocking(move || {
-                super::history::query_latest_for_target(&mgr, &reg, &prov, &tpath, dir.as_deref())
+        let source_is_warm = |sname: &str| {
+            visited.iter().any(|inst| {
+                inst.source == sname && cache.has_source(provider_name, inst.root.address(), sname)
             })
-            .await
-            {
-                response.data = Some(val);
-                response.age_ms = Some(u128::from(
-                    crate::persist::now_ms().saturating_sub(recorded_at),
-                ));
-            }
-        } else if !plan.target.is_field()
-            && let Some(serde_json::Value::Object(ref mut map)) = response.data
-        {
-            let missing_fields: Vec<String> = registry
-                .provider_metadata(provider_name)
-                .map(|meta| {
-                    meta.sources
-                        .iter()
-                        .filter_map(|sm| registry.source(provider_name, &sm.name))
-                        .flat_map(|s| s.persisted_fields())
-                        .filter(|f| !map.contains_key(f))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !missing_fields.is_empty() {
+        };
+        let cold_persisted_sources: Vec<String> = demanded
+            .iter()
+            .filter(|sname| {
+                registry
+                    .source(provider_name, sname)
+                    .is_some_and(|s| s.has_persist())
+                    && !source_is_warm(sname)
+            })
+            .cloned()
+            .collect();
+
+        if !cold_persisted_sources.is_empty() {
+            if plan.target.is_field() {
+                if response.data.is_none() {
+                    let reg = Arc::clone(registry);
+                    let prov = provider_name.to_string();
+                    let tpath = plan.target.path.clone();
+                    let dir = plan.requested_path.address().map(str::to_string);
+                    if let Ok(Some((val, recorded_at))) = tokio::task::spawn_blocking(move || {
+                        super::history::query_latest_for_target(
+                            &mgr,
+                            &reg,
+                            &prov,
+                            &tpath,
+                            dir.as_deref(),
+                        )
+                    })
+                    .await
+                    {
+                        response.data = Some(val);
+                        response.age_ms = Some(u128::from(
+                            crate::persist::now_ms().saturating_sub(recorded_at),
+                        ));
+                    }
+                }
+            } else {
+                let existing_keys: std::collections::HashSet<String> = match &response.data {
+                    Some(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
+                    _ => std::collections::HashSet::new(),
+                };
                 let reg = Arc::clone(registry);
                 let prov = provider_name.to_string();
                 let dir = plan.requested_path.address().map(str::to_string);
                 if let Ok(found) = tokio::task::spawn_blocking(move || {
+                    let mut missing_fields = Vec::new();
+                    for sname in &cold_persisted_sources {
+                        if let Some(source) = reg.source(&prov, sname) {
+                            for f in super::history::source_persisted_fields(
+                                &mgr,
+                                source.as_ref(),
+                                &prov,
+                                sname,
+                            ) {
+                                if !existing_keys.contains(&f) && !missing_fields.contains(&f) {
+                                    missing_fields.push(f);
+                                }
+                            }
+                        }
+                    }
                     missing_fields
                         .into_iter()
                         .filter_map(|f| {
@@ -871,14 +905,30 @@ pub(super) async fn handle_get(
                                 &f,
                                 dir.as_deref(),
                             )
-                            .map(|(v, _)| (f, v))
+                            .map(|(v, at)| (f, v, at))
                         })
                         .collect::<Vec<_>>()
                 })
                 .await
+                    && !found.is_empty()
                 {
-                    for (f, v) in found {
-                        map.entry(f).or_insert(v);
+                    if response.data.is_none() {
+                        let mut obj = serde_json::Map::new();
+                        let mut oldest_recorded_at: Option<u64> = None;
+                        for (f, v, at) in found {
+                            obj.insert(f, v);
+                            oldest_recorded_at =
+                                Some(oldest_recorded_at.map_or(at, |prev| prev.min(at)));
+                        }
+                        response.data = Some(serde_json::Value::Object(obj));
+                        response.age_ms = Some(u128::from(
+                            crate::persist::now_ms()
+                                .saturating_sub(oldest_recorded_at.unwrap_or(0)),
+                        ));
+                    } else if let Some(serde_json::Value::Object(ref mut map)) = response.data {
+                        for (f, v, _) in found {
+                            map.entry(f).or_insert(v);
+                        }
                     }
                 }
             }
