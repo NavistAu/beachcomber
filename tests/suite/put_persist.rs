@@ -35,9 +35,24 @@ impl Home {
         self.home.join(".cache/beachcomber/persist.db")
     }
 
+    fn manager(&self) -> beachcomber::persist::PersistManager {
+        let mut stores = std::collections::BTreeMap::new();
+        stores.insert(
+            "default".to_string(),
+            beachcomber::config::ResolvedStoreConfig {
+                name: "default".to_string(),
+                path: self.file(),
+                max_rows: 1,
+                max_age: beachcomber::config::MaxAge::Unlimited,
+                dedupe: false,
+            },
+        );
+        beachcomber::persist::PersistManager::open(&stores, "default", None)
+    }
+
     fn entries(&self) -> Vec<Value> {
-        let store = beachcomber::persist::SqlitePersistStore::new(self.file());
-        beachcomber::persist::PersistStore::load_all(&store)
+        self.manager()
+            .load_all_overlays()
             .into_iter()
             .map(|e| serde_json::to_value(e).unwrap())
             .collect()
@@ -86,17 +101,25 @@ fn a_persisted_ttl_put_comes_back_with_its_remaining_time_unless_it_expired() {
     }
     // The daemon is down: one entry's expiry passes, the other's is 100s away.
     let now = beachcomber::persist::now_ms();
-    let store = beachcomber::persist::SqlitePersistStore::new(h.file());
-    let updated: Vec<beachcomber::persist::Persisted> =
-        beachcomber::persist::PersistStore::load_all(&store)
-            .into_iter()
-            .map(|mut e| {
-                let left: i64 = if e.key == "t.dead" { -1_000 } else { 100_000 };
-                e.expires = Some((now as i64 + left) as u64);
-                e
-            })
-            .collect();
-    beachcomber::persist::PersistStore::save_all(&store, &updated);
+    let mgr = h.manager();
+    for mut e in mgr.load_all_overlays() {
+        let left: i64 = if e.key == "t.dead" { -1_000 } else { 100_000 };
+        e.expires = Some((now as i64 + left) as u64);
+        mgr.write(
+            None,
+            beachcomber::persist::RecordWrite {
+                key: e.key,
+                path: e.path,
+                layer: "persist".to_string(),
+                source_name: String::new(),
+                data: Some(e.data),
+                meta: None,
+                expires: e.expires,
+                schema: e.schema,
+            },
+            None,
+        );
+    }
 
     let d = h.daemon();
     assert_eq!(get(&d, "t.dead", None), None);
