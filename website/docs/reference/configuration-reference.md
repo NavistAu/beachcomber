@@ -191,29 +191,26 @@ template_fuel = 1000000
 
 Persistence is backed exclusively by **bundled SQLite** (`rusqlite`, WAL mode, zero external runtime dependencies). On first startup, any legacy `~/.cache/beachcomber/puts.json` (or early-0.12 `persisted_puts` table) is automatically migrated into the `records` table of `persist.db`.
 
-Top-level `[daemon.persist]` sets global defaults:
+Top-level `[daemon.persist]` sets optional defaults inherited by `default` and custom stores (the built-in `history` store has its own independent defaults below and does not inherit top-level `[daemon.persist]`):
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `path` | path (`~/` expanded) | `$XDG_CACHE_HOME/beachcomber/persist.db` | Optional path override for the `default` store |
 | `default_store` | string | `"default"` | Store targeted by `comb persist` and `\| persist()` when no store name is given |
-| `max_rows` | integer (`0` = unlimited) | `1000` | Default per-`(key, path, layer)` row cap for history stores |
-| `max_age` | duration (`ms`/`s`/`m`/`h`/`d`/`w`/`y`) or `"unlimited"` | `"7d"` | Default age retention for history stores |
-| `dedupe` | bool | `true` | Insert only when the value differs from the previous row |
+| `max_rows` | integer (`0` = unlimited) | unset (`default`/custom stores default to `1`) | Optional per-`(key, path, layer)` row cap override for `default` and custom stores |
+| `max_age` | duration (`ms`/`s`/`m`/`h`/`d`/`w`/`y`) or `"unlimited"` | unset (`default`/custom stores default to `"unlimited"`) | Optional age retention override for `default` and custom stores |
+| `dedupe` | bool | unset (`default`/custom stores default to `false`) | Optional deduplication override for `default` and custom stores |
 
 Named stores live under `[daemon.persist.stores.<name>]` and each accept `path`, `max_rows`, `max_age`, and `dedupe`. Two built-in stores are always defined unless overridden:
 
-- **`default`** (`<cache_dir>/persist.db`, `max_rows = 1`): single-value KV store backing `comb persist` (unless `--store` is set) and warm-start `\| persist()`.
-- **`history`** (`<cache_dir>/history.db`, `max_rows = 1000`, `max_age = "7d"`, `dedupe = true`): rolling append store used by shipped history-enabled Sources (such as `battery`) and available to any Source, memoised template, or `comb persist --store history`.
+- **`default`** (`<cache_dir>/persist.db`, `max_rows = 1`, `max_age = "unlimited"`, `dedupe = false`): single-value KV store backing `comb persist` (unless `--store` is set) and warm-start `\| persist()`.
+- **`history`** (`<cache_dir>/history.db`, `max_rows = 1000`, `max_age = "7d"`, `dedupe = true`): rolling append store with its own independent defaults, used by shipped history-enabled Sources (such as `battery`) and available to any Source, memoised template, or `comb persist --store history`.
 
 Retention enforces both `max_rows` (when `> 0`) and `max_age` (when not `"unlimited"`), while **always preserving the single latest non-deleted row** per `(layer, key, path, source_name)` past `max_age` (unless expired by an explicit `--ttl`), so `:comb:latest` is never wiped for infrequently changing Sources.
 
 ```toml
 [daemon.persist]
 default_store = "default"
-max_age = "7d"
-max_rows = 1000
-dedupe = true
 
 [daemon.persist.stores.default]
 path = "~/.cache/beachcomber/persist.db"

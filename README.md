@@ -742,20 +742,17 @@ timeout = "10s"
 # max_history_rows = 10000       # hard row cap for history queries (≥ 1)
 
 # [daemon.persist]               # bundled SQLite (WAL mode); legacy puts.json auto-migrated
-# default_store = "default"
-# max_age = "7d"                 # default retention for history stores (ms/s/m/h/d/w/y or "unlimited")
-# max_rows = 1000                # per-(key, path, layer) cap (0 = unlimited)
-# dedupe = true                  # insert only when value changes
+# default_store = "default"      # top-level max_rows/max_age/dedupe are optional overrides for default/custom stores
 #
 # [daemon.persist.stores.default]
 # path = "~/.cache/beachcomber/persist.db"
-# max_rows = 1                   # single-value KV semantics
+# max_rows = 1                   # single-value KV defaults: max_rows=1, max_age="unlimited", dedupe=false
 #
 # [daemon.persist.stores.history]
 # path = "~/.cache/beachcomber/history.db"
-# max_rows = 1000
-# max_age = "7d"
-# dedupe = true
+# max_rows = 1000                # built-in history defaults (independent of top-level [daemon.persist])
+# max_age = "7d"                 # duration (ms/s/m/h/d/w/y) or "unlimited"
+# dedupe = true                  # insert only when value changes
 
 # [daemon.secrets]
 # env_prefix = "COMB_SECRET_"    # harvested & scrubbed from std::env at startup

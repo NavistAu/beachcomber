@@ -121,20 +121,21 @@ comb get kv.version                          # 1.2.3
 
 ## Keeping a value across a restart
 
-`--persist` asks the daemon to keep a put when it restarts. It writes the put to
-`$XDG_CACHE_HOME/beachcomber/puts.json` (`~/.cache/beachcomber/puts.json` by default) and puts it again when it starts.
-A put with a ttl comes back with the time it has left, and not at all once that has run out:
+`comb persist` writes a durable `:persist` entry to the bundled SQLite store (`$XDG_CACHE_HOME/beachcomber/persist.db`
+by default, or a named store via `--store <name>`) and replays it when the daemon starts. A persisted entry with a
+`--ttl` comes back with the time it has left, and not at all once that has run out:
 
 ```sh
-comb put --global --persist editor '{"theme":"dark"}'
-comb kill && comb get editor.theme      # dark: the daemon that started put it again
+comb persist --global editor '{"theme":"dark"}'
+comb kill && comb get editor.theme      # dark: the daemon that started replayed it
 ```
 
-The latest put to an address decides: a put there without `--persist`, `null`, or the ttl running out drops the kept
-copy. `comb get editor:cache.theme.persist` is `true` while it is kept.
+An ephemeral `comb put` at the same address shadows `:persist` without deleting it; removing `:put` (`comb rm editor:put`)
+exposes `:persist` again, while `comb rm editor` (or `comb rm editor:persist`) removes the persisted entry.
+`comb get editor:cache.theme.persist` is `true` while the answering layer is `:persist`.
 
-This is best effort, not a guarantee. The file is in the cache directory, which the system or you may clear at any time,
-and a value can be lost. Use it for convenience, not for data you cannot recreate.
+This is best effort, not a guarantee. The default database lives in the cache directory, which the system or you may
+clear at any time, so use it for convenience rather than data you cannot recreate.
 
 ## Lifetime
 
