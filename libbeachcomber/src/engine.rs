@@ -64,6 +64,10 @@ pub struct EngineCtx {
     /// trusted: its acting calls (`exec`, `execa`, `url`, `plugin`, a `listening` probe of
     /// another host) fail naming it. Set per leaf, as `origin` is, or per Source.
     pub untrusted: std::sync::Mutex<Option<String>>,
+    /// Optional host hooks for template functions such as `_.history()`.
+    pub host: Option<Arc<dyn crate::library::host::Host>>,
+    /// Persist directive recorded by `| persist(...)` during a render.
+    pub persist: std::sync::Mutex<Option<crate::library::memo::PersistDirective>>,
 }
 
 /// A render with nothing: no environment, no directory, no `exec`, the clock
@@ -83,6 +87,8 @@ impl Default for EngineCtx {
             network: false,
             net: Default::default(),
             untrusted: Default::default(),
+            host: None,
+            persist: Default::default(),
         }
     }
 }
@@ -160,6 +166,33 @@ impl EngineCtx {
     /// How many colours the render's terminal shows, from its `env`.
     pub fn depth(&self) -> crate::term::Depth {
         crate::term::Depth::read(|k| self.var(k).unwrap_or(""))
+    }
+
+    /// Take the `PersistDirective` recorded during this render, if any.
+    pub fn take_persist(&self) -> Option<crate::library::memo::PersistDirective> {
+        self.persist
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
+
+    /// Read a clone of the `PersistDirective` recorded during this render, if any.
+    pub fn persist_directive(&self) -> Option<crate::library::memo::PersistDirective> {
+        self.persist
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Record a `PersistDirective` on this render context.
+    pub fn set_persist(
+        &self,
+        directive: crate::library::memo::PersistDirective,
+    ) -> Option<crate::library::memo::PersistDirective> {
+        self.persist
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(directive)
     }
 }
 

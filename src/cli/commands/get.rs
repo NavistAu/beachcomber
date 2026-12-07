@@ -58,6 +58,7 @@ pub fn run_get(
     path: Option<&str>,
     format: Format,
     force: bool,
+    fresh: bool,
     wait: libbeachcomber::Wait,
     style: crate::cli::style::Style,
     verbose: u8,
@@ -85,6 +86,42 @@ pub fn run_get(
             }
         }
     }
+    // Client-local fast path for pure-file / pure-env keys when no daemon
+    // overlay marker exists for their provider (zero Unix-socket I/O).
+    if put.is_none()
+        && verbose == 0
+        && !force
+        && wait.is_budget()
+        && let Format::Preset(preset) = format
+        && let Some(val_fmt) = preset.value_format()
+    {
+        let env = crate::cli::shell_env();
+        if let Some(values) = crate::cli::local_fast::try_eval_local(
+            &daemon.socket.0,
+            keys,
+            path,
+            libbeachcomber::env::Vars::vars(&env),
+        ) {
+            let slots: Vec<(&str, Option<&Value>)> = keys
+                .iter()
+                .zip(values.iter())
+                .map(|(k, v)| (k.as_str(), v.as_ref()))
+                .collect();
+            let out = match slots.as_slice() {
+                [(key, value)] => render_value_in(key, *value, val_fmt, &style.tree()),
+                many => render_values_in(many, val_fmt, &style.tree()),
+            };
+            print!("{out}");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let any_hit = values.iter().any(Option::is_some);
+            return if any_hit {
+                Outcome::Done
+            } else {
+                Outcome::Miss
+            };
+        }
+    }
+
     // `comb` always requires the daemon (design §2), a key whose answer needs
     // no request (`env.HOME`) included.
     let socket_path = match crate::cli::connect::connect(daemon) {
@@ -140,6 +177,8 @@ pub fn run_get(
     let mut outcome = Outcome::Done;
     let level = super::verbose::level(verbose);
     session.set_log(level);
+    session.set_physical(path.is_some_and(|p| p == cwd && !cwd.is_empty()));
+    session.set_fresh(fresh);
     if let Some(level) = level {
         super::verbose::trace_client(level);
     }
@@ -215,6 +254,8 @@ pub fn run_get(
     }
     if level.is_some() {
         session.set_log(None);
+        session.set_physical(false);
+        session.set_fresh(false);
         let defs = (verbose >= 2).then(|| super::verbose::Defs::of((daemon.config)()));
         let metas: Vec<Meta<'_>> = reads
             .into_iter()

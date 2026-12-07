@@ -201,11 +201,12 @@ fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<Strin
 }
 
 /// The acting calls in a line: what runs a program (`exec`, `execa`), sends data out (`url`, a
-/// `listening` probe of another host) or runs a library's code (`plugin`). What a project file
-/// may not do until it is trusted, and what a review marks.
+/// `listening` probe of another host), runs a library's code (`plugin`), queries SQL (`sql`), or
+/// writes to a persist store (`persist`). What a project file may not do until it is trusted, and
+/// what a review marks.
 pub fn acting_calls(text: &str) -> Vec<&'static str> {
     let mut found = Vec::new();
-    for name in ["execa", "exec", "url", "plugin"] {
+    for name in ["execa", "exec", "url", "plugin", "sql", "persist"] {
         if calls(text, name) {
             found.push(name);
         }

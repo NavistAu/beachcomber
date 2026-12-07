@@ -16,28 +16,43 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-/// Load the persisted puts in `file` and put each again, before the socket is
-/// served, with the ttl it has left; one that has expired is gone. A put the
-/// daemon now refuses is logged and dropped. Best effort: a missing file is
-/// nothing to replay, an unreadable or invalid one a warning
-/// ([`crate::persist::PutStore::open`]).
-async fn replay_persisted_puts(
+/// Open the unified [`crate::persist::PersistManager`], replay persisted `:persist`
+/// overlays and `:eval:memo` entries before the socket is served, and return the
+/// shared manager so the daemon can schedule periodic retention pruning.
+async fn init_persistence(
     cache: &Arc<Cache>,
     registry: &RegistryHandle,
     scheduler: &crate::scheduler::SchedulerHandle,
-    file: PathBuf,
-) {
-    let (store, entries) = crate::persist::PutStore::open(file);
+    config: &Config,
+    puts_file: PathBuf,
+) -> Arc<crate::persist::PersistManager> {
+    let legacy_json = puts_file.parent().map(|d| d.join("puts.json"));
+    let manager = match config.resolved_persist_stores() {
+        Ok(stores) => Arc::new(crate::persist::PersistManager::open(
+            &stores,
+            config.default_persist_store_name(),
+            legacy_json.as_deref(),
+        )),
+        Err(errs) => {
+            for e in errs {
+                warn!("persist store config error: {e}");
+            }
+            let (store, _) = crate::persist::PutStore::open_sqlite(puts_file);
+            Arc::clone(store.manager())
+        }
+    };
+
+    let (store, entries) = crate::persist::PutStore::from_arc_with_stores(Arc::clone(&manager));
     cache.set_put_store(store);
     let registry = registry.current();
     let now = crate::persist::now_ms();
-    for entry in entries {
+    for (origin_store, entry) in entries {
         let ttl = match entry.remaining_secs(now) {
             None => None,
             Some(Some(left)) => Some(format!("{left}s")),
             Some(None) => continue,
         };
-        let replayed = crate::server::put(
+        let replayed = crate::server::put_replay(
             cache,
             &registry,
             scheduler,
@@ -45,7 +60,7 @@ async fn replay_persisted_puts(
             &entry.data,
             ttl.as_deref(),
             entry.path.as_deref(),
-            true,
+            Some(origin_store.as_str()),
         )
         .await;
         if !replayed.ok {
@@ -56,6 +71,114 @@ async fn replay_persisted_puts(
             );
         }
     }
+
+    // Replay persisted `:eval:memo` entries from all stores.
+    for memo in manager.load_all_memos() {
+        let Ok((provider, field)) = libbeachcomber::key::split_key(&memo.key) else {
+            continue;
+        };
+        if field.is_empty() {
+            continue;
+        }
+        let hash = memo
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("hash"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if hash.len() != 16 {
+            continue;
+        }
+        let watch: Vec<String> = memo
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("watch"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let expired = memo.expires.is_some_and(|exp| now >= exp);
+        let ttl_secs = memo.expires.and_then(|exp| {
+            exp.checked_sub(now)
+                .filter(|&ms| ms > 0)
+                .map(|ms| ms.div_ceil(1000))
+        });
+        let watch_stamps = memo
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("watch_stamps"))
+            .and_then(|v| v.as_object());
+        let watch_changed = watch.iter().any(|p| {
+            if let Some(stored) = watch_stamps.and_then(|m| m.get(p)).and_then(|v| v.as_str()) {
+                crate::cache::watch_stamp_hex(p) != stored
+            } else {
+                match std::fs::metadata(p) {
+                    Err(_) => true,
+                    Ok(md) => md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .is_some_and(|d| d.as_millis() as u64 > memo.recorded_at),
+                }
+            }
+        });
+        let write = crate::cache::MemoWrite {
+            data: memo
+                .data
+                .as_ref()
+                .and_then(crate::provider::Value::from_json),
+            hash,
+            watch: watch.clone(),
+            ttl_secs,
+            log: Vec::new(),
+        };
+        cache.write_memo(provider, memo.path.as_deref(), &field, write);
+        if expired || watch_changed {
+            cache.mark_memo_stale(provider, memo.path.as_deref(), &field);
+        }
+        if watch_changed {
+            cache.drop_memo_hash(provider, memo.path.as_deref(), &field);
+        }
+        scheduler
+            .send(SchedulerMessage::MemoWritten {
+                provider: provider.to_string(),
+                path: memo.path,
+                node: field,
+                ttl_secs,
+                watch,
+            })
+            .await;
+    }
+
+    manager
+}
+
+/// Periodic retention pruning every 10 minutes (`retain_until` + explicit `expires`).
+fn spawn_persist_prune(
+    manager: Arc<crate::persist::PersistManager>,
+    cancel: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10 * 60));
+        // Skip immediate startup tick; prune every 10 minutes thereafter.
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = interval.tick() => {
+                    let mgr = Arc::clone(&manager);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        mgr.prune_expired(crate::persist::now_ms());
+                    })
+                    .await;
+                }
+            }
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +304,7 @@ async fn run_daemon_with_cancel(
 ) {
     let watchers = Arc::new(WatcherRegistry::new());
     let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    cache.set_overlay_dir(crate::cache::overlay_dir_for_socket(&socket_path));
     // The daemon's own environment: what every config Source's lines see as
     // `env`, and what its commands inherit. Inside a running runtime nothing
     // may set it, so the env file is already in it: `comb daemon` loaded it
@@ -247,9 +371,12 @@ async fn run_daemon_with_cancel(
     let scheduler_handle = handle.clone();
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
 
-    if let Some(file) = config.puts_file() {
-        replay_persisted_puts(&cache, &registry, &handle, file.to_path_buf()).await;
-    }
+    let persist_prune_task = if let Some(file) = config.puts_file() {
+        let mgr = init_persistence(&cache, &registry, &handle, &config, file.to_path_buf()).await;
+        Some(spawn_persist_prune(mgr, cancel.clone()))
+    } else {
+        None
+    };
 
     // Start watchdog if configured.
     let watchdog_task = spawn_watchdog(&config, heartbeat, cancel.clone());
@@ -297,6 +424,9 @@ async fn run_daemon_with_cancel(
     }
 
     if let Some(task) = watchdog_task {
+        task.abort();
+    }
+    if let Some(task) = persist_prune_task {
         task.abort();
     }
     gate_task.abort();

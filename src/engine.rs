@@ -171,13 +171,30 @@ const LIBRARY_EXT: &str = if cfg!(target_os = "macos") {
 };
 
 /// libbeachcomber's engine environment plus the daemon-only functions:
-/// `_.url(address, method='GET', headers={}, body=none, timeout='10s')` and
-/// `_.plugin(name, symbol, args...)`.
+/// `_.url(address, method='GET', headers={}, body=none, timeout='10s')`,
+/// `_.plugin(name, symbol, args...)`, and `_.secret(name)`.
 ///
-/// Both block: `url` until the response or `timeout`, `plugin` for as long
-/// as the library takes. A render through this environment must run on a
+/// All block as needed. A render through this environment must run on a
 /// blocking thread. `plugin` expands a `~` by the render's `HOME`.
 pub fn daemon_engine_env(plugins: Arc<PluginSet>) -> Environment<'static> {
+    daemon_engine_env_with_secrets(plugins, Arc::new(crate::secrets::SecretManager::default()))
+}
+
+/// [`daemon_engine_env`] backed by a specific [`crate::secrets::SecretManager`].
+pub fn daemon_engine_env_with_secrets(
+    plugins: Arc<PluginSet>,
+    secrets: Arc<crate::secrets::SecretManager>,
+) -> Environment<'static> {
+    daemon_engine_env_with_persist(plugins, secrets, None)
+}
+
+/// [`daemon_engine_env_with_secrets`] with an optional [`crate::persist::PersistManager`]
+/// so `_.sql("store:<name>", ...)` can resolve named persist stores read-only.
+pub fn daemon_engine_env_with_persist(
+    plugins: Arc<PluginSet>,
+    secrets: Arc<crate::secrets::SecretManager>,
+    persist: Option<Arc<crate::persist::PersistManager>>,
+) -> Environment<'static> {
     let mut jinja = engine_env();
     jinja.add_function("url", url);
     jinja.add_function(
@@ -202,6 +219,140 @@ pub fn daemon_engine_env(plugins: Arc<PluginSet>) -> Environment<'static> {
                 .map_err(|e| op_error(format!("plugin(): arguments are not JSON: {e}")))?;
             let result = plugins.call(&name, symbol, &json_args).map_err(op_error)?;
             Ok(MjValue::from(Serde(result)))
+        },
+    );
+    let secrets_for_sql = secrets.clone();
+    jinja.add_function(
+        "secret",
+        move |args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
+            kwargs.assert_all_used()?;
+            let [name] = args.as_slice() else {
+                return Err(op_error("secret(): needs a secret name"));
+            };
+            let Some(name) = name.as_str() else {
+                return Err(op_error("secret(): name must be a string"));
+            };
+            let ctx = ctx();
+            if let Some(refused) = ctx.untrusted_refusal("secret") {
+                return Err(op_error(refused));
+            }
+            let origin = ctx
+                .origin
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_default();
+            let scope = crate::secrets::SecretScope::from_origin(&origin);
+            let value = secrets
+                .resolve(&scope, name)
+                .map_err(|e| op_error(format!("secret(): {}", secrets.redact(&e))))?;
+            Ok(MjValue::from(value))
+        },
+    );
+    jinja.add_function(
+        "sql",
+        move |args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
+            let positional = args.as_slice();
+            if positional.len() > 4 {
+                return Err(op_error(
+                    "sql(): takes at most 4 positional arguments (dsn, query, params, opts)",
+                ));
+            }
+            let dsn_val = positional
+                .first()
+                .cloned()
+                .or(kwargs.get::<Option<MjValue>>("dsn")?)
+                .ok_or_else(|| op_error("sql(): needs a dsn and a query"))?;
+            let query_val = positional
+                .get(1)
+                .cloned()
+                .or(kwargs.get::<Option<MjValue>>("query")?)
+                .ok_or_else(|| op_error("sql(): needs a dsn and a query"))?;
+            let params_val = positional
+                .get(2)
+                .cloned()
+                .or(kwargs.get::<Option<MjValue>>("params")?);
+            let opts_val = positional
+                .get(3)
+                .cloned()
+                .or(kwargs.get::<Option<MjValue>>("opts")?);
+            kwargs.assert_all_used()?;
+
+            let (Some(dsn), Some(query)) = (dsn_val.as_str(), query_val.as_str()) else {
+                return Err(op_error("sql(): dsn and query must be strings"));
+            };
+            let ctx = ctx();
+            if let Some(refused) = ctx.untrusted_refusal("sql") {
+                return Err(op_error(refused));
+            }
+
+            let params: Vec<serde_json::Value> = match params_val {
+                None => Vec::new(),
+                Some(v) if v.is_undefined() || v.is_none() => Vec::new(),
+                Some(v) if v.kind() == ValueKind::Seq => serde_json::to_value(&v)
+                    .ok()
+                    .and_then(|j| j.as_array().cloned())
+                    .ok_or_else(|| op_error("sql(): params must be a JSON-serializable list"))?,
+                Some(_) => return Err(op_error("sql(): params must be a list")),
+            };
+
+            let mut timeout: Option<std::time::Duration> = None;
+            let mut max_rows: Option<usize> = None;
+            if let Some(v) = opts_val
+                && !v.is_undefined()
+                && !v.is_none()
+            {
+                if v.kind() != ValueKind::Map {
+                    return Err(op_error("sql(): opts must be an object"));
+                }
+                if let Ok(t) = v.get_attr("timeout")
+                    && !t.is_undefined()
+                    && !t.is_none()
+                {
+                    if let Some(s) = t.as_str() {
+                        let d = libbeachcomber::duration::parse(s).ok_or_else(|| {
+                            op_error(format!("sql(): opts.timeout '{s}' is not a valid duration"))
+                        })?;
+                        timeout = Some(d);
+                    } else if let Some(n) = t.as_i64() {
+                        if n <= 0 {
+                            return Err(op_error("sql(): opts.timeout must be positive"));
+                        }
+                        timeout = Some(std::time::Duration::from_secs(n as u64));
+                    } else {
+                        return Err(op_error(
+                            "sql(): opts.timeout must be a duration or integer",
+                        ));
+                    }
+                }
+                if let Ok(m) = v.get_attr("max_rows")
+                    && !m.is_undefined()
+                    && !m.is_none()
+                {
+                    let n = m.as_i64().filter(|&n| n > 0).ok_or_else(|| {
+                        op_error("sql(): opts.max_rows must be a positive integer")
+                    })?;
+                    max_rows = Some(n as usize);
+                }
+            }
+
+            let opts = crate::plugin::sql::SqlOptions::clamped(timeout, max_rows);
+            let home = ctx.env.get("HOME").map(String::as_str);
+            let resolver = |name: &str| {
+                persist
+                    .as_ref()
+                    .and_then(|m| m.store_path(name).map(std::path::Path::to_path_buf))
+            };
+            let rows = crate::plugin::sql::execute_sql_with_stores(
+                dsn,
+                query,
+                &params,
+                opts,
+                home,
+                Some(&resolver),
+            )
+            .map_err(|e| op_error(secrets_for_sql.redact(&e)))?;
+            Ok(MjValue::from(Serde(serde_json::Value::Array(rows))))
         },
     );
     libbeachcomber::library::gather(&mut jinja);

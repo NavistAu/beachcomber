@@ -117,16 +117,21 @@ Time since boot. Polled every minute. `days`, `hours` and `minutes` split `secon
 
 ### battery
 
-The battery's charge. Polled every 30 seconds. macOS reads `pmset -g batt`; Linux reads the first battery under
-`/sys/class/power_supply`. A machine with no battery has no `battery` fields.
+The battery's charge and historical trends. Polled every 30 seconds. macOS reads `pmset -g batt`; Linux reads the first
+battery under `/sys/class/power_supply`. Core fields (`percent`, `charging`, `status`) persist to the `history` store
+with 10-year retention (`max_age='10y', max_rows=0`), while jittery fields (`status_raw`, `time_remaining_secs`) remain
+unpersisted. A machine with no battery has no `battery` fields.
 
 | Field | Meaning | Example |
 |---|---|---|
-| `percent` | Charge, 0–100 | `80` |
-| `charging` | Whether it is charging | `false` |
-| `status` | `charging`, `discharging`, `charged`, `calculating` or `unknown` | `discharging` |
-| `time_remaining_secs` | Estimated seconds to empty or full; absent when there is no estimate | `7200` |
+| `percent` | Charge, 0–100 (persisted 10y) | `80` |
+| `charging` | Whether it is charging (persisted 10y) | `false` |
+| `status` | `charging`, `discharging`, `charged`, `calculating` or `unknown` (persisted 10y) | `discharging` |
+| `time_remaining_secs` | OS-reported seconds to empty or full; absent when there is no estimate | `7200` |
 | `status_raw` | Linux only: the kernel's own status word | `Discharging` |
+| `trend` | Client template: `charging`, `discharging`, or `holding` from the last 15m of `battery.percent` history; absent with `< 2` samples | `discharging` |
+| `rate_per_hour` | Client template: `% / hr` over the last 30m (`\| rate('1h')`); negative while discharging; absent with `< 2` samples | `-12.5` |
+| `estimated_remaining_secs` | Client template: prefers OS `time_remaining_secs`, otherwise estimates from `percent` and `rate_per_hour` | `7200` |
 
 ### network
 
@@ -540,20 +545,28 @@ remembered for 30 seconds. Needs `docker` on your shell's `PATH`; every field is
 | `context` | `docker context show` | `orbstack` |
 | `running` | `docker ps -q` answered (2 second limit); `false` when the engine is down | `true` |
 | `count` | Running containers; absent unless `running` | `3` |
+| `compose.file` | Nearest compose file (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`), absent outside a compose project | `/path/to/compose.yaml` |
+| `compose.project` | Compose project name (`$COMPOSE_PROJECT_NAME`, top-level `name:` in compose file, or directory name) | `myapp` |
+| `compose.running` | `true` when at least one project service is running, `false` when compose is up with none running; absent outside a compose project | `true` |
+| `compose.count` | Running services in the current compose project | `2` |
+| `compose.total` | Total containers in the current compose project (`ps --all`) | `3` |
+| `compose.unhealthy` | Count of unhealthy containers in the project; absent when `0` (so `{% if docker.compose.unhealthy %}` stays quiet when healthy) | `1` |
+| `compose.healthy` | `true` when running and `unhealthy` is absent | `true` |
+| `compose.services` | Map of service name → `{state, health, status}` | `{"db": {"state": "running", "health": "healthy", ...}}` |
 
-A `ps` that hangs past the limit fails the read of `count` and `running`, as any failed command in a template does.
+A `ps` that hangs past the limit fails the read of `count` and `running`, as any failed command in a template does. Outside a compose project, `compose.*` runs no `docker` commands.
 
 ### podman
 
-The same fields, from `podman`, using only its own CLI. `context` is `$CONTAINER_CONNECTION`, else the default of
+The same fields (including `compose.*`), from `podman`, using only its own CLI. `context` is `$CONTAINER_CONNECTION`, else the default of
 `podman system connection list` (a Podman machine on macOS has one); absent when there is none, as with the local
 socket on Linux. Written from Podman's documentation and not run against a real install.
 
 ### containers
 
 A template over both, for themes and plugins written for everyone: `engine` (`podman` or `docker`, the first that is
-running, podman first; absent when none is), `running` (absent when neither tool is installed) and `count` (summed;
-absent unless one is running).
+running, podman first; absent when none is), `running` (absent when neither tool is installed), `count` (summed;
+absent unless one is running), and `compose.*` (delegating to `podman.compose.*` when active, else `docker.compose.*`, without invoking `docker ps` outside compose projects).
 
 ## Package managers
 
@@ -645,3 +658,23 @@ It reads MIT Kerberos and macOS's Heimdal alike. There is no expiry field: `tick
 |---|---|---|
 | `ticket` | Whether the credential cache holds a valid ticket, the exit status of `klist -s` | `true` |
 | `principal` | The cache's principal (MIT's `Default principal:`, Heimdal's `Principal:`); absent when there is no cache | `josh@EXAMPLE.COM` |
+
+## Opt-in providers
+
+### github (disabled by default)
+
+Repository star counts and composable daily/weekly/monthly pseudo-rollups for git repositories whose `.git/config`
+references a `github.com` remote. Ships disabled (`enabled = false`) in `defaults/github.toml` because it queries
+`api.github.com`. Enable it in `config.toml`:
+
+```toml
+[daemon.providers.github]
+enabled = true
+```
+
+| Field | Meaning | Example |
+|---|---|---|
+| `stars` | Current repository star count, polled hourly and persisted to `history` for 7 days | `1420` |
+| `stars_delta_1d` | 24h star delta from `github.stars` history, memoised 24h and persisted 1y (`max_rows=365`) | `12` |
+| `stars_delta_7d` | 7d star delta from `github.stars` history, memoised 24h and persisted 1y (`max_rows=365`) | `85` |
+| `stars_delta_30d` | 30d star delta rolled up from persisted `stars_delta_1d` memos, memoised 24h and persisted 1y | `310` |

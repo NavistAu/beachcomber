@@ -38,10 +38,11 @@ describe('Client against a real daemon (FFI transport)', { skip }, () => {
   });
 
   it('io puts the input then reads with it bound, on a client and on a session', async () => {
-    await client.put('iov:template', { n: '{{ input.n }}', stored: '{{ comb.sess.s1.n }}' });
+    await client.put('iov:template', { n: '{{ input.n }}', stored: '{{ comb.sess.s1p.n }}' });
     assert.equal(await client.io('sess.{session_id}', 'iov.n', { session_id: 's1', n: 5 }), 5);
     // JSON text as given; the put is visible to the read; ttl and persist ride along.
-    assert.equal(await client.io('sess.{session_id}', 'iov.stored', '{"session_id":"s1","n":6}', { ttl: '1h', persist: true }), 6);
+    // Distinct session_id because ephemeral :put ("s1") non-destructively shadows :put:persist.
+    assert.equal(await client.io('sess.{session_id}', 'iov.stored', '{"session_id":"s1p","n":6}', { ttl: '1h', persist: true }), 6);
     await assert.rejects(client.io('sess.{session_id}', 'iov.n', { n: 1 }), ParseError);
     const s = await client.session();
     try {

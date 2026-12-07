@@ -47,7 +47,7 @@ Each item has a tier, and the tier says where it is available.
 | io | files, the process table, sockets, the network's settings | yes | yes | no |
 | exec (`exec`, `execa`) | processes | when `exec` is allowed | yes | no |
 | memo | the template leaf being rendered | a template leaf; in `-f` and `comb eval` they pass their input through | no: a load error | no |
-| daemon | the network, plugins | refused: `_.url() runs only in a Source's lines` | yes | no |
+| daemon | the network, plugins, secrets, SQL | refused: `_.url() runs only in a Source's lines` (same for `plugin`, `secret`, `sql`) | yes | no |
 
 One io item reaches past this machine: `'host:port' | listening` for a host other than loopback is the network, and
 runs only where `_.url()` does, in a Source's lines (elsewhere: `listening(): a host other than this one is the
@@ -237,6 +237,7 @@ template.context = '''{{ 'kubectl config current-context 2>/dev/null || true'
 | `v \| watch(path, ...)` | `v`, with each path recorded as a file whose change invalidates the memo. A path is a string or a list of them (`\| split(':')` splits a colon list); `none` and `''` add nothing; with no argument the path is `v` (`_.lup('.terraform/environment') \| watch() \| cache() \| read`). `~` is the render's `HOME` and a relative path is against the render's directory, as `read` reads one; a path that is there is canonicalised, one that is not is kept as written, and its appearing is a change |
 | `v \| ttl(d)` | `v`, with `d` recorded as how long the memo is valid: one duration of whole seconds, at least `1s`, as `put --ttl` takes (`'500ms'` is an error); `none` records nothing. A second `ttl()` in one leaf is an error |
 | `v \| cache(input, ...)` | the read. It hashes its inputs, `v` when it is given none, and each file `watch()` recorded as it is now. A memo stored under that hash and within its ttl ends the render with the memo's value; otherwise `v` passes on and the leaf renders, and its final output is stored as the new memo |
+| `v \| persist(store?, max_rows?, max_age?, dedupe?)` | opts a memoised client template (`\| cache(...) \| persist(...)`) or a daemon Source `result.<field>` into persisting to a named SQLite store (`default` when omitted). On client templates, `persist()` requires `cache()` (otherwise a load error). Accepts optional `store` (string), `max_rows` (int, `0` = unlimited), `max_age` (duration `ms`/`s`/`m`/`h`/`d`/`w`/`y` or `'unlimited'`), and `dedupe` (bool). Placing a stable `cache()` + `persist()` gate before `_.history(...)` (`{%- set _gate = 'key' \| ttl('24h') \| cache() \| persist('history', max_rows=365, max_age='1y', dedupe=false) -%}`) enables composable pseudo-rollups whose warm reads never touch SQLite |
 
 What a read does:
 
@@ -349,3 +350,25 @@ space keeps the other column. With colour off the row is its characters only. Pa
 ```
 
 With `NO_COLOR` set to something in the render's environment, no item emits an escape sequence, `hyperlink` included.
+
+### Historical queries and series filters
+
+Available in both daemon Sources and client templates:
+
+- **`_.history(key, limit=50, since=none, until=none, store=none, layer=none)`** — pulls persisted samples for `key` on demand from SQLite (never held in RAM) and returns a newest-first list of `{"at": <unix_ms>, "value": <v>}` dicts. `since` and `until` accept relative durations (`'15m'`, `'24h'`, `'7d'`, `'1y'`) or Unix epoch timestamps. `limit` is clamped to `[daemon.limits] max_history_rows` (default `10000`).
+
+The series filters below accept either a list of numbers (`[87, 88, 90]`) or a list of `{at, value}` history records (extracting numeric `value` entries automatically):
+
+| filter | meaning |
+|---|---|
+| `series \| values` | extracts `[r.value for r in series]` — pipes directly into `_.spark()` |
+| `series \| avg` | arithmetic mean of numeric values; absent on empty |
+| `series \| delta` | `newest - oldest` across the series (absent when fewer than 2 numeric samples exist) |
+| `series \| rate(per='1h')` | linear slope `(newest - oldest) / elapsed_in_unit` over `{at, value}` samples (absent when `< 2` samples or `elapsed == 0`), ideal for `% / hr` battery drain and ETA |
+
+### Daemon-only functions (`_.secret`, `_.sql`)
+
+Available inside daemon Sources (and refused in untrusted `.comb.toml` files):
+
+- **`_.secret(name)`** — resolves a scoped secret from `[daemon.secrets]` for the calling `(provider, source)` (falling back to provider-wide `(provider, *)`). Returns a plain string for interpolation (e.g. `'Bearer ' ~ _.secret('token')` or passing a DSN to `_.sql`). Secrets are never stored in `:comb`/`:eval` caches, never exposed via `env.*` or `_.exec()` children, refused if they would leak into a Source's output, and scrubbed as `[REDACTED]` in error messages and logs.
+- **`_.sql(dsn, query, params=[], opts={})`** — runs a strictly read-only parameterized SQL query against `sqlite://`, `postgres://`, `mysql://` (including `mariadb://`), or **`"store:<name>"`** (a read-only alias resolving to the named `[daemon.persist.stores.<name>]` SQLite database) and returns a list of row objects keyed by column name. Uses `?` positional placeholders across all drivers (rewritten to `$1, $2, ...` for Postgres outside string literals and comments). `opts` accepts `timeout` (default `3s`, max `30s`) and `max_rows` (default `500`, max `5000`). Mutations (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`) are rejected by the database engine (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`, `BEGIN READ ONLY`, `START TRANSACTION READ ONLY`), and DSN credentials are redacted from errors.

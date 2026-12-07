@@ -194,14 +194,14 @@ The npm and pip packages download the correct pre-built binary for your platform
 Download the `.deb` from the [latest release](https://github.com/NavistAu/beachcomber/releases/latest):
 
 ```sh
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber_0.11.0-1_amd64.deb
-sudo dpkg -i beachcomber_0.11.0-1_amd64.deb
+curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber_0.12.0-1_amd64.deb
+sudo dpkg -i beachcomber_0.12.0-1_amd64.deb
 ```
 
 ```sh
 # ARM64
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber_0.11.0-1_arm64.deb
-sudo dpkg -i beachcomber_0.11.0-1_arm64.deb
+curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber_0.12.0-1_arm64.deb
+sudo dpkg -i beachcomber_0.12.0-1_arm64.deb
 ```
 
 #### Fedora/RHEL
@@ -209,14 +209,14 @@ sudo dpkg -i beachcomber_0.11.0-1_arm64.deb
 Download the `.rpm` from the [latest release](https://github.com/NavistAu/beachcomber/releases/latest):
 
 ```sh
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber-0.11.0-1.x86_64.rpm
-sudo dnf install ./beachcomber-0.11.0-1.x86_64.rpm
+curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber-0.12.0-1.x86_64.rpm
+sudo dnf install ./beachcomber-0.12.0-1.x86_64.rpm
 ```
 
 ```sh
 # ARM64
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber-0.11.0-1.aarch64.rpm
-sudo dnf install ./beachcomber-0.11.0-1.aarch64.rpm
+curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/beachcomber-0.12.0-1.aarch64.rpm
+sudo dnf install ./beachcomber-0.12.0-1.aarch64.rpm
 ```
 
 #### Arch Linux (AUR)
@@ -368,9 +368,14 @@ comb g -v git.branch .         # answering layer + warn/error/fatal lines
 comb g -vv git.branch .        # full layer chain, Source config origins, info lines
 comb g -vvv git.branch .       # full :cache metadata + debug lines
 
+# Force synchronous input/root/barrier validation (warm reads serve from memory by default)
+comb g --fresh git.branch .
+
 # Put stdin and read in one connection (same as `comb io`)
 echo '{"session_id":"s1","pct":42}' | comb g mybar.line --stdin 'sess.{session_id}' --ttl 5m
 ```
+
+Pure-file Sources (such as `git.sources.head` reading `.git/HEAD`) and pure client templates with no `comb.*` references, acting calls, or active daemon overlays evaluate directly in-process via the client-local fast path with zero Unix-socket I/O.
 
 Global flags on every client command include `--socket <path>`, `--no-autostart` (fail instead of auto-spawning a daemon when the socket is not serving), `--color=auto|always|never`, and `--ascii`.
 
@@ -412,6 +417,16 @@ A namespace holding a `[client.providers.<p>]` template renders one extra row pe
 
 Use `comb check daemon` for daemon health (pid, uptime, version, active watchers, request counts).
 
+### `comb inspect [path]`
+
+Shorthand for `comb status --tree` scoped to `[path]`'s ancestor chain (defaulting to the current directory): shows every rendered template and warm provider visible at that path in one shot, with full `-f` and format-suffix support (`comb inspect.j`).
+
+```sh
+comb inspect                   # tree of all warm providers & rendered templates at cwd
+comb inspect ~/proj            # scoped to ~/proj and its ancestors
+comb inspect.j                 # JSON output
+```
+
 ### `comb d` (daemon) `[--socket <path>]`
 
 Run the daemon in the foreground. You almost never need this — the daemon is socket-activated automatically. Use it for debugging or for running under a process supervisor.
@@ -428,23 +443,39 @@ The daemon exits on SIGINT (Ctrl+C) with a graceful shutdown sequence.
 2. `BEACHCOMBER_SOCKET` environment variable, if set
 3. `/tmp/beachcomber-<uid>/sock` — stable per-user default; no session-scoped environment (`$TMPDIR`, `$XDG_RUNTIME_DIR`) is consulted, so every shell, sandbox, and container of one user reaches the same single daemon
 
-### `comb p` (put) `<key> <json-data> [--ttl <duration>] [--path <path>] [--global]`
+### `comb p` (put), `comb persist`, and `comb rm`
 
-Write static data at any node of the tree. The key is `namespace` or `namespace.node…`, the same dotted address `comb g` takes. External processes can use this to expose state to prompt/statusline consumers without writing a Source.
+Write ephemeral (`:put`) or durable (`:persist`) data at any node of the tree, or remove overlays with `comb rm`. Every writable stage (`:final`, `:template`, `:comb`) has non-destructive `:put > :persist` tiers: an ephemeral `comb put` shadows `comb persist` without deleting it, and removing or expiring `:put` exposes `:persist` again.
 
 ```sh
 comb p myapp '{"status":"healthy","version":"1.2.3"}'
 comb p myapp.deploy.count 3                                # any node, any JSON below the root
-comb p myapp '{"status":"healthy"}' --ttl 30s             # live 30s, stale 30s more, gone at about 60s
-comb p myapp '{"status":"building"}' --path ~/project     # a directory instead of the cwd
+comb p myapp '{"status":"healthy"}' --ttl 30s              # live 30s, stale 30s more, gone at about 60s
+comb p myapp '{"status":"building"}' --path ~/project      # a directory instead of the cwd
 comb p myapp '{"status":"ok"}' --global                    # the global entry ($HOME)
-comb p myapp '{"status":"ok"}' --persist                   # survive daemon restarts
+comb persist myapp '{"status":"ok"}' --global              # survive daemon restarts (default store)
+comb persist deploy.latency '42' --store history           # append to named history store
 echo '{"status":"ok"}' | comb p myapp -                    # read JSON from stdin (1 MB / 1s bound)
-comb p myapp null                                          # remove the node (null means absent)
+comb p myapp:final.status '"maintenance"'                  # hard override bypassing :eval and :comb
 comb p myapp:template.greeting '"hello {{ env.USER }}"'    # a template — comb g myapp.greeting renders it
+comb rm myapp                                              # remove both :put and :persist at cwd
+comb rm myapp:put                                          # remove only ephemeral :put (reveals :persist)
+comb rm deploy.latency --store history                     # remove/tombstone in a specific persist store
+comb rm myapp:eval:memo.greeting                           # evict cached template memo
 ```
 
-> Acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, remote `listening`) written via `comb put` to `:template`/`:macro`, or data `put`s read by acting templates, are untrusted: a prior trusted template/value continues running with a stderr warning (or fails if none exists).
+### `comb history <key> [path]`
+
+Query persisted historical samples for a key from SQLite (newest-first, default 50, up to `[daemon.limits] max_history_rows`). Supports all `-f` formats and format suffixes (`comb history.j`).
+
+```sh
+comb history battery.percent                               # recent persisted samples
+comb history battery.percent --since 24h --limit 200       # windowed query
+comb history.j deploy.latency --store history              # JSON array of {at, value}
+comb history github.stars_delta_1d --layer eval:memo       # target a specific layer
+```
+
+> Acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, `_.secret`, `_.sql`, remote `listening`) written via `comb put`/`comb persist` to `:template`/`:macro`, or data `put`s read by acting templates, are untrusted: a prior trusted template/value continues running with a stderr warning (or fails if none exists).
 
 ### `comb io <put-key> <get-key>`
 
@@ -597,35 +628,46 @@ The suffix is appended to the command (`g`, `w`, `s`) with a dot separator. It a
 
 ## Layers and Field Metadata
 
-A field's value is the first layer that has it, in this order: the effective **template** (rendered in your shell), then **`put`** (what `comb put` and the `config:` seeds stored), then the **Source** (what the provider computed). Nothing merges implicitly: a layer's value replaces the one below it at its node, and `null` means absent, never `""`. Removing a layer shows the one below at once. Each layer is a facet of the provider with the provider's own shape, readable at any depth:
+A bare key `foo.bar` resolves `foo:final.bar` through a hierarchical facet cascade:
+
+```text
+:final( :put > :put:persist > :eval( :memo > :memo:persist > :live( :template( :put > :put:persist > :config ) ) ) > :comb( :put > :put:persist > :source > :source:persist ) )
+```
+
+Nothing merges implicitly across stages: a layer's value replaces the one below it at its node, and `null` means absent, never `""`. Value facets (`:final`, `:eval*`, `:comb*`) always return values; code facets (`:template*`, `:macro`) always return template source text. Removing a layer exposes the one below at once. Each stage or tier is addressable via chained `:` facets:
 
 | Key | Reads |
 |---|---|
-| `git.branch` | the first layer that has it |
-| `git:template.branch` | the template text, unrendered |
-| `scanline:macro.rate` | a macro library's text, which a client template imports (`[client.providers.<p>] macro.<name>`) |
-| `kubecontext:memo.context` | the value a template leaf's `\| cache()` stored, served in place of rendering it while it is valid (read-only) |
-| `git:put.branch` | what `put` and `config:` seeds stored (read-only) |
-| `git:source.branch` | what the Source computed, even where a `put` hides it (read-only) |
-| `git:cache.branch` | the daemon's metadata about `git.branch` |
+| `git.branch` / `git:final.branch` | the resolved value (`:final:put > :final:put:persist > :eval > :comb`) |
+| `git:eval.branch` / `git:eval:live.branch` | the rendered template value (`:eval` uses `:memo` when fresh; `:eval:live` skips memo) |
+| `kubecontext:memo.context` (`:eval:memo`) | the cached value a template leaf's `\| cache()` stored (multi-hash LRU of up to 8 hashes; evict with `comb rm`) |
+| `kubecontext:memo:persist.context` (`:eval:memo:persist`) | the latest persisted memo record in SQLite (`comb rm` tombstones SQLite without evicting RAM) |
+| `git:template.branch` (`:template:put`, `:template:put:persist`, `:template:config`) | the template text, unrendered |
+| `scanline:macro.rate` (`:template._.macro.*`) | a macro library's text, imported by client templates (`[client.providers.<p>] macro.<name>`) |
+| `git:comb.branch` | the daemon data stage (`:put > :put:persist > :source > :source:persist`) |
+| `git:put.branch` / `git:persist.branch` (`:comb:put:persist`) | what `comb put` / `comb persist` stored under `:comb` |
+| `git:source.branch` | what the Source computed, even where a `put` or `persist` hides it (read-only) |
+| `battery:source:persist.percent` (`:comb:source:persist`) | the latest persisted record from SQLite on cold start / eviction, type-uniform with `:source` (read-only) |
+| `battery:history.percent` (or `<layer>:history`) | newest-first `[{at, value}, ...]` series pulled on demand from SQLite (default 50, read-only) |
+| `git:cache.branch` (or `<layer>:cache`) | the daemon's metadata about `git.branch` (or a specific layer) |
 
 `git:cache` mirrors `git`: a leaf answers with an object, a whole node answers with the tree of its leaves' answers.
 
 | `:cache` key | Meaning |
 |---|---|
 | `age_ms` | Milliseconds since the value was last computed (0 for a rendered template) |
-| `source` | What answered: `put`, `template`, `memo` (a template leaf's stored value), `config(<file>)`, `computed(<line>)`, or `source(<name>)`, e.g. `source(head)` |
+| `source` | What answered: `put`, `persist`, `template`, `memo` (a template leaf's stored value), `config(<file>)`, `computed(<line>)`, or `source(<name>)`, e.g. `source(head)` |
 | `poll`, `watch`, `decay` | The lifecycle the entry registered with: poll `{interval, count}`, watched paths, decay steps before eviction |
 | `hash` | What the record's validity is checked against: a Source's inputs as its run stamped them, or the hash a memo was stored under, until an invalidation drops it |
 
 ```sh
 comb g.j git:cache.branch .   # → {"age_ms": 1240, "source": "source(head)", ...}
-comb g.j git:source .         # the Source's whole answer, ignoring any put over it
+comb g.j git:source .         # the Source's whole answer, ignoring any put/persist over it
 ```
 
 `age_ms` and `source` are derived at the read, as is `executing` on a Source's record (`true` while a run of its instance is in flight), and none of them can be written. The one `:cache` key you can put is a decay prototype: `comb put '*:cache._.decay' 3` sets the decay depth (default 4) for every provider, `comb put 'git:cache._.decay' 6` for one, and `--path` scopes either to a directory and below.
 
-Only a colon in the provider's own segment names a facet (`git:cache.branch`), and the six above are the only facets: `git:notes` or `git:memos` is `invalid facet key` on every command, `comb put` included. Below the provider's segment a colon is an ordinary character (`mise.cargo:cargo-nextest`), so `git.branch:age` is a miss. Keys take jinja's subscripts too: `p.list[0]`, and `'mise["go:golang.org/x/tools/gopls"]'` for a name holding a `.`.
+Only a colon in the provider's own segment names a facet (`git:cache.branch`, `git:template:put.branch`); an unknown facet name is `invalid facet key` on every command, `comb put` included. Below the provider's segment a colon is an ordinary character (`mise.cargo:cargo-nextest`), so `git.branch:age` is a miss. Keys take jinja's subscripts too: `p.list[0]`, and `'mise["go:golang.org/x/tools/gopls"]'` for a name holding a `.`.
 
 ---
 
@@ -698,6 +740,27 @@ timeout = "10s"
 # max_glob_entries = 10000       # paths returned by a single glob call (≥ 1)
 # template_fuel = 500000         # MiniJinja execution fuel cap per render (≥ 1000)
 # max_http_bytes = 10485760      # HTTP response body cap for _.url() in bytes (≥ 1024)
+# max_history_rows = 10000       # hard row cap for history queries (≥ 1)
+
+# [daemon.persist]               # bundled SQLite (WAL mode); legacy puts.json auto-migrated
+# default_store = "default"      # top-level max_rows/max_age/dedupe are optional overrides for default/custom stores
+#
+# [daemon.persist.stores.default]
+# path = "~/.cache/beachcomber/persist.db"
+# max_rows = 1                   # single-value KV defaults: max_rows=1, max_age="unlimited", dedupe=false
+#
+# [daemon.persist.stores.history]
+# path = "~/.cache/beachcomber/history.db"
+# max_rows = 1000                # built-in history defaults (independent of top-level [daemon.persist])
+# max_age = "7d"                 # duration (ms/s/m/h/d/w/y) or "unlimited"
+# dedupe = true                  # insert only when value changes
+
+# [daemon.secrets]
+# env_prefix = "COMB_SECRET_"    # harvested & scrubbed from std::env at startup
+# file = "~/.config/beachcomber/secrets"   # 0600-enforced KEY=VALUE file
+# ttl_secs = 300                 # in-memory secret cache TTL
+# shuhi_sets = { mydb = "mydb" } # provider or provider.source -> shuhi set
+# cmd = ["my-secret-helper"]     # escape-hatch argv invoked with provider/source/name
 
 
 # ─── Retuning a shipped Source ─────────────────────────────────────────────────
@@ -788,6 +851,7 @@ return = "{{ result | poll('86400s') }}"
 | `max_glob_entries` | integer (≥ 1) | `10000` | Maximum paths returned by a single `glob` call |
 | `template_fuel` | integer (≥ 1000) | `500000` | MiniJinja execution fuel cap per template render |
 | `max_http_bytes` | integer (≥ 1024) | `10485760` (10 MiB) | Maximum HTTP response body size for `_.url()` |
+| `max_history_rows` | integer (≥ 1) | `10000` | Hard row limit for `comb history`, `:history`, and `_.history()` queries |
 
 **`[daemon.providers.<name>] enabled`** switches a provider (or an individual Source under `[daemon.providers.<name>.sources.<source>]`) on or off. Set `enabled = false` to disable statically, or use a polled check table (`enabled.template = "{{ 'docker' | which }}"`, `enabled.poll = "30s"`) that renders `none`/`false`/`0`/empty to disable without restarting the daemon. When disabled, a `get` is a miss, Sources are not run, polled, watched, or refreshed (`comb refresh <name>` returns `nothing to refresh: <name> is disabled`), and a later layer may override it back to `enabled = true`.
 
@@ -806,7 +870,7 @@ return = "{{ result | poll('86400s') }}"
 
 A `data` line, and a provider's `result` and `return` lines, may call a Source (`daemon.providers.<provider>.sources.<source>()`; a Source also calls a sibling, `sources.<source>()`), as in `return = "{{ result | merge(daemon.providers.gitstats.sources.repo()) | facet('template', template) }}"`. A call gives the called Source's stored record as a read from the same directory would find it. A Source with nothing stored is run inline, once, by the read or refresh that needs it, and is kept warm while it is called; its own failure is the caller's miss. Sources that call each other in a ring are a load error; were one run anyway, it fails the read with `sources: <p>.<s> calls itself`.
 
-**The engine.** A Source's lines can call `exec` (a string under `sh -c`, or a list as argv), `execa`, `url`, `plugin` (on `[daemon.plugin] path`), `read`, `stat`, `lup`, `fromjson` (including `fromjson(strict=false)`), `fromini`, `merge`, `map` over objects, `pluck`, `dirname`, `tojson`, and native read-only checks `_.os`, `_.net`, `which`, `pgrep`, and `listening`; the full table is in the [configuration reference](https://beachcomber.sh/docs/reference/configuration-reference#the-engine--what-a-sources-lines-can-call). **Decay is data**: `[daemon.providers._.cache._] decay = 4` ships in `defaults/00-comb.toml`, and `[daemon.providers.<p>.cache._] decay = N` or `comb put '<p>:cache._.decay' N` sets it for one provider (1 to 16). **An edit under `providers` reloads in place**; only the bare `[daemon]`/`[client]` keys (including `[daemon.limits]`) restart the daemon.
+**The engine.** A Source's lines can call `exec` (a string under `sh -c`, or a list as argv), `execa`, `url`, `plugin` (on `[daemon.plugin] path`), `secret` (scoped per provider/source via `[daemon.secrets]`), `sql` (read-only SQLite, Postgres, and MySQL/MariaDB with `?` placeholders, plus `"store:<name>"` for named persist stores), `history` (`_.history(key, limit=50, since=none, until=none, store=none, layer=none)` with series filters `values`, `avg`, `delta`, `rate(per='1h')`), `persist` (`| persist(store?, max_rows?, max_age?, dedupe?)` on Source `result.<field>` or memoised client templates with `| cache(...)`), `read`, `stat`, `lup`, `fromjson` (including `fromjson(strict=false)`), `fromini`, `merge`, `map` over objects, `pluck`, `dirname`, `tojson`, and native read-only checks `_.os`, `_.net`, `which`, `pgrep`, and `listening`; the full table is in the [configuration reference](https://beachcomber.sh/docs/reference/configuration-reference#the-engine--what-a-sources-lines-can-call). **Decay is data**: `[daemon.providers._.cache._] decay = 4` ships in `defaults/00-comb.toml`, and `[daemon.providers.<p>.cache._] decay = N` or `comb put '<p>:cache._.decay' N` sets it for one provider (1 to 16). **An edit under `providers` reloads in place**; only the bare `[daemon]`/`[client]` keys (including `[daemon.limits]`) restart the daemon.
 
 A table named `_` (`[daemon.providers.<name>.sources._]`, `[daemon.providers._.sources._]`) is a prototype: the defaults for every Source below it, never a Source itself. Prototypes apply to config Sources, and to a built-in Source's `return` only through `| super`: a built-in with no `return` of its own keeps its Rust schedule.
 
@@ -830,7 +894,7 @@ beachcomber ships 16 providers organized by category, plus template-backed names
 | `user` | none | `name` (string), `uid` (int) | poll 10m | 395 ns |
 | `load` | none | `one` (float), `five` (float), `fifteen` (float) | poll 10s | 550 ns |
 | `uptime` | none | `seconds` (int), `days` (int), `hours` (int), `minutes` (int) | poll 60s | 660 ns |
-| `battery` | none | `percent` (int), `charging` (bool), `time_remaining_secs` (int), `status` (string), `status_raw` (string, Linux) | poll 30s | 6 ms |
+| `battery` | none | `percent` (int), `charging` (bool), `time_remaining_secs` (int), `status` (string), `status_raw` (string, Linux), `trend` (string), `rate_per_hour` (float), `estimated_remaining_secs` (int) | poll 30s (`percent`/`charging`/`status` persisted 10y to `history`) | 6 ms |
 | `network` | none | `interface` (string), `ip` (string), `ipv6` (string), `vpn_active` (bool), `vpn_name` (string), `ssid` (string), `online` (bool) | poll 10s | 2 ms |
 | `sudo` | none | `active` (bool) | poll 30s | < 1 µs |
 | `uname` | none | `sysname` (string), `release` (string), `version` (string), `machine` (string) | poll 1h | < 1 µs |
@@ -851,7 +915,7 @@ beachcomber ships 16 providers organized by category, plus template-backed names
 }
 ```
 
-> **Platform note:** `time_remaining_secs` is absent when there is no estimate — a full battery, or the platform giving none (macOS `pmset`; on Linux the driver's own estimate, else the energy or charge over the rate in sysfs). The `status` field reports the battery state: `"charging"`, `"discharging"`, `"charged"`, `"calculating"` or `"unknown"`; on Linux `status_raw` is the kernel's own word. A machine with no battery has no `battery` fields.
+> **Platform note:** `time_remaining_secs` is absent when there is no estimate — a full battery, or the platform giving none (macOS `pmset`; on Linux the driver's own estimate, else the energy or charge over the rate in sysfs). The `status` field reports the battery state: `"charging"`, `"discharging"`, `"charged"`, `"calculating"` or `"unknown"`; on Linux `status_raw` is the kernel's own word. Core fields (`percent`, `charging`, `status`) persist to the `history` store for 10 years, powering the client template fields `trend` (`"charging"`/`"discharging"`/`"holding"`), `rate_per_hour`, and `estimated_remaining_secs` (falling back to the historical rate when the OS gives no estimate). A machine with no battery has no `battery` fields. An opt-in `github` provider (`defaults/github.toml`, `enabled = false` by default) also ships as a composable pseudo-rollup example: polling `github.stars` hourly (retained 7d) and persisting 24h-memoised `stars_delta_1d`, `stars_delta_7d`, and `stars_delta_30d` snapshots for 1 year.
 
 ```json
 // comb g.j network
@@ -979,9 +1043,9 @@ A `comb g` namespace need not have a Source behind it: a provider named only in 
 | `ssh` | `defaults/ssh.toml` | `agent`, `keys`, `identities`, `forwarded` | `ssh-add -l` on `$SSH_AUTH_SOCK` (30s memo) |
 | `gpg` | `defaults/gpg.toml` | `agent`, `keys`, `cached` | `gpg-connect-agent --no-autostart` on `$GNUPGHOME` (30s memo) |
 | `kerberos` | `defaults/kerberos.toml` | `ticket`, `principal` | `klist` on `$KRB5CCNAME` (30s memo) |
-| `docker` | `defaults/docker.toml` | `context`, `running`, `count` | `docker` CLI on `$DOCKER_CONTEXT` / `$DOCKER_HOST` (30s memo) |
-| `podman` | `defaults/podman.toml` | `context`, `running`, `count` | `podman` CLI on `$CONTAINER_CONNECTION` (30s memo) |
-| `containers` | `defaults/containers.toml` | `engine`, `running`, `count` | Aggregates `podman` (preferred) and `docker` |
+| `docker` | `defaults/docker.toml` | `context`, `running`, `count`, `compose.*` | `docker` CLI on `$DOCKER_CONTEXT` / `$DOCKER_HOST` + nearest compose file |
+| `podman` | `defaults/podman.toml` | `context`, `running`, `count`, `compose.*` | `podman` CLI on `$CONTAINER_CONNECTION` + nearest compose file |
+| `containers` | `defaults/containers.toml` | `engine`, `running`, `count`, `compose.*` | Aggregates `podman` (preferred) and `docker` |
 
 Only `python` and `terraform` have a daemon provider of the same name, so only there does `comb g <namespace>` return cached fields deep-merged with rendered ones. `aws` and `gcloud` are templates only: their data lives in the differently named `aws_profiles` and `gcloud_configs` namespaces, which the templates reach through `comb.*` refs, and `comb g aws` is just the rendered template tree. `conda`, `op`, `kubecontext` and `talos` are templates only too, over the environment or a command. `kubecontext` and `talos` call the tool the shell would run — `kubectl config current-context`, `talosctl config info` — so they honour the shell's own `$KUBECONFIG`/`$TALOSCONFIG`, and the field names are unchanged: `comb g kubecontext.context` still prints the active context. Because they spawn a process, they render only where `_.exec()` is enabled — `comb get`/`eval`, or an SDK client constructed with `exec` on; anywhere else the field is the error `exec() is disabled in this context`.
 
@@ -1021,21 +1085,19 @@ Outdated-package counts are read from each manager's local state with no network
 
 ### zsh prompt (precmd hook)
 
-The most common use case. Use `precmd` to refresh prompt variables before each prompt draw. A persistent `ClientSession` amortizes the connection cost across multiple queries — three fields for the price of one connection.
+The most common use case. Use `precmd` with a single variadic `comb g.s` call to fetch all prompt fields in one process and one socket round trip (pair with `eval "$(comb init zsh)"` for ~0.2 ms reads).
 
 ```zsh
 # ~/.zshrc
 precmd() {
-    local branch dirty untracked
-    branch=$(comb g git.branch . 2>/dev/null)
-    dirty=$(comb g git.dirty . 2>/dev/null)
-    untracked=$(comb g git.untracked . 2>/dev/null)
+    local branch="" dirty="" untracked=""
+    eval "$(comb g.s git.branch git.dirty git.untracked . 2>/dev/null)"
 
     local git_part=""
     if [[ -n "$branch" ]]; then
         git_part="%F{blue}${branch}%f"
         [[ "$dirty" == "true" ]] && git_part+="*"
-        [[ "$untracked" -gt 0 ]] && git_part+="?"
+        [[ "${untracked:-0}" -gt 0 ]] && git_part+="?"
         git_part+=" "
     fi
 
@@ -1045,13 +1107,13 @@ precmd() {
 
 ### tmux status bar (format string replacement)
 
-[tmux](https://github.com/tmux/tmux) evaluates `#(command)` format strings to populate the status bar. Each `#()` is a subprocess — beachcomber makes these essentially free because the daemon is already running.
+[tmux](https://github.com/tmux/tmux) evaluates `#(command)` format strings to populate the status bar. Combine multiple fields into one `comb e` call (or a `[client.providers.tmux]` template) so tmux spawns a single subprocess per side:
 
 ```tmux
 # ~/.tmux.conf
 
-# Battery percentage and git branch in right status
-set -g status-right '#(comb g battery.percent)%% bat | #(comb g git.branch .)'
+# Right: battery and git branch in one `comb e` call (1 subprocess, not 2)
+set -g status-right '#(comb e "{{ [(battery.percent ~ \"% bat\") if battery.percent, git.branch] | select | join(\" | \") }}" -p "#{pane_current_path}")'
 
 # Left: session name + kubernetes context
 set -g status-left '[#S] #(comb g kubecontext.context)'
@@ -1066,27 +1128,23 @@ The simple `#()` approach shown above is already a major improvement over shelli
 
 ### bash prompt (PROMPT_COMMAND)
 
-[bash](https://www.gnu.org/software/bash/) runs `PROMPT_COMMAND` before each prompt. `eval` the `key='value'` sh output from a whole-provider query into prefixed locals to minimize subprocess calls.
+[bash](https://www.gnu.org/software/bash/) runs `PROMPT_COMMAND` before each prompt. Fetch every field you need in a single variadic `comb g.s` call and `eval` its shell-quoted `name='value'` output into pre-declared locals:
 
 ```bash
 # ~/.bashrc
 __beachcomber_prompt() {
-    # One query for the whole git namespace. `.s` output is key='value' lines,
-    # shell-quoted, so eval it into prefixed locals rather than parsing by hand.
-    local git_branch="" git_dirty=""
-    eval "$(comb g.s git . 2>/dev/null | sed 's/^/local git_/')"
+    local branch="" dirty="" context=""
+    eval "$(comb g.s git.branch git.dirty kubecontext.context . 2>/dev/null)"
 
     local git_part=""
-    if [[ -n "$git_branch" ]]; then
-        git_part="(${git_branch}"
-        [[ "$git_dirty" == true ]] && git_part+="*"
+    if [[ -n "$branch" ]]; then
+        git_part="(${branch}"
+        [[ "$dirty" == true ]] && git_part+="*"
         git_part+=") "
     fi
 
-    local kube
-    kube=$(comb g kubecontext.context 2>/dev/null)
     local kube_part=""
-    [[ -n "$kube" ]] && kube_part="[${kube}] "
+    [[ -n "$context" ]] && kube_part="[${context}] "
 
     PS1="${kube_part}${git_part}\w \$ "
 }
@@ -1096,14 +1154,15 @@ PROMPT_COMMAND=__beachcomber_prompt
 
 ### fish prompt function
 
-[fish](https://fishshell.com)'s `fish_prompt` function is called before each prompt. fish has no subshell penalty for command substitutions, so this is already efficient.
+[fish](https://fishshell.com)'s `fish_prompt` function is called before each prompt. A single variadic `comb g` call returns one line per key (preserving empty lines on a miss):
 
 ```fish
 # ~/.config/fish/functions/fish_prompt.fish
 function fish_prompt
-    set -l branch (comb g git.branch . 2>/dev/null)
-    set -l dirty (comb g git.dirty . 2>/dev/null)
-    set -l battery (comb g battery.percent 2>/dev/null)
+    set -l vals (comb g git.branch git.dirty battery.percent . 2>/dev/null)
+    set -l branch "$vals[1]"
+    set -l dirty "$vals[2]"
+    set -l battery "$vals[3]"
 
     set -l git_info ""
     if test -n "$branch"
@@ -1113,7 +1172,7 @@ function fish_prompt
 
     set -l bat_info ""
     if test -n "$battery"
-        set bat_info " $battery%%"
+        set bat_info " $battery%"
     end
 
     echo -n (set_color blue)(prompt_pwd)(set_color normal)$git_info$bat_info" > "
@@ -1147,22 +1206,19 @@ Outside LuaJIT — on PUC Lua 5.1–5.4, which has no `ffi` — the SDK falls ba
 ```toml
 # ~/.config/starship.toml
 
-# Replace starship's built-in git_branch with a beachcomber-backed one
+# Replace starship's built-in git modules with one beachcomber-backed module
 [git_branch]
 disabled = true
 
-[custom.git_branch]
-command = "comb g git.branch ."
+[git_status]
+disabled = true
+
+[custom.git]
+command = '''comb e '{{ git.branch }}{{ "*" if git.dirty }}' -p .'''
 when = "comb g git.branch ."
 format = "[$output]($style) "
 style = "bold blue"
-description = "Git branch via beachcomber"
-
-[custom.git_dirty]
-command = 'test "$(comb g git.dirty .)" = "true" && echo "*"'
-when = "comb g git.dirty ."
-format = "[$output]($style)"
-style = "bold red"
+description = "Git branch and dirty state via beachcomber"
 
 [custom.kube]
 command = "comb g kubecontext.context"
@@ -1882,7 +1938,7 @@ Connect with `SOCK_STREAM`. Each message is a JSON object followed by `\n`. Each
 
 ### Operations
 
-**`hello`:** Version negotiation. Clients should send this as the first op on any new connection. Returns `{"ok":true,"data":{"daemon_version":"0.11.0","protocol_version":"2.0"},"age_ms":0}` (JSON key order is not part of the contract). `protocol_version` follows semver (major.minor) and is independent of the daemon binary version.
+**`hello`:** Version negotiation. Clients should send this as the first op on any new connection. Returns `{"ok":true,"data":{"daemon_version":"0.12.0","protocol_version":"2.1"},"age_ms":0}` (JSON key order is not part of the contract). `protocol_version` follows semver (major.minor) and is independent of the daemon binary version.
 
 **`get`:** Read a cached value. If the key has never been computed, the daemon executes the provider synchronously before returning. Successive calls are served from cache until the value's refresh interval elapses. `ok: true` with no `data` key is a miss: the provider exists but returned no value (e.g., a git provider queried outside a repository).
 

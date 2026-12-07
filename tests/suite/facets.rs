@@ -28,7 +28,10 @@ fn setup() -> (
 
 /// The daemon's words for a head whose facet is not one of the six.
 fn invalid_facet(head: &str) -> String {
-    format!("invalid facet key: {head} (a facet is template, macro, memo, put, source or cache)")
+    format!(
+        "invalid facet key: {head} ({})",
+        libbeachcomber::key::Facet::LIST
+    )
 }
 
 async fn send_recv(stream: &mut UnixStream, request: &str) -> Response {

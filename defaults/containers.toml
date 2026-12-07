@@ -7,3 +7,14 @@ engine = "{{ 'podman' if podman.running else 'docker' if docker.running }}"
 running = "{{ (podman.running or docker.running or false) if podman.running is boolean or docker.running is boolean }}"
 # Running containers, summed over the engines; absent unless one is running.
 count = "{{ ((podman.count or 0) + (docker.count or 0)) if containers.engine }}"
+
+[client.providers.containers.template.compose]
+# Project-scoped compose state from the active engine (`podman` first, else `docker`); absent outside a compose project without spawning any container CLI.
+file = "{{ podman.compose.file or docker.compose.file }}"
+project = "{{ podman.compose.project if podman.compose.running is boolean else docker.compose.project if docker.compose.running is boolean else (podman.compose.project or docker.compose.project) }}"
+running = "{{ podman.compose.running if podman.compose.running is boolean else docker.compose.running }}"
+count = "{{ podman.compose.count if podman.compose.running is boolean else docker.compose.count }}"
+total = "{{ podman.compose.total if podman.compose.running is boolean else docker.compose.total }}"
+unhealthy = "{{ podman.compose.unhealthy if podman.compose.running is boolean else docker.compose.unhealthy }}"
+healthy = "{{ podman.compose.healthy if podman.compose.running is boolean else docker.compose.healthy }}"
+services = "{{ podman.compose.services if podman.compose.running is boolean else docker.compose.services }}"

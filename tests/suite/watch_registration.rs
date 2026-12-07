@@ -315,8 +315,10 @@ fn a_watch_goes_when_its_instance_decays_and_a_read_brings_it_back() {
     assert_eq!(in_backoff, [("w", "Decay1")], "{listing}");
 
     std::fs::write(&file, "2").unwrap();
+    let mut fresh_get = get.clone();
+    fresh_get["fresh"] = json!(true);
     assert_eq!(
-        ask(&sock, get)["data"],
+        ask(&sock, fresh_get)["data"],
         json!("2"),
         "a read after decay is checked by stat: fresh with no watch"
     );

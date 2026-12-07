@@ -2114,7 +2114,8 @@ fn marker_fixture(nearest: bool) -> Fixture {
 
 async fn at(f: &Fixture, dir: &str) -> Option<serde_json::Value> {
     let mut s = f.connect().await;
-    send_recv(&mut s, get_at("m.at", dir)).await.data
+    let req = serde_json::json!({"op": "get", "key": "m.at", "path": dir, "fresh": true});
+    send_recv(&mut s, req).await.data
 }
 
 /// A read from `p/sub` gives `p`'s instance; a marker created in `p/sub`

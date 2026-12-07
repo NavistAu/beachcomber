@@ -89,8 +89,7 @@ fn names_underscore(data: &serde_json::Value) -> bool {
     }
 }
 
-/// A `put`: the request's handling, and a persisted put's replay at start
-/// ([`crate::daemon`]), which goes the same way.
+/// A `put`: the request's handling.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn put(
     cache: &Arc<Cache>,
@@ -101,6 +100,45 @@ pub(crate) async fn put(
     ttl: Option<&str>,
     path: Option<&str>,
     persist: bool,
+    store_name: Option<&str>,
+) -> Response {
+    put_inner(
+        cache, registry, scheduler, key, data, ttl, path, persist, store_name, true,
+    )
+    .await
+}
+
+/// Replay a persisted overlay at daemon startup: validates and seeds `cache` +
+/// `scheduler` without re-writing to SQLite (avoiding cross-store duplication).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn put_replay(
+    cache: &Arc<Cache>,
+    registry: &Arc<ProviderRegistry>,
+    scheduler: &SchedulerHandle,
+    key: &str,
+    data: &serde_json::Value,
+    ttl: Option<&str>,
+    path: Option<&str>,
+    store_name: Option<&str>,
+) -> Response {
+    put_inner(
+        cache, registry, scheduler, key, data, ttl, path, true, store_name, false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn put_inner(
+    cache: &Arc<Cache>,
+    registry: &Arc<ProviderRegistry>,
+    scheduler: &SchedulerHandle,
+    key: &str,
+    data: &serde_json::Value,
+    ttl: Option<&str>,
+    path: Option<&str>,
+    persist: bool,
+    store_name: Option<&str>,
+    write_store: bool,
 ) -> Response {
     // A put key addresses a node: `namespace` or `namespace.node…`,
     // the node in canonical form.
@@ -113,24 +151,154 @@ pub(crate) async fn put(
     }
     let node = node.as_str();
 
-    // The facet a put names is one of the six, and only three of them
-    // are written to.
     use libbeachcomber::key::Facet;
-    let facet = match libbeachcomber::key::split_facet(namespace) {
-        Ok((base, Some(Facet::Put | Facet::Source))) => {
+    let (base, facet) = match libbeachcomber::key::split_facet(namespace) {
+        Ok(pair) => pair,
+        Err(msg) => return Response::error(msg),
+    };
+
+    // Determine target storage namespace and overlay tier (`Origin::Put` vs
+    // `Origin::Persist`). `:put` and `:persist` are independent non-destructive
+    // tiers: ephemeral `put` shadows `persist` without deleting it.
+    let (storage_ns, is_persist) = match facet {
+        None | Some(Facet::Comb) => (base.to_string(), persist),
+        Some(Facet::Put) => {
+            if data.is_null() {
+                (base.to_string(), false)
+            } else {
+                return Response::error(format!(
+                    "{base}:put and {base}:source are read-only; write {base}.<node>"
+                ));
+            }
+        }
+        Some(Facet::Persist) => (base.to_string(), true),
+        Some(Facet::Source) => {
             return Response::error(format!(
                 "{base}:put and {base}:source are read-only; write {base}.<node>"
             ));
         }
-        Ok((base, Some(Facet::Memo))) => {
+        Some(Facet::Final) => (format!("{base}:final"), persist),
+        Some(Facet::FinalPut) => (format!("{base}:final"), false),
+        Some(Facet::FinalPersist) => (format!("{base}:final"), true),
+        Some(Facet::Template) => (format!("{base}:template"), persist),
+        Some(Facet::TemplatePut) => (format!("{base}:template"), false),
+        Some(Facet::TemplatePersist) => (format!("{base}:template"), true),
+        Some(Facet::Macro) => (format!("{base}:macro"), persist),
+        Some(Facet::Cache) => (format!("{base}:cache"), persist),
+        Some(Facet::Memo) => {
+            if data.is_null() {
+                if let Some(target_store) = store_name {
+                    if target_store.trim().is_empty() {
+                        return Response::error("put: `store` name must not be empty");
+                    }
+                    if let Some(mgr) = cache.persist_manager()
+                        && mgr.store_path(target_store).is_none()
+                    {
+                        return Response::error(format!("unknown persist store '{target_store}'"));
+                    }
+                }
+                let effective_path: Option<String> =
+                    match crate::query::Dir::requested(path, registry.home()) {
+                        Ok(p) => p.into_address(),
+                        Err(e) => return Response::error(e),
+                    };
+                cache.evict_memo(base, effective_path.as_deref(), node);
+                if let Some(mgr) = cache.persist_manager() {
+                    let canonical_key = libbeachcomber::key::join(base, node);
+                    let store_owned = store_name.map(str::to_string);
+                    let path_owned = effective_path;
+                    let _ = tokio::task::spawn_blocking(move || match store_owned.as_deref() {
+                        Some(s) => {
+                            mgr.remove(Some(s), "eval:memo", &canonical_key, path_owned.as_deref())
+                        }
+                        None => mgr.remove_all_stores(
+                            "eval:memo",
+                            &canonical_key,
+                            path_owned.as_deref(),
+                        ),
+                    })
+                    .await;
+                }
+                return Response::miss();
+            }
             return Response::error(format!(
                 "{base}:memo is written by cache(); edit {base}:template.<f>, or refresh \
                  {base}"
             ));
         }
-        Ok((_, facet)) => facet,
-        Err(msg) => return Response::error(msg),
+        Some(Facet::MemoPersist) => {
+            if data.is_null() {
+                if let Some(target_store) = store_name {
+                    if target_store.trim().is_empty() {
+                        return Response::error("put: `store` name must not be empty");
+                    }
+                    if let Some(mgr) = cache.persist_manager()
+                        && mgr.store_path(target_store).is_none()
+                    {
+                        return Response::error(format!("unknown persist store '{target_store}'"));
+                    }
+                }
+                let effective_path: Option<String> =
+                    match crate::query::Dir::requested(path, registry.home()) {
+                        Ok(p) => p.into_address(),
+                        Err(e) => return Response::error(e),
+                    };
+                if let Some(mgr) = cache.persist_manager() {
+                    let canonical_key = libbeachcomber::key::join(base, node);
+                    let store_owned = store_name.map(str::to_string);
+                    let path_owned = effective_path;
+                    let _ = tokio::task::spawn_blocking(move || match store_owned.as_deref() {
+                        Some(s) => {
+                            mgr.remove(Some(s), "eval:memo", &canonical_key, path_owned.as_deref())
+                        }
+                        None => mgr.remove_all_stores(
+                            "eval:memo",
+                            &canonical_key,
+                            path_owned.as_deref(),
+                        ),
+                    })
+                    .await;
+                }
+                return Response::miss();
+            }
+            return Response::error(format!(
+                "{namespace} is read-only and cannot be written directly"
+            ));
+        }
+        Some(
+            Facet::Eval
+            | Facet::EvalLive
+            | Facet::TemplateConfig
+            | Facet::SourcePersist
+            | Facet::History,
+        ) => {
+            return Response::error(format!(
+                "{namespace} is read-only and cannot be written directly"
+            ));
+        }
     };
+    let namespace = storage_ns.as_str();
+    let persist = is_persist;
+    if let Some(target_store) = store_name {
+        if !persist {
+            return Response::error(
+                "put: `store` is only valid when `persist` is true (or on a :persist facet)",
+            );
+        }
+        if target_store.trim().is_empty() {
+            return Response::error("put: `store` name must not be empty");
+        }
+        if let Some(mgr) = cache.persist_manager()
+            && mgr.store_path(target_store).is_none()
+        {
+            return Response::error(format!("unknown persist store '{target_store}'"));
+        }
+    }
+    let is_template_facet = matches!(
+        facet,
+        Some(Facet::Template | Facet::TemplatePut | Facet::TemplatePersist)
+    );
+    let is_template_macro = is_template_facet && node.starts_with("_.macro.");
 
     // The one `:cache` key a put may write is a decay prototype. The
     // rest is derived at a read or stored by the daemon.
@@ -157,8 +325,10 @@ pub(crate) async fn put(
     }
 
     // `_` names no field, at the address or anywhere in what is written
-    // there; in `:cache` it is the decay prototype.
+    // there; in `:cache` it is the decay prototype, and in `:template` it
+    // holds `_.macro.<name>`.
     if facet != Some(Facet::Cache)
+        && !is_template_macro
         && (libbeachcomber::key::segments(node)
             .iter()
             .any(|s| libbeachcomber::key::field_error(s).is_some())
@@ -173,7 +343,7 @@ pub(crate) async fn put(
     // A template is linted as a configured one is: one that does not
     // compile is refused. A name no provider has is not, since a later
     // put may make that provider.
-    if facet == Some(Facet::Template) {
+    if is_template_facet && !is_template_macro {
         // A var is configuration only, for now: `[client.providers.<p>] var.<name>`.
         let var = crate::shape::seeded::VAR_NODE;
         let at_var = libbeachcomber::key::segments(node)
@@ -248,18 +418,35 @@ pub(crate) async fn put(
         path: effective_path.clone(),
         node: node.to_string(),
         ttl_secs,
+        persist,
     };
 
-    // `data: null` means "clear the addressed node" — the row goes, the
-    // registry entry stays.
-    // The latest put to an address decides whether it is persisted: whatever
-    // was persisted at or below it goes, and a persisted put takes its place.
+    // `data: null` means "clear the addressed overlay tier" — `put` clears only
+    // `:put`, `persist` clears only `:persist`. Neither touches the other.
     let address = libbeachcomber::key::join(namespace, node);
     let store = cache.put_store();
     if data.is_null() {
-        cache.remove_put(namespace, effective_path.as_deref(), node);
-        if let Some(store) = store {
-            store.record(&address, effective_path.as_deref(), None);
+        if persist {
+            cache.remove_persist(namespace, effective_path.as_deref(), node);
+            if store.is_some() {
+                let cache_bg = Arc::clone(cache);
+                let store_owned = store_name.map(str::to_string);
+                let address_owned = address.clone();
+                let path_owned = effective_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(store) = cache_bg.put_store() {
+                        store.record_in_store(
+                            store_owned.as_deref(),
+                            &address_owned,
+                            path_owned.as_deref(),
+                            None,
+                        );
+                    }
+                })
+                .await;
+            }
+        } else {
+            cache.remove_put(namespace, effective_path.as_deref(), node);
         }
         scheduler.send(put_written()).await;
         return Response::miss();
@@ -305,41 +492,52 @@ pub(crate) async fn put(
             format!("{address}: replaced, so these went: {}", went.join(", ")),
         ));
     }
+    let origin = if persist {
+        crate::cache::Origin::Persist
+    } else {
+        crate::cache::Origin::Put
+    };
     if let Err(e) = cache.write_static(
         namespace,
         effective_path.as_deref(),
-        &crate::cache::Origin::Put,
+        &origin,
         node,
         value,
         ttl_secs,
     ) {
         return Response::error(e.to_string());
     }
-    if let Some(store) = store {
-        let kept = persist.then(|| crate::persist::Persisted {
-            key: address.clone(),
-            path: effective_path.clone(),
-            data: data.clone(),
-            expires: ttl_secs.map(|secs| crate::persist::now_ms() + secs * 1000),
-            schema: crate::config::migrate::current(),
-        });
-        let dropped = store.record(&address, effective_path.as_deref(), kept);
-        if !persist && !dropped.is_empty() {
-            log.push(LogLine::new(
-                Level::Warn,
-                "put",
-                format!(
-                    "{address}: not --persist, so no longer kept across a restart: {}",
-                    dropped.join(", ")
-                ),
-            ));
+    if persist {
+        if let Some(store) = store {
+            let kept = crate::persist::Persisted {
+                key: address.clone(),
+                path: effective_path.clone(),
+                data: data.clone(),
+                expires: ttl_secs.map(|secs| crate::persist::now_ms() + secs * 1000),
+                schema: crate::config::migrate::current(),
+            };
+            if write_store {
+                let cache_bg = Arc::clone(cache);
+                let store_owned = store_name.map(str::to_string);
+                let address_owned = address.clone();
+                let path_owned = effective_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(store) = cache_bg.put_store() {
+                        store.record_in_store(
+                            store_owned.as_deref(),
+                            &address_owned,
+                            path_owned.as_deref(),
+                            Some(kept),
+                        );
+                    }
+                })
+                .await;
+            } else {
+                store.seed_replayed(store_name.map(str::to_string), kept);
+            }
         }
-    }
-    if let Some(value) = persisted {
-        if persist {
+        if let Some(value) = persisted {
             cache.mark_persisted(namespace, effective_path.as_deref(), node, &value);
-        } else {
-            cache.unmark_persisted(namespace, effective_path.as_deref(), node, &value);
         }
     }
     scheduler.send(put_written()).await;
@@ -378,20 +576,91 @@ pub(super) async fn handle_memo(
     watch: &[String],
     ttl: Option<&str>,
     log: &[libbeachcomber::protocol::LogLine],
+    persist_store: Option<&str>,
+    max_rows: Option<u64>,
+    max_age_ms: Option<u64>,
+    max_age_unlimited: bool,
+    dedupe: Option<bool>,
 ) -> Response {
     let home = ctx.registry.current().home().clone();
     match memo_write(key, path, hash, data, watch, ttl, log, &home) {
         Ok((provider, path, field, write)) => {
+            let ttl_secs = write.ttl_secs;
+            let watch_paths = write.watch.clone();
             let written = crate::scheduler::SchedulerMessage::MemoWritten {
                 provider: provider.clone(),
                 path: path.clone(),
                 node: field.clone(),
-                ttl_secs: write.ttl_secs,
-                watch: write.watch.clone(),
+                ttl_secs,
+                watch: watch_paths.clone(),
             };
             ctx.cache
                 .write_memo(&provider, path.as_deref(), &field, write);
             ctx.scheduler.send(written).await;
+
+            let should_persist = persist_store.is_some()
+                || max_rows.is_some()
+                || max_age_ms.is_some()
+                || max_age_unlimited
+                || dedupe.is_some();
+            if should_persist && let Some(mgr) = ctx.cache.persist_manager() {
+                let store_opt = persist_store.filter(|s| !s.is_empty()).map(str::to_string);
+                let policy = if max_rows.is_some()
+                    || max_age_ms.is_some()
+                    || max_age_unlimited
+                    || dedupe.is_some()
+                {
+                    mgr.store_policy(store_opt.as_deref()).map(|mut p| {
+                        if let Some(mr) = max_rows {
+                            p.max_rows = mr;
+                        }
+                        if max_age_unlimited {
+                            p.max_age = crate::config::MaxAge::Unlimited;
+                        } else if let Some(ms) = max_age_ms {
+                            p.max_age = crate::config::MaxAge::Duration(
+                                std::time::Duration::from_millis(ms),
+                            );
+                        }
+                        if let Some(d) = dedupe {
+                            p.dedupe = d;
+                        }
+                        p
+                    })
+                } else {
+                    None
+                };
+                let canonical_key = libbeachcomber::key::join(&provider, &field);
+                let watch_stamps: serde_json::Map<String, serde_json::Value> = watch_paths
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.clone(),
+                            serde_json::Value::String(crate::cache::watch_stamp_hex(p)),
+                        )
+                    })
+                    .collect();
+                let meta = serde_json::json!({
+                    "hash": hash,
+                    "watch": watch_paths,
+                    "watch_stamps": watch_stamps,
+                });
+                let expires = ttl_secs.map(|s| crate::persist::now_ms() + s * 1000);
+                mgr.write_in_background(
+                    store_opt,
+                    crate::persist::RecordWrite {
+                        key: canonical_key,
+                        path,
+                        layer: "eval:memo".to_string(),
+                        source_name: String::new(),
+                        data: data.cloned(),
+                        meta: Some(meta),
+                        expires,
+                        schema: crate::config::migrate::current(),
+                    },
+                    policy,
+                );
+            }
+
             Response::miss()
         }
         Err(msg) => Response::error(msg),

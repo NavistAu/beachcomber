@@ -2,14 +2,14 @@
 members = [".", "libbeachcomber", "libbeachcomber-ffi", "tests/fixtures/test_provider_lib", "xtask"]
 
 [workspace.package]
-version = "0.11.0"
+version = "0.12.0"
 
 [workspace.dependencies]
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "json", "macros", "multi_template", "serde", "urlencode"] }
 
 [package]
 name = "beachcomber"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 description = "A centralized daemon that caches shell state (git, battery, hostname, etc.) so every consumer reads from one fast cache instead of independently forking shells"
 license = "MIT"
@@ -49,13 +49,24 @@ thiserror = "2.0.18"
 similar = "2"
 glob = "0.3"
 sha2 = "0.11"
-libbeachcomber = { path = "libbeachcomber", version = "0.11.0" }
+aho-corasick = "1"
+base64 = "0.23"
+rusqlite = { version = "0.43", features = ["bundled"] }
+tokio-postgres = { version = "0.7", optional = true }
+tokio-postgres-rustls = { version = "0.13", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+webpki-roots = { version = "0.26", optional = true }
+mysql_async = { version = "0.34", default-features = false, features = ["default-rustls"], optional = true }
+libbeachcomber = { path = "libbeachcomber", version = "0.12.0" }
 
 [features]
+default = ["sql-sqlite", "sql-postgres", "sql-mysql"]
+sql-sqlite = []
+sql-postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:webpki-roots"]
+sql-mysql = ["dep:mysql_async"]
 test-helpers = []
 
 [dev-dependencies]
-sha2 = "0.11.0"
 beachcomber = { path = ".", features = ["test-helpers"] }
 # The C ABI, for `tests/suite/cli_ffi_equivalence.rs`. Keyed by package name rather
 # than the default: its `[lib] name` is *also* `beachcomber` (it must match the

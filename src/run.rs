@@ -1269,6 +1269,7 @@ mod tests {
             ),
             result: ResultSpec::Fields(vec![("v".into(), "{{ data }}".into())]),
             recorded: poll.schedule,
+            persist: None,
             project: None,
         };
         let vars: Arc<HashMap<String, String>> = Arc::new(std::env::vars().collect());

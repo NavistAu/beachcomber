@@ -24,6 +24,7 @@ pub fn run_put(
     data_str: &str,
     ttl: Option<std::time::Duration>,
     persist: bool,
+    store: Option<&str>,
     path: Option<&str>,
 ) -> Outcome {
     let ttl = match ttl_arg(ttl) {
@@ -63,7 +64,7 @@ pub fn run_put(
     // addresses — an object at the root, anything below it — which only the
     // daemon knows. It reports the mismatch.
     let removes = data.is_null();
-    match client.put(key, data, ttl.as_deref(), path, persist) {
+    match client.put_with_store(key, data, ttl.as_deref(), path, persist, store) {
         Ok(response) => {
             if response.ok {
                 // The daemon's own warnings (what the put dropped), then
@@ -87,6 +88,87 @@ pub fn run_put(
             Outcome::Error
         }
     }
+}
+
+/// Remove user overlays (`:put`, `:persist`) or evict a cached `:eval:memo` at
+/// `key`. Addressing a stage (`foo.bar`, `foo:final.bar`, `foo:template.bar`)
+/// clears both its `:put` and `:persist` tiers; addressing a specific tier
+/// (`foo:put.bar`, `foo:persist.bar`, `foo:final:put.bar`, `foo:eval:memo.bar`)
+/// clears only that tier.
+pub fn run_rm(
+    daemon: &crate::cli::connect::Daemon<'_>,
+    key: &str,
+    store: Option<&str>,
+    path: Option<&str>,
+) -> Outcome {
+    use libbeachcomber::key::Facet;
+    let (head, _) = match libbeachcomber::key::split_key(key) {
+        Ok(split) => split,
+        Err(msg) => {
+            crate::cli::report::error(key, msg);
+            return Outcome::Error;
+        }
+    };
+    let (_, facet) = match libbeachcomber::key::split_facet(head) {
+        Ok(pair) => pair,
+        Err(msg) => {
+            crate::cli::report::error(key, msg);
+            return Outcome::Error;
+        }
+    };
+    let targets: Vec<(bool, Option<&str>)> = match facet {
+        None | Some(Facet::Comb | Facet::Final | Facet::Template | Facet::Macro) => {
+            vec![(false, None), (true, store)]
+        }
+        Some(Facet::Put | Facet::FinalPut | Facet::TemplatePut | Facet::Memo | Facet::Cache) => {
+            vec![(false, store)]
+        }
+        Some(
+            Facet::Persist | Facet::FinalPersist | Facet::TemplatePersist | Facet::MemoPersist,
+        ) => {
+            vec![(true, store)]
+        }
+        Some(
+            Facet::Source
+            | Facet::SourcePersist
+            | Facet::TemplateConfig
+            | Facet::Eval
+            | Facet::EvalLive
+            | Facet::History,
+        ) => {
+            crate::cli::report::error(
+                key,
+                format_args!("{head} is read-only and cannot be removed"),
+            );
+            return Outcome::Error;
+        }
+    };
+    let socket_path = match crate::cli::connect::connect(daemon) {
+        Ok(socket) => socket,
+        Err(outcome) => return outcome,
+    };
+    let client = crate::client::Client::new(socket_path);
+    for (persist, target_store) in targets {
+        match client.put_with_store(
+            key,
+            serde_json::Value::Null,
+            None,
+            path,
+            persist,
+            target_store,
+        ) {
+            Ok(response) if response.ok => {}
+            Ok(response) => {
+                crate::cli::report::error(key, response.error.unwrap_or_default());
+                return Outcome::Error;
+            }
+            Err(e) => {
+                crate::cli::report::daemon_unreachable(e);
+                return Outcome::Error;
+            }
+        }
+    }
+    Outcome::Done
 }
 
 /// What a put of `key` now hides, or is hidden by, as its `layers` say: at

@@ -85,7 +85,7 @@ The template filters `fg`, `bg`, `bold` and `dim` follow the same choice without
 
 Query a value. Returns cached data immediately. On a cold cache (first query for a key), executes the provider inline and blocks briefly while it runs — subsequent queries return the cached value with no delay. `comb get` is a client of `libbeachcomber::resolve`, the same function behind `comb eval` and every SDK's `resolve`: it always needs the daemon, even for a key (`env.HOME`) it answers without a request.
 
-**Flags:** `--force` (trigger immediate recomputation before returning: a Source re-executes, and a cached template renders past its memo; on a namespace a `put` made, an address with no template has nothing to force and is an error), `--wait <DURATION|forever>` (how long to wait for a run the read needs before answering what is stored: `--wait 0` answers at once, and takes a cached template's memo past its ttl rather than render it; `--wait forever` waits for the run; without it a stored record waits its Source's `budget` and a cold read waits for its run; the bare `--wait` is a usage error), `-p`/`--path <dir>` (query a directory other than the current one), `--global` (query the global entry, `$HOME`) — see [Addressing a directory](#addressing-a-directory), `--stdin <put-key>` (put stdin, then read: [`comb io`](#comb-io-put-key-get-key)), `--ttl`/`--persist` (the stdin put's options, as on `io`; an error without `--stdin`). Multiple keys can be passed in a single connection (variadic).
+**Flags:** `--force` (trigger immediate recomputation before returning: a Source re-executes, and a cached template renders past its memo; on a namespace a `put` made, an address with no template has nothing to force and is an error), `--fresh` (synchronously validate recorded input files, walked root directories, and tree-watch barriers before answering; default serves warm cache directly from memory and relies on background watchers/polls), `--wait <DURATION|forever>` (how long to wait for a run the read needs before answering what is stored: `--wait 0` answers at once, and takes a cached template's memo past its ttl rather than render it; `--wait forever` waits for the run; without it a stored record waits its Source's `budget` and a cold read waits for its run; the bare `--wait` is a usage error), `-p`/`--path <dir>` (query a directory other than the current one), `--global` (query the global entry, `$HOME`) — see [Addressing a directory](#addressing-a-directory), `--stdin <put-key>` (put stdin, then read: [`comb io`](#comb-io-put-key-get-key)), `--ttl`/`--persist` (the stdin put's options, as on `io`; an error without `--stdin`). Multiple keys can be passed in a single connection (variadic).
 
 **Path:** after at least one key, a last argument that starts with `/`, `~` or `.` is the directory to read from (`comb g git.branch .`, `comb g git "$PWD"`); no key starts with those, so a key holding a `/` (`mise.npm:@scope/pkg`) is always a key, and a lone argument is always a key. A leading `~` the shell left unexpanded (it was quoted) is `$HOME`. With no `--path` and no such argument, `get` queries the current working directory. A read at a directory resolves data stored by `put` (and by config) up the directory chain to `$HOME`, the nearest write winning; a provider's own data stays where its source scope puts it. `--global` reads `$HOME` alone and cannot be combined with a path.
 
@@ -372,9 +372,19 @@ The default output preset is `human` (coloured table) regardless of whether stdo
 
 Use `comb check daemon` for daemon health (pid, uptime, version, active watchers, request counts, watch backend). The watch backend line reports `native fs events` when the startup self-test confirmed kernel event delivery, or a WARN with `polling` when it didn't — provider file-watching still works, invalidating on a 1s scan instead of kernel events.
 
-## `comb p` (put) `<key> <json-data> [path] [--ttl <duration>] [--persist] [-p <path>] [--global]`
+## `comb inspect` `[path]`
 
-Write static data into the cache. External processes use this to expose state to prompt/statusline consumers without writing a Source.
+Shorthand for `comb status --tree` scoped to `[path]`'s ancestor chain (defaulting to the current working directory). Shows every rendered template and warm provider visible at that directory in one shot, without global entries for unrelated paths. Supports all `comb status` formatting options (`-f human|table|json|sh|tsv|csv`, `--no-trunc`, `--max-width`, `--color`, `--ascii`) as well as format suffixes (`comb inspect.j`, `comb inspect.t`).
+
+```sh
+comb inspect                 # tree of all warm providers & templates visible at cwd
+comb inspect ~/proj          # scoped to ~/proj and its ancestors
+comb inspect.j               # JSON output
+```
+
+## `comb p` (put) `<key> <json-data> [path] [--ttl <duration>] [-p <path>] [--global]`
+
+Write ephemeral (`:put`) data into the cache. External processes use this to expose state to prompt/statusline consumers without writing a Source. For durable writes that survive daemon restarts, use [`comb persist`](#comb-persist-key-json-data-path---ttl-duration--p-path---global); to remove overlays or evict a memo, use [`comb rm`](#comb-rm-key-path--p-path---global).
 
 ```sh
 # Put application status into cache — scoped to the current directory
@@ -383,16 +393,16 @@ comb p myapp '{"status":"healthy","version":"1.2.3"}'
 # Put with TTL — live 30s, stale 30s more, gone at about 60s; reads don't renew it, the next put does
 comb p myapp '{"status":"healthy"}' --ttl 30s
 
-# Keep the put across a daemon restart (best effort)
-comb p myapp '{"status":"healthy"}' --persist
-
 # Put with path scope
 comb p myapp '{"status":"building"}' --path /home/user/project
 
 # Put once for every directory
 comb p myapp '{"status":"healthy"}' --global
 
-# Remove the node (null means absent; there is no other spelling of removal)
+# Hard override bypassing :eval templates and :comb data
+comb p myapp:final.status '"maintenance"'
+
+# Remove only the :put tier (null means absent; reveals any :persist beneath)
 comb p myapp null
 
 # Write a template — the next `comb g myapp.greeting` renders it
@@ -412,11 +422,53 @@ A template is checked as the configuration's are: every `:template` leaf must be
 
 **TTL:** `--ttl` (at least `1s`; not with `null`) makes the put a lifecycle entry of its own, one per put address: live for the ttl, then stale (still served) for as long again, and gone at about twice the ttl. Reads do not renew it; the next put does. `comb p --ttl 300 build.status '"passing"'` and `comb p --ttl 60 build.eta '"4m"'` expire independently, and a re-put without `--ttl` drops the expiry. `comb g build:cache.status` shows its `poll` and `decay`.
 
-**Persist:** `--persist` keeps the put across a daemon restart, best effort. The daemon writes each persisted put (its key, directory, value and, with `--ttl`, the wall-clock time it expires) to `$XDG_CACHE_HOME/beachcomber/puts.json` (default `~/.cache/beachcomber/puts.json`), replacing the file through a rename after each change, and puts them again before it serves, each with the ttl it has left; one whose ttl ran out while the daemon was down is dropped. A missing file is nothing to put; an unreadable or invalid one is logged as a warning, ignored, and replaced on the next persisted put. The latest put to an address decides: a put there without `--persist`, `null`, or its ttl running out drops the kept entry, and a put above it replaces it as it replaces the node. `comb g myapp:cache.status.persist` is `true` for a persisted put (written by the daemon; a put to it is refused). It is not a guarantee: the cache directory may be cleared by the system or by you, and a value may be lost, so use it for convenience, never for data you cannot recreate.
+**Non-destructive `:put > :persist` tiers:** Every writable stage (`:final`, `:template`, `:comb`) holds independent `:put` (ephemeral) and `:persist` (durable) tiers. An ephemeral `comb put` shadows a persisted value without deleting it; removing or expiring `:put` exposes `:persist` again immediately.
 
-**Decay depth:** the one `:cache` key a put may write is a decay prototype — `comb p '*:cache._.decay' 3` for every provider, `comb p 'git:cache._.decay' 6` for one, `--path` to scope either to a directory and below. The nearest prototype wins.
+**`put` warns of what it changes beneath you**, on stderr: a put that hides a Source's value (`warning: git.branch: the put hides source(head) at ~`), one a template answers over so no read sees it, and one that replaced what was put below it (`warning: q: replaced, so these went: q.b`).
 
-**`put` warns of what it changes beneath you**, on stderr: a put that hides a Source's value (`warning: git.branch: the put hides source(head) at ~`), one a template answers over so no read sees it, one that replaced what was put below it (`warning: q: replaced, so these went: q.b`), and one without `--persist` that stops a persisted put being kept (`not --persist, so no longer kept across a restart: …`).
+## `comb persist` `<key> <json-data> [path] [--store <name>] [--ttl <duration>] [-p <path>] [--global]`
+
+Write durable data to the `:persist` tier of `:comb` (default), `:final`, or `:template`, surviving daemon restarts.
+
+```sh
+comb persist deploy.env '"staging"' --global
+comb persist deploy.latency '42' --store history
+comb persist tools:template.prompt '"{{ tools.style.label.full }}"' --global
+comb persist deploy.override '"pinned"' --ttl 1h
+```
+
+Persisted records are stored in named bundled-SQLite databases configured under `[daemon.persist.stores.*]` (defaulting to `[daemon.persist] default_store`, i.e. `default` at `~/.cache/beachcomber/persist.db` with `max_rows = 1`; use `--store history` or another named store to append historical samples). Entries whose `--ttl` expired while the daemon was down are dropped on startup. `comb g myapp:cache.status.persist` is `true` when the answering layer is `:persist`.
+
+## `comb rm` `<key> [path] [--store <name>] [-p <path>] [--global]`
+
+Remove user overlays (`:put` / `:persist`) or evict a cached template memo (`:eval:memo`). Pass `--store <name>` to scope removal/tombstoning to a specific persist store.
+
+```sh
+comb rm deploy.status               # clears both :comb:put and :comb:put:persist at cwd
+comb rm deploy:put.status           # clears only ephemeral :comb:put (exposes :put:persist)
+comb rm deploy:persist.status       # clears only durable :comb:put:persist
+comb rm deploy.latency --store history  # tombstones persisted entries in the history store
+comb rm tools:final:put.prompt      # clears only ephemeral hard override
+comb rm tools:eval:memo.prompt      # evicts cached template memo (RAM + SQLite)
+comb rm tools:eval:memo:persist.prompt  # tombstones persisted memo in SQLite without evicting RAM
+```
+
+Read-only stages (`:source`, `:source:persist`, `:history`, `:template:config`, `:eval`, `:eval:live`) cannot be removed and return an error.
+
+## `comb history` `<key> [path] [--limit N] [--since DURATION] [--until DURATION] [--store NAME] [--layer LAYER] [-p PATH] [--global] [-f FORMAT]`
+
+Query persisted historical samples for `<key>` from SQLite, newest-first (default `--limit 50`, capped by `[daemon.limits] max_history_rows`, default `10000`). Supports all `-f` formats and format suffixes (`comb history.j`, `comb history.t`, etc.).
+
+```sh
+comb history battery.percent                               # last 50 persisted samples
+comb history battery.percent --since 24h --limit 200       # windowed query
+comb history.j deploy.latency --store history              # JSON array of {at, value}
+comb history github.stars_delta_1d --layer eval:memo       # filter to a specific layer
+```
+
+- `--since` / `--until` accept relative durations (`15m`, `24h`, `7d`, `1y`) or Unix timestamps.
+- `--layer` selects a specific persisted layer (`comb:source`, `comb:source:persist`, `comb:put:persist` / `comb:persist`, `eval:memo`, `eval:memo:persist`, `final:put:persist` / `final:persist`, `template:put:persist` / `template:persist`).
+- `--store` queries a specific named store from `[daemon.persist.stores.*]`.
 
 **No field is named `_`.** `_` is a node's own, as the decay prototype and the metadata `comb get -v` keeps at each node are, so a put whose key or value names a field `_` is refused (`'_' is reserved: …`), and so is a template or a Source `result` field of that name at load. A Source whose whole `result` is an object with a `_` member is not checked.
 
@@ -502,7 +554,7 @@ comb io 'claude_statusline.{session_id}' claude.statusline
 2. It is put at `<put-key>`. The input must be a JSON object; one that is not valid JSON, or not an object, stores nothing, and the call goes on to step 3 (the reason is a warning on stderr from `-v` up, where comb shows hidden failures). `io` addresses the global entry by default, because the input is about a session or a host and not a directory; `--path <dir>` addresses a directory, for the put and the read alike.
 3. `<get-key>` is read on the same connection, once the put has replied, exactly as `comb get` reads it, with the same flags (`-f`, `--wait`, `--force`, `--strict`, `-v`). Templates that read `comb.<provider>` see this call's input. The input is also bound as `input` in the templates this read renders and in an `-f` template (`{{ input.session_id }}`); on an ordinary `get` there is no `input`.
 
-**Put options:** `--ttl <duration>` and `--persist` are `comb put`'s, parsed and checked the same (a ttl is whole seconds of at least `1s`, refused before a daemon is started) and applied to the put in step 2; `get --stdin` takes them too. A host that calls `io` on every refresh can give its record a ttl, so that one whose host died expires: `comb io --ttl 15s 'claude_statusline.{session_id}' claude.statusline`. See [`comb put`](#comb-p-put-key-json-data-path---ttl-duration---persist--p-path---global) for what each does. `comb put`'s `-` data and `null` do not apply: stdin is always the data, and it is an object.
+**Put options:** `--ttl <duration>` and `--persist` are `comb put`'s, parsed and checked the same (a ttl is whole seconds of at least `1s`, refused before a daemon is started) and applied to the put in step 2; `get --stdin` takes them too. A host that calls `io` on every refresh can give its record a ttl, so that one whose host died expires: `comb io --ttl 15s 'claude_statusline.{session_id}' claude.statusline`. See [`comb put`](#comb-p-put-key-json-data-path---ttl-duration--p-path---global) and [`comb persist`](#comb-persist-key-json-data-path---ttl-duration--p-path---global) for what each does. `comb put`'s `-` data and `null` do not apply: stdin is always the data, and it is an object.
 
 Either key may hold `{field}` placeholders, filled from the input's top-level fields: `claude_statusline.{session_id}` puts at `claude_statusline.<the input's session_id>`. A field that is missing, or is neither a string nor a number, is an error for the whole call: nothing is stored, nothing is rendered and the exit status is 1. The value is written into the key as it is, so a field holding a `.` or `:` addresses deeper.
 

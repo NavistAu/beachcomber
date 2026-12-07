@@ -20,6 +20,9 @@ pub struct MemoWrite {
     pub log: Vec<libbeachcomber::protocol::LogLine>,
 }
 
+/// Maximum alternate hashes retained beside the primary memo per leaf (8 total).
+const MAX_ALT_MEMOS: usize = 7;
+
 /// A template leaf's memo as a read finds it ([`Cache::memo_record`]): the
 /// nearest one up the chain from the directory read.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +36,8 @@ pub struct MemoRecord {
     pub stale: bool,
     /// The directory it is stored at; `None` for the global entry.
     pub entry: Option<String>,
+    /// Alternate recent hashes kept for this leaf at the same directory.
+    pub alts: Vec<MemoRecord>,
 }
 
 /// Where a memo's lines are kept among its stored keys: sent in a memo half
@@ -79,6 +84,10 @@ impl MemoRecord {
         {
             half.insert(LOG_KEY.into(), lines);
         }
+        if !self.alts.is_empty() {
+            let alts: Vec<serde_json::Value> = self.alts.iter().map(|a| a.half(log)).collect();
+            half.insert("alts".into(), serde_json::Value::Array(alts));
+        }
         half.into()
     }
 
@@ -111,6 +120,7 @@ impl Cache {
     /// as it is.
     pub fn write_memo(&self, provider: &str, path: Option<&str>, field: &str, memo: MemoWrite) {
         let now = Instant::now();
+        let new_hash = memo.hash.clone();
         let mut keys = HashMap::from([("hash".to_string(), Value::String(memo.hash))]);
         if let Some(ttl_secs) = memo.ttl_secs {
             keys.insert("poll".to_string(), poll_key(ttl_secs, 0));
@@ -138,6 +148,11 @@ impl Cache {
         let mut listed = self.memo_paths.entry(provider.to_string()).or_default();
         listed.insert(path.map(str::to_string));
 
+        // Preserve previous distinct hashes at this exact leaf as alternates
+        // so alternating environments (`$KUBECONFIG`, `$AWS_PROFILE`) don't
+        // thrash a single slot.
+        let preserved_alts = self.capture_alt_memos(provider, path, field, &new_hash);
+
         self.drop_memos(provider, path, |address| overlaps(address, field));
         {
             let mut entry = self
@@ -149,8 +164,12 @@ impl Cache {
                 PutStamp {
                     written: now,
                     interval_secs: memo.ttl_secs,
+                    forced_stale: false,
                 },
             );
+            if !preserved_alts.is_empty() {
+                entry.alt_memos.insert(field.to_string(), preserved_alts);
+            }
             if let Some(value) = memo.data {
                 let src = entry
                     .memo
@@ -225,6 +244,7 @@ impl Cache {
             gone = entry.memos.keys().filter(|a| which(a)).cloned().collect();
             for address in &gone {
                 entry.memos.remove(address);
+                entry.alt_memos.remove(address);
             }
             if let Some(src) = entry.memo.as_mut() {
                 for address in &gone {
@@ -283,7 +303,7 @@ impl Cache {
         }
         let memo_facet = facet_of(provider, Facet::Memo);
         for link in chain_from.chain(home) {
-            let (stamp, data) = {
+            let (stamp, data, raw_alts) = {
                 let Some(entry) = self
                     .entries
                     .get(&make_cache_key(&memo_facet, link.address()))
@@ -298,7 +318,8 @@ impl Cache {
                     .as_ref()
                     .and_then(|src| crate::provider::lookup_path(&src.fields, tail))
                     .cloned();
-                (stamp.clone(), data)
+                let raw_alts = entry.alt_memos.get(tail).cloned().unwrap_or_default();
+                (stamp.clone(), data, raw_alts)
             };
             let keys = self
                 .entries
@@ -313,15 +334,109 @@ impl Cache {
                     }
                 })
                 .unwrap_or_default();
+            let entry_addr = link.into_address();
+            let alts = raw_alts
+                .into_iter()
+                .map(|alt| MemoRecord {
+                    data: alt.data,
+                    keys: alt.keys,
+                    age_ms: alt.stamp.age_ms(),
+                    stale: alt.stamp.is_stale(),
+                    entry: entry_addr.clone(),
+                    alts: Vec::new(),
+                })
+                .collect();
             return Some(MemoRecord {
                 data,
                 keys,
                 age_ms: stamp.age_ms(),
                 stale: stamp.is_stale(),
-                entry: link.into_address(),
+                entry: entry_addr,
+                alts,
             });
         }
         None
+    }
+
+    /// Snapshot the current primary memo (if its hash differs from `new_hash`
+    /// and wasn't invalidated) plus existing alternates at `(provider, path,
+    /// field)` into a bounded LRU list.
+    fn capture_alt_memos(
+        &self,
+        provider: &str,
+        path: Option<&str>,
+        field: &str,
+        new_hash: &str,
+    ) -> Vec<AltMemo> {
+        let memo_facet = facet_of(provider, Facet::Memo);
+        let Some((prev_stamp, prev_data, mut alts)) = self
+            .entries
+            .get(&make_cache_key(&memo_facet, path))
+            .and_then(|entry| {
+                let stamp = entry.memos.get(field)?.clone();
+                let data = entry
+                    .memo
+                    .as_ref()
+                    .and_then(|src| crate::provider::lookup_path(&src.fields, field))
+                    .cloned();
+                let alts = entry.alt_memos.get(field).cloned().unwrap_or_default();
+                Some((stamp, data, alts))
+            })
+        else {
+            return Vec::new();
+        };
+        // Remove any prior alt matching the hash being written now.
+        alts.retain(|a| {
+            a.keys.get("hash").and_then(|v| match v {
+                Value::String(s) => Some(s.as_str()),
+                _ => None,
+            }) != Some(new_hash)
+        });
+        let prev_keys = self
+            .entries
+            .get(&make_cache_key(&facet_of(provider, Facet::Cache), path))
+            .and_then(|entry| {
+                match crate::provider::lookup_path(&entry.memo.as_ref()?.fields, field)? {
+                    Value::Object(keys) => Some(keys.clone()),
+                    _ => None,
+                }
+            })
+            .unwrap_or_default();
+        let prev_hash = prev_keys.get("hash").and_then(|v| match v {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        });
+        if let Some(h) = prev_hash
+            && h != new_hash
+            && !prev_stamp.is_stale()
+        {
+            alts.insert(
+                0,
+                AltMemo {
+                    data: prev_data,
+                    stamp: prev_stamp,
+                    keys: prev_keys,
+                },
+            );
+        }
+        alts.truncate(MAX_ALT_MEMOS);
+        alts
+    }
+
+    /// Mark `provider`'s memo at `field` at `path` stale (e.g., hydrated past
+    /// its TTL or with a watched file modified while the daemon was down).
+    /// Returns whether a memo existed at that address.
+    pub fn mark_memo_stale(&self, provider: &str, path: Option<&str>, field: &str) -> bool {
+        self.entries
+            .get_mut(&make_cache_key(&facet_of(provider, Facet::Memo), path))
+            .is_some_and(|mut entry| {
+                if let Some(stamp) = entry.memos.get_mut(field) {
+                    stamp.forced_stale = true;
+                    true
+                } else {
+                    false
+                }
+            })
     }
 
     /// Drop the hash of `provider`'s memo at `field` at `path`, keeping the
@@ -341,6 +456,12 @@ impl Cache {
                     _ => false,
                 }
             });
+        if let Some(mut entry) = self
+            .entries
+            .get_mut(&make_cache_key(&facet_of(provider, Facet::Memo), path))
+        {
+            entry.alt_memos.remove(field);
+        }
         if dropped && let Some(ref watchers) = self.watchers {
             watchers.notify(provider, path);
         }
@@ -393,6 +514,16 @@ impl Cache {
             self.drop_memo_hashes_under(base, node);
         }
     }
+}
+
+/// Stable 16-hex-digit digest of `path`'s current filesystem stamp
+/// (`libbeachcomber::fs::stamp`), stored alongside persisted `:eval:memo`
+/// entries so startup hydration can detect watched files modified or deleted
+/// while the daemon was down.
+pub fn watch_stamp_hex(path: &str) -> String {
+    let mut h = libbeachcomber::validity::Hasher::default();
+    h.part(&libbeachcomber::fs::stamp(std::path::Path::new(path)).encode());
+    libbeachcomber::validity::hex(h.finish())
 }
 
 #[cfg(test)]
@@ -893,5 +1024,45 @@ mod tests {
         );
         assert_eq!(row.value, serde_json::json!(1));
         assert!(row.kind.is_none(), "the server fills it in");
+    }
+
+    #[test]
+    fn alternating_hashes_keep_previous_live_memo_as_alt_and_invalidation_clears_all() {
+        let cache = Cache::new();
+        let home = crate::query::Home::literal(Some("/home/u"));
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H1, Some(Value::String("dev".into())), Some(60)),
+        );
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H2, Some(Value::String("prod".into())), Some(60)),
+        );
+        let rec = cache
+            .memo_record("k", &crate::query::Dir::Global, &home, "ctx")
+            .expect("primary memo");
+        assert_eq!(rec.hash(), Some(H2));
+        assert_eq!(rec.data, Some(Value::String("prod".into())));
+        assert_eq!(rec.alts.len(), 1);
+        assert_eq!(rec.alts[0].hash(), Some(H1));
+        assert_eq!(rec.alts[0].data, Some(Value::String("dev".into())));
+
+        let half = rec.half(false);
+        let parsed = libbeachcomber::library::memo::Memo::from_half(&half).expect("parsed memo");
+        assert_eq!(parsed.hash.as_deref(), Some(H2));
+        assert_eq!(parsed.alts.len(), 1);
+        assert_eq!(parsed.alts[0].hash.as_deref(), Some(H1));
+
+        // Invalidation clears both primary hash and alternates.
+        assert!(cache.drop_memo_hash("k", None, "ctx"));
+        let after = cache
+            .memo_record("k", &crate::query::Dir::Global, &home, "ctx")
+            .expect("memo record after drop");
+        assert_eq!(after.hash(), None);
+        assert!(after.alts.is_empty());
     }
 }

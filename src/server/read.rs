@@ -3,7 +3,7 @@
 use super::Ctx;
 use super::answer::{Answered, answer_read, resolve_halves};
 use super::cache_facet::cache_facet_response;
-use crate::cache::{Cache, Layers, MergedRead};
+use crate::cache::{Cache, MergedRead};
 use crate::protocol::{Response, Wait};
 use crate::provider::registry::ProviderRegistry;
 use crate::provider::source_call::instance_key;
@@ -25,14 +25,15 @@ use tracing::warn;
 /// only the first request for a directory, and the first after a marker on
 /// its walk came or went, pays for the render, on the blocking pool; a kept
 /// root, and a test Source's own, resolve in place.
-pub(super) async fn root_for(
+pub(super) async fn root_for_with(
     registry: &Arc<ProviderRegistry>,
     provider: &str,
     source: &str,
     dir: &str,
+    fresh: bool,
 ) -> Result<(Found, bool), String> {
     if registry.renders_root(provider, source) {
-        if let Some(kept) = registry.kept_root(provider, source, dir) {
+        if let Some(kept) = registry.kept_root_with(provider, source, dir, fresh) {
             return Ok((kept, false));
         }
         let (registry, provider, source, dir) = (
@@ -70,6 +71,17 @@ pub(super) async fn next_instance(
     source: &str,
     memo: &mut RootMemo,
 ) -> Result<Option<Dir>, String> {
+    next_instance_with(walk, registry, provider, source, memo, true).await
+}
+
+pub(super) async fn next_instance_with(
+    walk: &mut InstanceWalk,
+    registry: &Arc<ProviderRegistry>,
+    provider: &str,
+    source: &str,
+    memo: &mut RootMemo,
+    fresh: bool,
+) -> Result<Option<Dir>, String> {
     let answer = match walk.ask() {
         Ask::Done => return Ok(None),
         Ask::Home => Found::Home,
@@ -81,7 +93,8 @@ pub(super) async fn next_instance(
             match memo.known.get(&key) {
                 Some(known) => known.clone(),
                 None => {
-                    let (found, rendered) = root_for(registry, provider, source, &dir).await?;
+                    let (found, rendered) =
+                        root_for_with(registry, provider, source, &dir, fresh).await?;
                     memo.rendered |= rendered;
                     memo.known.insert(key, found.clone());
                     found
@@ -95,7 +108,7 @@ pub(super) async fn next_instance(
 /// The Sources a plan reads, for the instances that matter to its layers: the
 /// `put` layer is what `put` wrote, so no Source is involved.
 pub(super) fn read_demand(plan: &QueryPlan) -> crate::query::SourceDemand {
-    if plan.layers == Layers::Put {
+    if plan.layers.skips_warming() {
         crate::query::SourceDemand::Sources(Vec::new())
     } else {
         plan.demand.clone()
@@ -145,6 +158,8 @@ async fn chain(
 pub(super) struct Read {
     /// `--force`: a run that begins now, past the failback backoff.
     force: bool,
+    /// `--fresh`: synchronously validate inputs, walked root dirs, and tree barriers.
+    fresh: bool,
     /// How long the read waits for each run it needs.
     wait: Wait,
     /// When the read began: every wait counts from here.
@@ -152,9 +167,10 @@ pub(super) struct Read {
 }
 
 impl Read {
-    fn new(force: bool, wait: Wait) -> Self {
+    fn new(force: bool, fresh: bool, wait: Wait) -> Self {
         Self {
             force,
+            fresh,
             wait,
             began: tokio::time::Instant::now(),
         }
@@ -201,7 +217,7 @@ pub(super) struct Pending {
 /// nothing about this one. A run replaces the instance's map when it succeeds
 /// and leaves it when it fails, so the static records sharing the entry, and
 /// the last good value, stand either way.
-pub(super) fn start_for_read(
+pub(super) async fn start_for_read(
     registry: &Arc<ProviderRegistry>,
     cache: &Arc<Cache>,
     provider: &str,
@@ -215,18 +231,47 @@ pub(super) fn start_for_read(
     } else {
         // A valid instance is the common read: answered before anything
         // shared is locked.
-        Want::for_read(crate::provider::source_call::record_state(
+        Want::for_read(crate::provider::source_call::record_state_with(
             registry,
             cache,
             provider,
             source_name,
             root,
+            read.fresh,
         ))?
     };
     // A record it has is waited for up to the Source's budget; a cold one,
-    // or a forced run, to the run's end.
+    // or a forced run, to the run's end — except when a cold persisted Source
+    // has a `:comb:source:persist` row available to fall back to, in which case we
+    // wait up to the Source's budget (or `--wait`) and fall back if still in
+    // flight. Warm reads never touch SQLite, and cold-miss probes run on
+    // Tokio's blocking pool.
+    let has_latest_fallback = if matches!(want, Want::Cold) && !read.force && source.has_persist() {
+        if let Some(mgr) = cache.persist_manager() {
+            let reg = Arc::clone(registry);
+            let src = Arc::clone(&source);
+            let prov = provider.to_string();
+            let sname = source_name.to_string();
+            let dir = root.map(str::to_string);
+            tokio::task::spawn_blocking(move || {
+                let fields =
+                    super::history::source_persisted_fields(&mgr, src.as_ref(), &prov, &sname);
+                fields.iter().any(|f| {
+                    super::history::query_latest_field(&mgr, &reg, &prov, f, dir.as_deref())
+                        .is_some()
+                })
+            })
+            .await
+            .unwrap_or(false)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let until = read.until(
-        matches!(want, Want::Changed | Want::Any).then(|| source.metadata().schedule.budget),
+        (matches!(want, Want::Changed | Want::Any) || has_latest_fallback)
+            .then(|| source.metadata().schedule.budget),
     );
     let key = instance_key(provider, source_name, root);
     let run = registry.runs().start(want, registry, cache, &key)?;
@@ -244,7 +289,7 @@ pub(super) async fn hear_tree(
     root: Option<&str>,
     read: Read,
 ) {
-    if read.force {
+    if read.force || !read.fresh {
         return;
     }
     if let Some(barrier) =
@@ -339,21 +384,23 @@ pub(super) async fn warm_called(
             .await;
         }
     }
-    let pending: Vec<Pending> = called
-        .iter()
-        .flat_map(|(called_provider, instances)| {
-            instances.iter().filter_map(move |instance| {
-                start_for_read(
-                    registry,
-                    cache,
-                    called_provider,
-                    &instance.source,
-                    instance.root.address(),
-                    read,
-                )
-            })
-        })
-        .collect();
+    let mut pending = Vec::new();
+    for (called_provider, instances) in &called {
+        for instance in instances {
+            if let Some(p) = start_for_read(
+                registry,
+                cache,
+                called_provider,
+                &instance.source,
+                instance.root.address(),
+                read,
+            )
+            .await
+            {
+                pending.push(p);
+            }
+        }
+    }
     let ended = settle(pending).await?;
     Ok((called, resolved || ended))
 }
@@ -456,10 +503,20 @@ pub(super) async fn climb(
     };
     let stops_early = by_default && plan.target.is_field();
     let mut pending = Vec::new();
+    let climb_fresh = matches!(mode, Climb::Warm(r) if r.fresh);
     loop {
         for w in walking.iter_mut() {
             if w.next.is_none() && !w.over {
-                match next_instance(&mut w.walk, registry, provider, &w.name, &mut memo).await? {
+                match next_instance_with(
+                    &mut w.walk,
+                    registry,
+                    provider,
+                    &w.name,
+                    &mut memo,
+                    climb_fresh,
+                )
+                .await?
+                {
                     Some(root) => w.next = Some(root),
                     None => w.over = true,
                 }
@@ -493,14 +550,9 @@ pub(super) async fn climb(
             }
             if let Climb::Warm(read) = mode {
                 hear_tree(registry, cache, provider, &w.name, root.address(), read).await;
-                pending.extend(start_for_read(
-                    registry,
-                    cache,
-                    provider,
-                    &w.name,
-                    root.address(),
-                    read,
-                ));
+                pending.extend(
+                    start_for_read(registry, cache, provider, &w.name, root.address(), read).await,
+                );
             }
             out.reached.push(Instance {
                 source: w.name.clone(),
@@ -550,6 +602,7 @@ pub(super) fn lookup_merged(
 /// `get`: the key's plan, then each demanded Source brought up to date along
 /// its instance chain, nearest first, and the halves assembled from what is
 /// stored.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_get(
     ctx: &Ctx,
     registry: &Arc<ProviderRegistry>,
@@ -558,13 +611,15 @@ pub(super) async fn handle_get(
     force: bool,
     wait: Wait,
     log: Option<Level>,
+    physical: bool,
+    fresh: bool,
 ) -> Response {
     let (cache, scheduler) = (&ctx.cache, &ctx.scheduler);
     // One source-aware plan drives the whole request: provider, resolved
     // path, parsed target, and the warming demand. Get and Watch both
     // build this so they share identical key semantics.
     let requested = path;
-    let mut plan = match QueryPlan::build(key, requested, registry) {
+    let mut plan = match QueryPlan::build_with(key, requested, physical, registry) {
         Ok(plan) => plan,
         Err(msg) => return Response::error(msg),
     };
@@ -576,7 +631,7 @@ pub(super) async fn handle_get(
         .await;
     let registry = match &swapped {
         Some(next) => {
-            plan = match QueryPlan::build(key, requested, next) {
+            plan = match QueryPlan::build_with(key, requested, physical, next) {
                 Ok(plan) => plan,
                 Err(msg) => return Response::error(msg),
             };
@@ -604,6 +659,18 @@ pub(super) async fn handle_get(
             &plan.requested_path,
             &instances,
         );
+    }
+
+    // `p:history`, `p:source:persist`, and `p:memo:persist` read on demand from
+    // SQLite: nothing is warmed, no demand is signalled, and no template is attached.
+    if plan.layers == crate::cache::Layers::History {
+        return super::history::handle_history_facet(ctx, registry, key, &plan).await;
+    }
+    if plan.layers == crate::cache::Layers::SourcePersist {
+        return super::history::handle_source_persist_facet(ctx, registry, &plan).await;
+    }
+    if plan.layers == crate::cache::Layers::MemoPersist {
+        return super::history::handle_memo_persist_facet(ctx, &plan).await;
     }
 
     // The two halves are addressed from different places. A template is
@@ -642,7 +709,7 @@ pub(super) async fn handle_get(
     }
     // How long the read waits for each run it needs: its budgets
     // count from now.
-    let read = Read::new(force, wait);
+    let read = Read::new(force, fresh, wait);
     let debug_started = log == Some(Level::Debug) && registry.logs.want_debug(provider_name);
 
     // The instance chains, climbed together nearest first ([`climb`]):
@@ -758,6 +825,118 @@ pub(super) async fn handle_get(
         ));
     }
     let mut response = resolve_halves(&merged, &plan.target, half);
+    // `:comb:source:persist` fallback on cold miss / decay eviction / initial Source failure.
+    // Warm reads whose owning Source(s) already have a live `CacheSourceEntry` in RAM
+    // treat missing fields as legitimately absent and never touch SQLite.
+    if matches!(
+        plan.layers,
+        crate::cache::Layers::All | crate::cache::Layers::Comb
+    ) && super::history::provider_has_persist(registry, provider_name)
+        && let Some(mgr) = cache.persist_manager()
+    {
+        let source_is_warm = |sname: &str| {
+            visited.iter().any(|inst| {
+                inst.source == sname && cache.has_source(provider_name, inst.root.address(), sname)
+            })
+        };
+        let cold_persisted_sources: Vec<String> = demanded
+            .iter()
+            .filter(|sname| {
+                registry
+                    .source(provider_name, sname)
+                    .is_some_and(|s| s.has_persist())
+                    && !source_is_warm(sname)
+            })
+            .cloned()
+            .collect();
+
+        if !cold_persisted_sources.is_empty() {
+            if plan.target.is_field() {
+                if response.data.is_none() {
+                    let reg = Arc::clone(registry);
+                    let prov = provider_name.to_string();
+                    let tpath = plan.target.path.clone();
+                    let dir = plan.requested_path.address().map(str::to_string);
+                    if let Ok(Some((val, recorded_at))) = tokio::task::spawn_blocking(move || {
+                        super::history::query_latest_for_target(
+                            &mgr,
+                            &reg,
+                            &prov,
+                            &tpath,
+                            dir.as_deref(),
+                        )
+                    })
+                    .await
+                    {
+                        response.data = Some(val);
+                        response.age_ms = Some(u128::from(
+                            crate::persist::now_ms().saturating_sub(recorded_at),
+                        ));
+                    }
+                }
+            } else {
+                let existing_keys: std::collections::HashSet<String> = match &response.data {
+                    Some(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
+                    _ => std::collections::HashSet::new(),
+                };
+                let reg = Arc::clone(registry);
+                let prov = provider_name.to_string();
+                let dir = plan.requested_path.address().map(str::to_string);
+                if let Ok(found) = tokio::task::spawn_blocking(move || {
+                    let mut missing_fields = Vec::new();
+                    for sname in &cold_persisted_sources {
+                        if let Some(source) = reg.source(&prov, sname) {
+                            for f in super::history::source_persisted_fields(
+                                &mgr,
+                                source.as_ref(),
+                                &prov,
+                                sname,
+                            ) {
+                                if !existing_keys.contains(&f) && !missing_fields.contains(&f) {
+                                    missing_fields.push(f);
+                                }
+                            }
+                        }
+                    }
+                    missing_fields
+                        .into_iter()
+                        .filter_map(|f| {
+                            super::history::query_latest_field(
+                                &mgr,
+                                &reg,
+                                &prov,
+                                &f,
+                                dir.as_deref(),
+                            )
+                            .map(|(v, at)| (f, v, at))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                    && !found.is_empty()
+                {
+                    if response.data.is_none() {
+                        let mut obj = serde_json::Map::new();
+                        let mut oldest_recorded_at: Option<u64> = None;
+                        for (f, v, at) in found {
+                            obj.insert(f, v);
+                            oldest_recorded_at =
+                                Some(oldest_recorded_at.map_or(at, |prev| prev.min(at)));
+                        }
+                        response.data = Some(serde_json::Value::Object(obj));
+                        response.age_ms = Some(u128::from(
+                            crate::persist::now_ms()
+                                .saturating_sub(oldest_recorded_at.unwrap_or(0)),
+                        ));
+                    } else if let Some(serde_json::Value::Object(ref mut map)) = response.data {
+                        for (f, v, _) in found {
+                            map.entry(f).or_insert(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
     if response.memo.is_none()
         && matches!(
             libbeachcomber::key::split_facet(provider_name),
@@ -1014,8 +1193,9 @@ mod tests {
             "demo",
             "s",
             None,
-            Read::new(false, Wait::Budget),
-        );
+            Read::new(false, true, Wait::Budget),
+        )
+        .await;
         settle(pending.into_iter().collect()).await
     }
 
@@ -1135,9 +1315,10 @@ mod tests {
             )
             .unwrap();
         let (registry, cache) = (Arc::new(registry), Arc::new(Cache::new()));
-        let read = Read::new(false, Wait::For(Duration::ZERO));
-        let pending =
-            start_for_read(&registry, &cache, "g", "s", None, read).expect("a cold instance runs");
+        let read = Read::new(false, true, Wait::For(Duration::ZERO));
+        let pending = start_for_read(&registry, &cache, "g", "s", None, read)
+            .await
+            .expect("a cold instance runs");
         let run = pending.run.clone();
         let answered = tokio_test::task::spawn(settle(vec![pending])).poll();
         go.send(()).unwrap();

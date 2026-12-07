@@ -1473,7 +1473,7 @@ fn a_second_edit_adopts_from_the_registry_the_first_sent() {
     // What the first registry has learned since: `a` was seen calling `b`.
     first_sent.set_callees(
         ("p", "a", None),
-        HashMap::from([(("p".to_string(), "b".to_string()), vec![None])]),
+        HashMap::from([(("p".to_string(), "b".to_string()), vec![(None, None)])]),
     );
     assert!(
         Arc::ptr_eq(&handle.current(), &handle.current())

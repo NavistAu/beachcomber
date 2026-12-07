@@ -4,6 +4,31 @@
 [client.providers.docker]
 # The running containers: `docker ps -q` with a 2 second limit, counted, once per read. Absent while the engine does not answer (stopped, or a hang past the limit fails the read).
 var.ps = '''{{ ("n=$(docker ps -q 2>/dev/null) && echo \"$n\" | awk 'NF{c++} END{print c+0}'; true" | ttl('30s') | cache(env.DOCKER_CONTEXT, env.DOCKER_HOST, env.DOCKER_CONFIG) | exec(timeout='2s') or none) if 'docker' | which }}'''
+# Nearest compose file walking up from cwd; absent outside a compose project.
+var.compose_file = '''{%- set found = namespace(file=none, dir_len=-1) -%}
+{%- for name in ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'] -%}
+  {%- set f = _.lup(name) -%}
+  {%- if f and (f | dirname | length > found.dir_len) -%}
+    {%- set found.file = f -%}
+    {%- set found.dir_len = f | dirname | length -%}
+  {%- endif -%}
+{%- endfor -%}
+{{- found.file -}}'''
+# Raw `docker compose ps -a --format json` result, memoised for 30s and watched on the compose file; absent outside a compose project.
+var.compose_raw = '''{{ (['docker', 'compose', '-f', compose_file, 'ps', '-a', '--format', 'json'] | watch(compose_file) | ttl('30s') | cache(env.DOCKER_CONTEXT, env.DOCKER_HOST, env.DOCKER_CONFIG, env.COMPOSE_PROJECT_NAME, compose_file) | execa(timeout='2s')) if 'docker' | which and compose_file }}'''
+# Parsed container list from `compose_raw` (handles both NDJSON and JSON array); absent when the engine does not answer.
+var.compose_rows = '''{%- set out = namespace(val=none) -%}
+{%- if compose_raw is defined and compose_raw.exit_code == 0 -%}
+  {%- set t = compose_raw.stdout | trim -%}
+  {%- if not t -%}
+    {%- set out.val = [] -%}
+  {%- elif t[:1] == '[' -%}
+    {%- set out.val = t | fromjson -%}
+  {%- else -%}
+    {%- set out.val = ('[' ~ (t | split('\n') | select | join(',')) ~ ']') | fromjson -%}
+  {%- endif -%}
+{%- endif -%}
+{{- out.val -}}'''
 
 [client.providers.docker.template]
 # The context in effect; re-run when $DOCKER_CONTEXT, $DOCKER_HOST or $DOCKER_CONFIG changes, or the config file does.
@@ -12,3 +37,32 @@ context = '''{{ ('docker context show 2>/dev/null || true' | watch((env.DOCKER_C
 count = "{{ (ps | int) if ps is defined }}"
 # Whether the engine answers; false when docker is installed and does not, absent when it is not installed.
 running = "{{ (ps is defined) if 'docker' | which }}"
+
+[client.providers.docker.template.compose]
+# Path to the nearest compose file; absent outside a compose project.
+file = "{{ compose_file }}"
+# Compose project name: $COMPOSE_PROJECT_NAME, else the project reported by `compose ps`, else the compose file's directory name.
+project = "{{ (env.COMPOSE_PROJECT_NAME or ((compose_rows | first).Project if compose_rows) or (compose_file | dirname | basename)) if compose_file }}"
+# True when at least one container in the stack is running, false when the engine is reachable and the stack is down.
+running = "{{ ((compose_rows | selectattr('State', 'equalto', 'running') | list | length) > 0) if compose_rows is defined }}"
+# Number of running containers in this compose project (0 when stack is down).
+count = "{{ (compose_rows | selectattr('State', 'equalto', 'running') | list | length) if compose_rows is defined }}"
+# Total containers known for this compose project (running + stopped/exited).
+total = "{{ (compose_rows | length) if compose_rows is defined }}"
+# Count of unhealthy containers; absent when 0 so prompts can render it directly without `> 0` checks.
+# To return 0 instead of absent when all containers are healthy, override with:
+#   unhealthy = "{{ (compose_rows | selectattr('Health', 'equalto', 'unhealthy') | list | length) if compose_rows is defined }}"
+unhealthy = "{{ ((compose_rows | selectattr('Health', 'equalto', 'unhealthy') | list | length) or none) if compose_rows is defined }}"
+# True when the stack is running and has 0 unhealthy containers; false when any container is unhealthy; absent when not running.
+healthy = "{{ ((compose_rows | selectattr('Health', 'equalto', 'unhealthy') | list | length) == 0) if compose_rows is defined and (compose_rows | selectattr('State', 'equalto', 'running') | list | length) > 0 }}"
+# Map of `{service_name: state}` for containers in this compose project.
+services = '''{%- set out = namespace(val=none) -%}
+{%- if compose_rows is defined -%}
+  {%- set s = namespace(m={}) -%}
+  {%- for c in compose_rows -%}
+    {%- set name = c.Service or c.Name -%}
+    {%- if name %}{% set s.m = _.merge(s.m, {name: c.State or 'unknown'}) %}{% endif -%}
+  {%- endfor -%}
+  {%- set out.val = s.m -%}
+{%- endif -%}
+{{- out.val -}}'''

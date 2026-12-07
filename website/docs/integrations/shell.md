@@ -27,19 +27,18 @@ Add the `precmd` function to your `~/.zshrc`. The `precmd` hook runs after each 
 
 ```zsh
 # ~/.zshrc
-# comb g returns plain text by default. g = get, no suffix needed.
-# See /docs/reference/cli-commands for all shorthands.
+# One variadic `comb g.s` call fetches all fields in a single socket round trip.
+# `.s` (`-f sh`) prints shell-quoted `name='value'` lines keyed by each field's
+# last segment, with blank lines for misses.
 precmd() {
-    local branch dirty untracked
-    branch=$(comb g git.branch . 2>/dev/null)
-    dirty=$(comb g git.dirty . 2>/dev/null)
-    untracked=$(comb g git.untracked . 2>/dev/null)
+    local branch="" dirty="" untracked=""
+    eval "$(comb g.s git.branch git.dirty git.untracked . 2>/dev/null)"
 
     local git_part=""
     if [[ -n "$branch" ]]; then
         git_part="%F{blue}${branch}%f"
         [[ "$dirty" == "true" ]] && git_part+="*"
-        [[ "$untracked" -gt 0 ]] && git_part+="?"
+        [[ "${untracked:-0}" -gt 0 ]] && git_part+="?"
         git_part+=" "
     fi
 
@@ -47,7 +46,7 @@ precmd() {
 }
 ```
 
-The `.` argument passed to `comb g git.branch .` names the current directory, which is also what `comb g` addresses with no path. Rooted providers like `git` answer from the nearest repository root above that directory.
+Passing multiple keys to `comb g.s git.branch git.dirty git.untracked .` reads all three fields in one process and one socket request instead of spawning `comb` three times. The trailing `.` names the current directory (also the default when omitted). Rooted providers like `git` answer from the nearest repository root above that directory.
 
 ### How to reload
 
@@ -69,24 +68,21 @@ Add the function and `PROMPT_COMMAND` assignment to your `~/.bashrc`. bash evalu
 
 ```bash
 # ~/.bashrc
-# comb g.s is shorthand for `comb get -f sh`. g = get, .s = shell format (key='value' lines).
+# One variadic `comb g.s` call fetches git + kubernetes fields together.
+# `.s` (`-f sh`) prints shell-quoted `name='value'` lines keyed by each field's last segment.
 __beachcomber_prompt() {
-    # One query for the whole git namespace. `.s` output is key='value' lines,
-    # shell-quoted, so eval it into prefixed locals rather than parsing by hand.
-    local git_branch="" git_dirty=""
-    eval "$(comb g.s git . 2>/dev/null | sed 's/^/local git_/')"
+    local branch="" dirty="" context=""
+    eval "$(comb g.s git.branch git.dirty kubecontext.context . 2>/dev/null)"
 
     local git_part=""
-    if [[ -n "$git_branch" ]]; then
-        git_part="(${git_branch}"
-        [[ "$git_dirty" == true ]] && git_part+="*"
+    if [[ -n "$branch" ]]; then
+        git_part="(${branch}"
+        [[ "$dirty" == true ]] && git_part+="*"
         git_part+=") "
     fi
 
-    local kube
-    kube=$(comb g kubecontext.context 2>/dev/null)
     local kube_part=""
-    [[ -n "$kube" ]] && kube_part="[${kube}] "
+    [[ -n "$context" ]] && kube_part="[${context}] "
 
     PS1="${kube_part}${git_part}\w \$ "
 }
@@ -94,7 +90,7 @@ __beachcomber_prompt() {
 PROMPT_COMMAND=__beachcomber_prompt
 ```
 
-The bash example queries the entire `git` namespace at once with `comb g.s git .`, which returns all fields as `key='value'` lines with every value shell-quoted, so `eval` is the right parser — the `sed` prefixes each line with `local git_` so the fields land in this function's scope and never collide with your own variables. Parsing that single response is more efficient than making one `comb g` call per field. The `kubecontext.context` query has no path argument because the current Kubernetes context is global, not directory-scoped.
+The bash example queries both `git` and `kubecontext` in a single variadic `comb g.s` call, which returns only the requested fields as shell-quoted `name='value'` lines (blank on a miss). Declaring `local branch="" dirty="" context=""` first keeps them scoped to the function without spawning `sed` or a second `comb` process. Global providers like `kubecontext` ignore the trailing `.` directory path automatically.
 
 ### How to reload
 
@@ -117,9 +113,11 @@ Create or replace `~/.config/fish/functions/fish_prompt.fish`. fish auto-loads t
 ```fish
 # ~/.config/fish/functions/fish_prompt.fish
 function fish_prompt
-    set -l branch (comb g git.branch . 2>/dev/null)
-    set -l dirty (comb g git.dirty . 2>/dev/null)
-    set -l battery (comb g battery.percent 2>/dev/null)
+    # One variadic `comb g` call returns one line per key (empty line on miss).
+    set -l vals (comb g git.branch git.dirty battery.percent . 2>/dev/null)
+    set -l branch "$vals[1]"
+    set -l dirty "$vals[2]"
+    set -l battery "$vals[3]"
 
     set -l git_info ""
     if test -n "$branch"
@@ -129,14 +127,14 @@ function fish_prompt
 
     set -l bat_info ""
     if test -n "$battery"
-        set bat_info " $battery%%"
+        set bat_info " $battery%"
     end
 
     echo -n (set_color blue)(prompt_pwd)(set_color normal)$git_info$bat_info" > "
 end
 ```
 
-fish has no subshell penalty for command substitutions — each `(comb g ...)` call is still a socket round trip, but there is no fork overhead. The `battery.percent` field has no path argument because battery state is a machine-level value.
+A single variadic `comb g git.branch git.dirty battery.percent .` call returns one line per key (preserving empty lines for misses), so fish indexes `$vals[1..3]` in one process and one socket round trip. Global providers like `battery` ignore the trailing `.` path automatically.
 
 ### How to reload
 

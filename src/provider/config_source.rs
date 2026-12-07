@@ -34,9 +34,10 @@
 //! stored is run once, and the call waits for it. A Source cannot call itself,
 //! and a cycle through others is an error when it runs.
 
-use crate::engine::{CallFn, Calls, PluginSet, daemon_engine_env};
+use crate::engine::{CallFn, Calls, PluginSet, daemon_engine_env, daemon_engine_env_with_persist};
 use crate::provider::source_call::{Called, Running, calls_in};
 use crate::provider::{FieldSchema, Source, SourceMetadata, SourceResult, Value};
+use crate::secrets::SecretManager;
 use libbeachcomber::engine::{EngineCtx, with_ctx};
 use libbeachcomber::eval::{
     Finding, Known, Line, LineError, Probe, eval_line_with, lint, refs_in, undeclared_names,
@@ -86,6 +87,37 @@ pub trait DaemonRead: Send + Sync {
     /// The caller is a `data` line, on a blocking thread.
     fn call(&self, provider: &str, source: &str, dir: Option<&str>)
     -> Result<Option<Json>, String>;
+
+    /// The daemon's [`crate::persist::PersistManager`], when persistence is enabled.
+    fn persist_manager(&self) -> Option<Arc<crate::persist::PersistManager>> {
+        None
+    }
+
+    /// Maximum serialized bytes allowed for a single persisted Source field.
+    fn max_read_bytes(&self) -> usize {
+        10 * 1024 * 1024
+    }
+
+    /// Query persisted history for `_.history(...)` called inside a daemon Source.
+    fn query_history(
+        &self,
+        _query: &libbeachcomber::library::host::HistoryQuery,
+    ) -> Result<Vec<libbeachcomber::protocol::HistoryEntry>, String> {
+        Ok(Vec::new())
+    }
+}
+
+struct DaemonHost {
+    reader: Arc<dyn DaemonRead>,
+}
+
+impl libbeachcomber::library::host::Host for DaemonHost {
+    fn history(
+        &self,
+        query: &libbeachcomber::library::host::HistoryQuery,
+    ) -> Result<Vec<libbeachcomber::protocol::HistoryEntry>, String> {
+        self.reader.query_history(query)
+    }
 }
 
 /// A provider's stored records as the JSON a line reads, `Null` for nothing
@@ -172,6 +204,30 @@ pub enum ResultSpec {
     Fields(Vec<(String, String)>),
 }
 
+/// Source-level persistence configuration from `[daemon.providers.<p>.sources.<s>] persist`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourcePersistConfig {
+    pub store: Option<String>,
+    pub max_rows: Option<u64>,
+    pub max_age: Option<crate::config::MaxAge>,
+    pub dedupe: Option<bool>,
+    pub fields: Option<Vec<String>>,
+    pub exclude: Vec<String>,
+}
+
+impl SourcePersistConfig {
+    /// Whether Source-level persistence applies to `field`.
+    pub fn covers_field(&self, field: &str) -> bool {
+        if self.exclude.iter().any(|e| e == field) {
+            return false;
+        }
+        match &self.fields {
+            Some(list) => list.iter().any(|f| f == field),
+            None => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConfigSourceSpec {
     pub provider: String,
@@ -181,6 +237,8 @@ pub struct ConfigSourceSpec {
     pub data: String,
     pub result: ResultSpec,
     pub recorded: crate::provider::Schedule,
+    /// Source-level persistence configuration, if any.
+    pub persist: Option<SourcePersistConfig>,
     /// Set when a project file defines the Source: where it applies.
     pub project: Option<Scope>,
 }
@@ -203,6 +261,7 @@ pub struct ConfigSource {
     meta: SourceMetadata,
     env: Arc<HashMap<String, String>>,
     plugins: Arc<PluginSet>,
+    secrets: Arc<SecretManager>,
     reader: Arc<dyn DaemonRead>,
     /// The providers the `data` line reads through `comb` or by plain name,
     /// each once.
@@ -218,6 +277,11 @@ pub struct ConfigSource {
     /// Whether a run has said its lines read more files than a record is
     /// checked for: said once per Source.
     said_capped: AtomicBool,
+    /// Per-field static store targets extracted from `| persist(...)` filters
+    /// in `result.<field>` lines (`None` = default store, `Some(name)` = named store).
+    field_persist_stores: HashMap<String, Option<String>>,
+    /// Static store target extracted from `| persist(...)` in a `ResultSpec::Whole` line.
+    whole_persist_store: Option<Option<String>>,
 }
 
 /// `<provider>.<source>: <stage>: <message>`: the one shape of every error,
@@ -469,6 +533,20 @@ impl ConfigSource {
         {
             return Err(load_error("return", &problem));
         }
+        let mut field_persist_stores = HashMap::new();
+        let mut whole_persist_store = None;
+        match &spec.result {
+            ResultSpec::Whole(line) => {
+                whole_persist_store = extract_static_persist_store(line);
+            }
+            ResultSpec::Fields(pairs) => {
+                for (name, line) in pairs {
+                    if let Some(store) = extract_static_persist_store(line) {
+                        field_persist_stores.insert(name.clone(), store);
+                    }
+                }
+            }
+        }
         let meta = SourceMetadata {
             name: spec.name.clone(),
             fields,
@@ -479,13 +557,22 @@ impl ConfigSource {
             meta,
             env,
             plugins,
+            secrets: Arc::new(SecretManager::default()),
             reader,
             comb_providers,
             plain,
             reads_comb,
             calls,
             said_capped: AtomicBool::new(false),
+            field_persist_stores,
+            whole_persist_store,
         })
+    }
+
+    /// Attach a [`SecretManager`] to this Source (used by `ProviderRegistry`).
+    pub fn with_secrets(mut self, secrets: Arc<SecretManager>) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     /// The `data` line, as resolved.
@@ -511,17 +598,28 @@ impl ConfigSource {
         };
         // A root is no run's input: what the walk finds is kept per directory
         // (`ProviderRegistry`'s kept roots), not checked as a record's files.
-        let jinja = daemon_engine_env(self.plugins.clone());
+        let jinja = daemon_engine_env_with_persist(
+            self.plugins.clone(),
+            self.secrets.clone(),
+            self.reader.persist_manager(),
+        );
         let context = MjValue::from_pairs([
             ("env", MjValue::from(Serde(&*self.env))),
             ("_", self.underscore(&jinja)),
         ]);
         let origin = format!("{}.{}", self.spec.provider, self.spec.name);
         let rendered = with_ctx(
-            source_ctx(&self.env, Some(dir.into()), None, origin, self.untrusted()),
+            source_ctx(
+                &self.env,
+                Some(dir.into()),
+                None,
+                origin,
+                self.untrusted(),
+                self.reader.clone(),
+            ),
             || eval_line_with(&jinja, line, context),
         )
-        .map_err(|e| stage_error(&self.spec, "root", e))?;
+        .map_err(|e| self.secrets.redact(&stage_error(&self.spec, "root", e)))?;
         match rendered {
             None => Ok(None),
             Some(Json::String(s)) if s.is_empty() => Ok(None),
@@ -637,6 +735,7 @@ impl ConfigSource {
             crate::run::reads_here(),
             format!("{}.{}", self.spec.provider, self.spec.name),
             self.untrusted(),
+            self.reader.clone(),
         );
         with_ctx(ctx, || self.render_lines(path))
     }
@@ -647,12 +746,16 @@ impl ConfigSource {
         if e.fatal {
             crate::provider::source_call::mark_fatal();
         }
-        stage_error(&self.spec, stage, e)
+        self.secrets.redact(&stage_error(&self.spec, stage, e))
     }
 
     /// The `data` and `result` lines, rendered in the run's context.
     fn render_lines(&self, path: Option<&str>) -> Result<SourceResult, String> {
-        let mut jinja = daemon_engine_env(self.plugins.clone());
+        let mut jinja = daemon_engine_env_with_persist(
+            self.plugins.clone(),
+            self.secrets.clone(),
+            self.reader.persist_manager(),
+        );
         if !self.calls.is_empty() {
             let (reader, dir) = (self.reader.clone(), path.map(str::to_string));
             let call: CallFn =
@@ -689,29 +792,129 @@ impl ConfigSource {
             ("_", self.underscore(&jinja)),
         ]);
 
-        match &self.spec.result {
+        let mut pending_persists: Vec<(
+            String,
+            Json,
+            Option<libbeachcomber::library::memo::PersistDirective>,
+        )> = Vec::new();
+        let result = match &self.spec.result {
             ResultSpec::Whole(line) => {
                 let stage = |e: LineError| self.line_error("result", e);
-                match eval_line_with(&jinja, line, result_context.clone()).map_err(stage)? {
-                    Some(Json::Object(map)) => Ok(SourceResult::from_json_object(&map)),
-                    None => Ok(SourceResult::new()),
-                    Some(other) => Err(stage(
-                        format!("a whole node must be an object, got {}", kind(&other)).into(),
-                    )),
+                libbeachcomber::engine::ctx().take_persist();
+                let evaluated =
+                    eval_line_with(&jinja, line, result_context.clone()).map_err(stage)?;
+                let directive = libbeachcomber::engine::ctx().take_persist();
+                match evaluated {
+                    Some(Json::Object(map)) => {
+                        let source_result = SourceResult::from_json_object(&map);
+                        for (field_name, json_val) in map {
+                            if !json_val.is_null()
+                                && (directive.is_some()
+                                    || self
+                                        .spec
+                                        .persist
+                                        .as_ref()
+                                        .is_some_and(|p| p.covers_field(&field_name)))
+                            {
+                                pending_persists.push((field_name, json_val, directive.clone()));
+                            }
+                        }
+                        source_result
+                    }
+                    None => SourceResult::new(),
+                    Some(other) => {
+                        return Err(stage(
+                            format!("a whole node must be an object, got {}", kind(&other)).into(),
+                        ));
+                    }
                 }
             }
             ResultSpec::Fields(pairs) => {
                 let mut out = SourceResult::new();
                 for (name, line) in pairs {
+                    libbeachcomber::engine::ctx().take_persist();
                     let json = eval_line_with(&jinja, line, result_context.clone())
                         .map_err(|e| self.line_error(&format!("result.{name}"), e))?;
-                    if let Some(v) = json.as_ref().and_then(Value::from_json) {
-                        out.insert(name.clone(), v);
+                    let directive = libbeachcomber::engine::ctx().take_persist();
+                    if let Some(json_val) = json {
+                        if let Some(v) = Value::from_json(&json_val) {
+                            out.insert(name.clone(), v);
+                        }
+                        if directive.is_some()
+                            || self
+                                .spec
+                                .persist
+                                .as_ref()
+                                .is_some_and(|p| p.covers_field(name))
+                        {
+                            pending_persists.push((name.clone(), json_val, directive));
+                        }
                     }
                 }
-                Ok(out)
+                out
+            }
+        };
+        if let Ok(serialized) = serde_json::to_string(&result.fields)
+            && self.secrets.contains_secret(&serialized)
+        {
+            return Err(stage_error(
+                &self.spec,
+                "result",
+                "output refused: would leak a resolved secret",
+            ));
+        }
+        if !pending_persists.is_empty() {
+            if let Some(untrusted) = self.untrusted() {
+                tracing::warn!(
+                    "{}.{}: refusing persist write from untrusted project file {untrusted}",
+                    self.spec.provider,
+                    self.spec.name
+                );
+            } else if let Some(mgr) = self.reader.persist_manager() {
+                let max_bytes = self.reader.max_read_bytes();
+                let schema = crate::config::migrate::current();
+                for (field_name, json_val, directive) in pending_persists {
+                    let size = serde_json::to_vec(&json_val).map_or(0, |b| b.len());
+                    if size > max_bytes {
+                        tracing::warn!(
+                            "{}.{}: refusing persist write for field '{field_name}' ({size} bytes exceeds max_read_bytes {max_bytes})",
+                            self.spec.provider,
+                            self.spec.name
+                        );
+                        continue;
+                    }
+                    let store_name = directive
+                        .as_ref()
+                        .and_then(|d| d.store.clone())
+                        .or_else(|| self.spec.persist.as_ref().and_then(|p| p.store.clone()));
+                    let policy = resolve_field_policy(
+                        &mgr,
+                        store_name.as_deref(),
+                        self.spec.persist.as_ref(),
+                        directive.as_ref(),
+                    );
+                    let key = libbeachcomber::key::join(&self.spec.provider, &field_name);
+                    let persist_path =
+                        crate::query::Dir::named(path, &crate::query::Home::of(self.home()))
+                            .into_address();
+                    mgr.write_in_background(
+                        store_name,
+                        crate::persist::RecordWrite {
+                            key,
+                            path: persist_path,
+                            layer: "comb:source".to_string(),
+                            source_name: self.spec.name.clone(),
+                            data: Some(json_val),
+                            meta: None,
+                            expires: None,
+                            schema,
+                        },
+                        policy,
+                    );
+                }
             }
         }
+        Ok(result)
     }
 }
 
@@ -762,6 +965,168 @@ impl Source for ConfigSource {
     fn has_root(&self) -> bool {
         self.spec.root.is_some() || self.spec.project.is_some()
     }
+
+    fn has_persist(&self) -> bool {
+        self.spec.persist.is_some()
+            || !self.field_persist_stores.is_empty()
+            || self.whole_persist_store.is_some()
+    }
+
+    fn persist_store(&self, field: Option<&str>) -> Option<Option<String>> {
+        if let Some(f) = field {
+            if let Some(store) = self.field_persist_stores.get(f) {
+                return Some(store.clone());
+            }
+            if let Some(store) = &self.whole_persist_store {
+                return Some(store.clone());
+            }
+            if let Some(p) = &self.spec.persist
+                && p.covers_field(f)
+            {
+                return Some(p.store.clone());
+            }
+            return None;
+        }
+        if let Some(store) = &self.whole_persist_store {
+            return Some(store.clone());
+        }
+        if let Some(p) = &self.spec.persist {
+            return Some(p.store.clone());
+        }
+        self.field_persist_stores.values().next().cloned()
+    }
+
+    fn persisted_fields(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        match &self.spec.result {
+            ResultSpec::Fields(pairs) => {
+                for (name, _) in pairs {
+                    if self.field_persist_stores.contains_key(name)
+                        || self
+                            .spec
+                            .persist
+                            .as_ref()
+                            .is_some_and(|p| p.covers_field(name))
+                    {
+                        out.push(name.clone());
+                    }
+                }
+            }
+            ResultSpec::Whole(_) => {
+                if let Some(p) = &self.spec.persist
+                    && let Some(fields) = &p.fields
+                {
+                    out.extend(fields.iter().cloned());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Merge store default retention policy with Source-level and per-field overrides.
+fn resolve_field_policy(
+    mgr: &crate::persist::PersistManager,
+    store: Option<&str>,
+    source_cfg: Option<&SourcePersistConfig>,
+    directive: Option<&libbeachcomber::library::memo::PersistDirective>,
+) -> Option<crate::persist::RetentionPolicy> {
+    let has_override = source_cfg
+        .is_some_and(|c| c.max_rows.is_some() || c.max_age.is_some() || c.dedupe.is_some())
+        || directive
+            .is_some_and(|d| d.max_rows.is_some() || d.max_age.is_some() || d.dedupe.is_some());
+    if !has_override {
+        return None;
+    }
+    let mut policy = mgr.store_policy(store)?;
+    if let Some(cfg) = source_cfg {
+        if let Some(mr) = cfg.max_rows {
+            policy.max_rows = mr;
+        }
+        if let Some(ma) = cfg.max_age {
+            policy.max_age = ma;
+        }
+        if let Some(d) = cfg.dedupe {
+            policy.dedupe = d;
+        }
+    }
+    if let Some(dir) = directive {
+        if let Some(mr) = dir.max_rows {
+            policy.max_rows = mr;
+        }
+        if let Some(ma) = dir.max_age.as_deref()
+            && let Ok(parsed) = crate::config::parse_max_age(ma)
+        {
+            policy.max_age = parsed;
+        }
+        if let Some(d) = dir.dedupe {
+            policy.dedupe = d;
+        }
+    }
+    Some(policy)
+}
+
+/// Statically detect `| persist(...)` in a Jinja expression and extract any
+/// string-literal store argument (`persist('history', ...)` or `persist(store='history')`).
+/// Returns `None` if `| persist` is not present, `Some(None)` if present with
+/// the default store, or `Some(Some(name))` if a named store literal was found.
+fn extract_static_persist_store(line: &str) -> Option<Option<String>> {
+    let bytes = line.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    for (at, _) in line.match_indices("persist") {
+        let end = at + "persist".len();
+        if (at > 0 && word(bytes[at - 1])) || (end < bytes.len() && word(bytes[end])) {
+            continue;
+        }
+        let before = line[..at].trim_end();
+        if !before.ends_with('|') {
+            continue;
+        }
+        let after = line[end..].trim_start();
+        let Some(rest) = after.strip_prefix('(') else {
+            return Some(None);
+        };
+        let Some(close) = rest.find(')') else {
+            return Some(None);
+        };
+        let args_str = rest[..close].trim();
+        if args_str.is_empty() {
+            return Some(None);
+        }
+        // Check explicit `store='...'` or `store="..."` kwarg first.
+        for part in args_str.split(',') {
+            let trimmed = part.trim();
+            if let Some(rhs) = trimmed.strip_prefix("store") {
+                let rhs = rhs.trim_start();
+                if let Some(val) = rhs.strip_prefix('=')
+                    && let Some(s) = unquote_literal(val.trim())
+                {
+                    return Some(Some(s));
+                }
+            }
+        }
+        // Otherwise check first positional arg if it is a quoted string literal.
+        let first = args_str.split(',').next().unwrap_or("").trim();
+        if !first.contains('=')
+            && let Some(s) = unquote_literal(first)
+        {
+            return Some(Some(s));
+        }
+        return Some(None);
+    }
+    None
+}
+
+fn unquote_literal(s: &str) -> Option<String> {
+    let inner = s
+        .strip_prefix('\'')
+        .and_then(|t| t.strip_suffix('\''))
+        .or_else(|| s.strip_prefix('"').and_then(|t| t.strip_suffix('"')))?;
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner.to_string())
+    }
 }
 
 /// What a Source's lines render with: its environment, `exec` on, the
@@ -773,6 +1138,7 @@ fn source_ctx(
     touched: Option<Arc<Touched>>,
     origin: String,
     untrusted: Option<String>,
+    reader: Arc<dyn DaemonRead>,
 ) -> Arc<EngineCtx> {
     let ctx = EngineCtx {
         env: env.clone(),
@@ -793,6 +1159,8 @@ fn source_ctx(
         net: Default::default(),
         // A Source an untrusted project file defines reads, but does not act.
         untrusted: std::sync::Mutex::new(untrusted),
+        host: Some(Arc::new(DaemonHost { reader })),
+        ..Default::default()
     };
     Arc::new(ctx)
 }
@@ -873,6 +1241,7 @@ mod tests {
             data: data.into(),
             result,
             recorded: recorded(),
+            persist: None,
             project: None,
         }
     }

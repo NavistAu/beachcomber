@@ -20,6 +20,7 @@ pub mod check;
 pub mod data;
 pub mod fs;
 pub mod hash;
+pub mod history;
 pub mod host;
 pub mod icons;
 pub mod log;
@@ -134,6 +135,10 @@ pub const ITEMS: &[Item] = &[
     item!("b64encode", Filter, Pure, hash::add_b64encode),
     item!("b64decode", Filter, Pure, hash::add_b64decode),
     item!("spark", Function, Pure, spark::add_spark),
+    item!("values", Filter, Pure, history::add_values),
+    item!("avg", Filter, Pure, history::add_avg),
+    item!("delta", Filter, Pure, history::add_delta),
+    item!("rate", Filter, Pure, history::add_rate),
     item!("ramp", Filter, Pure, number::add_ramp),
     item!("pct", Filter, Pure, number::add_pct),
     item!("compact", Filter, Pure, number::add_compact),
@@ -188,6 +193,8 @@ pub const ITEMS: &[Item] = &[
     item!("pgrep", Filter, Io, check::add_pgrep),
     item!("listening", Filter, Io, check::add_listening),
     item!("net", Value, Io, host::add_net),
+    item!("history", Function, Io, history::add_history),
+    item!("persist", Filter, Io, memo::add_persist),
     item!("exec", Both, Exec, crate::engine::add_exec),
     item!("execa", Both, Exec, crate::engine::add_execa),
     item!("watch", Filter, Memo, memo::add_watch),
@@ -195,6 +202,8 @@ pub const ITEMS: &[Item] = &[
     item!("cache", Filter, Memo, memo::add_cache),
     item!("url", Function, Daemon, add_url_refusal),
     item!("plugin", Function, Daemon, add_plugin_refusal),
+    item!("secret", Function, Daemon, add_secret_refusal),
+    item!("sql", Function, Daemon, add_sql_refusal),
 ];
 
 /// The item called `name`.
@@ -324,6 +333,24 @@ fn add_plugin_refusal(env: &mut Environment<'_>) {
         "plugin",
         |_: Rest<MjValue>, _: Kwargs| -> Result<MjValue, Error> {
             Err(op_error("_.plugin() runs only in a Source's lines"))
+        },
+    );
+}
+
+fn add_secret_refusal(env: &mut Environment<'_>) {
+    env.add_function(
+        "secret",
+        |_: Rest<MjValue>, _: Kwargs| -> Result<MjValue, Error> {
+            Err(op_error("_.secret() runs only in a Source's lines"))
+        },
+    );
+}
+
+fn add_sql_refusal(env: &mut Environment<'_>) {
+    env.add_function(
+        "sql",
+        |_: Rest<MjValue>, _: Kwargs| -> Result<MjValue, Error> {
+            Err(op_error("_.sql() runs only in a Source's lines"))
         },
     );
 }
@@ -611,6 +638,12 @@ mod tests {
             ("cache", "1 | cache"),
             ("watch", "1 | watch"),
             ("ttl", "1 | ttl"),
+            ("persist", "1 | persist(max_rows=-1)"),
+            ("history", "_.history()"),
+            ("values", "5 | values"),
+            ("avg", "5 | avg"),
+            ("delta", "5 | delta"),
+            ("rate", "[] | rate(per='0s')"),
             ("which", "[1] | which"),
             ("pgrep", "'(' | pgrep(regex=true)"),
             ("listening", "'nope' | listening"),

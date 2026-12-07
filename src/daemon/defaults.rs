@@ -46,6 +46,7 @@ pub const SHIPPED: &[(&str, &str)] = &[
     ("docker.toml", include_str!("../../defaults/docker.toml")),
     ("gcloud.toml", include_str!("../../defaults/gcloud.toml")),
     ("git.toml", include_str!("../../defaults/git.toml")),
+    ("github.toml", include_str!("../../defaults/github.toml")),
     ("gpg.toml", include_str!("../../defaults/gpg.toml")),
     (
         "hostname.toml",

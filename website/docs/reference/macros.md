@@ -42,14 +42,14 @@ usage = '''
 '''
 ```
 
-- It is `scanline:macro.usage`, in the `macro` facet: `comb get scanline:macro` gives every library of `scanline`,
+- It is `scanline:macro.usage` (shorthand for `scanline:template._.macro.usage`): `comb get scanline:macro` gives every library of `scanline`,
   and `comb get scanline:macro.usage` gives the one text.
 - `<name>` follows the name rule: no `.`, `:`, `[`, `]` or `*`, and no leading `/`, `~` or `<`. The value is a string.
 - A library holds `{% macro %}` definitions, top-level `{% set %}`s and imports of other libraries. It prints nothing:
   text, a `{{ }}` or a `{% call %}` outside a `{% macro %}` is an error.
 - Each file is a layer: a later file replaces one library and keeps its siblings.
-- `comb put scanline:macro.usage '"…"'` writes one at a directory or at `--global`, and the nearest directory's
-  library wins. A put is checked as configuration is.
+- `comb put scanline:macro.usage '"…"'` (or `comb persist` for durable storage) writes one at a directory or at `--global`, and the nearest directory's
+  library wins. A put is checked as configuration is; `comb rm scanline:macro.usage` removes user overlays.
 - `macro` under `[daemon.providers.<p>]` is `unknown key`: macros are client templates.
 
 `comb check config` lists a library's problems:

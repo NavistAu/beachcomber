@@ -28,6 +28,7 @@ pub fn run_eval(
     template: &str,
     path: Option<&str>,
     format: Format,
+    fresh: bool,
     style: crate::cli::style::Style,
 ) -> Outcome {
     // `comb` always requires the daemon (design §2, outcome 22).
@@ -43,6 +44,7 @@ pub fn run_eval(
         }
     };
     let session: &mut libbeachcomber::Session = &mut pooled;
+    session.set_fresh(fresh);
 
     let env = crate::cli::shell_env();
     let cwd = crate::cli::current_dir()

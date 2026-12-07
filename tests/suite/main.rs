@@ -132,6 +132,7 @@ mod memo_facet;
 mod memo_lifecycle;
 mod no_sleep_in_tests;
 mod path_chain;
+mod persist_history;
 mod plugin_real_ffi;
 mod project_file;
 mod provider_conformance;

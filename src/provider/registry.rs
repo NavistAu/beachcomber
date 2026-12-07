@@ -12,6 +12,7 @@ use crate::provider::{
 };
 use crate::query::Found;
 use crate::scheduler::lifecycle::{DEFAULT_FAILBACK_COUNT, DEFAULT_FAILBACK_INTERVAL_SECS};
+use crate::secrets::SecretManager;
 use crate::shape::decorators::EngineDefaults;
 use crate::shape::provider::ProviderLines;
 use dashmap::DashMap;
@@ -44,6 +45,8 @@ pub struct ConfigSources {
     /// The plugin libraries the Sources' lines call, on the configured search
     /// path.
     pub plugins: Option<Arc<PluginSet>>,
+    /// The scoped secrets manager for this registry's Sources.
+    pub secrets: Option<Arc<SecretManager>>,
 }
 
 /// The registry the daemon is serving from, and the one place it is swapped.
@@ -206,6 +209,57 @@ impl DaemonRead for RegistryReader {
         );
         Ok(returned.read.map(|m| m.fields))
     }
+
+    fn persist_manager(&self) -> Option<Arc<crate::persist::PersistManager>> {
+        let (_, cache) = self.bound()?;
+        cache.persist_manager()
+    }
+
+    fn max_read_bytes(&self) -> usize {
+        self.bound()
+            .and_then(|(reg, _)| reg.upgrade())
+            .and_then(|reg| {
+                reg.config
+                    .as_ref()
+                    .map(|c| usize::try_from(c.daemon().max_read_bytes()).unwrap_or(usize::MAX))
+            })
+            .unwrap_or(10 * 1024 * 1024)
+    }
+
+    fn query_history(
+        &self,
+        query: &libbeachcomber::library::host::HistoryQuery,
+    ) -> Result<Vec<libbeachcomber::protocol::HistoryEntry>, String> {
+        let Some((registry, cache)) = self.bound() else {
+            return Ok(Vec::new());
+        };
+        let Some(registry) = registry.upgrade() else {
+            return Ok(Vec::new());
+        };
+        let Some(mgr) = cache.persist_manager() else {
+            return Ok(Vec::new());
+        };
+        let max_rows = registry
+            .config
+            .as_ref()
+            .map_or(10_000, |c| c.daemon().max_history_rows());
+        let limit = query
+            .limit
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+            .unwrap_or(crate::server::history::DEFAULT_HISTORY_LIMIT)
+            .min(max_rows);
+        crate::server::history::query_history_entries(
+            &mgr,
+            &registry,
+            &query.key,
+            query.path.as_deref(),
+            query.layer.as_deref(),
+            query.store.as_deref(),
+            limit,
+            query.since_ms,
+            query.until_ms,
+        )
+    }
 }
 
 impl std::fmt::Debug for ProviderRegistry {
@@ -359,6 +413,8 @@ pub struct ProviderRegistry {
     /// stays loaded for the daemon's life and is never closed under a running
     /// call.
     plugins: Option<Arc<PluginSet>>,
+    /// The scoped secrets manager for this registry's Sources.
+    secrets: Arc<SecretManager>,
     /// What each config Source is made of, apart from when it runs: its `root`,
     /// `data` and `result` lines as resolved, `_` prototypes included. A reload
     /// compares them to tell a Source whose body changed from one that was only
@@ -417,8 +473,10 @@ struct RetiredAt {
     at: HashMap<(String, String), u64>,
 }
 
-/// The instances a run called: (provider, source) to the roots reached.
-pub type CalleeMap = HashMap<(String, String), Vec<Option<String>>>;
+/// The instances a run called: `(provider, source)` to each `(root, changed_at)`
+/// observed at call time. Recording `changed_at` when the call ran catches a
+/// callee that changes after the call but before the caller stores its record.
+pub type CalleeMap = HashMap<(String, String), Vec<(Option<String>, Option<tokio::time::Instant>)>>;
 
 impl Default for ProviderRegistry {
     fn default() -> Self {
@@ -449,6 +507,7 @@ impl ProviderRegistry {
             runs: Arc::default(),
             callees: DashMap::new(),
             plugins: None,
+            secrets: Arc::new(SecretManager::default()),
             definitions: HashMap::new(),
             retirements: Arc::default(),
             born: std::sync::atomic::AtomicU64::new(0),
@@ -638,7 +697,7 @@ impl ProviderRegistry {
             let (provider, source, root) = entry.key();
             let caller = instance_key(provider, source, root.as_deref());
             for ((cp, cs), roots) in entry.value() {
-                for callee_root in roots {
+                for (callee_root, _) in roots {
                     out.entry(instance_key(cp, cs, callee_root.as_deref()))
                         .or_default()
                         .push(caller.clone());
@@ -677,7 +736,7 @@ impl ProviderRegistry {
             );
             if let Some(called) = self.callees.get(&key) {
                 for ((cp, cs), roots) in called.iter() {
-                    for root in roots {
+                    for (root, _) in roots {
                         pending
                             .push((cp.clone(), crate::query::Instance::new(cs, root.as_deref())));
                     }
@@ -722,15 +781,29 @@ impl ProviderRegistry {
     /// marker created or removed in one moves its mtime, and the root is
     /// dropped, to be rendered again.
     pub fn kept_root(&self, provider: &str, source: &str, dir: &str) -> Option<Found> {
+        self.kept_root_with(provider, source, dir, true)
+    }
+
+    /// Like [`Self::kept_root`], but when `fresh` is `false`, returns the kept
+    /// root directly from memory without `stat()`ing the walked directories.
+    pub fn kept_root_with(
+        &self,
+        provider: &str,
+        source: &str,
+        dir: &str,
+        fresh: bool,
+    ) -> Option<Found> {
         let key = (provider.to_string(), source.to_string(), dir.to_string());
         let (found, walked) = {
             let kept = self.roots.get(&key)?;
             (kept.found.clone(), kept.walked.clone())
         };
-        // Stamped with no lock held: a stat is a syscall.
-        if walked.is_some_and(|w| w.check() == libbeachcomber::validity::Check::Invalid) {
-            self.roots.remove(&key);
-            return None;
+        if fresh {
+            // Stamped with no lock held: a stat is a syscall.
+            if walked.is_some_and(|w| w.check() == libbeachcomber::validity::Check::Invalid) {
+                self.roots.remove(&key);
+                return None;
+            }
         }
         Some(found)
     }
@@ -1018,13 +1091,22 @@ impl ProviderRegistry {
                 Vec::new()
             });
         let plugins = Arc::new(PluginSet::new(search, Arc::new(TrustedLoader::new())));
-        let env = Arc::new(env.clone());
-        let (out, build_errors) = self.build_sources(config, providers, &plugins, &env, None);
+        let secrets = SecretManager::from_daemon_load(&config.daemon().secrets, env);
+        let secret_prefix = config.daemon().secrets.env_prefix();
+        let scrubbed_env: HashMap<String, String> = env
+            .iter()
+            .filter(|(k, _)| !k.starts_with(secret_prefix))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let env = Arc::new(scrubbed_env);
+        let (out, build_errors) =
+            self.build_sources(config, providers, &plugins, &secrets, &env, None);
         errors.extend(build_errors);
         (
             ConfigSources {
                 providers: out,
                 plugins: Some(plugins),
+                secrets: Some(secrets),
             },
             errors,
         )
@@ -1037,6 +1119,7 @@ impl ProviderRegistry {
         config: &Config,
         providers: &toml::Table,
         plugins: &Arc<PluginSet>,
+        secrets: &Arc<SecretManager>,
         env: &Arc<HashMap<String, String>>,
         scope: Option<&crate::provider::config_source::Scope>,
     ) -> (Vec<(String, Vec<ConfigSource>)>, Vec<String>) {
@@ -1071,7 +1154,7 @@ impl ProviderRegistry {
                     self.reader.clone(),
                     &probe,
                 ) {
-                    Ok(source) => built.push(source),
+                    Ok(source) => built.push(source.with_secrets(secrets.clone())),
                     Err(e) => errors.extend(e),
                 }
             }
@@ -1271,8 +1354,14 @@ impl ProviderRegistry {
             dir: overlay.scope.clone(),
             untrusted: overlay.untrusted.clone(),
         };
-        let (built, errors) =
-            self.build_sources(config, &table, plugins, &self.vars.clone(), Some(&scope));
+        let (built, errors) = self.build_sources(
+            config,
+            &table,
+            plugins,
+            &self.secrets,
+            &self.vars.clone(),
+            Some(&scope),
+        );
         let built = Arc::new((
             built
                 .into_iter()
@@ -1312,6 +1401,7 @@ impl ProviderRegistry {
             rendered_roots: base.rendered_roots.clone(),
             data_calls: base.data_calls.clone(),
             plugins: base.plugins.clone(),
+            secrets: base.secrets.clone(),
             definitions: base.definitions.clone(),
             home: base.home.clone(),
             gates: self.gates.clone(),
@@ -1506,11 +1596,15 @@ impl ProviderRegistry {
             ConfigSources {
                 providers: built,
                 plugins,
+                secrets,
             },
             source_errors,
         ) = registry.config_sources(config, vars);
         errors.extend(source_errors);
         registry.plugins = plugins;
+        if let Some(secrets) = secrets {
+            registry.secrets = secrets;
+        }
         // Each Source's `data` line, for the warnings below.
         let data_lines: Vec<(String, String)> = built
             .iter()
@@ -1741,6 +1835,7 @@ impl ProviderRegistry {
             runs: Arc::clone(&self.runs),
             callees: self.callees.clone(),
             plugins: self.plugins.clone(),
+            secrets: self.secrets.clone(),
             definitions: self.definitions.clone(),
             retirements: Arc::clone(&self.retirements),
             born: std::sync::atomic::AtomicU64::new(self.epoch()),
@@ -2448,7 +2543,7 @@ result.x = "{{ data }}"
         for (provider, source, nearest) in rooted {
             let want = matches!(
                 provider.as_str(),
-                "git" | "direnv" | "mise" | "python" | "terraform" | "tools"
+                "git" | "github" | "direnv" | "mise" | "python" | "terraform" | "tools"
             );
             assert_eq!(nearest, want, "{provider}.{source}");
         }

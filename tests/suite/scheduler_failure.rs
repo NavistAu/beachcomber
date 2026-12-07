@@ -368,7 +368,7 @@ return = "{{{{ result | poll('1h') | failback('{failback}', 1) }}}}"
 
     /// The value `p.v` reads, with `force` or not.
     async fn get(&self, force: bool) -> serde_json::Value {
-        self.ask(serde_json::json!({"op": "get", "key": "p.v", "force": force}))
+        self.ask(serde_json::json!({"op": "get", "key": "p.v", "force": force, "fresh": true}))
             .await["data"]
             .clone()
     }

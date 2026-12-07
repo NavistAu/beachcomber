@@ -2,6 +2,7 @@
 
 use super::Ctx;
 use super::cache_facet::handle_layers;
+use super::history::handle_history;
 use super::introspect::handle_introspect;
 use super::put::{handle_memo, put};
 use super::read::handle_get;
@@ -122,7 +123,22 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             force,
             wait,
             log,
-        } => handle_get(ctx, registry, key, path.as_deref(), *force, *wait, *log).await,
+            physical,
+            fresh,
+        } => {
+            handle_get(
+                ctx,
+                registry,
+                key,
+                path.as_deref(),
+                *force,
+                *wait,
+                *log,
+                *physical,
+                *fresh,
+            )
+            .await
+        }
         Request::Refresh { key, path } => handle_refresh(ctx, registry, key, path.as_deref()).await,
         Request::Put {
             key,
@@ -130,6 +146,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             ttl,
             path,
             persist,
+            store,
         } => {
             put(
                 &ctx.cache,
@@ -140,6 +157,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
                 ttl.as_deref(),
                 path.as_deref(),
                 *persist,
+                store.as_deref(),
             )
             .await
         }
@@ -151,6 +169,11 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             watch,
             ttl,
             log,
+            persist_store,
+            max_rows,
+            max_age_ms,
+            max_age_unlimited,
+            dedupe,
         } => {
             handle_memo(
                 ctx,
@@ -161,6 +184,11 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
                 watch,
                 ttl.as_deref(),
                 log,
+                persist_store.as_deref(),
+                *max_rows,
+                *max_age_ms,
+                *max_age_unlimited,
+                *dedupe,
             )
             .await
         }
@@ -170,6 +198,28 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             duration_secs,
         } => handle_introspect(ctx, registry, *subject, *duration_secs).await,
         Request::Layers { key, path } => handle_layers(ctx, registry, key, path.as_deref()).await,
+        Request::History {
+            key,
+            path,
+            layer,
+            store,
+            limit,
+            since_ms,
+            until_ms,
+        } => {
+            handle_history(
+                ctx,
+                registry,
+                key,
+                path.as_deref(),
+                layer.as_deref(),
+                store.as_deref(),
+                *limit,
+                *since_ms,
+                *until_ms,
+            )
+            .await
+        }
         Request::Hello {} => {
             let data = serde_json::json!({
                 "protocol_version": crate::protocol::PROTOCOL_VERSION,

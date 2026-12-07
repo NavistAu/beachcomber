@@ -1,16 +1,17 @@
 use beachcomber::cli::commands::check::{CheckCommands, run_check};
 use beachcomber::cli::commands::daemon::run_daemon;
 use beachcomber::cli::commands::get::{run_get, split_keys_and_path};
+use beachcomber::cli::commands::history::{HistoryArgs, run_history};
 use beachcomber::cli::commands::init::run_init;
 use beachcomber::cli::commands::kill::run_kill;
-use beachcomber::cli::commands::put::run_put;
+use beachcomber::cli::commands::put::{run_put, run_rm};
 use beachcomber::cli::commands::refresh::run_refresh;
 use beachcomber::cli::commands::watch::run_watch;
 use beachcomber::cli::connect::Daemon;
 use beachcomber::cli::exit::Outcome;
 use beachcomber::cli::output_format::{
-    EVAL, Format, GET, STATUS, WATCH, eval_format, get_format, rewrite_suffix, status_format,
-    watch_format,
+    EVAL, Format, GET, HISTORY, STATUS, WATCH, eval_format, get_format, history_format,
+    rewrite_suffix, status_format, watch_format,
 };
 use beachcomber::cli::style::{ColorChoice, Glyphs, Style};
 use beachcomber::config::Config;
@@ -162,6 +163,9 @@ enum Commands {
         /// Re-execute every source the key demands, each at the instance that answers for the directory; static records survive
         #[arg(long)]
         force: bool,
+        /// Synchronously validate input files, walked root directories, and tree-watch barriers before answering (default serves warm cache directly from memory)
+        #[arg(long)]
+        fresh: bool,
         /// How long to wait for a run the read needs before answering what is stored: a duration
         /// (`0` answers at once) or `forever`. Without it, a stored record waits its Source's
         /// budget, and a cold read or --force waits for the run
@@ -194,6 +198,9 @@ enum Commands {
         /// Re-execute every source the key demands, as `comb get --force`
         #[arg(long)]
         force: bool,
+        /// Synchronously validate input files, walked root directories, and tree-watch barriers, as `comb get --fresh`
+        #[arg(long)]
+        fresh: bool,
         /// How long to wait for a run the read needs, as `comb get --wait`
         #[arg(long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
         wait: Option<beachcomber::protocol::Wait>,
@@ -235,12 +242,25 @@ enum Commands {
         #[arg(long)]
         tree: bool,
     },
-    /// Put data at any node, replacing what is there; null data removes the node
+    /// Show everything visible for a directory (shorthand for `comb status --tree` scoped to PATH)
+    Inspect {
+        /// Directory to inspect (defaults to the current working directory)
+        path: Option<String>,
+        #[arg(long, short = 'f', default_value = "human", value_parser = status_format, help = STATUS.help())]
+        format: Format,
+        /// Additional `comb status --filter` predicates
+        #[arg(long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        filter: Vec<String>,
+        /// Show every row (drop the default facet=-, value!=- and shadowed=false filters)
+        #[arg(long, short = 'a')]
+        all: bool,
+    },
+    /// Put ephemeral data at any node (in-memory, shadows :persist); null data removes only the :put tier
     #[command(visible_alias = "p")]
     Put {
-        /// Node to write (e.g., "myapp" or "myapp.deploy.status")
+        /// Node to write (e.g., "myapp.deploy.status", "tools:template.prompt", or "tools:final.prompt")
         key: String,
-        /// JSON data (an object at the root, any JSON below it), or `-` to read it from stdin (at most 1 MB, to EOF within 1s); `null` removes the node's put, dropping the entry when none remain; provider records are untouched
+        /// JSON data (an object at the root, any JSON below it), or `-` to read it from stdin (at most 1 MB, to EOF within 1s); `null` removes the node's `:put` tier
         data: String,
         /// Directory to address, the same as --path; it starts with /, ~ or .
         #[arg(
@@ -249,10 +269,81 @@ enum Commands {
             value_parser = trailing_dir
         )]
         at: Option<String>,
-        #[command(flatten)]
-        opts: PutOpts,
+        /// Expire the node: current for this long (e.g., "30s", "5m"), then kept as long again, then removed
+        #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
+        ttl: Option<std::time::Duration>,
         #[command(flatten)]
         path: PathArgs,
+    },
+    /// Persist data across daemon restarts (shadowed by ephemeral `comb put`); null data removes only the :persist tier
+    Persist {
+        /// Node to persist (e.g., "myapp.env", "tools:template.prompt", or "tools:final.prompt")
+        key: String,
+        /// JSON data, or `-` to read it from stdin; `null` removes the node's `:persist` tier
+        data: String,
+        /// Directory to address, the same as --path; it starts with /, ~ or .
+        #[arg(
+            value_name = "PATH",
+            conflicts_with_all = ["path", "global"],
+            value_parser = trailing_dir
+        )]
+        at: Option<String>,
+        /// Expire the persisted node after this duration (e.g., "30m", "24h")
+        #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
+        ttl: Option<std::time::Duration>,
+        /// Target a named persist store (e.g., "history") instead of the default store
+        #[arg(long, value_name = "NAME")]
+        store: Option<String>,
+        #[command(flatten)]
+        path: PathArgs,
+    },
+    /// Remove user overlays (`:put` / `:persist`) or evict a cached `:eval:memo`
+    Rm {
+        /// Layer or node to remove (e.g., "myapp.status", "myapp:put.status", "tools:final:put.prompt", "tools:eval:memo.prompt")
+        key: String,
+        /// Directory to address, the same as --path; it starts with /, ~ or .
+        #[arg(
+            value_name = "PATH",
+            conflicts_with_all = ["path", "global"],
+            value_parser = trailing_dir
+        )]
+        at: Option<String>,
+        /// Target a named persist store (e.g., "history") when removing persisted data
+        #[arg(long, value_name = "NAME")]
+        store: Option<String>,
+        #[command(flatten)]
+        path: PathArgs,
+    },
+    /// Show persisted history samples for a key (newest first)
+    History {
+        /// Key to query (e.g., "battery.percent", "metric.val")
+        key: String,
+        /// Directory to address, the same as --path; it starts with /, ~ or .
+        #[arg(
+            value_name = "PATH",
+            conflicts_with_all = ["path", "global"],
+            value_parser = trailing_dir
+        )]
+        at: Option<String>,
+        /// Maximum number of samples to return (default: 50)
+        #[arg(long, value_name = "N")]
+        limit: Option<u64>,
+        /// Only include samples at or after this bound: a duration relative to now (e.g., "1h", "7d"), ISO-8601 timestamp, or Unix epoch s/ms
+        #[arg(long, value_name = "DURATION")]
+        since: Option<String>,
+        /// Only include samples at or before this bound: a duration relative to now, ISO-8601 timestamp, or Unix epoch s/ms
+        #[arg(long, value_name = "DURATION")]
+        until: Option<String>,
+        /// Query a specific named persist store (e.g., "history")
+        #[arg(long, value_name = "NAME")]
+        store: Option<String>,
+        /// Filter by layer (e.g., "comb:source", "comb:persist", "eval:memo")
+        #[arg(long, value_name = "LAYER")]
+        layer: Option<String>,
+        #[command(flatten)]
+        path: PathArgs,
+        #[arg(short, long, default_value = "human", value_parser = history_format, help = HISTORY.help())]
+        format: Format,
     },
     /// Re-execute the Sources a key demands, each at the instance that answers for the directory
     #[command(visible_alias = "r")]
@@ -302,6 +393,9 @@ enum Commands {
         path: PathArgs,
         #[arg(short, long, default_value = "text", value_parser = eval_format, help = EVAL.help())]
         format: Format,
+        /// Synchronously validate input files, walked root directories, and tree-watch barriers, as `comb get --fresh`
+        #[arg(long)]
+        fresh: bool,
     },
     /// Detect installed tools and show integration snippets; with a shell,
     /// print the wrapper to `eval` in its rc file (`eval "$(comb init zsh)"`)
@@ -597,6 +691,7 @@ fn run(cli: Cli) -> Outcome {
             path,
             format,
             force,
+            fresh,
             wait,
             stdin,
             opts,
@@ -608,6 +703,7 @@ fn run(cli: Cli) -> Outcome {
             path,
             format,
             force,
+            fresh,
             wait,
             style,
             cli_verbose,
@@ -620,6 +716,7 @@ fn run(cli: Cli) -> Outcome {
             path,
             format,
             force,
+            fresh,
             wait,
             opts,
         } => read(
@@ -630,6 +727,7 @@ fn run(cli: Cli) -> Outcome {
             path,
             format,
             force,
+            fresh,
             wait,
             style,
             cli_verbose,
@@ -657,11 +755,33 @@ fn run(cli: Cli) -> Outcome {
             depth,
             tree,
         ),
+        Commands::Inspect {
+            path,
+            format,
+            filter,
+            all,
+        } => {
+            let resolved = match path {
+                Some(p) => match cli_path(false, Some(p)) {
+                    Ok(p) => p,
+                    Err(code) => return code,
+                },
+                None => None,
+            };
+            beachcomber::cli::commands::status::run_inspect(
+                &daemon(),
+                resolved.as_deref(),
+                &format,
+                &filter,
+                all,
+                style,
+            )
+        }
         Commands::Put {
             key,
             data,
             at,
-            opts: PutOpts { ttl, persist },
+            ttl,
             path: PathArgs { path, global },
         } => {
             let effective_path = match cli_path(global, path.or(at)) {
@@ -673,8 +793,73 @@ fn run(cli: Cli) -> Outcome {
                 &key,
                 &data,
                 ttl,
-                persist,
+                false,
+                None,
                 effective_path.as_deref(),
+            )
+        }
+        Commands::Persist {
+            key,
+            data,
+            at,
+            ttl,
+            store,
+            path: PathArgs { path, global },
+        } => {
+            let effective_path = match cli_path(global, path.or(at)) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            run_put(
+                &daemon(),
+                &key,
+                &data,
+                ttl,
+                true,
+                store.as_deref(),
+                effective_path.as_deref(),
+            )
+        }
+        Commands::Rm {
+            key,
+            at,
+            store,
+            path: PathArgs { path, global },
+        } => {
+            let effective_path = match cli_path(global, path.or(at)) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            run_rm(&daemon(), &key, store.as_deref(), effective_path.as_deref())
+        }
+        Commands::History {
+            key,
+            at,
+            limit,
+            since,
+            until,
+            store,
+            layer,
+            path: PathArgs { path, global },
+            format,
+        } => {
+            let effective_path = match cli_path(global, path.or(at)) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            run_history(
+                &daemon(),
+                &HistoryArgs {
+                    key: &key,
+                    path: effective_path.as_deref(),
+                    layer: layer.as_deref(),
+                    store: store.as_deref(),
+                    limit,
+                    since: since.as_deref(),
+                    until: until.as_deref(),
+                    format: &format,
+                    style,
+                },
             )
         }
         Commands::Refresh {
@@ -705,6 +890,7 @@ fn run(cli: Cli) -> Outcome {
             at,
             path: PathArgs { path, global },
             format,
+            fresh,
         } => {
             // `eval` is a query like `get`, so it addresses the same path: the
             // one given, the global entry, else the caller's directory.
@@ -717,6 +903,7 @@ fn run(cli: Cli) -> Outcome {
                 &template,
                 path.as_deref(),
                 format,
+                fresh,
                 style,
             )
         }
@@ -773,6 +960,7 @@ fn read(
     PathArgs { path, global }: PathArgs,
     format: Format,
     force: bool,
+    fresh: bool,
     wait: Option<beachcomber::protocol::Wait>,
     style: Style,
     verbose: u8,
@@ -806,6 +994,7 @@ fn read(
         effective_path.as_deref(),
         format,
         force,
+        fresh,
         wait.unwrap_or_default(),
         style,
         verbose,

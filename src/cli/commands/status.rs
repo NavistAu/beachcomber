@@ -331,6 +331,41 @@ pub fn run_status(
         style,
         depth,
         tree,
+        None,
+        false,
+    ) {
+        Ok(()) => Outcome::Done,
+        Err(outcome) => outcome,
+    }
+}
+
+/// Shorthand for `comb status --tree` scoped to a single directory's ancestor
+/// chain (defaulting to the current working directory).
+pub fn run_inspect(
+    daemon: &crate::cli::connect::Daemon<'_>,
+    path: Option<&str>,
+    format: &Format,
+    user_filters: &[String],
+    all: bool,
+    style: Style,
+) -> Outcome {
+    let tree = matches!(
+        format,
+        Format::Preset(Preset::Human | Preset::Table | Preset::Json)
+    );
+    match status(
+        daemon,
+        format,
+        user_filters,
+        all,
+        "default",
+        false,
+        None,
+        style,
+        None,
+        tree,
+        path,
+        true,
     ) {
         Ok(()) => Outcome::Done,
         Err(outcome) => outcome,
@@ -349,6 +384,8 @@ fn status(
     style: Style,
     depth: Option<usize>,
     tree: bool,
+    target_path: Option<&str>,
+    scope_to_path: bool,
 ) -> Result<(), Outcome> {
     check_tree_format(format, tree)?;
     // A layer belongs to a leaf, so a tree destructures every value to its
@@ -379,12 +416,19 @@ fn status(
     // once the table is printed.
     let mut memos = Vec::new();
     let rows = client.status().map_err(daemon_down)?;
-    let rows = with_rendered_rows(&client, rows, filters, &mut memos);
+    let rows = with_rendered_rows(&client, rows, filters, &mut memos, target_path);
 
     // Destructure before filtering and sorting, so both operate on the
     // field names the user can actually see in the output.
     let mut rows = flatten_rows(rows, opts.depth.unwrap_or_else(|| default_depth(format)));
-    let stacks = mark_shadowed_rows(&client, &mut rows, tree)?;
+    if scope_to_path && let Some(dir) = effective_dir(target_path) {
+        let canonical = std::fs::canonicalize(&dir)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(dir);
+        let chain = address_chain(&canonical);
+        rows.retain(|r| chain.iter().any(|p| p.as_deref() == r.path.as_deref()));
+    }
+    let stacks = mark_shadowed_rows(&client, &mut rows, tree, target_path)?;
     let rows = apply_filters(rows, filters).map_err(|e| flag_error("--filter", e))?;
     let rows = apply_sort(rows, sort_col).map_err(|e| flag_error("--sort", e))?;
 
@@ -478,16 +522,25 @@ fn warn_if_daemon_older(socket_path: &std::path::Path) {
 /// is skipped rather than resolving every leaf as if the caller stood at ""
 /// — which stamped rows with `path: Some("")`, an empty PATH cell that reads
 /// as a lie. The daemon's own rows still print.
+fn effective_dir(target_path: Option<&str>) -> Option<String> {
+    if let Some(p) = target_path {
+        return Some(p.to_string());
+    }
+    std::env::current_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 fn with_rendered_rows(
     client: &crate::client::Client,
     mut rows: Vec<CacheRow>,
     filters: &[String],
     memos: &mut Vec<MemoWrite>,
+    target_path: Option<&str>,
 ) -> Vec<CacheRow> {
-    if let Ok(cwd) = std::env::current_dir()
+    if let Some(cwd) = effective_dir(target_path)
         && let Ok(session) = client.connect()
     {
-        let cwd = cwd.to_string_lossy().into_owned();
         let rendered = render_template_rows(
             &rows,
             &cwd,
@@ -519,10 +572,10 @@ fn mark_shadowed_rows(
     client: &crate::client::Client,
     rows: &mut [CacheRow],
     tree: bool,
+    target_path: Option<&str>,
 ) -> Result<Option<Stacks>, Outcome> {
-    match (std::env::current_dir(), client.connect()) {
-        (Ok(cwd), Ok(mut session)) => {
-            let cwd = cwd.to_string_lossy().into_owned();
+    match (effective_dir(target_path), client.connect()) {
+        (Some(cwd), Ok(mut session)) => {
             let stacks = layer_stacks(rows, &cwd, &mut session);
             mark_shadowed(rows, &stacks, &cwd);
             Ok(Some(

@@ -38,6 +38,8 @@ fn requests() -> Vec<Request> {
             force: true,
             wait: Wait::For(Duration::from_millis(50)),
             log: Some(Level::Debug),
+            physical: true,
+            fresh: true,
         },
         Request::Refresh {
             key: "p".into(),
@@ -50,6 +52,7 @@ fn requests() -> Vec<Request> {
             ttl: Some("1m".into()),
             path: Some("/p".into()),
             persist: true,
+            store: Some("history".into()),
         },
         Request::Watch {
             key: "p".into(),
@@ -63,6 +66,11 @@ fn requests() -> Vec<Request> {
             watch: vec!["/p/f".into()],
             ttl: Some("10s".into()),
             log: vec![line()],
+            persist_store: Some("history".into()),
+            max_rows: Some(100),
+            max_age_ms: Some(3_600_000),
+            max_age_unlimited: true,
+            dedupe: Some(true),
         },
         Request::Introspect {
             subject: IntrospectSubject::Daemon,
@@ -72,6 +80,15 @@ fn requests() -> Vec<Request> {
         Request::Layers {
             key: "p".into(),
             path: Some("/p".into()),
+        },
+        Request::History {
+            key: "battery.percent".into(),
+            path: Some("/p".into()),
+            layer: Some("comb:source".into()),
+            store: Some("history".into()),
+            limit: Some(50),
+            since_ms: Some(1_700_000_000_000),
+            until_ms: Some(1_700_003_600_000),
         },
     ];
     let mut ops: Vec<&str> = requests.iter().map(op).collect();
@@ -91,6 +108,7 @@ fn op(request: &Request) -> &'static str {
         Request::Introspect { .. } => "introspect",
         Request::Hello {} => "hello",
         Request::Layers { .. } => "layers",
+        Request::History { .. } => "history",
     }
 }
 
@@ -201,11 +219,16 @@ fn shape() -> Value {
             message: "m".into(),
         }],
     };
+    let history_entry = HistoryEntry {
+        at: 1_700_000_000_000,
+        value: json!("v"),
+    };
     let names = |values: Vec<Value>| -> Value { values.into() };
     json!({
         "request": ops,
         "response": shape_of(&to(&response)),
         "status_row": shape_of(&to(&row)),
+        "history_entry": shape_of(&to(&history_entry)),
         "hello": shape_of(&to(&hello)),
         "introspect_daemon": shape_of(&to(&health)),
         "enums": {
@@ -280,5 +303,138 @@ fn wire_shape_changes_only_with_the_protocol_version() {
         "PROTOCOL_VERSION is {PROTOCOL_VERSION} but tests/wire_shape.json was taken at {}: \
          refresh it: {REFRESH}",
         taken["protocol_version"]
+    );
+}
+
+#[test]
+fn history_put_store_and_memo_persist_fields_round_trip() {
+    let history = Request::History {
+        key: "battery.percent".into(),
+        path: None,
+        layer: Some("comb:source".into()),
+        store: Some("history".into()),
+        limit: Some(25),
+        since_ms: Some(1000),
+        until_ms: None,
+    };
+    let history_json = serde_json::to_value(&history).unwrap();
+    assert_eq!(
+        history_json,
+        json!({
+            "op": "history",
+            "key": "battery.percent",
+            "layer": "comb:source",
+            "store": "history",
+            "limit": 25,
+            "since_ms": 1000
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(history_json).unwrap(),
+        history
+    );
+
+    let put_with_store = Request::Put {
+        key: "p.f".into(),
+        data: json!(42),
+        ttl: None,
+        path: None,
+        persist: true,
+        store: Some("history".into()),
+    };
+    let put_json = serde_json::to_value(&put_with_store).unwrap();
+    assert_eq!(
+        put_json,
+        json!({
+            "op": "put",
+            "key": "p.f",
+            "data": 42,
+            "persist": true,
+            "store": "history"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(put_json).unwrap(),
+        put_with_store
+    );
+
+    // Absent optional fields are omitted on wire and default cleanly on deserialize.
+    let minimal_put: Request =
+        serde_json::from_str(r#"{"op":"put","key":"p.f","data":1}"#).unwrap();
+    assert_eq!(
+        minimal_put,
+        Request::Put {
+            key: "p.f".into(),
+            data: json!(1),
+            ttl: None,
+            path: None,
+            persist: false,
+            store: None,
+        }
+    );
+
+    let memo_persisted = Request::Memo {
+        key: "battery.trend".into(),
+        path: None,
+        hash: "0123456789abcdef".into(),
+        data: Some(json!("draining")),
+        watch: vec![],
+        ttl: Some("60s".into()),
+        log: vec![],
+        persist_store: Some("history".into()),
+        max_rows: Some(365),
+        max_age_ms: Some(86_400_000),
+        max_age_unlimited: false,
+        dedupe: Some(true),
+    };
+    let memo_json = serde_json::to_value(&memo_persisted).unwrap();
+    assert_eq!(
+        memo_json,
+        json!({
+            "op": "memo",
+            "key": "battery.trend",
+            "hash": "0123456789abcdef",
+            "data": "draining",
+            "ttl": "60s",
+            "persist_store": "history",
+            "max_rows": 365,
+            "max_age_ms": 86_400_000,
+            "dedupe": true
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(memo_json).unwrap(),
+        memo_persisted
+    );
+
+    let minimal_memo: Request =
+        serde_json::from_str(r#"{"op":"memo","key":"p.f","hash":"0000000000000000"}"#).unwrap();
+    assert_eq!(
+        minimal_memo,
+        Request::Memo {
+            key: "p.f".into(),
+            path: None,
+            hash: "0000000000000000".into(),
+            data: None,
+            watch: vec![],
+            ttl: None,
+            log: vec![],
+            persist_store: None,
+            max_rows: None,
+            max_age_ms: None,
+            max_age_unlimited: false,
+            dedupe: None,
+        }
+    );
+
+    let entry = HistoryEntry {
+        at: 1_700_000_000_000,
+        value: json!(84),
+    };
+    let entry_json = serde_json::to_value(&entry).unwrap();
+    assert_eq!(entry_json, json!({"at": 1_700_000_000_000u64, "value": 84}));
+    assert_eq!(
+        serde_json::from_value::<HistoryEntry>(entry_json).unwrap(),
+        entry
     );
 }

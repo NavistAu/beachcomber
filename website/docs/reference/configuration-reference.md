@@ -87,7 +87,7 @@ serving.
 | An edit to | Takes effect by |
 |---|---|
 | anything under `[daemon.providers]` or `[client.providers]` | reloading in place, within seconds; puts are untouched |
-| a bare `[daemon]` key or `[daemon.plugin]` | the daemon exiting; the next read starts one on the new settings. Puts and the cache are lost, except `--persist` puts |
+| a bare `[daemon]` key, `[daemon.plugin]`, `[daemon.persist]`, or `[daemon.secrets]` | the daemon exiting; the next read starts one on the new settings. Ephemeral puts and the cache are lost; `:persist` entries reload from `[daemon.persist]` |
 | the env file | `comb kill`; the next read starts a daemon that loads it |
 
 On an in-place reload, a Source whose `root`, `data` or `result` changed is evicted and runs on its next read; one whose
@@ -179,11 +179,70 @@ Resource and safety caps applied by the daemon and template engine:
 | `max_glob_entries` | integer (≥ 1) | `10000` | Maximum paths returned by a single `glob` call |
 | `template_fuel` | integer (≥ 1000) | `500000` | MiniJinja execution fuel cap per template render |
 | `max_http_bytes` | integer (bytes, ≥ 1024) | `10485760` (10 MiB) | Maximum HTTP response body size for `_.url()` |
+| `max_history_rows` | integer (≥ 1) | `10000` | Hard row limit for `comb history`, `:history`, and `_.history()` queries |
 
 ```toml
 [daemon.limits]
 max_read_bytes = 8388608
 template_fuel = 1000000
+```
+
+## `[daemon.persist]` and `[daemon.persist.stores.<name>]`
+
+Persistence is backed exclusively by **bundled SQLite** (`rusqlite`, WAL mode, zero external runtime dependencies). On first startup, any legacy `~/.cache/beachcomber/puts.json` (or early-0.12 `persisted_puts` table) is automatically migrated into the `records` table of `persist.db`.
+
+Top-level `[daemon.persist]` sets optional defaults inherited by `default` and custom stores (the built-in `history` store has its own independent defaults below and does not inherit top-level `[daemon.persist]`):
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `path` | path (`~/` expanded) | `$XDG_CACHE_HOME/beachcomber/persist.db` | Optional path override for the `default` store |
+| `default_store` | string | `"default"` | Store targeted by `comb persist` and `\| persist()` when no store name is given |
+| `max_rows` | integer (`0` = unlimited) | unset (`default`/custom stores default to `1`) | Optional per-`(key, path, layer)` row cap override for `default` and custom stores |
+| `max_age` | duration (`ms`/`s`/`m`/`h`/`d`/`w`/`y`) or `"unlimited"` | unset (`default`/custom stores default to `"unlimited"`) | Optional age retention override for `default` and custom stores |
+| `dedupe` | bool | unset (`default`/custom stores default to `false`) | Optional deduplication override for `default` and custom stores |
+
+Named stores live under `[daemon.persist.stores.<name>]` and each accept `path`, `max_rows`, `max_age`, and `dedupe`. Two built-in stores are always defined unless overridden:
+
+- **`default`** (`<cache_dir>/persist.db`, `max_rows = 1`, `max_age = "unlimited"`, `dedupe = false`): single-value KV store backing `comb persist` (unless `--store` is set) and warm-start `\| persist()`.
+- **`history`** (`<cache_dir>/history.db`, `max_rows = 1000`, `max_age = "7d"`, `dedupe = true`): rolling append store with its own independent defaults, used by shipped history-enabled Sources (such as `battery`) and available to any Source, memoised template, or `comb persist --store history`.
+
+Retention enforces both `max_rows` (when `> 0`) and `max_age` (when not `"unlimited"`), while **always preserving the single latest non-deleted row** per `(layer, key, path, source_name)` past `max_age` (unless expired by an explicit `--ttl`), so `:comb:source:persist` is never wiped for infrequently changing Sources.
+
+```toml
+[daemon.persist]
+default_store = "default"
+
+[daemon.persist.stores.default]
+path = "~/.cache/beachcomber/persist.db"
+max_rows = 1
+
+[daemon.persist.stores.history]
+path = "~/.cache/beachcomber/history.db"
+max_rows = 1000
+max_age = "7d"
+dedupe = true
+```
+
+Sources opt into persistence either per-field with `\| persist(store?, max_rows?, max_age?, dedupe?)` on `result.<field>`, or at the Source level via `persist = true | "<store>"` (or a `[daemon.providers.<p>.sources.<s>.persist]` table supporting `store`, `max_rows`, `max_age`, `dedupe`, `fields`, and `exclude`). Setting `persist = false` disables inherited persistence from `sources._`. Untrusted `.comb.toml` files cannot write to persist stores or call `_.sql("store:<name>", ...)`.
+
+## `[daemon.secrets]`
+
+Scoped secrets resolution for `_.secret(name)` in daemon Sources. Secrets are scoped to `(provider, source)` with fallback to provider-wide `(provider, *)`, cached in memory only, refused from leaking into Source outputs, and redacted (`[REDACTED]`) from errors and logs.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `env_prefix` | string | `"COMB_SECRET_"` | Prefix for `env` (harvested & scrubbed from `std::env` at daemon startup) and `file` backends |
+| `file` | path (`~/` expanded) | unset | Path to a `0600`-checked `KEY=VALUE` secrets file (refused if group/world-readable) |
+| `shuhi_sets` | table (`provider` or `provider.source` → set) | `{}` | Map providers or Sources to named `shuhi` sets |
+| `cmd` | list of strings (argv) | unset | Escape-hatch command invoked with provider/source/name; reads secret from stdout |
+| `ttl_secs` | integer (seconds) | `300` | In-memory secret cache TTL |
+
+```toml
+[daemon.secrets]
+env_prefix = "COMB_SECRET_"
+file = "~/.config/beachcomber/secrets"
+ttl_secs = 300
+shuhi_sets = { mydb = "mydb" }
 ```
 
 ## `[daemon.plugin]`

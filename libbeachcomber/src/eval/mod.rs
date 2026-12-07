@@ -1127,6 +1127,7 @@ mod line_tests {
                 age_ms: 1,
                 data: memo,
                 log: Vec::new(),
+                alts: Vec::new(),
             }),
             false,
             crate::Wait::Budget,

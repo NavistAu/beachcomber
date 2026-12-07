@@ -85,6 +85,7 @@ fn parse_put_request() {
             ttl,
             path,
             persist,
+            store,
         } => {
             assert_eq!(key, "myapp");
             assert_eq!(data["status"], "healthy");
@@ -92,6 +93,7 @@ fn parse_put_request() {
             assert!(ttl.is_none());
             assert!(path.is_none());
             assert!(!persist);
+            assert!(store.is_none());
         }
         _ => panic!("Expected Put request"),
     }
@@ -108,12 +110,14 @@ fn parse_put_request_with_ttl_path_and_persist() {
             ttl,
             path,
             persist,
+            store,
         } => {
             assert!(persist);
             assert_eq!(key, "myapp");
             assert_eq!(data["count"], 42);
             assert_eq!(ttl.as_deref(), Some("30s"));
             assert_eq!(path.as_deref(), Some("/home/user/project"));
+            assert!(store.is_none());
         }
         _ => panic!("Expected Put request"),
     }

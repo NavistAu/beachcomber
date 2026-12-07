@@ -342,6 +342,13 @@ impl Fetch for Recording<'_> {
     fn memo(&mut self, write: &MemoWrite) -> Result<(), FetchError> {
         self.fetch.memo(write)
     }
+
+    fn history(
+        &mut self,
+        query: &crate::library::host::HistoryQuery,
+    ) -> Result<Vec<crate::protocol::HistoryEntry>, FetchError> {
+        self.fetch.history(query)
+    }
 }
 
 /// What one resolution of the watched key came to.

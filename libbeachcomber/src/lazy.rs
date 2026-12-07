@@ -25,6 +25,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// The resolver's answer to a read: the data, `None` for nothing there.
 pub(crate) type Answer = Result<Option<JsonValue>, ResolveError>;
 
+/// One request sent from a scoped render thread back to the resolver's thread:
+/// either a lazy `comb[...]` read or a `_.history(...)` query.
+pub(crate) enum Ask {
+    Comb(String, mpsc::SyncSender<Answer>),
+    History(
+        crate::library::host::HistoryQuery,
+        mpsc::SyncSender<Result<Vec<crate::protocol::HistoryEntry>, String>>,
+    ),
+}
+
 /// The render thread's line to the resolver: a key to read, and where to
 /// send the data.
 ///
@@ -32,12 +42,12 @@ pub(crate) type Answer = Result<Option<JsonValue>, ResolveError>;
 /// carries is kept here and the node reads as nothing; the render's result is
 /// discarded for it afterwards ([`Bridge::take_error`]).
 pub(crate) struct Bridge {
-    asks: Mutex<mpsc::Sender<(String, mpsc::SyncSender<Answer>)>>,
+    asks: Mutex<mpsc::Sender<Ask>>,
     error: Mutex<Option<ResolveError>>,
 }
 
 impl Bridge {
-    pub(crate) fn new(asks: mpsc::Sender<(String, mpsc::SyncSender<Answer>)>) -> Self {
+    pub(crate) fn new(asks: mpsc::Sender<Ask>) -> Self {
         Self {
             asks: Mutex::new(asks),
             error: Mutex::new(None),
@@ -50,7 +60,7 @@ impl Bridge {
         let sent = self
             .asks
             .lock()
-            .map(|asks| asks.send((key, reply)).is_ok())
+            .map(|asks| asks.send(Ask::Comb(key, reply)).is_ok())
             .unwrap_or(false);
         if !sent {
             return None;

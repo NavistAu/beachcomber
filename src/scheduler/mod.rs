@@ -58,6 +58,7 @@ pub enum SchedulerMessage {
         path: Option<String>,
         node: String,
         ttl_secs: Option<u64>,
+        persist: bool,
     },
     /// A `memo` wrote the memo of `provider`'s template leaf `node` at
     /// `path`. The address is a lifecycle entry of its own, started afresh
@@ -878,7 +879,7 @@ impl Scheduler {
             Origin::Source(source) => {
                 self.execute_source(&key.provider, source, key.path.as_deref(), want)
             }
-            Origin::Put | Origin::Config(_) | Origin::Computed(_) => {}
+            Origin::Put | Origin::Persist | Origin::Config(_) | Origin::Computed(_) => {}
         }
     }
 
@@ -1280,8 +1281,9 @@ impl Scheduler {
                             self.refresh_sources(&provider, &instances);
                             last_activity = Instant::now();
                         }
-                        Some(SchedulerMessage::PutWritten { provider, path, node, ttl_secs }) => {
-                            apply_put_written(&mut lifecycle, &provider, path.as_deref(), &node, ttl_secs, Instant::now());
+                        Some(SchedulerMessage::PutWritten { provider, path, node, ttl_secs, persist }) => {
+                            let origin = if persist { Origin::Persist } else { Origin::Put };
+                            apply_put_written(&mut lifecycle, &origin, &provider, path.as_deref(), &node, ttl_secs, Instant::now());
                             last_activity = Instant::now();
                         }
                         Some(SchedulerMessage::MemoWritten { provider, path, node, ttl_secs, watch }) => {
@@ -1756,13 +1758,14 @@ fn paths_of<'a>(
 /// then evicted. Nothing renews it but the next put.
 fn apply_put_written(
     lifecycle: &mut LifecycleRegistry,
+    origin: &Origin,
     provider: &str,
     path: Option<&str>,
     node: &str,
     ttl_secs: Option<u64>,
     now: Instant,
 ) {
-    lifecycle.remove_static_keys(&Origin::Put, provider, path, |address| {
+    lifecycle.remove_static_keys(origin, provider, path, |address| {
         crate::cache::is_at_or_below(address, node)
     });
     let Some(ttl_secs) = ttl_secs else {
@@ -1771,7 +1774,7 @@ fn apply_put_written(
     let key = lifecycle::Key {
         provider: provider.to_string(),
         path: path.map(str::to_string),
-        source: Origin::Put,
+        source: origin.clone(),
         node: node.to_string(),
     };
     lifecycle.on_demand(key, SourceLifecycleConfig::ttl(ttl_secs), now);
@@ -1984,6 +1987,9 @@ fn evict(cache: &Cache, key: &lifecycle::Key) {
     match &key.source {
         Origin::Put => {
             cache.evict_put(&key.provider, path, &key.node);
+        }
+        Origin::Persist => {
+            cache.evict_persist(&key.provider, path, &key.node);
             if let Some(store) = cache.put_store() {
                 store.expire(&libbeachcomber::key::join(&key.provider, &key.node), path);
             }
@@ -2323,7 +2329,15 @@ mod tests {
     fn a_put_entry_is_not_renewed_by_reads() {
         let mut lifecycle = LifecycleRegistry::new();
         let t0 = Instant::now();
-        apply_put_written(&mut lifecycle, "build", None, "status", Some(10), t0);
+        apply_put_written(
+            &mut lifecycle,
+            &Origin::Put,
+            "build",
+            None,
+            "status",
+            Some(10),
+            t0,
+        );
 
         // No read path touches a put key: the only API that renews an entry is
         // `on_demand`, and `apply_put_written` is its only put caller. The
@@ -2342,7 +2356,15 @@ mod tests {
         assert_eq!(actions.evictions, vec![put_key(None, "status")]);
 
         // The next put starts it over.
-        apply_put_written(&mut lifecycle, "build", None, "status", Some(10), t0);
+        apply_put_written(
+            &mut lifecycle,
+            &Origin::Put,
+            "build",
+            None,
+            "status",
+            Some(10),
+            t0,
+        );
         assert_eq!(put_keys(&lifecycle), vec!["status"]);
     }
 
@@ -2351,18 +2373,34 @@ mod tests {
         let mut lifecycle = LifecycleRegistry::new();
         let t0 = Instant::now();
         for node in ["a", "a.b", "ab", "c"] {
-            apply_put_written(&mut lifecycle, "build", None, node, Some(10), t0);
+            apply_put_written(
+                &mut lifecycle,
+                &Origin::Put,
+                "build",
+                None,
+                node,
+                Some(10),
+                t0,
+            );
         }
-        apply_put_written(&mut lifecycle, "build", Some("/p"), "a", Some(10), t0);
+        apply_put_written(
+            &mut lifecycle,
+            &Origin::Put,
+            "build",
+            Some("/p"),
+            "a",
+            Some(10),
+            t0,
+        );
 
         // A put with no ttl at `a` drops `a` and `a.b`, not `ab`, `c` or the
         // same node at another path.
-        apply_put_written(&mut lifecycle, "build", None, "a", None, t0);
+        apply_put_written(&mut lifecycle, &Origin::Put, "build", None, "a", None, t0);
         assert_eq!(put_keys(&lifecycle), vec!["a", "ab", "c"]);
         assert!(lifecycle.iter().any(|(k, _)| k.path.is_some()));
 
         // The root address covers every node at that (provider, path).
-        apply_put_written(&mut lifecycle, "build", None, "", None, t0);
+        apply_put_written(&mut lifecycle, &Origin::Put, "build", None, "", None, t0);
         assert_eq!(put_keys(&lifecycle), vec!["a"]);
     }
 
@@ -3069,7 +3107,15 @@ mod tests {
             node: "n".into(),
             ..key("")
         };
-        apply_put_written(&mut lifecycle, "p", None, "n", Some(60), Instant::now());
+        apply_put_written(
+            &mut lifecycle,
+            &Origin::Put,
+            "p",
+            None,
+            "n",
+            Some(60),
+            Instant::now(),
+        );
 
         let after = load(format!(
             "{}{}{}",

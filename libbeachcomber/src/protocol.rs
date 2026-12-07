@@ -13,7 +13,7 @@ use std::time::Duration;
 
 /// Wire protocol version. Semver: minor = additive, major = breaking.
 /// See `website/docs/reference/protocol-reference.md` for what counts as additive vs breaking.
-pub const PROTOCOL_VERSION: &str = "2.0";
+pub const PROTOCOL_VERSION: &str = "2.1";
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -123,6 +123,16 @@ pub enum Request {
         /// ([`Response::log`]). Absent is none, and costs nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         log: Option<Level>,
+        /// True when `path` is already a physical canonical path (e.g. from
+        /// `getcwd`), allowing the daemon to skip `realpath`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        physical: bool,
+        /// When true (`--fresh`), synchronously validate recorded input files,
+        /// walked root directories, and tree-watch barriers before answering.
+        /// Default (`false`) serves warm cache entries directly from memory and
+        /// relies on background file watchers and poll timers for invalidation.
+        #[serde(default, skip_serializing_if = "is_false")]
+        fresh: bool,
     },
     Refresh {
         key: String,
@@ -143,6 +153,9 @@ pub enum Request {
         /// Keep the put across a daemon restart, best effort.
         #[serde(default, skip_serializing_if = "is_false")]
         persist: bool,
+        /// Target named persist store (only valid when `persist` is true).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        store: Option<String>,
     },
     Watch {
         key: String,
@@ -172,6 +185,21 @@ pub enum Request {
         /// for its log is sent in the memo half, for a hit to replay.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         log: Vec<LogLine>,
+        /// Target named persist store when the template used `| persist(...)`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        persist_store: Option<String>,
+        /// Optional retention override: max rows per (key, path, layer).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_rows: Option<u64>,
+        /// Optional retention override: max age in milliseconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_age_ms: Option<u64>,
+        /// True when retention explicitly disabled max-age pruning (`max_age='0'`).
+        #[serde(default, skip_serializing_if = "is_false")]
+        max_age_unlimited: bool,
+        /// Optional deduplication override for consecutive identical values.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dedupe: Option<bool>,
     },
     Introspect {
         subject: IntrospectSubject,
@@ -189,6 +217,22 @@ pub enum Request {
         key: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+    },
+    /// Query persisted historical samples for `key` (newest-first).
+    History {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        store: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_ms: Option<u64>,
     },
 }
 
@@ -459,6 +503,14 @@ pub struct HelloInfo {
     pub daemon_version: String,
 }
 
+/// One historical sample returned by the `history` op (newest-first):
+/// its Unix timestamp in milliseconds (`at`) and JSON `value`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub at: u64,
+    pub value: serde_json::Value,
+}
+
 /// One row of the `status` payload — one per (provider, path, source, field).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CacheRow {
@@ -613,6 +665,8 @@ mod tests {
             force: false,
             wait: Wait::Budget,
             log: None,
+            physical: false,
+            fresh: false,
         };
         assert_eq!(
             serde_json::to_value(&get).unwrap(),
@@ -633,6 +687,11 @@ mod tests {
                 watch: Vec::new(),
                 ttl: None,
                 log: Vec::new(),
+                persist_store: None,
+                max_rows: None,
+                max_age_ms: None,
+                max_age_unlimited: false,
+                dedupe: None,
             })
             .unwrap(),
             serde_json::json!({"op": "memo", "key": "p.f", "hash": "0000000000000000"})
@@ -643,6 +702,8 @@ mod tests {
             force: true,
             wait,
             log: None,
+            physical: false,
+            fresh: false,
         };
         for request in [
             get,
@@ -656,6 +717,8 @@ mod tests {
                 force: false,
                 wait: Wait::Budget,
                 log: Some(Level::Debug),
+                physical: true,
+                fresh: false,
             },
             Request::Hello {},
             Request::Introspect {
@@ -668,6 +731,7 @@ mod tests {
                 ttl: Some("1m".into()),
                 path: Some("/r".into()),
                 persist: true,
+                store: Some("history".into()),
             },
             Request::Memo {
                 key: "kubecontext.context".into(),
@@ -677,6 +741,20 @@ mod tests {
                 watch: vec!["/h/.kube/config".into()],
                 ttl: Some("10m".into()),
                 log: vec![LogLine::new(Level::Warn, "template", "slow")],
+                persist_store: Some("history".into()),
+                max_rows: Some(100),
+                max_age_ms: Some(3_600_000),
+                max_age_unlimited: false,
+                dedupe: Some(true),
+            },
+            Request::History {
+                key: "battery.percent".into(),
+                path: Some("/r".into()),
+                layer: Some("comb:source".into()),
+                store: Some("history".into()),
+                limit: Some(50),
+                since_ms: Some(1_700_000_000_000),
+                until_ms: Some(1_700_003_600_000),
             },
         ] {
             let line = serde_json::to_string(&request).unwrap();
@@ -727,6 +805,8 @@ mod tests {
                 force: false,
                 wait: Wait::For(Duration::from_millis(1500)),
                 log: None,
+                physical: false,
+                fresh: false,
             })
             .unwrap()["wait"],
             serde_json::json!("1s500ms")
@@ -743,6 +823,8 @@ mod tests {
             force: false,
             wait,
             log: None,
+            physical: false,
+            fresh: false,
         };
         assert_eq!(get(Wait::Budget).beyond_timeout(), Some(Duration::ZERO));
         assert_eq!(

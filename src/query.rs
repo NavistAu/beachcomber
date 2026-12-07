@@ -46,13 +46,28 @@ impl Key {
         libbeachcomber::key::check_head(head)?;
         let (base, facet) = libbeachcomber::key::split_facet(head)?;
         let (provider, layers) = match facet {
-            Some(Facet::Put) => (base, Layers::Put),
-            Some(Facet::Source) => (base, Layers::Source),
-            Some(Facet::Cache) => (base, Layers::Cache),
-            None | Some(Facet::Template | Facet::Macro | Facet::Memo) => (head, Layers::All),
+            None | Some(Facet::Final) => (base.to_string(), Layers::All),
+            Some(Facet::FinalPut) => (format!("{base}:final"), Layers::Put),
+            Some(Facet::FinalPersist) => (format!("{base}:final"), Layers::Persist),
+            Some(Facet::Eval) => (base.to_string(), Layers::Eval),
+            Some(Facet::EvalLive) => (base.to_string(), Layers::EvalLive),
+            Some(Facet::Memo) => (format!("{base}:memo"), Layers::All),
+            Some(Facet::MemoPersist) => (base.to_string(), Layers::MemoPersist),
+            Some(Facet::Comb) => (base.to_string(), Layers::Comb),
+            Some(Facet::Put) => (base.to_string(), Layers::Put),
+            Some(Facet::Persist) => (base.to_string(), Layers::Persist),
+            Some(Facet::Source) => (base.to_string(), Layers::Source),
+            Some(Facet::SourcePersist) => (base.to_string(), Layers::SourcePersist),
+            Some(Facet::Template) => (format!("{base}:template"), Layers::All),
+            Some(Facet::TemplatePut) => (format!("{base}:template"), Layers::Put),
+            Some(Facet::TemplatePersist) => (format!("{base}:template"), Layers::Persist),
+            Some(Facet::TemplateConfig) => (format!("{base}:template"), Layers::Config),
+            Some(Facet::Macro) => (format!("{base}:macro"), Layers::All),
+            Some(Facet::Cache) => (base.to_string(), Layers::Cache),
+            Some(Facet::History) => (base.to_string(), Layers::History),
         };
         let key = Key {
-            provider: provider.to_string(),
+            provider,
             address: libbeachcomber::key::format_address(&path),
             path,
         };
@@ -256,11 +271,24 @@ impl Dir {
         requested: Option<&str>,
         home: &Home,
     ) -> Result<(Dir, Option<Walked>), String> {
+        Self::requested_walked_with(requested, false, home)
+    }
+
+    /// Like [`Dir::requested_walked`], skipping `realpath` when `physical` is
+    /// true (the caller already passed a physical path from `getcwd`).
+    pub fn requested_walked_with(
+        requested: Option<&str>,
+        physical: bool,
+        home: &Home,
+    ) -> Result<(Dir, Option<Walked>), String> {
         let Some(p) = requested else {
             return Ok((Dir::Global, None));
         };
         if !Path::new(p).is_absolute() {
             return Err(format!("path must be absolute: {p:?}"));
+        }
+        if physical {
+            return Ok((Dir::of(p, home), None));
         }
         Ok(Dir::canonical_walked(p, home))
     }
@@ -724,8 +752,20 @@ impl QueryPlan {
         path_hint: Option<&str>,
         registry: &ProviderRegistry,
     ) -> Result<QueryPlan, String> {
+        Self::build_with(raw_key, path_hint, false, registry)
+    }
+
+    /// Like [`QueryPlan::build`], with `physical = true` skipping `realpath`
+    /// when `path_hint` is already a physical path from `getcwd`.
+    pub fn build_with(
+        raw_key: &str,
+        path_hint: Option<&str>,
+        physical: bool,
+        registry: &ProviderRegistry,
+    ) -> Result<QueryPlan, String> {
         let (target, layers) = Key::parse(raw_key)?;
-        let (requested_path, walked) = Dir::requested_walked(path_hint, registry.home())?;
+        let (requested_path, walked) =
+            Dir::requested_walked_with(path_hint, physical, registry.home())?;
         let provider = target.provider.clone();
 
         // The Sources the key reads. The layer facets `:put` and `:cache` warm
@@ -926,7 +966,8 @@ mod tests {
             assert_eq!(
                 err,
                 format!(
-                    "invalid facet key: {head} (a facet is template, macro, memo, put, source or cache)"
+                    "invalid facet key: {head} ({})",
+                    libbeachcomber::key::Facet::LIST
                 ),
                 "{key}"
             );

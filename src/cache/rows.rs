@@ -75,8 +75,13 @@ impl Cache {
                 // The `put` map has one row per address, aged by that
                 // address's own stamp. The root address lists its top-level
                 // keys, one row each, as every namespace's records are.
-                if origin == Origin::Put {
-                    for (addr, stamp) in &ce.puts {
+                if matches!(origin, Origin::Put | Origin::Persist) {
+                    let stamps = if origin == Origin::Put {
+                        &ce.puts
+                    } else {
+                        &ce.persists
+                    };
+                    for (addr, stamp) in stamps {
                         if is_cache_facet && !is_prototype(addr) {
                             continue;
                         }
@@ -86,7 +91,7 @@ impl Cache {
                             src.fields
                                 .iter()
                                 .map(|(k, v)| (libbeachcomber::key::quote(k).into_owned(), v))
-                                .filter(|(k, _)| !ce.puts.contains_key(k))
+                                .filter(|(k, _)| !stamps.contains_key(k))
                                 .collect()
                         } else {
                             crate::provider::lookup_path(&src.fields, addr)

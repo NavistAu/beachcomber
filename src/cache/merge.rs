@@ -60,11 +60,74 @@ fn leaves_of(fields: &HashMap<String, Value>) -> Vec<(String, Value)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layers {
     All,
+    /// `:comb` — merged daemon stage (`:put > :put:persist > :source > :source:persist`, no template attached).
+    Comb,
+    /// `:eval` — client-evaluated template stage (`:eval:memo > :eval:memo:persist > :eval:live`, no `:comb` fallback).
+    Eval,
+    /// `:eval:live` — fresh template evaluation bypassing `:eval:memo`.
+    EvalLive,
     Put,
+    Persist,
+    Config,
     Source,
-    /// Everything except runtime `comb put` records (config seeds, sources, memos).
+    /// Everything except runtime `comb put` records (config seeds, sources, memos, persists).
     NoPut,
     Cache,
+    /// `:comb:source:persist` / `:source:persist` — on-demand read of latest persisted Source record.
+    SourcePersist,
+    /// `:eval:memo:persist` / `:memo:persist` — on-demand read of latest persisted memo record.
+    MemoPersist,
+    /// `:history` — on-demand read of historical samples from SQLite.
+    History,
+}
+
+impl Layers {
+    /// Whether this read includes daemon Sources and provider `result` lines.
+    pub fn includes_sources(self) -> bool {
+        matches!(
+            self,
+            Layers::All | Layers::Comb | Layers::Source | Layers::NoPut | Layers::Cache
+        )
+    }
+
+    /// Whether this read includes static config seeds.
+    pub fn includes_configs(self) -> bool {
+        matches!(
+            self,
+            Layers::All | Layers::Comb | Layers::Config | Layers::NoPut | Layers::Cache
+        )
+    }
+
+    /// Whether this read includes persisted overlays (`Origin::Persist`).
+    pub fn includes_persists(self) -> bool {
+        matches!(
+            self,
+            Layers::All | Layers::Comb | Layers::Persist | Layers::NoPut | Layers::Cache
+        )
+    }
+
+    /// Whether this read includes ephemeral puts (`Origin::Put`).
+    pub fn includes_puts(self) -> bool {
+        matches!(
+            self,
+            Layers::All | Layers::Comb | Layers::Put | Layers::Cache
+        )
+    }
+
+    /// Whether this read should skip warming daemon Sources.
+    pub fn skips_warming(self) -> bool {
+        matches!(
+            self,
+            Layers::Put
+                | Layers::Persist
+                | Layers::Config
+                | Layers::Eval
+                | Layers::EvalLive
+                | Layers::SourcePersist
+                | Layers::MemoPersist
+                | Layers::History
+        )
+    }
 }
 
 /// What a provider's `result` line calls in other providers' Sources, by
@@ -228,32 +291,35 @@ impl Cache {
         at: Option<&str>,
         out: &mut MergedRead,
     ) -> bool {
-        Self::merge_static_records_inner(entry, at, out, true)
+        Self::merge_static_records_inner(entry, at, out, Layers::All)
     }
 
     fn merge_static_records_inner(
         entry: &CacheEntry,
         at: Option<&str>,
         out: &mut MergedRead,
-        include_puts: bool,
+        layers: Layers,
     ) -> bool {
         let mut seeds = false;
-        for (file, src) in &entry.configs {
-            if src.fields.is_empty() {
-                continue;
+        if layers.includes_configs() {
+            for (file, src) in &entry.configs {
+                if src.fields.is_empty() {
+                    continue;
+                }
+                let fresh = RecordFreshness {
+                    source: Origin::Config(file.clone()),
+                    entry: at.map(Arc::from),
+                    last_refreshed: src.last_refreshed,
+                    expected_interval_secs: src.expected_interval_secs,
+                };
+                merge_layer(&mut out.fields, &mut out.records, &src.fields, &fresh, "");
+                seeds = true;
             }
-            let fresh = RecordFreshness {
-                source: Origin::Config(file.clone()),
-                entry: at.map(Arc::from),
-                last_refreshed: src.last_refreshed,
-                expected_interval_secs: src.expected_interval_secs,
-            };
-            merge_layer(&mut out.fields, &mut out.records, &src.fields, &fresh, "");
-            seeds = true;
         }
-        let memos = Self::merge_memos(entry, at, out);
-        let puts = include_puts && Self::merge_puts(entry, at, out);
-        seeds | memos | puts
+        let memos = layers.includes_configs() && Self::merge_memos(entry, at, out);
+        let persists = layers.includes_persists() && Self::merge_persists(entry, at, out);
+        let puts = layers.includes_puts() && Self::merge_puts(entry, at, out);
+        seeds | memos | persists | puts
     }
 
     /// Lay the values of a `<p>:memo` entry over everything merged so far,
@@ -288,6 +354,50 @@ impl Cache {
             merged = true;
         }
         merged
+    }
+
+    /// Stack the `persist` map on top of Sources/configs/memos, below `put`.
+    fn merge_persists(entry: &CacheEntry, at: Option<&str>, out: &mut MergedRead) -> bool {
+        let Some(src) = &entry.persist else {
+            return false;
+        };
+        for addr in entry.persists.keys() {
+            if addr.is_empty() {
+                out.fields.clear();
+                out.records.clear();
+            } else {
+                crate::provider::remove_path(&mut out.fields, addr);
+                forget_records(&mut out.records, addr);
+            }
+        }
+        let at: Option<Arc<str>> = at.map(Arc::from);
+        let fallback = RecordFreshness {
+            source: Origin::Persist,
+            entry: at.clone(),
+            last_refreshed: src.last_refreshed,
+            expected_interval_secs: src.expected_interval_secs,
+        };
+        merge_layer(
+            &mut out.fields,
+            &mut out.records,
+            &src.fields,
+            &fallback,
+            "",
+        );
+        let root = entry.persists.get("");
+        for (k, v) in &src.fields {
+            let tail = libbeachcomber::key::push("", k);
+            note_stamp_records(
+                &entry.persists,
+                Origin::Persist,
+                &at,
+                &mut out.records,
+                &tail,
+                v,
+                root,
+            );
+        }
+        true
     }
 
     /// Stack the `put` map on top of everything merged so far. Every put
@@ -325,7 +435,15 @@ impl Cache {
         let root = entry.puts.get("");
         for (k, v) in &src.fields {
             let tail = libbeachcomber::key::push("", k);
-            note_put_records(entry, &at, &mut out.records, &tail, v, root);
+            note_stamp_records(
+                &entry.puts,
+                Origin::Put,
+                &at,
+                &mut out.records,
+                &tail,
+                v,
+                root,
+            );
         }
         true
     }
@@ -468,7 +586,7 @@ impl Cache {
         };
         let mut found = false;
         // The calls are made from the directory read, the same at every layer.
-        let called = if layers != Layers::Put {
+        let called = if layers.includes_sources() {
             self.result_calls(namespace, requested, registry)
         } else {
             CalledRecords::new()
@@ -476,7 +594,7 @@ impl Cache {
         // A provider with no Sources is a provider all the same: its `result`
         // is read once, at the global entry (it has no instances), with
         // `sources` empty. The layers below merge over it.
-        if layers != Layers::Put
+        if layers.includes_sources()
             && registry
                 .provider_sources(namespace)
                 .is_some_and(<[_]>::is_empty)
@@ -498,18 +616,18 @@ impl Cache {
             else {
                 continue;
             };
-            // A put replaces the node it was written at, but only among this
-            // layer's own lower maps: the directory chain keeps its per-leaf
-            // merge. So a layer holding put addresses is read on its own, cut,
-            // and then merged into what the farther layers gave.
+            // A put/persist replaces the node it was written at, but only among
+            // this layer's own lower maps: the directory chain keeps its
+            // per-leaf merge.
             let mut local = MergedRead {
                 fields: HashMap::new(),
                 records: HashMap::new(),
             };
-            let cuts = !matches!(layers, Layers::Source | Layers::NoPut) && !entry.puts.is_empty();
+            let cuts = (layers.includes_puts() && !entry.puts.is_empty())
+                || (layers.includes_persists() && !entry.persists.is_empty());
             let target = if !cuts { &mut out } else { &mut local };
             let mut hit = false;
-            if layers != Layers::Put && visited.iter().any(|i| i.root == *layer) {
+            if layers.includes_sources() && visited.iter().any(|i| i.root == *layer) {
                 hit |= Self::merge_provider_records(
                     Some(&entry),
                     layer.address(),
@@ -521,12 +639,7 @@ impl Cache {
                 );
             }
             if layers != Layers::Source {
-                hit |= Self::merge_static_records_inner(
-                    &entry,
-                    layer.address(),
-                    target,
-                    layers != Layers::NoPut,
-                );
+                hit |= Self::merge_static_records_inner(&entry, layer.address(), target, layers);
             }
             if hit && cuts && out.fields.is_empty() && out.records.is_empty() {
                 // nothing farther to merge into: the layer's read is the read
@@ -635,6 +748,18 @@ impl Cache {
                 out.push((
                     tail,
                     LayerRecord::new(&Origin::Put, facet, link, &value, age),
+                ));
+            }
+        }
+        if let Some(src) = &entry.persist {
+            for (tail, value) in leaves_of(&src.fields) {
+                let stamp = entry
+                    .persist_address_for(&tail)
+                    .and_then(|address| entry.persists.get(address));
+                let age = stamp.map_or(src.age_ms(), |s| s.age_ms());
+                out.push((
+                    tail,
+                    LayerRecord::new(&Origin::Persist, facet, link, &value, age),
                 ));
             }
         }

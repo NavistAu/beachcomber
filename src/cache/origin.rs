@@ -8,8 +8,10 @@ use std::sync::Arc;
 pub enum Origin {
     /// A Source of the provider, by name (`head`), which the daemon refreshes.
     Source(Arc<str>),
-    /// The `put` op.
+    /// The `put` op (ephemeral, in-memory only).
     Put,
+    /// The `persist` tier (survives daemon restarts; shadowed by `Put`).
+    Persist,
     /// A template leaf's memo: the value `| cache()` stored, in the `<p>:memo`
     /// entry with the address's stamp ([`CacheEntry::memos`]), and the keys
     /// stored for it (`hash`, `watch`, `poll`, `decay`) in `<p>:cache`.
@@ -62,6 +64,7 @@ impl Origin {
         match self {
             Origin::Source(name) => format!("source({name})"),
             Origin::Put => "put".to_string(),
+            Origin::Persist => "persist".to_string(),
             Origin::Memo => "memo".to_string(),
             Origin::Config(file) => format!("config({file})"),
             Origin::Computed(line) => format!("computed({line})"),
@@ -78,6 +81,7 @@ impl std::fmt::Display for Origin {
         match self {
             Origin::Source(name) => f.write_str(name),
             Origin::Put => f.write_str("put"),
+            Origin::Persist => f.write_str("persist"),
             Origin::Memo => f.write_str("memo:"),
             Origin::Config(file) => write!(f, "config:{file}"),
             Origin::Computed(line) => write!(f, "computed:{line}"),

@@ -8,7 +8,7 @@
 //! and the rules between Sources of one provider.
 
 use crate::provider::Schedule;
-use crate::provider::config_source::{ConfigSourceSpec, ResultSpec};
+use crate::provider::config_source::{ConfigSourceSpec, ResultSpec, SourcePersistConfig};
 use crate::shape::decorators::{EngineDefaults, record_return, return_env};
 use crate::shape::prototype::{Kind, Link, chain, effective, source_prototypes, super_chain};
 use std::collections::{BTreeSet, HashMap};
@@ -49,6 +49,66 @@ fn line(links: &[Link<'_>], key: &str) -> Line {
         None => Line::Absent,
         Some(toml::Value::String(s)) => Line::Text(s.clone()),
         Some(_) => Line::Wrong,
+    }
+}
+
+fn parse_source_persist(value: &toml::Value) -> Option<Option<SourcePersistConfig>> {
+    match value {
+        toml::Value::Boolean(false) => Some(None),
+        toml::Value::Boolean(true) => Some(Some(SourcePersistConfig::default())),
+        toml::Value::String(s) if !s.trim().is_empty() => Some(Some(SourcePersistConfig {
+            store: Some(s.trim().to_string()),
+            ..SourcePersistConfig::default()
+        })),
+        toml::Value::Table(tbl) => {
+            let store = match tbl.get("store") {
+                None => None,
+                Some(toml::Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Some(_) => return None,
+            };
+            let max_rows = match tbl.get("max_rows") {
+                None => None,
+                Some(toml::Value::Integer(n)) if *n >= 0 => Some(*n as u64),
+                Some(_) => return None,
+            };
+            let max_age = match tbl.get("max_age") {
+                None => None,
+                Some(toml::Value::String(s)) => Some(crate::config::parse_max_age(s).ok()?),
+                Some(_) => return None,
+            };
+            let dedupe = match tbl.get("dedupe") {
+                None => None,
+                Some(toml::Value::Boolean(b)) => Some(*b),
+                Some(_) => return None,
+            };
+            let fields = match tbl.get("fields") {
+                None => None,
+                Some(toml::Value::Array(items)) => Some(
+                    items
+                        .iter()
+                        .map(|v| v.as_str().map(str::to_string))
+                        .collect::<Option<Vec<_>>>()?,
+                ),
+                Some(_) => return None,
+            };
+            let exclude = match tbl.get("exclude") {
+                None => Vec::new(),
+                Some(toml::Value::Array(items)) => items
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()?,
+                Some(_) => return None,
+            };
+            Some(Some(SourcePersistConfig {
+                store,
+                max_rows,
+                max_age,
+                dedupe,
+                fields,
+                exclude,
+            }))
+        }
+        _ => None,
     }
 }
 
@@ -187,6 +247,13 @@ pub fn build(
                 Line::Absent => None,
                 Line::Wrong => continue,
             };
+            let persist = match effective(&links, "persist") {
+                None => None,
+                Some(v) => match parse_source_persist(v) {
+                    Some(cfg) => cfg,
+                    None => continue,
+                },
+            };
             specs.push(ConfigSourceSpec {
                 provider: provider.clone(),
                 name: source.clone(),
@@ -194,6 +261,7 @@ pub fn build(
                 data,
                 result,
                 recorded,
+                persist,
                 project: None,
             });
         }
