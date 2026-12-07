@@ -164,6 +164,7 @@ impl Cache {
                 PutStamp {
                     written: now,
                     interval_secs: memo.ttl_secs,
+                    forced_stale: false,
                 },
             );
             if !preserved_alts.is_empty() {
@@ -422,6 +423,22 @@ impl Cache {
         alts
     }
 
+    /// Mark `provider`'s memo at `field` at `path` stale (e.g., hydrated past
+    /// its TTL or with a watched file modified while the daemon was down).
+    /// Returns whether a memo existed at that address.
+    pub fn mark_memo_stale(&self, provider: &str, path: Option<&str>, field: &str) -> bool {
+        self.entries
+            .get_mut(&make_cache_key(&facet_of(provider, Facet::Memo), path))
+            .is_some_and(|mut entry| {
+                if let Some(stamp) = entry.memos.get_mut(field) {
+                    stamp.forced_stale = true;
+                    true
+                } else {
+                    false
+                }
+            })
+    }
+
     /// Drop the hash of `provider`'s memo at `field` at `path`, keeping the
     /// rest of its record and its value: a reader then misses it, and the
     /// next render writes a new one. Notifies the namespace at `path` when a
@@ -497,6 +514,16 @@ impl Cache {
             self.drop_memo_hashes_under(base, node);
         }
     }
+}
+
+/// Stable 16-hex-digit digest of `path`'s current filesystem stamp
+/// (`libbeachcomber::fs::stamp`), stored alongside persisted `:eval:memo`
+/// entries so startup hydration can detect watched files modified or deleted
+/// while the daemon was down.
+pub fn watch_stamp_hex(path: &str) -> String {
+    let mut h = libbeachcomber::validity::Hasher::default();
+    h.part(&libbeachcomber::fs::stamp(std::path::Path::new(path)).encode());
+    libbeachcomber::validity::hex(h.finish())
 }
 
 #[cfg(test)]

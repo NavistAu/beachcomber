@@ -23,8 +23,9 @@ use crate::eval::{
     EvalError, Import, MAX_VIRTUAL_DEPTH, Probe, discover_refs, evaluate, imports, library,
     too_deep,
 };
-use crate::lazy::{Bridge, LazyNode, Prefetch};
-use crate::library::memo::{Cached, Frame, Leaf, Memo, MemoFrames};
+use crate::lazy::{Ask, Bridge, LazyNode, Prefetch};
+use crate::library::host::{HistoryQuery, Host};
+use crate::library::memo::{Cached, Frame, Leaf, Memo, MemoFrames, PersistDirective};
 use crate::protocol::Wait;
 use crate::virtual_fields::{Ref, mj_to_json};
 use minijinja::Environment;
@@ -187,6 +188,14 @@ pub trait Fetch {
 
     /// Store the memo a cached leaf rendered ([`MemoWrite`]): the `memo` op.
     fn memo(&mut self, write: &MemoWrite) -> Result<(), FetchError>;
+
+    /// Query persisted historical samples for a template's `_.history(...)` call.
+    fn history(
+        &mut self,
+        _query: &HistoryQuery,
+    ) -> Result<Vec<crate::protocol::HistoryEntry>, FetchError> {
+        Ok(Vec::new())
+    }
 }
 
 /// What a template leaf whose `cache()` missed rendered, to be stored as its
@@ -208,6 +217,8 @@ pub struct MemoWrite {
     pub ttl: Option<std::time::Duration>,
     /// The lines the leaf's render raised, which a hit replays.
     pub log: Vec<crate::protocol::LogLine>,
+    /// Optional persistence directive recorded by `| persist(...)`.
+    pub persist: Option<PersistDirective>,
 }
 
 /// Store each memo a resolution's cached leaves rendered, after its value has
@@ -948,10 +959,14 @@ impl<'a> Resolver<'a> {
             }
         });
         // `comb[...]` reads what the render asks for, so `comb` is a lazy
-        // node rather than a prefetched value.
+        // node rather than a prefetched value; `_.history(...)` queries the
+        // daemon through the same scoped-thread bridge.
+        let needs_lazy_comb = refs.contains(&Ref::Dynamic("comb".to_string()));
+        let needs_history =
+            src.contains("history") || libraries.iter().any(|l| l.contains("history"));
         let render = || {
-            if refs.contains(&Ref::Dynamic("comb".to_string())) {
-                self.render_with_lazy_comb(src, key, bound, &refs)
+            if needs_lazy_comb || needs_history {
+                self.render_with_bridge(src, key, bound, &refs, needs_lazy_comb, needs_history)
             } else {
                 let context = self.context(None, bound);
                 self.as_leaf(key, || {
@@ -1050,6 +1065,7 @@ impl<'a> Resolver<'a> {
                     .into_iter()
                     .filter(|l| l.origin != crate::library::memo::ORIGIN)
                     .collect(),
+                persist: leaf.persist,
             }),
             _ => {}
         }
@@ -1161,33 +1177,68 @@ impl<'a> Resolver<'a> {
         MjValue::from_pairs(env.into_iter().chain(comb).chain(bound))
     }
 
-    /// Render with `comb` a lazy node.
+    /// Render on a scoped thread bridged back to this resolver for lazy
+    /// `comb[...]` reads and/or `_.history(...)` queries.
     ///
-    /// The render runs on a scoped thread, and this one answers what the node
-    /// asks, each through the same fetch an eager ref uses, until the render
-    /// is over and the node is gone. An error an answer carried is the
-    /// render's, whatever the render made of the nothing the node read
+    /// This thread answers what the render asks until the render is over and
+    /// all channel senders are dropped. An error a lazy `comb` answer carried
+    /// is the render's, whatever the render made of the nothing the node read
     /// instead.
-    fn render_with_lazy_comb(
+    fn render_with_bridge(
         &mut self,
         src: &str,
         key: &str,
         mut bound: Map<String, JsonValue>,
         refs: &[Ref],
+        lazy_comb: bool,
+        with_history: bool,
     ) -> Result<Option<JsonValue>, ResolveError> {
         let (asks, questions) = mpsc::channel();
-        let bridge = Arc::new(Bridge::new(asks));
-        let prefetched = match bound.remove("comb") {
-            Some(JsonValue::Object(map)) => Some(map),
-            _ => None,
+        let (bridge, comb) = if lazy_comb {
+            let bridge = Arc::new(Bridge::new(asks.clone()));
+            let prefetched = match bound.remove("comb") {
+                Some(JsonValue::Object(map)) => Some(map),
+                _ => None,
+            };
+            let comb = LazyNode::comb(bridge.clone(), prefetched, Arc::new(Prefetch::of(refs)));
+            (Some(bridge), Some(comb))
+        } else {
+            (None, None)
         };
-        let comb = LazyNode::comb(bridge.clone(), prefetched, Arc::new(Prefetch::of(refs)));
-        let context = self.context(Some(comb), bound);
+        let context = self.context(comb, bound);
         let jinja = self.jinja().clone();
-        let ctx = self.ctx().clone();
-        let keep = ctx.clone();
+        let base_ctx = self.ctx().clone();
+        let ctx = if with_history {
+            let untrusted = base_ctx
+                .untrusted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            Arc::new(EngineCtx {
+                env: base_ctx.env.clone(),
+                partial: base_ctx.partial.clone(),
+                cwd: base_ctx.cwd.clone(),
+                allow_exec: base_ctx.allow_exec,
+                now: base_ctx.now,
+                touched: base_ctx.touched.clone(),
+                memo: base_ctx.memo.clone(),
+                origin: std::sync::Mutex::new(Some(key.to_string())),
+                network: base_ctx.network,
+                net: Default::default(),
+                untrusted: std::sync::Mutex::new(untrusted),
+                host: Some(Arc::new(BridgeHost {
+                    asks: std::sync::Mutex::new(asks.clone()),
+                })),
+                persist: Default::default(),
+            })
+        } else {
+            base_ctx.clone()
+        };
+        // Drop the local sender so `questions` closes as soon as the scoped
+        // thread drops `bridge` and `ctx`.
+        drop(asks);
 
-        let previous = keep.set_origin(Some(key.to_string()));
+        let previous = (!with_history).then(|| base_ctx.set_origin(Some(key.to_string())));
         // The lines the render raises on its thread are this one's capture's.
         let capturing = crate::library::log::capturing();
         let out = std::thread::scope(|scope| {
@@ -1199,11 +1250,20 @@ impl<'a> Resolver<'a> {
                     }
                     None => (render(), Vec::new()),
                 };
-                (out, bridge.take_error(), lines)
+                let bridge_err = bridge.and_then(|b| b.take_error());
+                (out, bridge_err, lines)
             });
-            for (asked, reply) in questions {
-                let answer = self.fetch_ref(&asked).map(|g| self.used(g));
-                let _ = reply.send(answer);
+            for ask in questions {
+                match ask {
+                    Ask::Comb(asked, reply) => {
+                        let answer = self.fetch_ref(&asked).map(|g| self.used(g));
+                        let _ = reply.send(answer);
+                    }
+                    Ask::History(query, reply) => {
+                        let answer = self.fetch.history(&query).map_err(|e| e.to_string());
+                        let _ = reply.send(answer);
+                    }
+                }
             }
             let (out, error, lines) = render
                 .join()
@@ -1214,7 +1274,9 @@ impl<'a> Resolver<'a> {
                 None => out,
             }
         });
-        keep.set_origin(previous);
+        if let Some(prev) = previous {
+            base_ctx.set_origin(prev);
+        }
         out
     }
 
@@ -1727,4 +1789,27 @@ fn insert_nested(map: &mut Map<String, JsonValue>, address: &str, value: JsonVal
         cur = entry.as_object_mut().unwrap();
     }
     cur.insert(segs[segs.len() - 1].clone(), value);
+}
+
+/// Client-side [`Host`] implementation that forwards `_.history(...)` calls
+/// across the scoped-thread bridge back to [`Fetch::history`].
+struct BridgeHost {
+    asks: std::sync::Mutex<mpsc::Sender<Ask>>,
+}
+
+impl Host for BridgeHost {
+    fn history(&self, query: &HistoryQuery) -> Result<Vec<crate::protocol::HistoryEntry>, String> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        let sent = self
+            .asks
+            .lock()
+            .map(|asks| asks.send(Ask::History(query.clone(), reply)).is_ok())
+            .unwrap_or(false);
+        if !sent {
+            return Err("history bridge closed".to_string());
+        }
+        answer
+            .recv()
+            .unwrap_or_else(|_| Err("history bridge disconnected".to_string()))
+    }
 }

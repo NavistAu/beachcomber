@@ -533,9 +533,19 @@ pub(super) async fn handle_memo(
                     None
                 };
                 let canonical_key = libbeachcomber::key::join(&provider, &field);
+                let watch_stamps: serde_json::Map<String, serde_json::Value> = watch_paths
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.clone(),
+                            serde_json::Value::String(crate::cache::watch_stamp_hex(p)),
+                        )
+                    })
+                    .collect();
                 let meta = serde_json::json!({
                     "hash": hash,
                     "watch": watch_paths,
+                    "watch_stamps": watch_stamps,
                 });
                 let expires = ttl_secs.map(|s| crate::persist::now_ms() + s * 1000);
                 mgr.write_in_background(

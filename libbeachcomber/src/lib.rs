@@ -858,6 +858,21 @@ impl resolve::Fetch for &Client {
     fn memo(&mut self, write: &resolve::MemoWrite) -> Result<(), resolve::FetchError> {
         stored(memo_request(write).and_then(|request| self.call(&request)))
     }
+
+    fn history(
+        &mut self,
+        query: &library::host::HistoryQuery,
+    ) -> Result<Vec<HistoryEntry>, resolve::FetchError> {
+        let opts = HistoryOptions {
+            path: query.path.as_deref(),
+            layer: query.layer.as_deref(),
+            store: query.store.as_deref(),
+            limit: query.limit,
+            since_ms: query.since_ms,
+            until_ms: query.until_ms,
+        };
+        history_result(Client::history(self, &query.key, &opts))
+    }
 }
 
 /// [`resolve::Fetch`] over a [`Session`]: one daemon `get` per node on its
@@ -881,6 +896,21 @@ impl resolve::Fetch for Session {
     fn memo(&mut self, write: &resolve::MemoWrite) -> Result<(), resolve::FetchError> {
         stored(memo_request(write).and_then(|request| self.call(&request)))
     }
+
+    fn history(
+        &mut self,
+        query: &library::host::HistoryQuery,
+    ) -> Result<Vec<HistoryEntry>, resolve::FetchError> {
+        let opts = HistoryOptions {
+            path: query.path.as_deref(),
+            layer: query.layer.as_deref(),
+            store: query.store.as_deref(),
+            limit: query.limit,
+            since_ms: query.since_ms,
+            until_ms: query.until_ms,
+        };
+        history_result(Session::history(self, &query.key, &opts))
+    }
 }
 
 /// A node as [`resolve`] reads it. Nothing in it — no `data`, no `template` —
@@ -902,6 +932,16 @@ fn fetched(
 fn stored(answer: Result<Response, CombError>) -> Result<(), resolve::FetchError> {
     match answer {
         Ok(_) => Ok(()),
+        Err(CombError::ServerError(msg)) => Err(resolve::FetchError::Rejected(msg)),
+        Err(e) => Err(resolve::FetchError::Transport(e)),
+    }
+}
+
+fn history_result(
+    answer: Result<Vec<HistoryEntry>, CombError>,
+) -> Result<Vec<HistoryEntry>, resolve::FetchError> {
+    match answer {
+        Ok(entries) => Ok(entries),
         Err(CombError::ServerError(msg)) => Err(resolve::FetchError::Rejected(msg)),
         Err(e) => Err(resolve::FetchError::Transport(e)),
     }
@@ -1263,6 +1303,26 @@ fn put_request(
 /// The `memo` op a cached leaf's write-back sends: its path read as every
 /// request's is, its hash as sixteen hex digits, its ttl in whole seconds.
 fn memo_request(write: &resolve::MemoWrite) -> Result<Request, CombError> {
+    let (persist_store, max_rows, max_age_ms, max_age_unlimited, dedupe) =
+        if let Some(p) = &write.persist {
+            let (max_age_ms, max_age_unlimited) = match p.max_age.as_deref() {
+                None => (None, false),
+                Some(s) => match library::memo::parse_max_age_ms(s) {
+                    Ok(Some(ms)) => (Some(ms), false),
+                    Ok(None) => (None, true),
+                    Err(e) => return Err(CombError::ParseError(e)),
+                },
+            };
+            (
+                Some(p.store.clone().unwrap_or_default()),
+                p.max_rows,
+                max_age_ms,
+                max_age_unlimited,
+                p.dedupe,
+            )
+        } else {
+            (None, None, None, false, None)
+        };
     Ok(Request::Memo {
         key: write.key.clone(),
         path: wire_path(write.path.as_deref())?,
@@ -1275,11 +1335,11 @@ fn memo_request(write: &resolve::MemoWrite) -> Result<Request, CombError> {
             .collect(),
         ttl: write.ttl.map(|d| format!("{}s", d.as_secs())),
         log: write.log.clone(),
-        persist_store: None,
-        max_rows: None,
-        max_age_ms: None,
-        max_age_unlimited: false,
-        dedupe: None,
+        persist_store,
+        max_rows,
+        max_age_ms,
+        max_age_unlimited,
+        dedupe,
     })
 }
 

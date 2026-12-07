@@ -186,6 +186,7 @@ fn apply_static_write(
             PutStamp {
                 written: now,
                 interval_secs,
+                forced_stale: false,
             },
         );
     }

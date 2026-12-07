@@ -101,10 +101,30 @@ async fn init_persistence(
                     .collect()
             })
             .unwrap_or_default();
+        let expired = memo.expires.is_some_and(|exp| now >= exp);
         let ttl_secs = memo.expires.and_then(|exp| {
             exp.checked_sub(now)
                 .filter(|&ms| ms > 0)
                 .map(|ms| ms.div_ceil(1000))
+        });
+        let watch_stamps = memo
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("watch_stamps"))
+            .and_then(|v| v.as_object());
+        let watch_changed = watch.iter().any(|p| {
+            if let Some(stored) = watch_stamps.and_then(|m| m.get(p)).and_then(|v| v.as_str()) {
+                crate::cache::watch_stamp_hex(p) != stored
+            } else {
+                match std::fs::metadata(p) {
+                    Err(_) => true,
+                    Ok(md) => md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .is_some_and(|d| d.as_millis() as u64 > memo.recorded_at),
+                }
+            }
         });
         let write = crate::cache::MemoWrite {
             data: memo
@@ -117,6 +137,12 @@ async fn init_persistence(
             log: Vec::new(),
         };
         cache.write_memo(provider, memo.path.as_deref(), &field, write);
+        if expired || watch_changed {
+            cache.mark_memo_stale(provider, memo.path.as_deref(), &field);
+        }
+        if watch_changed {
+            cache.drop_memo_hash(provider, memo.path.as_deref(), &field);
+        }
         scheduler
             .send(SchedulerMessage::MemoWritten {
                 provider: provider.to_string(),

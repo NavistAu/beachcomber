@@ -126,6 +126,7 @@ impl RecordFreshness {
 pub struct PutStamp {
     pub written: Instant,
     pub interval_secs: Option<u64>,
+    pub forced_stale: bool,
 }
 
 impl PutStamp {
@@ -134,9 +135,10 @@ impl PutStamp {
     }
 
     pub fn is_stale(&self) -> bool {
-        self.interval_secs.is_some_and(|interval| {
-            self.written.elapsed() > std::time::Duration::from_secs(interval)
-        })
+        self.forced_stale
+            || self.interval_secs.is_some_and(|interval| {
+                self.written.elapsed() > std::time::Duration::from_secs(interval)
+            })
     }
 }
 

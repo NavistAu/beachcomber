@@ -486,3 +486,309 @@ fn named_store_persist_replay_does_not_leak_into_default_store_on_restart() {
     assert_eq!(history_rows.len(), 1, "history store should retain 1 row");
     assert_eq!(history_rows[0].value, json!("v1"));
 }
+
+fn resolve_client(
+    d: &TestDaemon,
+    key: &str,
+    path: Option<&str>,
+    force: bool,
+    wait: Wait,
+) -> libbeachcomber::resolve::Traced {
+    let mut session = Client::new(d.socket.path.clone()).connect().unwrap();
+    let env = std::collections::HashMap::<String, String>::new();
+    let slot = match path {
+        Some(p) => libbeachcomber::resolve::Slot::Path(p.to_string()),
+        None => libbeachcomber::resolve::Slot::Global,
+    };
+    let inputs = libbeachcomber::resolve::Inputs {
+        cwd: path.unwrap_or(""),
+        env: &env,
+        slot,
+        force,
+        wait,
+        allow_exec: true,
+        now: std::time::SystemTime::now(),
+    };
+    let traced = libbeachcomber::resolve::resolve_traced(key, &inputs, &mut session).unwrap();
+    libbeachcomber::resolve::write_back_for(&inputs, &traced.memos, &mut session);
+    traced
+}
+
+#[test]
+fn persisted_client_memo_hydrates_across_daemon_restart() {
+    let h = Home::new();
+    let counter = h.home.join("runs.txt");
+
+    // Use `_.exec` after `cache() | persist('history')` so a hit never runs it.
+    h.write_config(&format!(
+        r#"
+[client.providers.memo_p]
+template.val = "{{% set _k = 'stable-input' | ttl('10m') | cache() | persist('history') %}}{{{{ _.exec('echo x >> {counter}; wc -l < {counter}') | trim }}}}"
+"#,
+        counter = counter.display()
+    ));
+
+    {
+        let d = h.daemon();
+        let first = resolve_client(&d, "memo_p.val", None, false, Wait::Forever);
+        assert!(!first.memo_hit, "cold read should miss memo");
+        assert_eq!(first.value, Some(json!("1")));
+
+        // Second read before restart should hit memo in memory.
+        let second = resolve_client(&d, "memo_p.val", None, false, Wait::Forever);
+        assert!(second.memo_hit, "warm read should hit memo");
+        assert_eq!(second.value, Some(json!("1")));
+
+        // Wait for background SQLite write to land.
+        poll_until(
+            "memo_p.val persisted to eval:memo",
+            "at least 1 eval:memo entry",
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || {
+                history(
+                    &d,
+                    "memo_p.val",
+                    &HistoryOptions {
+                        layer: Some("eval:memo"),
+                        store: Some("history"),
+                        ..Default::default()
+                    },
+                )
+            },
+            |rows| !rows.is_empty() && rows[0].value == json!("1"),
+        );
+    }
+
+    // Restart daemon: hydrated memo must serve a hit without re-running exec.
+    let d2 = h.daemon();
+    let after_restart = resolve_client(&d2, "memo_p.val", None, false, Wait::Forever);
+    assert!(
+        after_restart.memo_hit,
+        "hydrated memo should hit after daemon restart"
+    );
+    assert_eq!(after_restart.value, Some(json!("1")));
+    let lines = std::fs::read_to_string(&counter).unwrap().lines().count();
+    assert_eq!(lines, 1, "exec must not re-run after memo hydration");
+}
+
+#[test]
+fn persisted_memo_of_absence_replays_as_absent_not_deleted() {
+    let h = Home::new();
+    let counter = h.home.join("absent_runs.txt");
+
+    h.write_config(&format!(
+        r#"
+[client.providers.absent_p]
+template.missing = "{{% set _k = 'absent-key' | ttl('10m') | cache() | persist('history') %}}{{% set _r = _.exec('echo x >> {counter}') %}}{{{{ none }}}}"
+
+[daemon.providers.probe.sources.db]
+data = "{{{{ _.sql('store:history', 'SELECT key, data, deleted FROM records WHERE layer = ? AND key = ?', ['eval:memo', 'absent_p.missing']) }}}}"
+result.rows = "{{{{ data }}}}"
+"#,
+        counter = counter.display()
+    ));
+
+    {
+        let d = h.daemon();
+        let first = resolve_client(&d, "absent_p.missing", None, false, Wait::Forever);
+        assert!(!first.memo_hit, "cold read should miss memo");
+        assert_eq!(first.value, None, "leaf should render as absent");
+
+        // Wait for the memo-of-absence row (data = NULL, deleted = 0) to land in SQLite.
+        let rows = poll_until(
+            "absent_p.missing persisted to history.db",
+            "1 non-deleted eval:memo row with NULL data",
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || get_force(&d, "probe.rows", None),
+            |val| {
+                val.as_ref()
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|arr| !arr.is_empty())
+            },
+        );
+        let rows_val = rows.unwrap();
+        let row = &rows_val.as_array().unwrap()[0];
+        assert_eq!(row["key"], json!("absent_p.missing"));
+        assert_eq!(row["data"], Value::Null);
+        assert_eq!(row["deleted"], json!(0));
+    }
+
+    // Restart daemon: memo of absence must replay as absent (memo_hit = true, value = None),
+    // NOT as deleted/cold (which would re-run exec).
+    let d2 = h.daemon();
+    let after_restart = resolve_client(&d2, "absent_p.missing", None, false, Wait::Forever);
+    assert!(
+        after_restart.memo_hit,
+        "persisted memo of absence must replay as a hit after restart"
+    );
+    assert_eq!(after_restart.value, None);
+    let lines = std::fs::read_to_string(&counter).unwrap().lines().count();
+    assert_eq!(
+        lines, 1,
+        "exec must not re-run when memo of absence replays"
+    );
+}
+
+#[test]
+fn persisted_memo_logs_history_for_pseudo_rollup_template() {
+    let h = Home::new();
+
+    h.write_config(
+        r#"
+[client.providers.rollup]
+template.stars_delta = "{{ _.history('github.stars', since='24h', store='history') | delta | ttl('24h') | cache() | persist('history', dedupe=false) }}"
+"#,
+    );
+
+    let d = h.daemon();
+
+    // Seed two persisted samples for github.stars: 100 then 125.
+    for val in [100, 125] {
+        let resp = send_raw(
+            &d.socket.path,
+            &Request::Put {
+                key: "github.stars".to_string(),
+                data: json!(val),
+                ttl: None,
+                path: None,
+                persist: true,
+                store: Some("history".to_string()),
+            },
+        );
+        assert!(resp.ok, "put failed: {resp:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let first = resolve_client(&d, "rollup.stars_delta", None, false, Wait::Forever);
+    assert!(!first.memo_hit);
+    assert_eq!(first.value, Some(json!(25)));
+
+    poll_until(
+        "first rollup.stars_delta sample logged",
+        "1 eval:memo entry with value 25",
+        Duration::from_secs(5),
+        Duration::from_millis(20),
+        || {
+            history(
+                &d,
+                "rollup.stars_delta",
+                &HistoryOptions {
+                    layer: Some("eval:memo"),
+                    store: Some("history"),
+                    ..Default::default()
+                },
+            )
+        },
+        |rows| rows.len() == 1 && rows[0].value == json!(25),
+    );
+
+    // Add a third sample: 140 (delta over 24h is now 40).
+    std::thread::sleep(Duration::from_millis(5));
+    let resp = send_raw(
+        &d.socket.path,
+        &Request::Put {
+            key: "github.stars".to_string(),
+            data: json!(140),
+            ttl: None,
+            path: None,
+            persist: true,
+            store: Some("history".to_string()),
+        },
+    );
+    assert!(resp.ok, "put failed: {resp:?}");
+
+    let second = resolve_client(&d, "rollup.stars_delta", None, false, Wait::Forever);
+    assert!(!second.memo_hit, "changed delta input should miss memo");
+    assert_eq!(second.value, Some(json!(40)));
+
+    let rows = poll_until(
+        "second rollup.stars_delta sample logged",
+        "2 eval:memo entries [40, 25]",
+        Duration::from_secs(5),
+        Duration::from_millis(20),
+        || {
+            history(
+                &d,
+                "rollup.stars_delta",
+                &HistoryOptions {
+                    layer: Some("eval:memo"),
+                    store: Some("history"),
+                    ..Default::default()
+                },
+            )
+        },
+        |rows| rows.len() >= 2,
+    );
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].value, json!(40));
+    assert_eq!(rows[1].value, json!(25));
+}
+
+#[test]
+fn persisted_memo_marks_stale_when_watched_file_changes_while_daemon_down() {
+    let h = Home::new();
+    let watched = h.home.join("watched.txt");
+    std::fs::write(&watched, "v1").unwrap();
+
+    h.write_config(&format!(
+        r#"
+[client.providers.watched_p]
+template.val = "{{{{ '{path}' | watch | ttl('10m') | cache() | persist('history') | read | trim }}}}"
+"#,
+        path = watched.display()
+    ));
+
+    {
+        let d = h.daemon();
+        let first = resolve_client(&d, "watched_p.val", None, false, Wait::Forever);
+        assert!(!first.memo_hit);
+        assert_eq!(first.value, Some(json!("v1")));
+
+        poll_until(
+            "watched_p.val persisted to eval:memo",
+            "at least 1 eval:memo entry",
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || {
+                history(
+                    &d,
+                    "watched_p.val",
+                    &HistoryOptions {
+                        layer: Some("eval:memo"),
+                        store: Some("history"),
+                        ..Default::default()
+                    },
+                )
+            },
+            |rows| !rows.is_empty() && rows[0].value == json!("v1"),
+        );
+    }
+
+    // Modify the watched file while the daemon is down.
+    std::fs::write(&watched, "v2-updated").unwrap();
+
+    let d2 = h.daemon();
+
+    // Hydrated memo half must be marked stale.
+    let raw = fetch(&d2.socket.path, "watched_p.val", None)
+        .unwrap()
+        .expect("expected template+memo response");
+    let memo_half = raw.memo.expect("expected hydrated memo half");
+    assert_eq!(
+        memo_half["stale"],
+        json!(true),
+        "hydrated memo must be marked stale when watched file changed while daemon was down: {memo_half:?}"
+    );
+
+    // --wait 0 can still serve the stale hydrated memo without re-rendering.
+    let zero_wait = resolve_client(&d2, "watched_p.val", None, false, Wait::For(Duration::ZERO));
+    assert!(zero_wait.memo_hit, "--wait 0 should serve stale memo");
+    assert_eq!(zero_wait.value, Some(json!("v1")));
+
+    // Normal read misses the stale memo and refreshes from the modified file.
+    let refreshed = resolve_client(&d2, "watched_p.val", None, false, Wait::Forever);
+    assert!(!refreshed.memo_hit, "normal read must refresh stale memo");
+    assert_eq!(refreshed.value, Some(json!("v2-updated")));
+}
