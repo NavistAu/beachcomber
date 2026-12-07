@@ -1,6 +1,6 @@
 ---
 name: comb
-description: Use when reading, configuring, debugging, or integrating beachcomber (`comb`) — including `comb get`/`put`/`persist`/`rm`/`history`/`eval`/`watch`/`refresh`/`check`/`status`/`kill`, custom providers and Sources, Jinja templates, hierarchical facets (`:final`, `:eval`, `:comb`, `:template`, `:latest`, `:history`, `:cache`), `.comb.toml` project configs, shell prompts/tmux/statusbars, or beachcomber SDKs (Python, Node.js, Go, Ruby, Lua).
+description: Use when reading, configuring, debugging, or integrating beachcomber (`comb`) — including `comb get`/`put`/`persist`/`rm`/`history`/`eval`/`watch`/`refresh`/`check`/`status`/`kill`, custom providers and Sources, Jinja templates, hierarchical facets (`:final`, `:eval`, `:comb`, `:template`, `:persist`, `:history`, `:cache`), `.comb.toml` project configs, shell prompts/tmux/statusbars, or beachcomber SDKs (Python, Node.js, Go, Ruby, Lua).
 ---
 
 # beachcomber (`comb`)
@@ -12,12 +12,12 @@ description: Use when reading, configuring, debugging, or integrating beachcombe
 - **Daemon vs. client:** One `comb` daemon runs Sources and caches their data under `:comb`. Clients (the `comb` CLI and SDKs) render Jinja templates under `:eval` over `:template` using daemon data (`comb.*`) and the caller's environment (`env.*`).
 - **Hierarchical facet cascade (0.12+):** A bare key `foo.bar` resolves `foo:final.bar`:
   ```text
-  :final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source > :latest ) )
+  :final( :put > :put:persist > :eval( :memo > :memo:persist > :live( :template( :put > :put:persist > :config ) ) ) > :comb( :put > :put:persist > :source > :source:persist ) )
   ```
-- **Type purity & history:** Value facets (`:final`, `:eval*`, `:comb*`, including `:comb:latest`) always return values. Code facets (`:template*`) return template strings. `:history` (`<p>:history[.addr]`, `<p>:<layer>:history[.addr]`) is a read-only structured suffix returning newest-first `[{at, value}, ...]` on demand from bundled SQLite.
+- **Type purity & history:** Value facets (`:final`, `:eval*`, `:comb*`, including `:comb:source:persist` and `:eval:memo:persist`) always return values. Code facets (`:template*`) return template strings. `:history` (`<p>:history[.addr]`, `<p>:<layer>:history[.addr]`) is a read-only structured suffix returning newest-first `[{at, value}, ...]` on demand from bundled SQLite.
 - **Directory cascade:** Nearest directory wins, walking upward from the target directory to `~` (global). Sources with `nearest` stop upward fallback at the nearest matching root.
 - **Absent is `null`:** Missing keys print nothing in text mode (exit `0`; pass `--strict` to exit `1`) and `null` in JSON. Multi-tag templates that render blank are treated as absent and fall through to `:comb`.
-- **Non-destructive overlays:** Every writable stage (`:final`, `:template`, `:comb`) has `:put > :persist`. Ephemeral `comb put` shadows `comb persist` without deleting it; removing or expiring `:put` exposes `:persist` again.
+- **Non-destructive overlays:** Every writable stage (`:final`, `:template`, `:comb`) has `:put > :put:persist` (shorthand `:persist`). Ephemeral `comb put` shadows `comb persist` without deleting it; removing or expiring `:put` exposes `:put:persist` again.
 
 ## Everyday CLI Cheatsheet
 
@@ -45,11 +45,12 @@ comb history battery.percent --since 24h --limit 100
 comb history.j deploy.latency --store history
 
 # Remove user overlays or evict memo (layer address, no --put/--persist flags)
-comb rm deploy.status               # clears :comb:put + :comb:persist at cwd
+comb rm deploy.status               # clears :comb:put + :comb:put:persist at cwd
 comb rm deploy:put.status           # clears only ephemeral :comb:put
 comb rm deploy.latency --store history  # tombstones in a specific persist store
 comb rm tools:final:put.prompt      # clears only ephemeral hard override
-comb rm tools:eval:memo.prompt      # evicts cached template memo
+comb rm tools:eval:memo.prompt      # evicts cached template memo (RAM + SQLite)
+comb rm tools:eval:memo:persist.prompt  # tombstones persisted memo in SQLite only
 
 # Evaluate an ad-hoc Jinja template over multiple keys in one request
 comb eval '{{ git.branch }}{% if git.dirty %}*{% endif %} on {{ hostname.short }}'

@@ -8,7 +8,7 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 - [x] **Hierarchical facets, `:eval`, `persist`, `comb rm`, and `PersistStore` (`json` + `sqlite`).** Replace flat
       facets with
-      `:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source ) )`,
+      `:final( :put > :put:persist > :eval( :memo > :memo:persist > :live( :template( :put > :put:persist > :config ) ) ) > :comb( :put > :put:persist > :source > :source:persist ) )`,
       attach `:cache` as a per-layer metadata suffix, move macros under `:template._.macro.*`, clean up redundant CLI
       flags (`put --persist` → `comb persist`), and back persistence with a `PersistStore` trait (`json` and `sqlite`).
       Decision: `DEC-261206164000`; spec: `docs/superpowers/specs/2026-12-06-hierarchical-facets-design.md`.
@@ -26,7 +26,7 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
       Spec: `docs/superpowers/specs/2026-12-06-agent-skill-design.md`.
 - [x] **Runtime polish: multi-hash memos, callee freshness, and `realpath` skip.** (1) Bounded LRU of `hash -> MemoRecord`
       per leaf so shells alternating `$KUBECONFIG`/`$AWS_PROFILE` share hits without thrashing. (2) `:comb:put` /
-      `:comb:persist` invalidating dependent callers + fixing the `callee_moved` race in `src/provider/source_call.rs`.
+      `:comb:put:persist` invalidating dependent callers + fixing the `callee_moved` race in `src/provider/source_call.rs`.
       (3) `getcwd` physical-path hint through `resolve::Fetch::get` to skip `realpath` on warm reads (~4–10 µs saved).
       Spec: `docs/superpowers/specs/2026-12-06-runtime-polish-design.md`.
 - [x] **`docker` / `containers`: project-scoped docker-compose state.** Extend `docker` / `podman` / `containers`
@@ -41,9 +41,9 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 - [x] **Event-driven validity for a warm read (`--fresh`).** Default warm reads serve directly from memory (skipping
       per-read `kept_root` dir `stat`s, `record_state` input `stat`s, and `Barrier`), relying on file watchers/poll for
       invalidation; synchronous validation is opt-in via `--fresh` (`fresh: true`).
-- [x] **Named SQLite persist stores, `:latest` / `:history` facets, Source & memo persistence, and historical queries.**
+- [x] **Named SQLite persist stores, `<layer>:persist` / `:history` facets, Source & memo persistence, and historical queries.**
       Multiple named bundled-SQLite stores (`[daemon.persist.stores.*]`, default `default` + `history`) with unified
-      `max_rows`/`max_age`/`dedupe` retention and keep-latest pruning, `:comb:latest` cold-start fallback, `:history`
+      `max_rows`/`max_age`/`dedupe` retention and keep-latest pruning, `:comb:source:persist` cold-start fallback, `:eval:memo:persist`, `:history`
       read-only structured suffix, `| persist(...)` on Source `result.*` and memoised client templates, `_.history()`,
       series filters (`values`, `avg`, `delta`, `rate`), `_.sql("store:<name>", ...)`, `comb history`, `battery`
       trends/rate/ETA, and opt-in `github` pseudo-rollup provider.

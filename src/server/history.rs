@@ -1,4 +1,4 @@
-//! `history` op, `:history` facet, and `:comb:latest` on-demand SQLite reads.
+//! `history` op, `:history` facet, and `:comb:source:persist` / `:eval:memo:persist` on-demand SQLite reads.
 //!
 //! All SQLite reads here run on demand (never on the warm-read hot path) and
 //! execute on Tokio's blocking pool when invoked from async server handlers.
@@ -28,23 +28,27 @@ fn resolve_layer_and_key(
     let source_store = source_persist_store(registry, base, field);
 
     match layer {
-        Some("comb:source" | "source") => (
+        Some("comb:source" | "source" | "comb:source:persist" | "source:persist") => (
             Some("comb:source".to_string()),
             field_key,
             source_store.flatten(),
         ),
-        Some("comb:persist" | "persist") => (Some("persist".to_string()), field_key, None),
-        Some("final:persist") => (
+        Some("comb:put:persist" | "comb:persist" | "persist") => {
+            (Some("persist".to_string()), field_key, None)
+        }
+        Some("final:put:persist" | "final:persist") => (
             Some("persist".to_string()),
             libbeachcomber::key::join(&format!("{base}:final"), field),
             None,
         ),
-        Some("template:persist") => (
+        Some("template:put:persist" | "template:persist") => (
             Some("persist".to_string()),
             libbeachcomber::key::join(&format!("{base}:template"), field),
             None,
         ),
-        Some("eval:memo" | "memo") => (Some("eval:memo".to_string()), field_key, None),
+        Some("eval:memo" | "memo" | "eval:memo:persist" | "memo:persist") => {
+            (Some("eval:memo".to_string()), field_key, None)
+        }
         Some(other) => (Some(other.to_string()), field_key, None),
         None => {
             if let Some(store_opt) = source_store {
@@ -122,9 +126,9 @@ pub(crate) fn source_persisted_fields(
 fn facet_to_layer_name(facet: Option<Facet>) -> Option<&'static str> {
     match facet {
         None => None,
-        Some(Facet::Source) => Some("comb:source"),
+        Some(Facet::Source | Facet::SourcePersist) => Some("comb:source"),
         Some(Facet::Persist) => Some("comb:persist"),
-        Some(Facet::Memo) => Some("eval:memo"),
+        Some(Facet::Memo | Facet::MemoPersist) => Some("eval:memo"),
         Some(Facet::FinalPersist) => Some("final:persist"),
         Some(Facet::TemplatePersist) => Some("template:persist"),
         _ => None,
@@ -415,7 +419,7 @@ pub(crate) fn query_latest_field(
     query_latest_field_with_path(mgr, registry, provider, field, path).map(|(v, at, _)| (v, at))
 }
 
-/// Query `:comb:latest` for a field target (supporting nested segments inside a
+/// Query `:comb:source:persist` for a field target (supporting nested segments inside a
 /// persisted object field), returning `(value, recorded_at_ms, matched_path)`.
 pub(crate) fn query_latest_field_target_with_path(
     mgr: &PersistManager,
@@ -440,7 +444,7 @@ pub(crate) fn query_latest_field_target_with_path(
     None
 }
 
-/// Query `:comb:latest` for a whole provider or field path (supporting nested
+/// Query `:comb:source:persist` for a whole provider or field path (supporting nested
 /// segments inside a persisted object field).
 pub(crate) fn query_latest_for_target(
     mgr: &PersistManager,
@@ -489,8 +493,8 @@ pub(crate) fn query_latest_for_target(
     None
 }
 
-/// Handle explicit `comb get <p>:latest[.addr]` / `<p>:comb:latest[.addr]`.
-pub(super) async fn handle_latest_facet(
+/// Handle explicit `comb get <p>:source:persist[.addr]` / `<p>:comb:source:persist[.addr]`.
+pub(super) async fn handle_source_persist_facet(
     ctx: &Ctx,
     registry: &Arc<ProviderRegistry>,
     plan: &QueryPlan,
@@ -514,6 +518,96 @@ pub(super) async fn handle_latest_facet(
             Response::ok(val, age_ms)
         }
         Ok(None) => Response::miss(),
-        Err(e) => Response::error(format!("latest query failed: {e}")),
+        Err(e) => Response::error(format!("source:persist query failed: {e}")),
+    }
+}
+
+/// Query the latest persisted `:eval:memo` value for `(provider, field)` across
+/// all configured stores, returning `(value, recorded_at_ms)`.
+pub(crate) fn query_memo_persist_field(
+    mgr: &PersistManager,
+    provider: &str,
+    field: &str,
+    path: Option<&str>,
+) -> Option<(Json, u64)> {
+    let key = libbeachcomber::key::join(provider, field);
+    let mut best: Option<(Json, u64)> = None;
+    for store_name in mgr.store_names() {
+        if let Some((val, at)) = mgr.query_latest(Some(store_name), "eval:memo", &key, path)
+            && best.as_ref().is_none_or(|(_, prev_at)| at >= *prev_at)
+        {
+            best = Some((val, at));
+        }
+    }
+    best
+}
+
+/// Query `:eval:memo:persist` for a whole provider or field path (supporting
+/// nested segments inside a persisted memo object).
+pub(crate) fn query_memo_persist_for_target(
+    mgr: &PersistManager,
+    provider: &str,
+    target_path: &[String],
+    path: Option<&str>,
+) -> Option<(Json, u64)> {
+    if target_path.is_empty() {
+        let prefix = format!("{provider}.");
+        let mut fields = Vec::new();
+        for memo in mgr.load_all_memos() {
+            if let Some(field) = memo.key.strip_prefix(&prefix)
+                && !fields.iter().any(|f| f == field)
+            {
+                fields.push(field.to_string());
+            }
+        }
+        let mut obj = JsonMap::new();
+        let mut oldest_recorded_at: Option<u64> = None;
+        for field in fields {
+            if let Some((val, at)) = query_memo_persist_field(mgr, provider, &field, path) {
+                obj.insert(field, val);
+                oldest_recorded_at = Some(oldest_recorded_at.map_or(at, |prev| prev.min(at)));
+            }
+        }
+        if obj.is_empty() {
+            return None;
+        }
+        return Some((Json::Object(obj), oldest_recorded_at.unwrap_or(0)));
+    }
+
+    for split in (1..=target_path.len()).rev() {
+        let addr = libbeachcomber::key::format_address(&target_path[..split]);
+        if let Some((val, at)) = query_memo_persist_field(mgr, provider, &addr, path) {
+            if split == target_path.len() {
+                return Some((val, at));
+            }
+            if let Some(nested) = walk_json(&val, &target_path[split..]) {
+                return Some((nested.clone(), at));
+            }
+        }
+    }
+    None
+}
+
+/// Handle explicit `comb get <p>:memo:persist[.addr]` / `<p>:eval:memo:persist[.addr]`.
+pub(super) async fn handle_memo_persist_facet(ctx: &Ctx, plan: &QueryPlan) -> Response {
+    let Some(mgr) = ctx.cache.persist_manager() else {
+        return Response::miss();
+    };
+    let provider = plan.provider.clone();
+    let target_path = plan.target.path.clone();
+    let dir = plan.requested_path.address().map(str::to_string);
+
+    let result = tokio::task::spawn_blocking(move || {
+        query_memo_persist_for_target(&mgr, &provider, &target_path, dir.as_deref())
+    })
+    .await;
+
+    match result {
+        Ok(Some((val, recorded_at))) => {
+            let age_ms = u128::from(crate::persist::now_ms().saturating_sub(recorded_at));
+            Response::ok(val, age_ms)
+        }
+        Ok(None) => Response::miss(),
+        Err(e) => Response::error(format!("memo:persist query failed: {e}")),
     }
 }

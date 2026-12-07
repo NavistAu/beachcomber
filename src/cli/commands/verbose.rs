@@ -764,10 +764,10 @@ fn field_row(key: &str, node: &Node, value: Option<&Value>, drawing: &Drawing<'_
     };
     match record.facet.as_deref() {
         Some("memo") => rendered("memo"),
-        Some("comb:latest") => CacheRow {
+        Some("comb:source:persist") => CacheRow {
             provider: provider.clone(),
             path: record.path.clone(),
-            source: ":comb:latest".to_string(),
+            source: ":comb:source:persist".to_string(),
             field: key.to_string(),
             value: record.value.clone(),
             age_ms: age_ms.or(Some(record.age_ms)),
@@ -782,7 +782,7 @@ fn field_row(key: &str, node: &Node, value: Option<&Value>, drawing: &Drawing<'_
                 field: key.to_string(),
                 value: record.value.clone(),
                 age_ms: age_ms
-                    .or_else(|| (record.label == ":comb:latest").then_some(record.age_ms)),
+                    .or_else(|| (record.label == ":comb:source:persist").then_some(record.age_ms)),
                 ..CacheRow::default()
             };
             let top = address.first().map(String::as_str);
@@ -1045,11 +1045,11 @@ mod tests {
     }
 
     #[test]
-    fn comb_latest_row_renders_cleanly_as_answer_and_when_shadowed() {
+    fn comb_source_persist_row_renders_cleanly_as_answer_and_when_shadowed() {
         let home = Home::literal(Some("/w"));
-        // Answering `:comb:latest` row (cold fallback, no :cache entry).
+        // Answering `:comb:source:persist` row (cold fallback, no :cache entry).
         let cold_stack = json!([
-            {"label": ":comb:latest", "path": null, "value": 87, "age_ms": 5000, "answered": true}
+            {"label": ":comb:source:persist", "path": null, "value": 87, "age_ms": 5000, "answered": true}
         ]);
         let cold_node = build(None, Some(&cold_stack), 2, &home);
         let cold_text = human(
@@ -1069,14 +1069,14 @@ mod tests {
         );
         assert_eq!(
             cold_text,
-            "FIELD         SOURCE        VALUE  PATH   AGE\n\
-             sensor.level  :comb:latest  > 87   ~     5.0s\n"
+            "FIELD         SOURCE                VALUE  PATH   AGE\n\
+             sensor.level  :comb:source:persist  > 87   ~     5.0s\n"
         );
 
-        // Shadowed `:comb:latest` row under a live `source(state)` row.
+        // Shadowed `:comb:source:persist` row under a live `source(state)` row.
         let warm_stack = json!([
             {"label": "source(state)", "path": null, "value": 87, "age_ms": 100, "answered": true},
-            {"label": ":comb:latest", "path": null, "value": 85, "age_ms": 5000}
+            {"label": ":comb:source:persist", "path": null, "value": 85, "age_ms": 5000}
         ]);
         let mut warm_node = build(None, Some(&warm_stack), 2, &home);
         warm_node.own.insert("age_ms".into(), 100.into());
@@ -1097,9 +1097,9 @@ mod tests {
         );
         assert_eq!(
             warm_text,
-            "FIELD         SOURCE         VALUE  PATH   AGE\n\
-             sensor.level  source(state)  > 87   ~     0.1s\n\
-             `- shadowed   :comb:latest   85     ~       5s\n"
+            "FIELD         SOURCE                VALUE  PATH   AGE\n\
+             sensor.level  source(state)         > 87   ~     0.1s\n\
+             `- shadowed   :comb:source:persist  85     ~       5s\n"
         );
     }
 }

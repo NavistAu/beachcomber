@@ -206,7 +206,7 @@ Named stores live under `[daemon.persist.stores.<name>]` and each accept `path`,
 - **`default`** (`<cache_dir>/persist.db`, `max_rows = 1`, `max_age = "unlimited"`, `dedupe = false`): single-value KV store backing `comb persist` (unless `--store` is set) and warm-start `\| persist()`.
 - **`history`** (`<cache_dir>/history.db`, `max_rows = 1000`, `max_age = "7d"`, `dedupe = true`): rolling append store with its own independent defaults, used by shipped history-enabled Sources (such as `battery`) and available to any Source, memoised template, or `comb persist --store history`.
 
-Retention enforces both `max_rows` (when `> 0`) and `max_age` (when not `"unlimited"`), while **always preserving the single latest non-deleted row** per `(layer, key, path, source_name)` past `max_age` (unless expired by an explicit `--ttl`), so `:comb:latest` is never wiped for infrequently changing Sources.
+Retention enforces both `max_rows` (when `> 0`) and `max_age` (when not `"unlimited"`), while **always preserving the single latest non-deleted row** per `(layer, key, path, source_name)` past `max_age` (unless expired by an explicit `--ttl`), so `:comb:source:persist` is never wiped for infrequently changing Sources.
 
 ```toml
 [daemon.persist]

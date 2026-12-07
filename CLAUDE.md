@@ -76,7 +76,7 @@ Async tokio daemon on a Unix socket, one task per connection.
 ## How comb behaves
 
 - One tree, read at any depth: `comb get git` and `comb get git:cache` return that whole subtree. Hierarchical facet
-  cascade: `:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source > :latest ) )`,
+  cascade: `:final( :put > :put:persist > :eval( :memo > :memo:persist > :live( :template( :put > :put:persist > :config ) ) ) > :comb( :put > :put:persist > :source > :source:persist ) )`,
   with `:cache` and `:history` as read-only per-layer suffixes and macros under `:template._.macro.*`.
 - Warm reads serve directly from memory by default (relying on watchers/polls for invalidation); pass `--fresh`
   (`fresh: true` on wire) for synchronous input/root/barrier validation.

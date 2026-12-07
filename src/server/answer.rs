@@ -545,7 +545,8 @@ pub(super) fn answer_read(
         | Layers::Source
         | Layers::NoPut
         | Layers::Cache
-        | Layers::Latest
+        | Layers::SourcePersist
+        | Layers::MemoPersist
         | Layers::History => Answered {
             merged,
             half: TemplateHalf::default(),

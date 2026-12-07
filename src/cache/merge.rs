@@ -60,9 +60,9 @@ fn leaves_of(fields: &HashMap<String, Value>) -> Vec<(String, Value)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layers {
     All,
-    /// `:comb` — merged daemon stage (`:put > :persist > :source`, no template attached).
+    /// `:comb` — merged daemon stage (`:put > :put:persist > :source > :source:persist`, no template attached).
     Comb,
-    /// `:eval` — client-evaluated template stage (`:eval:memo > :eval:live`, no `:comb` fallback).
+    /// `:eval` — client-evaluated template stage (`:eval:memo > :eval:memo:persist > :eval:live`, no `:comb` fallback).
     Eval,
     /// `:eval:live` — fresh template evaluation bypassing `:eval:memo`.
     EvalLive,
@@ -73,8 +73,10 @@ pub enum Layers {
     /// Everything except runtime `comb put` records (config seeds, sources, memos, persists).
     NoPut,
     Cache,
-    /// `:comb:latest` / `:latest` — on-demand read of latest persisted Source record.
-    Latest,
+    /// `:comb:source:persist` / `:source:persist` — on-demand read of latest persisted Source record.
+    SourcePersist,
+    /// `:eval:memo:persist` / `:memo:persist` — on-demand read of latest persisted memo record.
+    MemoPersist,
     /// `:history` — on-demand read of historical samples from SQLite.
     History,
 }
@@ -121,7 +123,8 @@ impl Layers {
                 | Layers::Config
                 | Layers::Eval
                 | Layers::EvalLive
-                | Layers::Latest
+                | Layers::SourcePersist
+                | Layers::MemoPersist
                 | Layers::History
         )
     }

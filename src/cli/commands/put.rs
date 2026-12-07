@@ -123,15 +123,17 @@ pub fn run_rm(
         Some(Facet::Put | Facet::FinalPut | Facet::TemplatePut | Facet::Memo | Facet::Cache) => {
             vec![(false, store)]
         }
-        Some(Facet::Persist | Facet::FinalPersist | Facet::TemplatePersist) => {
+        Some(
+            Facet::Persist | Facet::FinalPersist | Facet::TemplatePersist | Facet::MemoPersist,
+        ) => {
             vec![(true, store)]
         }
         Some(
             Facet::Source
+            | Facet::SourcePersist
             | Facet::TemplateConfig
             | Facet::Eval
             | Facet::EvalLive
-            | Facet::Latest
             | Facet::History,
         ) => {
             crate::cli::report::error(

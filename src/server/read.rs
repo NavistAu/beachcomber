@@ -242,7 +242,7 @@ pub(super) async fn start_for_read(
     };
     // A record it has is waited for up to the Source's budget; a cold one,
     // or a forced run, to the run's end — except when a cold persisted Source
-    // has a `:comb:latest` row available to fall back to, in which case we
+    // has a `:comb:source:persist` row available to fall back to, in which case we
     // wait up to the Source's budget (or `--wait`) and fall back if still in
     // flight. Warm reads never touch SQLite, and cold-miss probes run on
     // Tokio's blocking pool.
@@ -661,13 +661,16 @@ pub(super) async fn handle_get(
         );
     }
 
-    // `p:history` and `p:latest` read on demand from SQLite: nothing is warmed,
-    // no demand is signalled, and no template is attached.
+    // `p:history`, `p:source:persist`, and `p:memo:persist` read on demand from
+    // SQLite: nothing is warmed, no demand is signalled, and no template is attached.
     if plan.layers == crate::cache::Layers::History {
         return super::history::handle_history_facet(ctx, registry, key, &plan).await;
     }
-    if plan.layers == crate::cache::Layers::Latest {
-        return super::history::handle_latest_facet(ctx, registry, &plan).await;
+    if plan.layers == crate::cache::Layers::SourcePersist {
+        return super::history::handle_source_persist_facet(ctx, registry, &plan).await;
+    }
+    if plan.layers == crate::cache::Layers::MemoPersist {
+        return super::history::handle_memo_persist_facet(ctx, &plan).await;
     }
 
     // The two halves are addressed from different places. A template is
@@ -822,7 +825,7 @@ pub(super) async fn handle_get(
         ));
     }
     let mut response = resolve_halves(&merged, &plan.target, half);
-    // `:comb:latest` fallback on cold miss / decay eviction / initial Source failure.
+    // `:comb:source:persist` fallback on cold miss / decay eviction / initial Source failure.
     // Warm reads whose owning Source(s) already have a live `CacheSourceEntry` in RAM
     // treat missing fields as legitimately absent and never touch SQLite.
     if matches!(

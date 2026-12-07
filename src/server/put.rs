@@ -226,8 +226,51 @@ async fn put_inner(
                  {base}"
             ));
         }
+        Some(Facet::MemoPersist) => {
+            if data.is_null() {
+                if let Some(target_store) = store_name {
+                    if target_store.trim().is_empty() {
+                        return Response::error("put: `store` name must not be empty");
+                    }
+                    if let Some(mgr) = cache.persist_manager()
+                        && mgr.store_path(target_store).is_none()
+                    {
+                        return Response::error(format!("unknown persist store '{target_store}'"));
+                    }
+                }
+                let effective_path: Option<String> =
+                    match crate::query::Dir::requested(path, registry.home()) {
+                        Ok(p) => p.into_address(),
+                        Err(e) => return Response::error(e),
+                    };
+                if let Some(mgr) = cache.persist_manager() {
+                    let canonical_key = libbeachcomber::key::join(base, node);
+                    let store_owned = store_name.map(str::to_string);
+                    let path_owned = effective_path;
+                    let _ = tokio::task::spawn_blocking(move || match store_owned.as_deref() {
+                        Some(s) => {
+                            mgr.remove(Some(s), "eval:memo", &canonical_key, path_owned.as_deref())
+                        }
+                        None => mgr.remove_all_stores(
+                            "eval:memo",
+                            &canonical_key,
+                            path_owned.as_deref(),
+                        ),
+                    })
+                    .await;
+                }
+                return Response::miss();
+            }
+            return Response::error(format!(
+                "{namespace} is read-only and cannot be written directly"
+            ));
+        }
         Some(
-            Facet::Eval | Facet::EvalLive | Facet::TemplateConfig | Facet::Latest | Facet::History,
+            Facet::Eval
+            | Facet::EvalLive
+            | Facet::TemplateConfig
+            | Facet::SourcePersist
+            | Facet::History,
         ) => {
             return Response::error(format!(
                 "{namespace} is read-only and cannot be written directly"

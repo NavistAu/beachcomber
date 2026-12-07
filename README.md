@@ -631,22 +631,23 @@ The suffix is appended to the command (`g`, `w`, `s`) with a dot separator. It a
 A bare key `foo.bar` resolves `foo:final.bar` through a hierarchical facet cascade:
 
 ```text
-:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source > :latest ) )
+:final( :put > :put:persist > :eval( :memo > :memo:persist > :live( :template( :put > :put:persist > :config ) ) ) > :comb( :put > :put:persist > :source > :source:persist ) )
 ```
 
 Nothing merges implicitly across stages: a layer's value replaces the one below it at its node, and `null` means absent, never `""`. Value facets (`:final`, `:eval*`, `:comb*`) always return values; code facets (`:template*`, `:macro`) always return template source text. Removing a layer exposes the one below at once. Each stage or tier is addressable via chained `:` facets:
 
 | Key | Reads |
 |---|---|
-| `git.branch` / `git:final.branch` | the resolved value (`:final:put > :final:persist > :eval > :comb`) |
+| `git.branch` / `git:final.branch` | the resolved value (`:final:put > :final:put:persist > :eval > :comb`) |
 | `git:eval.branch` / `git:eval:live.branch` | the rendered template value (`:eval` uses `:memo` when fresh; `:eval:live` skips memo) |
 | `kubecontext:memo.context` (`:eval:memo`) | the cached value a template leaf's `\| cache()` stored (multi-hash LRU of up to 8 hashes; evict with `comb rm`) |
-| `git:template.branch` (`:template:put`, `:template:persist`, `:template:config`) | the template text, unrendered |
+| `kubecontext:memo:persist.context` (`:eval:memo:persist`) | the latest persisted memo record in SQLite (`comb rm` tombstones SQLite without evicting RAM) |
+| `git:template.branch` (`:template:put`, `:template:put:persist`, `:template:config`) | the template text, unrendered |
 | `scanline:macro.rate` (`:template._.macro.*`) | a macro library's text, imported by client templates (`[client.providers.<p>] macro.<name>`) |
-| `git:comb.branch` | the daemon data stage (`:put > :persist > :source > :latest`) |
-| `git:put.branch` / `git:persist.branch` | what `comb put` / `comb persist` stored under `:comb` |
+| `git:comb.branch` | the daemon data stage (`:put > :put:persist > :source > :source:persist`) |
+| `git:put.branch` / `git:persist.branch` (`:comb:put:persist`) | what `comb put` / `comb persist` stored under `:comb` |
 | `git:source.branch` | what the Source computed, even where a `put` or `persist` hides it (read-only) |
-| `battery:latest.percent` (`:comb:latest`) | the latest persisted record from SQLite on cold start / eviction, type-uniform with `:source` (read-only) |
+| `battery:source:persist.percent` (`:comb:source:persist`) | the latest persisted record from SQLite on cold start / eviction, type-uniform with `:source` (read-only) |
 | `battery:history.percent` (or `<layer>:history`) | newest-first `[{at, value}, ...]` series pulled on demand from SQLite (default 50, read-only) |
 | `git:cache.branch` (or `<layer>:cache`) | the daemon's metadata about `git.branch` (or a specific layer) |
 

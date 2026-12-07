@@ -64,15 +64,16 @@ comb g -f '{{ branch }}{% if dirty %}*{% endif %}' git
 - `persist` writes `:persist` (survives daemon restarts; defaults to `[daemon.persist] default_store`, i.e. `default`).
 - `comb rm <layer-address>` removes only what is addressed:
   ```sh
-  comb rm tools.prompt                 # clears :comb:put + :comb:persist at cwd
-  comb rm tools:comb:put.prompt        # clears only ephemeral :comb:put (shorthand: tools:put.prompt)
-  comb rm tools:comb:persist.prompt    # clears only :comb:persist (shorthand: tools:persist.prompt)
-  comb rm deploy.latency --store history  # tombstones in a specific persist store
-  comb rm tools:final.prompt           # clears :final:put + :final:persist
-  comb rm tools:template.prompt        # clears :template:put + :template:persist
-  comb rm tools:eval:memo.prompt       # evicts cached render (shorthand: tools:memo.prompt)
+  comb rm tools.prompt                     # clears :comb:put + :comb:put:persist at cwd
+  comb rm tools:comb:put.prompt            # clears only ephemeral :comb:put (shorthand: tools:put.prompt)
+  comb rm tools:comb:put:persist.prompt    # clears only :comb:put:persist (shorthand: tools:persist.prompt)
+  comb rm deploy.latency --store history   # tombstones in a specific persist store
+  comb rm tools:final.prompt               # clears :final:put + :final:put:persist
+  comb rm tools:template.prompt            # clears :template:put + :template:put:persist
+  comb rm tools:eval:memo.prompt           # evicts cached render (RAM + SQLite; shorthand: tools:memo.prompt)
+  comb rm tools:eval:memo:persist.prompt   # tombstones persisted memo in SQLite without evicting RAM
   ```
-- Attempting `comb rm` on read-only layers (`:comb:source`, `:comb:latest`, `:history`, `:template:config`, `:eval:live`) is refused.
+- Attempting `comb rm` on read-only layers (`:comb:source`, `:comb:source:persist`, `:history`, `:template:config`, `:eval:live`) is refused.
 
 ## Querying History (`comb history`)
 
@@ -95,18 +96,19 @@ Example output:
 ```text
 tools.prompt  (:final)                                       🦀 1.95
 ├─ tools:final:put.prompt            —
-├─ tools:final:persist.prompt        —
+├─ tools:final:put:persist.prompt        —
 ├─ tools:eval.prompt
-│  ├─ tools:eval:memo.prompt         ~/ws/beachcomber        🦀 1.95         ◀ answers (live)
-│  └─ tools:eval:live.prompt         (renders tools:template.prompt)
-│     ├─ tools:template:put.prompt   ~/ws/beachcomber        —
-│     ├─ tools:template:persist.prompt ~                     "{{ tools.style.label.minor }}"
-│     └─ tools:template:config.prompt defaults/tools.toml    "{{ tools.style.emoji.minor }}"
-└─ tools:comb.prompt                 (daemon stage)          —
-   ├─ tools:comb:put.prompt          —
-   ├─ tools:comb:persist.prompt      —
-   ├─ tools:comb:source.prompt       —
-   └─ tools:comb:latest.prompt       —
+│  ├─ tools:eval:memo.prompt             ~/ws/beachcomber        🦀 1.95         ◀ answers (live)
+│  ├─ tools:eval:memo:persist.prompt     —
+│  └─ tools:eval:live.prompt             (renders tools:template.prompt)
+│     ├─ tools:template:put.prompt       ~/ws/beachcomber        —
+│     ├─ tools:template:put:persist.prompt ~                     "{{ tools.style.label.minor }}"
+│     └─ tools:template:config.prompt    defaults/tools.toml    "{{ tools.style.emoji.minor }}"
+└─ tools:comb.prompt                     (daemon stage)          —
+   ├─ tools:comb:put.prompt              —
+   ├─ tools:comb:put:persist.prompt      —
+   ├─ tools:comb:source.prompt           —
+   └─ tools:comb:source:persist.prompt   —
 ```
 Every row prints a canonical address you can pass directly to `comb get` or `comb rm`. `-v` shows a compact summary including project-file trust warnings.
 

@@ -444,15 +444,16 @@ Persisted records are stored in named bundled-SQLite databases configured under 
 Remove user overlays (`:put` / `:persist`) or evict a cached template memo (`:eval:memo`). Pass `--store <name>` to scope removal/tombstoning to a specific persist store.
 
 ```sh
-comb rm deploy.status               # clears both :comb:put and :comb:persist at cwd
-comb rm deploy:put.status           # clears only ephemeral :comb:put (exposes :persist)
-comb rm deploy:persist.status       # clears only durable :comb:persist
+comb rm deploy.status               # clears both :comb:put and :comb:put:persist at cwd
+comb rm deploy:put.status           # clears only ephemeral :comb:put (exposes :put:persist)
+comb rm deploy:persist.status       # clears only durable :comb:put:persist
 comb rm deploy.latency --store history  # tombstones persisted entries in the history store
 comb rm tools:final:put.prompt      # clears only ephemeral hard override
-comb rm tools:eval:memo.prompt      # evicts cached template memo
+comb rm tools:eval:memo.prompt      # evicts cached template memo (RAM + SQLite)
+comb rm tools:eval:memo:persist.prompt  # tombstones persisted memo in SQLite without evicting RAM
 ```
 
-Read-only stages (`:source`, `:latest`, `:history`, `:template:config`, `:eval`, `:eval:live`) cannot be removed and return an error.
+Read-only stages (`:source`, `:source:persist`, `:history`, `:template:config`, `:eval`, `:eval:live`) cannot be removed and return an error.
 
 ## `comb history` `<key> [path] [--limit N] [--since DURATION] [--until DURATION] [--store NAME] [--layer LAYER] [-p PATH] [--global] [-f FORMAT]`
 
@@ -466,7 +467,7 @@ comb history github.stars_delta_1d --layer eval:memo       # filter to a specifi
 ```
 
 - `--since` / `--until` accept relative durations (`15m`, `24h`, `7d`, `1y`) or Unix timestamps.
-- `--layer` selects a specific persisted layer (`comb:source`, `comb:persist`, `eval:memo`, `final:persist`, `template:persist`).
+- `--layer` selects a specific persisted layer (`comb:source`, `comb:source:persist`, `comb:put:persist` / `comb:persist`, `eval:memo`, `eval:memo:persist`, `final:put:persist` / `final:persist`, `template:put:persist` / `template:persist`).
 - `--store` queries a specific named store from `[daemon.persist.stores.*]`.
 
 **No field is named `_`.** `_` is a node's own, as the decay prototype and the metadata `comb get -v` keeps at each node are, so a put whose key or value names a field `_` is refused (`'_' is reserved: …`), and so is a template or a Source `result` field of that name at load. A Source whose whole `result` is an object with a `_` member is not checked.

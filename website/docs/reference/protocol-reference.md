@@ -80,7 +80,7 @@ A key is a **head** and an **address** below it. The head is `<provider>` or a f
 - `[n]` — an array index, the same segment as `.n`: `p.list[0]` is `p.list.0`; a negative index counts from the end (`p.list[-1]`, `p.list.-1`);
 - `['…']` or `["…"]` — a quoted segment, where a backslash escapes only the quote and the backslash: `mise['go:golang.org/x/tools/gopls']`.
 
-Only a colon in the head names a facet; below it a colon is an ordinary character, so `git.branch:age` is an ordinary miss. Facets form a closed hierarchical set — `:final`, `:eval`, `:comb`, `:template`, `:macro`, `:memo`, `:put`, `:persist`, `:source`, `:latest`, `:history`, `:cache`, and chained layer addresses (`:final:put`, `:final:persist`, `:eval:memo`, `:eval:live`, `:template:put`, `:template:persist`, `:template:config`, `:comb:put`, `:comb:persist`, `:comb:source`, `:comb:latest`, plus `:cache` and `:history` as read-only per-layer suffixes) — and any unknown facet name or empty provider before the colon is `invalid facet key: <head> (…)`, on every op. Anything else the grammar cannot read is `invalid key: <key>`: an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, an index that is not a canonical decimal (`[01]`).
+Only a colon in the head names a facet; below it a colon is an ordinary character, so `git.branch:age` is an ordinary miss. Facets form a closed hierarchical set — `:final`, `:eval`, `:comb`, `:template`, `:macro`, `:memo`, `:memo:persist`, `:put`, `:persist`, `:source`, `:source:persist`, `:history`, `:cache`, and chained layer addresses (`:final:put`, `:final:put:persist` / `:final:persist`, `:eval:memo`, `:eval:memo:persist`, `:eval:live`, `:template:put`, `:template:put:persist` / `:template:persist`, `:template:config`, `:comb:put`, `:comb:put:persist` / `:comb:persist`, `:comb:source`, `:comb:source:persist`, plus `:cache` and `:history` as read-only per-layer suffixes) — and any unknown facet name or empty provider before the colon is `invalid facet key: <head> (…)`, on every op. Anything else the grammar cannot read is `invalid key: <key>`: an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, an index that is not a canonical decimal (`[01]`).
 
 Every address the daemon or a client prints is in **canonical form**, so it can be sent back as a key: bare segments joined by `.`, and a segment that is empty or holds `.`, `[` or `]` written `['…']`.
 
@@ -93,7 +93,8 @@ Every facet has the provider's shape: `get git` returns that part of the tree, a
 - `<p>:memo` — the values `| cache()` stored for `<p>`'s template leaves, each at its leaf's address ([Memo half](#memo-half)). Read like `:template` (`get kubecontext:memo.context`); each value's `age_ms` is its memo's, and a memo of absence holds no value here. Written only by the `memo` op: a `put` to it is `<p>:memo is written by cache(); edit <p>:template.<f>, or refresh <p>`.
 - `<p>:put` — what `put` and `config:<file>` seeds stored.
 - `<p>:source` — what the provider's Sources produced. A `put` does not hide it here.
-- `<p>:latest` (`:comb:latest`) — the latest persisted record from SQLite (pulled on demand on cold miss, type-uniform with `:source`). Read-only.
+- `<p>:memo:persist` (`:eval:memo:persist`) — the latest persisted memo record in SQLite (pulled on demand; `null` write tombstones SQLite without evicting RAM; non-null writes are refused as read-only).
+- `<p>:source:persist` (`:comb:source:persist`) — the latest persisted Source record from SQLite (pulled on demand on cold miss, type-uniform with `:source`). Read-only.
 - `<p>:history` (or `<p>:<layer>:history`) — newest-first `[{"at": <unix_ms>, "value": <v>}, ...]` series pulled on demand from SQLite (default 50 entries). Read-only.
 - `<p>:cache` — the daemon's metadata about `<p>`, below.
 
@@ -133,7 +134,7 @@ Response:
 {"ok":true,"data":{"daemon_version":"0.11.0","protocol_version":"2.1"},"age_ms":0}
 ```
 
-`protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.1` from comb 0.12.0 (additive over `2.0`: optional `physical`/`fresh` flags on `get`, optional `alts` array on memo records, chained facet keys including `:latest`/`:history`, `history` op, `Put.store`, and `Memo` persist fields). A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.1, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.
+`protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.1` from comb 0.12.0 (additive over `2.0`: optional `physical`/`fresh` flags on `get`, optional `alts` array on memo records, chained facet keys including `<layer>:persist`/`:history`, `history` op, `Put.store`, and `Memo` persist fields). A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.1, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.
 
 ### `get`
 
@@ -324,7 +325,7 @@ Query persisted historical samples from SQLite on demand (protocol `2.1`).
 
 - `key` (required) — canonical field or subtree key (`provider.field` or `provider`).
 - `path` (optional) — directory to walk up from (nearest ancestor with matching rows wins; omitted/`$HOME` queries global).
-- `layer` (optional) — filter to a specific layer (`comb:source`, `comb:persist`, `eval:memo`, `final:persist`, `template:persist`).
+- `layer` (optional) — filter to a specific layer (`comb:source`, `comb:source:persist`, `comb:put:persist` / `comb:persist`, `eval:memo`, `eval:memo:persist`, `final:put:persist` / `final:persist`, `template:put:persist` / `template:persist`).
 - `store` (optional) — named store from `[daemon.persist.stores.*]`.
 - `limit` (optional, default `50`) — maximum rows returned, clamped to `[daemon.limits] max_history_rows` (default `10000`).
 - `since_ms` / `until_ms` (optional) — inclusive Unix-epoch-millisecond bounds.

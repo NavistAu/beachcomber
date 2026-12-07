@@ -444,9 +444,9 @@ pub(super) async fn handle_layers(
     response
 }
 
-/// Append `:comb:latest` provenance records from SQLite into a `layers`
+/// Append `:comb:source:persist` provenance records from SQLite into a `layers`
 /// response for any persisted Source fields of `plan.provider`. Marks
-/// `:comb:latest` as `answered: true` when no higher in-memory layer answered.
+/// `:comb:source:persist` as `answered: true` when no higher in-memory layer answered.
 async fn attach_latest_layers(
     response: &mut Response,
     mgr: &Arc<crate::persist::PersistManager>,
@@ -479,7 +479,7 @@ async fn attach_latest_layers(
         };
         let age_ms = u128::from(crate::persist::now_ms().saturating_sub(recorded_at));
         let mut record = LayerRecord {
-            label: ":comb:latest".to_string(),
+            label: ":comb:source:persist".to_string(),
             facet: None,
             path: matched_path,
             value: val,
@@ -552,7 +552,7 @@ async fn attach_latest_layers(
     for (field, val, recorded_at, matched_path) in found {
         let age_ms = u128::from(now.saturating_sub(recorded_at));
         let record = LayerRecord {
-            label: ":comb:latest".to_string(),
+            label: ":comb:source:persist".to_string(),
             facet: None,
             path: matched_path,
             value: val,

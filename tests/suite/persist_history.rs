@@ -1,5 +1,5 @@
 //! End-to-end integration tests for daemon Source field persistence,
-//! `:comb:latest` fallback, `:history` facet / `Request::History` op,
+//! `:comb:source:persist` fallback, `:eval:memo:persist`, `:history` facet / `Request::History` op,
 //! `Request::Put.store`, untrusted `.comb.toml` write gate, and
 //! `_.sql("store:<name>")`.
 
@@ -123,10 +123,16 @@ result.raw = "{{{{ data }}}}"
     std::fs::remove_file(&val_file).unwrap();
 
     let d2 = h.daemon();
-    // Explicit :latest facet returns the persisted value (type-uniform).
-    assert_eq!(get(&d2, "sensor:latest.level", None), Some(json!(87)));
-    assert_eq!(get(&d2, "sensor:comb:latest.level", None), Some(json!(87)));
-    // Normal cold get falls back to :comb:latest when initial Source run fails.
+    // Explicit :source:persist facet returns the persisted value (type-uniform).
+    assert_eq!(
+        get(&d2, "sensor:source:persist.level", None),
+        Some(json!(87))
+    );
+    assert_eq!(
+        get(&d2, "sensor:comb:source:persist.level", None),
+        Some(json!(87))
+    );
+    // Normal cold get falls back to :comb:source:persist when initial Source run fails.
     assert_eq!(get(&d2, "sensor.level", None), Some(json!(87)));
     // Unpersisted sibling does not survive restart.
     assert_eq!(get(&d2, "sensor.raw", None), None);
@@ -930,7 +936,7 @@ result.level = "{{{{ data | int | persist('history') }}}}"
             |rows| !rows.is_empty() && rows[0].value == json!(87),
         );
 
-        // Warm read: `-vv` shows `source(state)` answering and `:comb:latest` shadowed below it.
+        // Warm read: `-vv` shows `source(state)` answering and `:comb:source:persist` shadowed below it.
         let warm = d
             .comb(&h.home)
             .args(["get", "-vv", "sensor.level", "--global"])
@@ -944,8 +950,8 @@ result.level = "{{{{ data | int | persist('history') }}}}"
             "expected source(state) in warm -vv stderr:\n{warm_err}"
         );
         assert!(
-            warm_err.contains(":comb:latest"),
-            "expected :comb:latest in warm -vv stderr:\n{warm_err}"
+            warm_err.contains(":comb:source:persist"),
+            "expected :comb:source:persist in warm -vv stderr:\n{warm_err}"
         );
     }
 
@@ -966,11 +972,11 @@ result.level = "{{{{ data | int | persist('history') }}}}"
     assert_eq!(String::from_utf8_lossy(&cold.stdout).trim(), "87");
     let cold_err = String::from_utf8_lossy(&cold.stderr);
     assert!(
-        cold_err.contains(":comb:latest"),
-        "expected :comb:latest in cold -vv stderr:\n{cold_err}"
+        cold_err.contains(":comb:source:persist"),
+        "expected :comb:source:persist in cold -vv stderr:\n{cold_err}"
     );
 
-    // JSON metadata shows `:comb:latest` as the answering layer.
+    // JSON metadata shows `:comb:source:persist` as the answering layer.
     let cold_json = d2
         .comb(&h.home)
         .args(["get", "-vv", "-f", "json", "sensor.level", "--global"])
@@ -980,10 +986,12 @@ result.level = "{{{{ data | int | persist('history') }}}}"
     let meta: Value = serde_json::from_slice(&cold_json.stderr).expect("valid JSON stderr");
     let chain = meta["_"]["chain"].as_array().expect("chain array");
     assert!(
-        chain.iter().any(|row| row["layer"] == ":comb:latest"
-            && row["answered"] == true
-            && row["value"] == 87),
-        "expected :comb:latest answering row in chain: {chain:?}"
+        chain
+            .iter()
+            .any(|row| row["layer"] == ":comb:source:persist"
+                && row["answered"] == true
+                && row["value"] == 87),
+        "expected :comb:source:persist answering row in chain: {chain:?}"
     );
 }
 
@@ -1064,7 +1072,7 @@ result.val = "{{{{ data | int | persist('history') }}}}"
         );
 
         // Warm query of global Source from ~/nested/sub without --global:
-        // both `source(state)` and `:comb:latest` must report path `~`.
+        // both `source(state)` and `:comb:source:persist` must report path `~`.
         let g_warm = d
             .comb(&nested_sub)
             .args(["get", "-vv", "-f", "json", "gsensor.level"])
@@ -1075,16 +1083,16 @@ result.val = "{{{{ data | int | persist('history') }}}}"
         let g_chain = g_meta["_"]["chain"].as_array().expect("chain array");
         let g_latest = g_chain
             .iter()
-            .find(|r| r["layer"] == ":comb:latest")
-            .expect("expected :comb:latest in warm chain");
+            .find(|r| r["layer"] == ":comb:source:persist")
+            .expect("expected :comb:source:persist in warm chain");
         assert_eq!(
             g_latest["path"],
             json!("~"),
-            "global :comb:latest must report path '~', not caller cwd: {g_chain:?}"
+            "global :comb:source:persist must report path '~', not caller cwd: {g_chain:?}"
         );
 
         // Warm query of repo-scoped Source from ~/repo/a/b without --global:
-        // `:comb:latest` must report `~/repo`, matching `source(scoped)`.
+        // `:comb:source:persist` must report `~/repo`, matching `source(scoped)`.
         let r_warm = d
             .comb(&repo_sub)
             .args(["get", "-vv", "-f", "json", "rsensor.val"])
@@ -1095,12 +1103,12 @@ result.val = "{{{{ data | int | persist('history') }}}}"
         let r_chain = r_meta["_"]["chain"].as_array().expect("chain array");
         let r_latest = r_chain
             .iter()
-            .find(|r| r["layer"] == ":comb:latest")
-            .expect("expected :comb:latest in warm scoped chain");
+            .find(|r| r["layer"] == ":comb:source:persist")
+            .expect("expected :comb:source:persist in warm scoped chain");
         assert_eq!(
             r_latest["path"],
             json!("~/repo"),
-            "scoped :comb:latest must report matched ancestor '~/repo', not caller cwd: {r_chain:?}"
+            "scoped :comb:source:persist must report matched ancestor '~/repo', not caller cwd: {r_chain:?}"
         );
     }
 
@@ -1121,11 +1129,11 @@ result.val = "{{{{ data | int | persist('history') }}}}"
     let g_meta: Value = serde_json::from_slice(&g_cold.stderr).expect("valid JSON stderr");
     let g_chain = g_meta["_"]["chain"].as_array().expect("chain array");
     assert!(
-        g_chain.iter().any(|r| r["layer"] == ":comb:latest"
+        g_chain.iter().any(|r| r["layer"] == ":comb:source:persist"
             && r["answered"] == true
             && r["path"] == "~"
             && r["value"] == 42),
-        "expected cold global :comb:latest with path '~': {g_chain:?}"
+        "expected cold global :comb:source:persist with path '~': {g_chain:?}"
     );
 
     // Cold fallback query of repo-scoped Source from ~/repo/a/b without --global.
@@ -1139,11 +1147,11 @@ result.val = "{{{{ data | int | persist('history') }}}}"
     let r_meta: Value = serde_json::from_slice(&r_cold.stderr).expect("valid JSON stderr");
     let r_chain = r_meta["_"]["chain"].as_array().expect("chain array");
     assert!(
-        r_chain.iter().any(|r| r["layer"] == ":comb:latest"
+        r_chain.iter().any(|r| r["layer"] == ":comb:source:persist"
             && r["answered"] == true
             && r["path"] == "~/repo"
             && r["value"] == 99),
-        "expected cold scoped :comb:latest with path '~/repo': {r_chain:?}"
+        "expected cold scoped :comb:source:persist with path '~/repo': {r_chain:?}"
     );
 }
 
@@ -1195,20 +1203,20 @@ result.always = "{{{{ 'ok' }}}}"
     assert!(force_out.status.success());
 
     // Warm field read and whole-provider read must treat `status` as absent, NOT
-    // resurrect the stale `:comb:latest` value from SQLite.
+    // resurrect the stale `:comb:source:persist` value from SQLite.
     assert_eq!(
         get(&d, "live_check.status", None),
         None,
-        "warm Source returning none must not resurrect stale :comb:latest"
+        "warm Source returning none must not resurrect stale :comb:source:persist"
     );
     assert_eq!(
         get(&d, "live_check", None),
         Some(json!({ "always": "ok" })),
-        "whole-provider warm read must not inject stale :comb:latest for absent field"
+        "whole-provider warm read must not inject stale :comb:source:persist for absent field"
     );
-    // Explicit `:latest` facet still serves the last recorded value.
+    // Explicit `:source:persist` facet still serves the last recorded value.
     assert_eq!(
-        get(&d, "live_check:latest.status", None),
+        get(&d, "live_check:source:persist.status", None),
         Some(json!("present"))
     );
 }
@@ -1325,7 +1333,7 @@ result = "{{{{ data | fromjson }}}}"
             "both alpha and beta persisted",
             Duration::from_secs(5),
             Duration::from_millis(20),
-            || get(&d, "wholep:latest", None),
+            || get(&d, "wholep:source:persist", None),
             |v| v == &Some(json!({ "alpha": 10, "beta": "hi" })),
         );
 
@@ -1334,7 +1342,7 @@ result = "{{{{ data | fromjson }}}}"
         assert_eq!(hist["alpha"][0]["value"], json!(10));
         assert_eq!(hist["beta"][0]["value"], json!("hi"));
 
-        // `comb get -vv wholep` attaches `:comb:latest` for discovered Whole fields.
+        // `comb get -vv wholep` attaches `:comb:source:persist` for discovered Whole fields.
         let vv = d
             .comb(&h.home)
             .args(["get", "-vv", "wholep", "--global"])
@@ -1343,8 +1351,8 @@ result = "{{{{ data | fromjson }}}}"
         assert!(vv.status.success());
         let vv_err = String::from_utf8_lossy(&vv.stderr);
         assert!(
-            vv_err.contains(":comb:latest"),
-            "expected :comb:latest in wholep -vv stderr:\n{vv_err}"
+            vv_err.contains(":comb:source:persist"),
+            "expected :comb:source:persist in wholep -vv stderr:\n{vv_err}"
         );
     }
 
@@ -1355,6 +1363,99 @@ result = "{{{{ data | fromjson }}}}"
     assert_eq!(
         get(&d2, "wholep", None),
         Some(json!({ "alpha": 10, "beta": "hi" })),
-        "cold-start whole-provider read must fall back to :comb:latest for ResultSpec::Whole"
+        "cold-start whole-provider read must fall back to :comb:source:persist for ResultSpec::Whole"
+    );
+}
+
+#[test]
+fn eval_memo_persist_read_rm_and_latest_rejection() {
+    let h = Home::new();
+    let input_file = h.home.join("mp_in.txt");
+    std::fs::write(&input_file, "memo-v1").unwrap();
+
+    h.write_config(&format!(
+        r#"
+[client.providers.mp.template]
+val = "{{{{ '{path}' | read | trim | cache('1h') | persist('history') }}}}"
+"#,
+        path = input_file.display()
+    ));
+
+    {
+        let d = h.daemon();
+        let first = resolve_client(&d, "mp.val", None, false, Wait::Forever);
+        assert_eq!(first.value, Some(json!("memo-v1")));
+
+        // `:eval:memo:persist` and `:memo:persist` read the persisted memo from SQLite.
+        poll_until(
+            "mp:eval:memo:persist.val available",
+            "value memo-v1",
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || get(&d, "mp:eval:memo:persist.val", None),
+            |v| v == &Some(json!("memo-v1")),
+        );
+        assert_eq!(get(&d, "mp:memo:persist.val", None), Some(json!("memo-v1")));
+        assert_eq!(
+            get(&d, "mp:eval:memo:persist", None),
+            Some(json!({ "val": "memo-v1" }))
+        );
+
+        // `put` with non-null data on `:eval:memo:persist` and `:source:persist` is refused.
+        for ro in ["mp:eval:memo:persist.val", "mp:comb:source:persist.val"] {
+            let out = d
+                .comb(&h.home)
+                .args(["put", ro, "\"x\"", "--global"])
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "put on {ro} must be refused");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("read-only"),
+                "expected read-only error for {ro}, got:\n{err}"
+            );
+        }
+
+        // Legacy `:latest` and `:comb:latest` are rejected as invalid facet keys.
+        for legacy in ["mp:latest.val", "mp:comb:latest.val"] {
+            let out = d
+                .comb(&h.home)
+                .args(["get", legacy, "--global"])
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "get {legacy} must be rejected");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("invalid facet key"),
+                "expected invalid facet key for {legacy}, got:\n{err}"
+            );
+        }
+
+        // `comb rm mp:eval:memo:persist.val` tombstones SQLite without evicting RAM.
+        let rm_out = d
+            .comb(&h.home)
+            .args(["rm", "mp:eval:memo:persist.val", "--global"])
+            .output()
+            .unwrap();
+        assert!(
+            rm_out.status.success(),
+            "comb rm mp:eval:memo:persist.val failed: {}",
+            String::from_utf8_lossy(&rm_out.stderr)
+        );
+        // SQLite persisted memo is gone...
+        assert_eq!(get(&d, "mp:eval:memo:persist.val", None), None);
+        // ...while in-memory `:eval:memo` still holds the value!
+        assert_eq!(get(&d, "mp:eval:memo.val", None), Some(json!("memo-v1")));
+    }
+
+    // After restart, tombstoned `:eval:memo:persist` does not resurrect.
+    let d2 = h.daemon();
+    let raw = fetch(&d2.socket.path, "mp.val", None)
+        .unwrap()
+        .expect("expected template response");
+    assert!(
+        raw.memo.is_none(),
+        "tombstoned :eval:memo:persist must not resurrect after restart: {:?}",
+        raw.memo
     );
 }
