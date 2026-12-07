@@ -640,6 +640,25 @@ pub trait Source: Send + Sync {
     fn has_root(&self) -> bool {
         false
     }
+
+    /// Whether this Source persists any of its fields (via Source-level
+    /// `persist` or per-field `| persist(...)`).
+    fn has_persist(&self) -> bool {
+        false
+    }
+
+    /// Target persist store for `field` (`None` = any field / Source-level):
+    /// - `None`: this field is not persisted by this Source.
+    /// - `Some(None)`: persisted to the default store.
+    /// - `Some(Some(name))`: persisted to named store `name`.
+    fn persist_store(&self, _field: Option<&str>) -> Option<Option<String>> {
+        None
+    }
+
+    /// Names of fields statically known to be persisted by this Source.
+    fn persisted_fields(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The stat inputs a `watch(...)` declaration names for the instance at

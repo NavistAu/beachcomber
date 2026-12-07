@@ -241,9 +241,21 @@ pub(super) fn start_for_read(
         ))?
     };
     // A record it has is waited for up to the Source's budget; a cold one,
-    // or a forced run, to the run's end.
+    // or a forced run, to the run's end — except when a cold persisted Source
+    // has a `:comb:latest` row available to fall back to, in which case we
+    // wait up to the Source's budget (or `--wait`) and fall back if still in
+    // flight. Warm reads never touch SQLite.
+    let has_latest_fallback = matches!(want, Want::Cold)
+        && !read.force
+        && source.has_persist()
+        && cache.persist_manager().is_some_and(|mgr| {
+            source.persisted_fields().iter().any(|f| {
+                super::history::query_latest_field(&mgr, registry, provider, f, root).is_some()
+            })
+        });
     let until = read.until(
-        matches!(want, Want::Changed | Want::Any).then(|| source.metadata().schedule.budget),
+        (matches!(want, Want::Changed | Want::Any) || has_latest_fallback)
+            .then(|| source.metadata().schedule.budget),
     );
     let key = instance_key(provider, source_name, root);
     let run = registry.runs().start(want, registry, cache, &key)?;
@@ -636,6 +648,15 @@ pub(super) async fn handle_get(
         );
     }
 
+    // `p:history` and `p:latest` read on demand from SQLite: nothing is warmed,
+    // no demand is signalled, and no template is attached.
+    if plan.layers == crate::cache::Layers::History {
+        return super::history::handle_history_facet(ctx, registry, key, &plan).await;
+    }
+    if plan.layers == crate::cache::Layers::Latest {
+        return super::history::handle_latest_facet(ctx, registry, &plan).await;
+    }
+
     // The two halves are addressed from different places. A template is
     // a static record, and static records resolve up the chain from the
     // directory the caller is standing in — so the template half reads
@@ -788,6 +809,71 @@ pub(super) async fn handle_get(
         ));
     }
     let mut response = resolve_halves(&merged, &plan.target, half);
+    // `:comb:latest` fallback on cold miss / decay eviction / initial Source failure.
+    // Warm reads with data already present in memory never touch SQLite.
+    if matches!(
+        plan.layers,
+        crate::cache::Layers::All | crate::cache::Layers::Comb
+    ) && super::history::provider_has_persist(registry, provider_name)
+        && let Some(mgr) = cache.persist_manager()
+    {
+        if response.data.is_none() {
+            let reg = Arc::clone(registry);
+            let prov = provider_name.to_string();
+            let tpath = plan.target.path.clone();
+            let dir = plan.requested_path.address().map(str::to_string);
+            if let Ok(Some((val, recorded_at))) = tokio::task::spawn_blocking(move || {
+                super::history::query_latest_for_target(&mgr, &reg, &prov, &tpath, dir.as_deref())
+            })
+            .await
+            {
+                response.data = Some(val);
+                response.age_ms = Some(u128::from(
+                    crate::persist::now_ms().saturating_sub(recorded_at),
+                ));
+            }
+        } else if !plan.target.is_field()
+            && let Some(serde_json::Value::Object(ref mut map)) = response.data
+        {
+            let missing_fields: Vec<String> = registry
+                .provider_metadata(provider_name)
+                .map(|meta| {
+                    meta.sources
+                        .iter()
+                        .filter_map(|sm| registry.source(provider_name, &sm.name))
+                        .flat_map(|s| s.persisted_fields())
+                        .filter(|f| !map.contains_key(f))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !missing_fields.is_empty() {
+                let reg = Arc::clone(registry);
+                let prov = provider_name.to_string();
+                let dir = plan.requested_path.address().map(str::to_string);
+                if let Ok(found) = tokio::task::spawn_blocking(move || {
+                    missing_fields
+                        .into_iter()
+                        .filter_map(|f| {
+                            super::history::query_latest_field(
+                                &mgr,
+                                &reg,
+                                &prov,
+                                &f,
+                                dir.as_deref(),
+                            )
+                            .map(|(v, _)| (f, v))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                {
+                    for (f, v) in found {
+                        map.entry(f).or_insert(v);
+                    }
+                }
+            }
+        }
+    }
     if response.memo.is_none()
         && matches!(
             libbeachcomber::key::split_facet(provider_name),

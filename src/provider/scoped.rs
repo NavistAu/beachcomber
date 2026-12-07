@@ -140,4 +140,33 @@ impl Source for Scoped {
     fn has_root(&self) -> bool {
         true
     }
+
+    fn has_persist(&self) -> bool {
+        self.base.as_ref().is_some_and(|s| s.has_persist())
+            || self.scopes.iter().any(|(_, s)| s.has_persist())
+    }
+
+    fn persist_store(&self, field: Option<&str>) -> Option<Option<String>> {
+        if let Some(base) = &self.base
+            && let Some(store) = base.persist_store(field)
+        {
+            return Some(store);
+        }
+        self.scopes.iter().find_map(|(_, s)| s.persist_store(field))
+    }
+
+    fn persisted_fields(&self) -> Vec<String> {
+        let mut fields = Vec::new();
+        if let Some(base) = &self.base {
+            fields.extend(base.persisted_fields());
+        }
+        for (_, s) in &self.scopes {
+            for f in s.persisted_fields() {
+                if !fields.contains(&f) {
+                    fields.push(f);
+                }
+            }
+        }
+        fields
+    }
 }

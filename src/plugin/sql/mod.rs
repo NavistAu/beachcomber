@@ -69,6 +69,23 @@ pub fn execute_sql(
     opts: SqlOptions,
     home: Option<&str>,
 ) -> Result<Vec<Json>, String> {
+    execute_sql_with_stores(dsn, query, params, opts, home, None)
+}
+
+/// Resolver mapping a persist store name (from `store:<name>`) to its SQLite file path.
+pub type StorePathResolver<'a> = &'a dyn Fn(&str) -> Option<std::path::PathBuf>;
+
+/// Execute a strictly read-only parameterized SQL query against `dsn`,
+/// optionally resolving `"store:<name>"` aliases via `resolve_store` to the
+/// named persist store's SQLite file path.
+pub fn execute_sql_with_stores(
+    dsn: &str,
+    query: &str,
+    params: &[Json],
+    opts: SqlOptions,
+    home: Option<&str>,
+    resolve_store: Option<StorePathResolver<'_>>,
+) -> Result<Vec<Json>, String> {
     let trimmed = dsn.trim();
     if trimmed.is_empty() {
         return Err("sql(): dsn must not be empty".to_string());
@@ -77,7 +94,25 @@ pub fn execute_sql(
         return Err("sql(): query must not be empty".to_string());
     }
 
-    let result = if let Some(path) = strip_sqlite_scheme(trimmed) {
+    let result = if let Some(store_name) = trimmed.strip_prefix("store:") {
+        let store_name = store_name.trim();
+        if store_name.is_empty() {
+            Err("store: DSN must name a persist store (e.g. store:history)".to_string())
+        } else if let Some(path) = resolve_store.and_then(|f| f(store_name)) {
+            #[cfg(feature = "sql-sqlite")]
+            {
+                let path_str = path.to_string_lossy();
+                run_sqlite(&path_str, query, params, opts, home)
+            }
+            #[cfg(not(feature = "sql-sqlite"))]
+            {
+                let _ = (path, home);
+                Err("sqlite support is not compiled in (enable feature `sql-sqlite`)".to_string())
+            }
+        } else {
+            Err(format!("unknown persist store '{store_name}'"))
+        }
+    } else if let Some(path) = strip_sqlite_scheme(trimmed) {
         #[cfg(feature = "sql-sqlite")]
         {
             run_sqlite(path, query, params, opts, home)

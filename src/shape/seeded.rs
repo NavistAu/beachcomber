@@ -648,6 +648,10 @@ impl Reader {
                 self.enabled(&at, abstract_of, line);
                 continue;
             }
+            if key == "persist" {
+                self.source_persist(&at, line);
+                continue;
+            }
             match (key.as_str(), line) {
                 ("root" | "data" | "return", toml::Value::String(_)) => {}
                 ("result", toml::Value::String(_)) => {}
@@ -671,6 +675,76 @@ impl Reader {
                 )),
                 _ => self.err(format!("unknown key '{key}' in {at}")),
             }
+        }
+    }
+
+    /// `[daemon.providers.<p>.sources.<s>] persist`: `true`, `false`, a store
+    /// name string, or a table `{store?, max_rows?, max_age?, dedupe?, fields?, exclude?}`.
+    fn source_persist(&mut self, at: &str, value: &toml::Value) {
+        match value {
+            toml::Value::Boolean(_) => {}
+            toml::Value::String(s) if !s.trim().is_empty() => {}
+            toml::Value::String(_) => {
+                self.err(format!("{at} persist store name must not be empty"));
+            }
+            toml::Value::Table(tbl) => {
+                for (k, v) in tbl {
+                    match (k.as_str(), v) {
+                        ("store", toml::Value::String(s)) if !s.trim().is_empty() => {}
+                        ("store", toml::Value::String(_)) => {
+                            self.err(format!("{at} persist.store must not be empty"));
+                        }
+                        ("store", other) => self.err(format!(
+                            "{at} persist.store must be a string, not {}",
+                            other.type_str()
+                        )),
+                        ("max_rows", toml::Value::Integer(n)) if *n >= 0 => {}
+                        ("max_rows", toml::Value::Integer(_)) => {
+                            self.err(format!("{at} persist.max_rows must be non-negative"));
+                        }
+                        ("max_rows", other) => self.err(format!(
+                            "{at} persist.max_rows must be an integer, not {}",
+                            other.type_str()
+                        )),
+                        ("max_age", toml::Value::String(s)) => {
+                            if let Err(e) = crate::config::parse_max_age(s) {
+                                self.err(format!("{at} persist.max_age: {e}"));
+                            }
+                        }
+                        ("max_age", other) => self.err(format!(
+                            "{at} persist.max_age must be a string, not {}",
+                            other.type_str()
+                        )),
+                        ("dedupe", toml::Value::Boolean(_)) => {}
+                        ("dedupe", other) => self.err(format!(
+                            "{at} persist.dedupe must be a boolean, not {}",
+                            other.type_str()
+                        )),
+                        ("fields" | "exclude", toml::Value::Array(items)) => {
+                            for item in items {
+                                if !item.is_str() {
+                                    self.err(format!(
+                                        "{at} persist.{k} entries must be strings, not {}",
+                                        item.type_str()
+                                    ));
+                                }
+                            }
+                        }
+                        ("fields" | "exclude", other) => self.err(format!(
+                            "{at} persist.{k} must be an array of strings, not {}",
+                            other.type_str()
+                        )),
+                        _ => self.err(format!(
+                            "unknown key '{k}' in {}.persist]",
+                            &at[..at.len() - 1]
+                        )),
+                    }
+                }
+            }
+            other => self.err(format!(
+                "{at} persist must be true, false, a store name, or a table, not {}",
+                other.type_str()
+            )),
         }
     }
 }

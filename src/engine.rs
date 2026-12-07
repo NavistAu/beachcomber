@@ -185,6 +185,16 @@ pub fn daemon_engine_env_with_secrets(
     plugins: Arc<PluginSet>,
     secrets: Arc<crate::secrets::SecretManager>,
 ) -> Environment<'static> {
+    daemon_engine_env_with_persist(plugins, secrets, None)
+}
+
+/// [`daemon_engine_env_with_secrets`] with an optional [`crate::persist::PersistManager`]
+/// so `_.sql("store:<name>", ...)` can resolve named persist stores read-only.
+pub fn daemon_engine_env_with_persist(
+    plugins: Arc<PluginSet>,
+    secrets: Arc<crate::secrets::SecretManager>,
+    persist: Option<Arc<crate::persist::PersistManager>>,
+) -> Environment<'static> {
     let mut jinja = engine_env();
     jinja.add_function("url", url);
     jinja.add_function(
@@ -328,8 +338,20 @@ pub fn daemon_engine_env_with_secrets(
 
             let opts = crate::plugin::sql::SqlOptions::clamped(timeout, max_rows);
             let home = ctx.env.get("HOME").map(String::as_str);
-            let rows = crate::plugin::sql::execute_sql(dsn, query, &params, opts, home)
-                .map_err(|e| op_error(secrets_for_sql.redact(&e)))?;
+            let resolver = |name: &str| {
+                persist
+                    .as_ref()
+                    .and_then(|m| m.store_path(name).map(std::path::Path::to_path_buf))
+            };
+            let rows = crate::plugin::sql::execute_sql_with_stores(
+                dsn,
+                query,
+                &params,
+                opts,
+                home,
+                Some(&resolver),
+            )
+            .map_err(|e| op_error(secrets_for_sql.redact(&e)))?;
             Ok(MjValue::from(Serde(serde_json::Value::Array(rows))))
         },
     );

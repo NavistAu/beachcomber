@@ -209,6 +209,57 @@ impl DaemonRead for RegistryReader {
         );
         Ok(returned.read.map(|m| m.fields))
     }
+
+    fn persist_manager(&self) -> Option<Arc<crate::persist::PersistManager>> {
+        let (_, cache) = self.bound()?;
+        cache.persist_manager()
+    }
+
+    fn max_read_bytes(&self) -> usize {
+        self.bound()
+            .and_then(|(reg, _)| reg.upgrade())
+            .and_then(|reg| {
+                reg.config
+                    .as_ref()
+                    .map(|c| usize::try_from(c.daemon().max_read_bytes()).unwrap_or(usize::MAX))
+            })
+            .unwrap_or(10 * 1024 * 1024)
+    }
+
+    fn query_history(
+        &self,
+        query: &libbeachcomber::library::host::HistoryQuery,
+    ) -> Result<Vec<libbeachcomber::protocol::HistoryEntry>, String> {
+        let Some((registry, cache)) = self.bound() else {
+            return Ok(Vec::new());
+        };
+        let Some(registry) = registry.upgrade() else {
+            return Ok(Vec::new());
+        };
+        let Some(mgr) = cache.persist_manager() else {
+            return Ok(Vec::new());
+        };
+        let max_rows = registry
+            .config
+            .as_ref()
+            .map_or(10_000, |c| c.daemon().max_history_rows());
+        let limit = query
+            .limit
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+            .unwrap_or(crate::server::history::DEFAULT_HISTORY_LIMIT)
+            .min(max_rows);
+        crate::server::history::query_history_entries(
+            &mgr,
+            &registry,
+            &query.key,
+            query.path.as_deref(),
+            query.layer.as_deref(),
+            query.store.as_deref(),
+            limit,
+            query.since_ms,
+            query.until_ms,
+        )
+    }
 }
 
 impl std::fmt::Debug for ProviderRegistry {

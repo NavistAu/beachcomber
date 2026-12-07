@@ -284,6 +284,13 @@ impl Cache {
         self.put_store.get()
     }
 
+    /// The shared [`crate::persist::PersistManager`], when persistence is active.
+    pub fn persist_manager(&self) -> Option<std::sync::Arc<crate::persist::PersistManager>> {
+        self.put_store
+            .get()
+            .map(|store| std::sync::Arc::clone(store.manager()))
+    }
+
     /// Write static data at `node`, the dotted tail below `namespace` (`""` for
     /// the namespace root), as written by the static writer `origin`.
     ///

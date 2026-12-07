@@ -101,6 +101,7 @@ pub(crate) async fn put(
     ttl: Option<&str>,
     path: Option<&str>,
     persist: bool,
+    store_name: Option<&str>,
 ) -> Response {
     // A put key addresses a node: `namespace` or `namespace.node…`,
     // the node in canonical form.
@@ -172,6 +173,21 @@ pub(crate) async fn put(
     };
     let namespace = storage_ns.as_str();
     let persist = is_persist;
+    if let Some(target_store) = store_name {
+        if !persist {
+            return Response::error(
+                "put: `store` is only valid when `persist` is true (or on a :persist facet)",
+            );
+        }
+        if target_store.trim().is_empty() {
+            return Response::error("put: `store` name must not be empty");
+        }
+        if let Some(mgr) = cache.persist_manager()
+            && mgr.store_path(target_store).is_none()
+        {
+            return Response::error(format!("unknown persist store '{target_store}'"));
+        }
+    }
     let is_template_facet = matches!(
         facet,
         Some(Facet::Template | Facet::TemplatePut | Facet::TemplatePersist)
@@ -307,7 +323,7 @@ pub(crate) async fn put(
         if persist {
             cache.remove_persist(namespace, effective_path.as_deref(), node);
             if let Some(store) = store {
-                store.record(&address, effective_path.as_deref(), None);
+                store.record_in_store(store_name, &address, effective_path.as_deref(), None);
             }
         } else {
             cache.remove_put(namespace, effective_path.as_deref(), node);
@@ -380,7 +396,7 @@ pub(crate) async fn put(
                 expires: ttl_secs.map(|secs| crate::persist::now_ms() + secs * 1000),
                 schema: crate::config::migrate::current(),
             });
-            store.record(&address, effective_path.as_deref(), kept);
+            store.record_in_store(store_name, &address, effective_path.as_deref(), kept);
         }
         if let Some(value) = persisted {
             cache.mark_persisted(namespace, effective_path.as_deref(), node, &value);
@@ -422,20 +438,81 @@ pub(super) async fn handle_memo(
     watch: &[String],
     ttl: Option<&str>,
     log: &[libbeachcomber::protocol::LogLine],
+    persist_store: Option<&str>,
+    max_rows: Option<u64>,
+    max_age_ms: Option<u64>,
+    max_age_unlimited: bool,
+    dedupe: Option<bool>,
 ) -> Response {
     let home = ctx.registry.current().home().clone();
     match memo_write(key, path, hash, data, watch, ttl, log, &home) {
         Ok((provider, path, field, write)) => {
+            let ttl_secs = write.ttl_secs;
+            let watch_paths = write.watch.clone();
             let written = crate::scheduler::SchedulerMessage::MemoWritten {
                 provider: provider.clone(),
                 path: path.clone(),
                 node: field.clone(),
-                ttl_secs: write.ttl_secs,
-                watch: write.watch.clone(),
+                ttl_secs,
+                watch: watch_paths.clone(),
             };
             ctx.cache
                 .write_memo(&provider, path.as_deref(), &field, write);
             ctx.scheduler.send(written).await;
+
+            let should_persist = persist_store.is_some()
+                || max_rows.is_some()
+                || max_age_ms.is_some()
+                || max_age_unlimited
+                || dedupe.is_some();
+            if should_persist && let Some(mgr) = ctx.cache.persist_manager() {
+                let store_opt = persist_store.filter(|s| !s.is_empty()).map(str::to_string);
+                let policy = if max_rows.is_some()
+                    || max_age_ms.is_some()
+                    || max_age_unlimited
+                    || dedupe.is_some()
+                {
+                    mgr.store_policy(store_opt.as_deref()).map(|mut p| {
+                        if let Some(mr) = max_rows {
+                            p.max_rows = mr;
+                        }
+                        if max_age_unlimited {
+                            p.max_age = crate::config::MaxAge::Unlimited;
+                        } else if let Some(ms) = max_age_ms {
+                            p.max_age = crate::config::MaxAge::Duration(
+                                std::time::Duration::from_millis(ms),
+                            );
+                        }
+                        if let Some(d) = dedupe {
+                            p.dedupe = d;
+                        }
+                        p
+                    })
+                } else {
+                    None
+                };
+                let canonical_key = libbeachcomber::key::join(&provider, &field);
+                let meta = serde_json::json!({
+                    "hash": hash,
+                    "watch": watch_paths,
+                });
+                let expires = ttl_secs.map(|s| crate::persist::now_ms() + s * 1000);
+                mgr.write_in_background(
+                    store_opt,
+                    crate::persist::RecordWrite {
+                        key: canonical_key,
+                        path,
+                        layer: "eval:memo".to_string(),
+                        source_name: String::new(),
+                        data: data.cloned(),
+                        meta: Some(meta),
+                        expires,
+                        schema: crate::config::migrate::current(),
+                    },
+                    policy,
+                );
+            }
+
             Response::miss()
         }
         Err(msg) => Response::error(msg),

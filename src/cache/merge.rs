@@ -73,6 +73,10 @@ pub enum Layers {
     /// Everything except runtime `comb put` records (config seeds, sources, memos, persists).
     NoPut,
     Cache,
+    /// `:comb:latest` / `:latest` — on-demand read of latest persisted Source record.
+    Latest,
+    /// `:history` — on-demand read of historical samples from SQLite.
+    History,
 }
 
 impl Layers {
@@ -112,7 +116,13 @@ impl Layers {
     pub fn skips_warming(self) -> bool {
         matches!(
             self,
-            Layers::Put | Layers::Persist | Layers::Config | Layers::Eval | Layers::EvalLive
+            Layers::Put
+                | Layers::Persist
+                | Layers::Config
+                | Layers::Eval
+                | Layers::EvalLive
+                | Layers::Latest
+                | Layers::History
         )
     }
 }

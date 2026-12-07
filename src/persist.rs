@@ -1235,11 +1235,31 @@ impl PersistManager {
     pub fn store_path(&self, name: &str) -> Option<&Path> {
         self.stores.get(name).map(|s| s.config.path.as_path())
     }
+
+    /// Return the default retention policy for `store` (or the default store
+    /// when `store` is `None`).
+    pub fn store_policy(&self, store: Option<&str>) -> Option<RetentionPolicy> {
+        self.resolve_store(store).map(SqliteStore::default_policy)
+    }
+
+    /// Names of all configured stores.
+    pub fn store_names(&self) -> Vec<&str> {
+        self.stores.keys().map(String::as_str).collect()
+    }
+
+    /// Write a `deleted = 1` tombstone across every configured store for
+    /// `(layer, key, path)`.
+    pub fn remove_all_stores(&self, layer: &str, key: &str, path: Option<&str>) {
+        let now = now_ms();
+        for store in self.stores.values() {
+            store.remove_record(layer, key, path, true, now);
+        }
+    }
 }
 
 /// Thin compatibility adapter over [`PersistManager`] for `:persist` puts.
 pub struct PutStore {
-    manager: PersistManager,
+    manager: Arc<PersistManager>,
     entries: Mutex<Vec<Persisted>>,
 }
 
@@ -1267,6 +1287,12 @@ impl PutStore {
     /// Wrap an already-opened [`PersistManager`] and return its live `:persist`
     /// overlays to replay.
     pub fn from_manager(manager: PersistManager) -> (Self, Vec<Persisted>) {
+        Self::from_arc(Arc::new(manager))
+    }
+
+    /// Wrap a shared [`PersistManager`] and return its live `:persist`
+    /// overlays to replay.
+    pub fn from_arc(manager: Arc<PersistManager>) -> (Self, Vec<Persisted>) {
         let live = manager.load_all_overlays();
         let store = Self {
             manager,
@@ -1276,7 +1302,7 @@ impl PutStore {
     }
 
     /// Access the underlying [`PersistManager`].
-    pub fn manager(&self) -> &PersistManager {
+    pub fn manager(&self) -> &Arc<PersistManager> {
         &self.manager
     }
 
@@ -1285,8 +1311,23 @@ impl PutStore {
     /// entry) takes its place. Only writes to SQLite when something changed.
     /// Returns the keys of the entries that went, which `kept` does not replace.
     pub fn record(&self, key: &str, path: Option<&str>, kept: Option<Persisted>) -> Vec<String> {
+        self.record_in_store(None, key, path, kept)
+    }
+
+    /// Like [`Self::record`], targeting a specific named store when `store` is
+    /// `Some`. For an explicit named store, writes are always forwarded to
+    /// SQLite so the store's own retention and `dedupe` policy applies.
+    pub fn record_in_store(
+        &self,
+        store: Option<&str>,
+        key: &str,
+        path: Option<&str>,
+        kept: Option<Persisted>,
+    ) -> Vec<String> {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(k) = &kept {
+        if store.is_none()
+            && let Some(k) = &kept
+        {
             let at: Vec<usize> = (0..entries.len())
                 .filter(|&i| entries[i].at_or_below(key, path))
                 .collect();
@@ -1297,7 +1338,7 @@ impl PutStore {
             {
                 if entries[i].expires != k.expires {
                     entries[i].expires = k.expires;
-                    self.write_persisted(k);
+                    self.write_persisted(None, k);
                 }
                 return Vec::new();
             }
@@ -1313,12 +1354,15 @@ impl PutStore {
         });
         let changed = entries.len() != before || kept.is_some();
         if let Some(k) = kept {
-            if changed {
-                self.write_persisted(&k);
+            if changed || store.is_some() {
+                self.write_persisted(store, &k);
             }
             entries.push(k);
-        } else if changed {
-            self.manager.remove(None, "persist", key, path);
+        } else if changed || store.is_some() {
+            match store {
+                Some(name) => self.manager.remove(Some(name), "persist", key, path),
+                None => self.manager.remove_all_stores("persist", key, path),
+            }
         }
         dropped
     }
@@ -1333,9 +1377,9 @@ impl PutStore {
         }
     }
 
-    fn write_persisted(&self, p: &Persisted) {
+    fn write_persisted(&self, store: Option<&str>, p: &Persisted) {
         self.manager.write(
-            None,
+            store,
             RecordWrite {
                 key: p.key.clone(),
                 path: p.path.clone(),
