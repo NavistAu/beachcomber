@@ -658,6 +658,7 @@ template.stars_delta = "{{ _.history('github.stars', since='24h', store='history
             },
         );
         assert!(resp.ok, "put failed: {resp:?}");
+        // sleep-justified: advance wall-clock ms so consecutive persisted samples have distinct recorded_at timestamps
         std::thread::sleep(Duration::from_millis(5));
     }
 
@@ -685,6 +686,7 @@ template.stars_delta = "{{ _.history('github.stars', since='24h', store='history
     );
 
     // Add a third sample: 140 (delta over 24h is now 40).
+    // sleep-justified: advance wall-clock ms so the third persisted sample has a strictly newer recorded_at timestamp
     std::thread::sleep(Duration::from_millis(5));
     let resp = send_raw(
         &d.socket.path,
