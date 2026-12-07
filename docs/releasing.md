@@ -54,9 +54,19 @@ Commit steps 1–3 to `develop` and push it. Then open a PR from `develop` into 
 
 ```sh
 git push origin develop
-# Use the release's CHANGELOG.md section as the PR body (not `--fill`, which dumps a wall of commits):
-awk '/^## \[X\.Y\.Z\]/{found=1; next} /^## \[/{if(found) exit} found' CHANGELOG.md \
-  | gh pr create --base main --head develop --title "Release vX.Y.Z" --body-file -
+# Write a short, scannable summary of highlights + breaking/notable changes (linking to
+# CHANGELOG.md for full details) — avoid `--fill` (commit wall) or dumping raw changelog paragraphs:
+gh pr create --base main --head develop --title "Release vX.Y.Z" --body-file - <<'EOF'
+## Release vX.Y.Z
+
+### Highlights
+- ...
+
+### Notable Changes
+- ...
+
+Full details in [`CHANGELOG.md`](https://github.com/NavistAu/beachcomber/blob/develop/CHANGELOG.md).
+EOF
 ```
 
 `main` is protected: the PR cannot merge until **all CI jobs** pass:
