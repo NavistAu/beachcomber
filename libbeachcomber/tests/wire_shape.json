@@ -50,6 +50,10 @@
       "daemon_version": "string",
       "protocol_version": "string"
     },
+    "history_entry": {
+      "at": "number",
+      "value": "string"
+    },
     "introspect_daemon": {
       "active_watchers": "number",
       "cache_entries": "number",
@@ -89,6 +93,16 @@
       "hello": {
         "op": "hello"
       },
+      "history": {
+        "key": "string",
+        "layer": "string",
+        "limit": "number",
+        "op": "history",
+        "path": "string",
+        "since_ms": "number",
+        "store": "string",
+        "until_ms": "number"
+      },
       "introspect": {
         "duration_secs": "number",
         "op": "introspect",
@@ -101,6 +115,7 @@
       },
       "memo": {
         "data": "string",
+        "dedupe": "bool",
         "hash": "string",
         "key": "string",
         "log": [
@@ -113,8 +128,12 @@
             "path": "string"
           }
         ],
+        "max_age_ms": "number",
+        "max_age_unlimited": "bool",
+        "max_rows": "number",
         "op": "memo",
         "path": "string",
+        "persist_store": "string",
         "ttl": "string",
         "watch": [
           "string"
@@ -128,6 +147,7 @@
         "op": "put",
         "path": "string",
         "persist": "bool",
+        "store": "string",
         "ttl": "string"
       },
       "refresh": {

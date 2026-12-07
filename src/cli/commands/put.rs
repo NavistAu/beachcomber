@@ -118,7 +118,14 @@ pub fn run_rm(daemon: &crate::cli::connect::Daemon<'_>, key: &str, path: Option<
             vec![false]
         }
         Some(Facet::Persist | Facet::FinalPersist | Facet::TemplatePersist) => vec![true],
-        Some(Facet::Source | Facet::TemplateConfig | Facet::Eval | Facet::EvalLive) => {
+        Some(
+            Facet::Source
+            | Facet::TemplateConfig
+            | Facet::Eval
+            | Facet::EvalLive
+            | Facet::Latest
+            | Facet::History,
+        ) => {
             crate::cli::report::error(
                 key,
                 format_args!("{head} is read-only and cannot be removed"),

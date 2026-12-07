@@ -162,7 +162,9 @@ pub(crate) async fn put(
                  {base}"
             ));
         }
-        Some(Facet::Eval | Facet::EvalLive | Facet::TemplateConfig) => {
+        Some(
+            Facet::Eval | Facet::EvalLive | Facet::TemplateConfig | Facet::Latest | Facet::History,
+        ) => {
             return Response::error(format!(
                 "{namespace} is read-only and cannot be written directly"
             ));

@@ -62,6 +62,9 @@ impl Key {
             Some(Facet::TemplateConfig) => (format!("{base}:template"), Layers::Config),
             Some(Facet::Macro) => (format!("{base}:macro"), Layers::All),
             Some(Facet::Cache) => (base.to_string(), Layers::Cache),
+            Some(Facet::Latest | Facet::History) => {
+                return Err(format!("{head} is not yet supported"));
+            }
         };
         let key = Key {
             provider,

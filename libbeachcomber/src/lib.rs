@@ -47,8 +47,8 @@ pub mod watch;
 pub const VERSION: &str = env!("BEACHCOMBER_VERSION");
 
 pub use protocol::{
-    CacheRow, DaemonHealth, FailureSnapshot, HelloInfo, IntrospectSubject, ReaperStatus, RowKind,
-    Verdict, Wait,
+    CacheRow, DaemonHealth, FailureSnapshot, HelloInfo, HistoryEntry, IntrospectSubject,
+    ReaperStatus, RowKind, Verdict, Wait,
 };
 use protocol::{Request, Response};
 
@@ -481,6 +481,17 @@ impl From<std::io::Error> for CombError {
     }
 }
 
+/// Optional filters for [`Client::history`] and [`Session::history`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryOptions<'a> {
+    pub path: Option<&'a str>,
+    pub layer: Option<&'a str>,
+    pub store: Option<&'a str>,
+    pub limit: Option<u64>,
+    pub since_ms: Option<u64>,
+    pub until_ms: Option<u64>,
+}
+
 /// Configuration for the client.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -676,8 +687,31 @@ impl Client {
         path: Option<&str>,
         persist: bool,
     ) -> Result<Vec<protocol::LogLine>, CombError> {
-        self.call(&put_request(key, data, ttl, path, persist)?)
+        self.put_with_store(key, data, ttl, path, persist, None)
+    }
+
+    /// [`Client::put_logged`], targeting a named persist `store` when `persist`
+    /// is true.
+    pub fn put_with_store(
+        &self,
+        key: &str,
+        data: serde_json::Value,
+        ttl: Option<&str>,
+        path: Option<&str>,
+        persist: bool,
+        store: Option<&str>,
+    ) -> Result<Vec<protocol::LogLine>, CombError> {
+        self.call(&put_request(key, data, ttl, path, persist, store)?)
             .map(|response| response.log)
+    }
+
+    /// Query persisted historical samples for `key` (newest-first).
+    pub fn history(
+        &self,
+        key: &str,
+        options: &HistoryOptions<'_>,
+    ) -> Result<Vec<HistoryEntry>, CombError> {
+        parse_history(self.call(&history_request(key, options)?)?)
     }
 
     /// Trigger recomputation of a provider. Fire-and-forget.
@@ -1101,8 +1135,38 @@ impl Session {
         path: Option<&str>,
         persist: bool,
     ) -> Result<(), CombError> {
-        let request = put_request(key, data, ttl, self.path_or_context(path), persist)?;
+        self.put_with_store(key, data, ttl, path, persist, None)
+    }
+
+    /// Store data at a key, targeting a named persist `store` when `persist`
+    /// is true.
+    pub fn put_with_store(
+        &mut self,
+        key: &str,
+        data: serde_json::Value,
+        ttl: Option<&str>,
+        path: Option<&str>,
+        persist: bool,
+        store: Option<&str>,
+    ) -> Result<(), CombError> {
+        let request = put_request(key, data, ttl, self.path_or_context(path), persist, store)?;
         self.call(&request).map(|_| ())
+    }
+
+    /// Query persisted historical samples for `key` (newest-first). A `path` of
+    /// `None` in `options` addresses the session's directory
+    /// ([`set_context`](Self::set_context)), else the global entry.
+    pub fn history(
+        &mut self,
+        key: &str,
+        options: &HistoryOptions<'_>,
+    ) -> Result<Vec<HistoryEntry>, CombError> {
+        let resolved = HistoryOptions {
+            path: self.path_or_context(options.path),
+            ..*options
+        };
+        let request = history_request(key, &resolved)?;
+        parse_history(self.call(&request)?)
     }
 
     /// Trigger recomputation.
@@ -1184,6 +1248,7 @@ fn put_request(
     ttl: Option<&str>,
     path: Option<&str>,
     persist: bool,
+    store: Option<&str>,
 ) -> Result<Request, CombError> {
     Ok(Request::Put {
         key: key.to_string(),
@@ -1191,6 +1256,7 @@ fn put_request(
         ttl: ttl.map(str::to_string),
         path: wire_path(path)?,
         persist,
+        store: store.map(str::to_string),
     })
 }
 
@@ -1209,6 +1275,23 @@ fn memo_request(write: &resolve::MemoWrite) -> Result<Request, CombError> {
             .collect(),
         ttl: write.ttl.map(|d| format!("{}s", d.as_secs())),
         log: write.log.clone(),
+        persist_store: None,
+        max_rows: None,
+        max_age_ms: None,
+        max_age_unlimited: false,
+        dedupe: None,
+    })
+}
+
+fn history_request(key: &str, options: &HistoryOptions<'_>) -> Result<Request, CombError> {
+    Ok(Request::History {
+        key: key.to_string(),
+        path: wire_path(options.path)?,
+        layer: options.layer.map(str::to_string),
+        store: options.store.map(str::to_string),
+        limit: options.limit,
+        since_ms: options.since_ms,
+        until_ms: options.until_ms,
     })
 }
 
@@ -1328,6 +1411,10 @@ fn payload<T: serde::de::DeserializeOwned>(resp: Response, op: &str) -> Result<T
 
 fn parse_cache_rows(resp: Response) -> Result<Vec<CacheRow>, CombError> {
     payload(resp, "status")
+}
+
+fn parse_history(resp: Response) -> Result<Vec<HistoryEntry>, CombError> {
+    payload(resp, "history")
 }
 
 fn parse_hello(resp: Response) -> Result<HelloInfo, CombError> {

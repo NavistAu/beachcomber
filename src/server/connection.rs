@@ -145,6 +145,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             ttl,
             path,
             persist,
+            store: _,
         } => {
             put(
                 &ctx.cache,
@@ -166,6 +167,11 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             watch,
             ttl,
             log,
+            persist_store: _,
+            max_rows: _,
+            max_age_ms: _,
+            max_age_unlimited: _,
+            dedupe: _,
         } => {
             handle_memo(
                 ctx,
@@ -185,6 +191,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             duration_secs,
         } => handle_introspect(ctx, registry, *subject, *duration_secs).await,
         Request::Layers { key, path } => handle_layers(ctx, registry, key, path.as_deref()).await,
+        Request::History { .. } => Response::error("history op is not yet implemented"),
         Request::Hello {} => {
             let data = serde_json::json!({
                 "protocol_version": crate::protocol::PROTOCOL_VERSION,

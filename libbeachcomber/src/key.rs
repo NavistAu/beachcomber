@@ -371,6 +371,9 @@ pub enum Facet {
     Persist,
     /// `<p>:comb:source` (shorthand `<p>:source`): daemon Source records.
     Source,
+    /// `<p>:comb:latest` (shorthand `<p>:latest`): most recent persisted value
+    /// for a Source field (on-demand fallback when memory is cold/evicted).
+    Latest,
     /// `<p>:template`: winning template source string (`:put > :persist > :config`).
     Template,
     /// `<p>:template:put`: ephemeral template override.
@@ -381,13 +384,15 @@ pub enum Facet {
     TemplateConfig,
     /// `<p>:macro`: legacy alias for `<p>:template._.macro.<name>`.
     Macro,
+    /// `<p>:history` (or `<p>:<layer>:history`): persisted historical samples.
+    History,
     /// `<p>:cache` (or `<p>:<layer>:cache`): cache metadata/policy.
     Cache,
 }
 
 impl Facet {
     /// Every facet variant.
-    pub const ALL: [Facet; 16] = [
+    pub const ALL: [Facet; 18] = [
         Facet::Final,
         Facet::FinalPut,
         Facet::FinalPersist,
@@ -398,16 +403,18 @@ impl Facet {
         Facet::Put,
         Facet::Persist,
         Facet::Source,
+        Facet::Latest,
         Facet::Template,
         Facet::TemplatePut,
         Facet::TemplatePersist,
         Facet::TemplateConfig,
         Facet::Macro,
+        Facet::History,
         Facet::Cache,
     ];
 
     /// What every refusal of a facet name says the facets are.
-    pub const LIST: &'static str = "a facet is final, eval, comb, template, macro, memo, put, persist, source or cache (or a chained layer like template:put, eval:live, final:put)";
+    pub const LIST: &'static str = "a facet is final, eval, comb, template, macro, memo, put, persist, source, latest, history or cache (or a chained layer like template:put, eval:live, final:put)";
 
     /// The canonical name a key writes after the provider colon.
     pub fn name(self) -> &'static str {
@@ -422,11 +429,13 @@ impl Facet {
             Facet::Put => "put",
             Facet::Persist => "persist",
             Facet::Source => "source",
+            Facet::Latest => "latest",
             Facet::Template => "template",
             Facet::TemplatePut => "template:put",
             Facet::TemplatePersist => "template:persist",
             Facet::TemplateConfig => "template:config",
             Facet::Macro => "macro",
+            Facet::History => "history",
             Facet::Cache => "cache",
         }
     }
@@ -438,6 +447,7 @@ impl Facet {
             Facet::Put => "comb:put",
             Facet::Persist => "comb:persist",
             Facet::Source => "comb:source",
+            Facet::Latest => "comb:latest",
             other => other.name(),
         }
     }
@@ -457,11 +467,21 @@ impl Facet {
             "comb:put" | "put" => Some(Facet::Put),
             "comb:persist" | "persist" => Some(Facet::Persist),
             "comb:source" | "source" => Some(Facet::Source),
+            "comb:latest" | "latest" => Some(Facet::Latest),
             "template" => Some(Facet::Template),
             "template:put" => Some(Facet::TemplatePut),
             "template:persist" => Some(Facet::TemplatePersist),
             "template:config" => Some(Facet::TemplateConfig),
             "macro" => Some(Facet::Macro),
+            "history"
+            | "final:persist:history"
+            | "comb:source:history"
+            | "source:history"
+            | "comb:persist:history"
+            | "persist:history"
+            | "eval:memo:history"
+            | "memo:history"
+            | "template:persist:history" => Some(Facet::History),
             "cache"
             | "final:put:cache"
             | "final:persist:cache"
@@ -474,6 +494,30 @@ impl Facet {
             _ => None,
         }
     }
+}
+
+/// If `head` ends with a `:history` suffix, return `(base, target_layer)` where
+/// `target_layer` is `None` for bare `<p>:history` and `Some(layer)` for a
+/// per-layer history address like `<p>:comb:source:history`,
+/// `<p>:comb:persist:history`, or `<p>:eval:memo:history`.
+pub fn split_history_layer(head: &str) -> Option<(&str, Option<Facet>)> {
+    let (base, rest) = head.split_once(':')?;
+    if base.is_empty() {
+        return None;
+    }
+    if rest == "history" {
+        return Some((base, None));
+    }
+    let layer_str = rest.strip_suffix(":history")?;
+    let layer = match layer_str {
+        "final:persist" => Facet::FinalPersist,
+        "comb:source" | "source" => Facet::Source,
+        "comb:persist" | "persist" => Facet::Persist,
+        "eval:memo" | "memo" => Facet::Memo,
+        "template:persist" => Facet::TemplatePersist,
+        _ => return None,
+    };
+    Some((base, Some(layer)))
 }
 
 /// If `head` ends with a `:cache` suffix, return `(base, target_layer)` where
@@ -819,5 +863,63 @@ mod tests {
         );
         assert_eq!(split_cache_layer("git:put"), None);
         assert_eq!(split_cache_layer("git"), None);
+    }
+
+    #[test]
+    fn latest_and_history_facets_parse_and_reject_malformed_chains() {
+        let (head, addr) = split_key("battery:latest.percent").unwrap();
+        assert_eq!((head, addr.as_str()), ("battery:latest", "percent"));
+        assert_eq!(split_facet(head), Ok(("battery", Some(Facet::Latest))));
+        assert_eq!(Facet::Latest.name(), "latest");
+        assert_eq!(Facet::Latest.canonical_name(), "comb:latest");
+
+        let (head, addr) = split_key("battery:comb:latest.percent").unwrap();
+        assert_eq!((head, addr.as_str()), ("battery:comb:latest", "percent"));
+        assert_eq!(split_facet(head), Ok(("battery", Some(Facet::Latest))));
+
+        for (key, expected_layer) in [
+            ("battery:history.percent", None),
+            ("battery:comb:source:history.percent", Some(Facet::Source)),
+            ("battery:comb:persist:history.percent", Some(Facet::Persist)),
+            ("battery:eval:memo:history.percent", Some(Facet::Memo)),
+            (
+                "battery:final:persist:history.percent",
+                Some(Facet::FinalPersist),
+            ),
+            (
+                "battery:template:persist:history.percent",
+                Some(Facet::TemplatePersist),
+            ),
+        ] {
+            let (head, addr) = split_key(key).unwrap();
+            assert_eq!(addr, "percent", "{key}");
+            assert_eq!(
+                split_facet(head),
+                Ok(("battery", Some(Facet::History))),
+                "{key}"
+            );
+            assert_eq!(
+                split_history_layer(head),
+                Some(("battery", expected_layer)),
+                "{key}"
+            );
+        }
+        assert_eq!(Facet::History.name(), "history");
+        assert_eq!(Facet::History.canonical_name(), "history");
+        assert_eq!(split_history_layer("battery:latest"), None);
+        assert_eq!(split_history_layer("battery"), None);
+
+        for bad in [
+            "battery:history:0",
+            "battery:latest:put",
+            "battery:put:history",
+            "battery:latest:history",
+        ] {
+            assert_eq!(
+                parse_facet(bad),
+                Err(format!("invalid facet key: {bad} ({})", Facet::LIST)),
+                "{bad}"
+            );
+        }
     }
 }
