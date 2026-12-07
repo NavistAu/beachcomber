@@ -373,9 +373,9 @@ function Backend:put(key, data, ttl, path, persist)
   if not encoded then
     return { ok = false, error = { kind = "parse_error", message = "json encode error: " .. tostring(enc_err) } }
   end
-  local flags = " put" .. path_arg(path)
+  local subcmd = persist and " persist" or " put"
+  local flags = subcmd .. path_arg(path)
   if ttl then flags = flags .. " --ttl " .. shell_escape(ttl) end
-  if persist then flags = flags .. " --persist" end
   local cmd = command(self, flags .. " -- " .. shell_escape(key) .. " " .. shell_escape(encoded))
   local _, ok, err = run(cmd)
   if not ok then

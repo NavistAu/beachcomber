@@ -474,16 +474,19 @@ mod tests {
             .entries
             .get(&("git".to_string(), "branch".to_string()))
             .expect("git.branch must be client-local eligible");
-        let cwd = std::env::current_dir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        std::fs::write(tmp.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let cwd = tmp.path();
         let vars: HashMap<String, String> = std::env::vars().collect();
 
-        let first = index.eval_entry(entry, &cwd, &vars).unwrap();
-        assert!(first.is_some(), "expected branch in repo");
+        let first = index.eval_entry(entry, cwd, &vars).unwrap();
+        assert_eq!(first, Some(serde_json::json!("main")));
 
         let iters = 2_000;
         let t0 = Instant::now();
         for _ in 0..iters {
-            let v = index.eval_entry(entry, &cwd, &vars).unwrap();
+            let v = index.eval_entry(entry, cwd, &vars).unwrap();
             std::hint::black_box(v);
         }
         let elapsed = t0.elapsed();

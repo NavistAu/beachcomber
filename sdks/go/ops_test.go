@@ -131,10 +131,11 @@ func TestClient_Io_PutsThenReadsWithTheInputBound(t *testing.T) {
 		t.Fatalf("Io = %#v, %v; want 5", v, err)
 	}
 	// JSON text is taken as it is; the put is visible to the read; ttl and persist ride along.
-	if err := c.Put("view:template.stored", "{{ comb.sess.s1.n }}", "", "", false); err != nil {
+	// Use a distinct session id ("s2") because ephemeral :put ("s1") non-destructively shadows :put:persist.
+	if err := c.Put("view:template.stored", "{{ comb.sess.s2.n }}", "", "", false); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	v, err = c.Io("sess.{session_id}", "view.stored", `{"session_id":"s1","n":6}`, "", nil, beachcomber.Ttl("1h"), beachcomber.Persist)
+	v, err = c.Io("sess.{session_id}", "view.stored", `{"session_id":"s2","n":6}`, "", nil, beachcomber.Ttl("1h"), beachcomber.Persist)
 	if err != nil || v != float64(6) {
 		t.Fatalf("Io(text) = %#v, %v; want 6", v, err)
 	}

@@ -370,9 +370,8 @@ function cliPut(
   path_: string | undefined,
   persist: boolean,
 ): Envelope {
-  const args = ['put', ...pathArgs(path_)];
+  const args = [persist ? 'persist' : 'put', ...pathArgs(path_)];
   if (ttl !== undefined) args.push('--ttl', ttl);
-  if (persist) args.push('--persist');
   args.push('--', key, jsonData);
   const { code, stderr } = runComb(handle, args);
   if (code !== 0) return envelopeFromFailure(stderr);
