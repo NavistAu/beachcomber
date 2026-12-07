@@ -42,17 +42,17 @@ async fn init_persistence(
         }
     };
 
-    let (store, entries) = crate::persist::PutStore::from_arc(Arc::clone(&manager));
+    let (store, entries) = crate::persist::PutStore::from_arc_with_stores(Arc::clone(&manager));
     cache.set_put_store(store);
     let registry = registry.current();
     let now = crate::persist::now_ms();
-    for entry in entries {
+    for (origin_store, entry) in entries {
         let ttl = match entry.remaining_secs(now) {
             None => None,
             Some(Some(left)) => Some(format!("{left}s")),
             Some(None) => continue,
         };
-        let replayed = crate::server::put(
+        let replayed = crate::server::put_replay(
             cache,
             &registry,
             scheduler,
@@ -60,8 +60,7 @@ async fn init_persistence(
             &entry.data,
             ttl.as_deref(),
             entry.path.as_deref(),
-            true,
-            None,
+            Some(origin_store.as_str()),
         )
         .await;
         if !replayed.ok {

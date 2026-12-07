@@ -1065,24 +1065,34 @@ impl PersistManager {
     /// Replay live `:persist` overlays from all stores; on `(key, path)`
     /// conflict across stores, the latest `recorded_at` wins.
     pub fn load_all_overlays(&self) -> Vec<Persisted> {
+        self.load_all_overlays_with_store()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect()
+    }
+
+    /// Like [`Self::load_all_overlays`], also returning the originating store
+    /// name for each winning overlay so replay and expiry stay scoped to the
+    /// store that owns it.
+    pub fn load_all_overlays_with_store(&self) -> Vec<(String, Persisted)> {
         let now = now_ms();
-        let mut merged: BTreeMap<(String, Option<String>), OverlayRow> = BTreeMap::new();
-        for store in self.stores.values() {
+        let mut merged: BTreeMap<(String, Option<String>), (String, OverlayRow)> = BTreeMap::new();
+        for (store_name, store) in &self.stores {
             for row in store.load_overlays() {
                 let addr = (row.key.clone(), row.path.clone());
                 let replace = match merged.get(&addr) {
                     None => true,
-                    Some(existing) => row.recorded_at >= existing.recorded_at,
+                    Some((_, existing)) => row.recorded_at >= existing.recorded_at,
                 };
                 if replace {
-                    merged.insert(addr, row);
+                    merged.insert(addr, (store_name.clone(), row));
                 }
             }
         }
-        let mut live: Vec<(u64, i64, Persisted)> = merged
+        let mut live: Vec<(u64, i64, String, Persisted)> = merged
             .into_values()
-            .filter(|r| !r.deleted)
-            .filter_map(|r| {
+            .filter(|(_, r)| !r.deleted)
+            .filter_map(|(store_name, r)| {
                 let data = r.data?;
                 let persisted = Persisted {
                     key: r.key,
@@ -1094,11 +1104,11 @@ impl PersistManager {
                 if persisted.remaining_secs(now) == Some(None) {
                     return None;
                 }
-                Some((r.recorded_at, r.id, persisted.migrated()))
+                Some((r.recorded_at, r.id, store_name, persisted.migrated()))
             })
             .collect();
-        live.sort_by_key(|(ts, id, _)| (*ts, *id));
-        live.into_iter().map(|(_, _, p)| p).collect()
+        live.sort_by_key(|(ts, id, _, _)| (*ts, *id));
+        live.into_iter().map(|(_, _, s, p)| (s, p)).collect()
     }
 
     /// Replay live `:eval:memo` entries across all stores, distinguishing a
@@ -1257,10 +1267,16 @@ impl PersistManager {
     }
 }
 
+/// An in-memory tracked `:persist` overlay along with the named store it lives in.
+struct TrackedOverlay {
+    store: Option<String>,
+    persisted: Persisted,
+}
+
 /// Thin compatibility adapter over [`PersistManager`] for `:persist` puts.
 pub struct PutStore {
     manager: Arc<PersistManager>,
-    entries: Mutex<Vec<Persisted>>,
+    entries: Mutex<Vec<TrackedOverlay>>,
 }
 
 impl PutStore {
@@ -1301,6 +1317,26 @@ impl PutStore {
         (store, live)
     }
 
+    /// Wrap a shared [`PersistManager`] and return its live `:persist`
+    /// overlays together with each entry's originating store name.
+    pub fn from_arc_with_stores(manager: Arc<PersistManager>) -> (Self, Vec<(String, Persisted)>) {
+        let live = manager.load_all_overlays_with_store();
+        let store = Self {
+            manager,
+            entries: Mutex::new(Vec::new()),
+        };
+        (store, live)
+    }
+
+    /// Record a replayed overlay in memory (with its originating store) without
+    /// writing back to SQLite.
+    pub fn seed_replayed(&self, store: Option<String>, persisted: Persisted) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .retain(|e| !(e.persisted.key == persisted.key && e.persisted.path == persisted.path));
+        entries.push(TrackedOverlay { store, persisted });
+    }
+
     /// Access the underlying [`PersistManager`].
     pub fn manager(&self) -> &Arc<PersistManager> {
         &self.manager
@@ -1329,16 +1365,17 @@ impl PutStore {
             && let Some(k) = &kept
         {
             let at: Vec<usize> = (0..entries.len())
-                .filter(|&i| entries[i].at_or_below(key, path))
+                .filter(|&i| entries[i].persisted.at_or_below(key, path))
                 .collect();
             if let [i] = at[..]
-                && entries[i].key == k.key
-                && entries[i].data == k.data
-                && entries[i].schema == k.schema
+                && entries[i].persisted.key == k.key
+                && entries[i].persisted.data == k.data
+                && entries[i].persisted.schema == k.schema
             {
-                if entries[i].expires != k.expires {
-                    entries[i].expires = k.expires;
-                    self.write_persisted(None, k);
+                if entries[i].persisted.expires != k.expires {
+                    entries[i].persisted.expires = k.expires;
+                    let target_store = entries[i].store.clone();
+                    self.write_persisted(target_store.as_deref(), k);
                 }
                 return Vec::new();
             }
@@ -1346,9 +1383,9 @@ impl PutStore {
         let before = entries.len();
         let mut dropped = Vec::new();
         entries.retain(|e| {
-            let goes = e.at_or_below(key, path);
-            if goes && kept.as_ref().is_none_or(|k| k.key != e.key) {
-                dropped.push(e.key.clone());
+            let goes = e.persisted.at_or_below(key, path);
+            if goes && kept.as_ref().is_none_or(|k| k.key != e.persisted.key) {
+                dropped.push(e.persisted.key.clone());
             }
             !goes
         });
@@ -1357,7 +1394,10 @@ impl PutStore {
             if changed || store.is_some() {
                 self.write_persisted(store, &k);
             }
-            entries.push(k);
+            entries.push(TrackedOverlay {
+                store: store.map(str::to_string),
+                persisted: k,
+            });
         } else if changed || store.is_some() {
             match store {
                 Some(name) => self.manager.remove(Some(name), "persist", key, path),
@@ -1367,13 +1407,21 @@ impl PutStore {
         dropped
     }
 
-    /// The put at `key` at `path` expired: its entry goes, and only its own.
+    /// The put at `key` at `path` expired: its entry goes, and only its own,
+    /// tombstoning the originating store (rather than only the default store).
     pub fn expire(&self, key: &str, path: Option<&str>) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let before = entries.len();
-        entries.retain(|e| !(e.key == key && e.path.as_deref() == path));
-        if entries.len() != before {
-            self.manager.remove_exact(None, "persist", key, path);
+        let mut expired_stores: Vec<Option<String>> = Vec::new();
+        entries.retain(|e| {
+            let matches = e.persisted.key == key && e.persisted.path.as_deref() == path;
+            if matches && !expired_stores.contains(&e.store) {
+                expired_stores.push(e.store.clone());
+            }
+            !matches
+        });
+        for store in expired_stores {
+            self.manager
+                .remove_exact(store.as_deref(), "persist", key, path);
         }
     }
 
@@ -2205,5 +2253,71 @@ mod tests {
         assert_eq!(overlays.len(), 1);
         assert_eq!(overlays[0].key, "ns");
         assert_eq!(overlays[0].data, serde_json::json!({"a": 1}));
+    }
+
+    #[test]
+    fn put_store_expire_tombstones_originating_named_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let default_db = dir.path().join("persist.db");
+        let history_db = dir.path().join("history.db");
+
+        let mut stores = BTreeMap::new();
+        stores.insert(
+            "default".to_string(),
+            ResolvedStoreConfig {
+                name: "default".to_string(),
+                path: default_db.clone(),
+                max_rows: 1,
+                max_age: MaxAge::Unlimited,
+                dedupe: false,
+            },
+        );
+        stores.insert(
+            "history".to_string(),
+            ResolvedStoreConfig {
+                name: "history".to_string(),
+                path: history_db.clone(),
+                max_rows: 100,
+                max_age: MaxAge::Unlimited,
+                dedupe: true,
+            },
+        );
+
+        let mgr = Arc::new(PersistManager::open(&stores, "default", None));
+        let (put_store, _) = PutStore::from_arc_with_stores(Arc::clone(&mgr));
+
+        let entry = Persisted {
+            key: "ephem.val".to_string(),
+            path: None,
+            data: serde_json::json!("temp"),
+            expires: Some(now_ms() + 60_000),
+            schema: crate::config::migrate::current(),
+        };
+        put_store.record_in_store(Some("history"), "ephem.val", None, Some(entry));
+        assert!(!default_db.exists(), "default store must not be touched");
+        assert_eq!(mgr.load_all_overlays().len(), 1);
+
+        // Simulate daemon restart: replay into a fresh PutStore via seed_replayed.
+        let (replayed_store, loaded) = PutStore::from_arc_with_stores(Arc::clone(&mgr));
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].0, "history");
+        for (origin, item) in loaded {
+            replayed_store.seed_replayed(Some(origin), item);
+        }
+        assert!(
+            !default_db.exists(),
+            "replaying history overlay must not write to default store"
+        );
+
+        // Expiring the replayed entry must tombstone the originating `history` store.
+        replayed_store.expire("ephem.val", None);
+        assert!(
+            mgr.load_all_overlays().is_empty(),
+            "expired named-store overlay must be tombstoned"
+        );
+        assert!(
+            !default_db.exists(),
+            "expiring history overlay must not create/touch default store"
+        );
     }
 }

@@ -217,7 +217,7 @@ pub(super) struct Pending {
 /// nothing about this one. A run replaces the instance's map when it succeeds
 /// and leaves it when it fails, so the static records sharing the entry, and
 /// the last good value, stand either way.
-pub(super) fn start_for_read(
+pub(super) async fn start_for_read(
     registry: &Arc<ProviderRegistry>,
     cache: &Arc<Cache>,
     provider: &str,
@@ -244,15 +244,28 @@ pub(super) fn start_for_read(
     // or a forced run, to the run's end — except when a cold persisted Source
     // has a `:comb:latest` row available to fall back to, in which case we
     // wait up to the Source's budget (or `--wait`) and fall back if still in
-    // flight. Warm reads never touch SQLite.
-    let has_latest_fallback = matches!(want, Want::Cold)
-        && !read.force
-        && source.has_persist()
-        && cache.persist_manager().is_some_and(|mgr| {
-            source.persisted_fields().iter().any(|f| {
-                super::history::query_latest_field(&mgr, registry, provider, f, root).is_some()
+    // flight. Warm reads never touch SQLite, and cold-miss probes run on
+    // Tokio's blocking pool.
+    let has_latest_fallback = if matches!(want, Want::Cold) && !read.force && source.has_persist() {
+        if let Some(mgr) = cache.persist_manager() {
+            let reg = Arc::clone(registry);
+            let prov = provider.to_string();
+            let fields = source.persisted_fields();
+            let dir = root.map(str::to_string);
+            tokio::task::spawn_blocking(move || {
+                fields.iter().any(|f| {
+                    super::history::query_latest_field(&mgr, &reg, &prov, f, dir.as_deref())
+                        .is_some()
+                })
             })
-        });
+            .await
+            .unwrap_or(false)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let until = read.until(
         (matches!(want, Want::Changed | Want::Any) || has_latest_fallback)
             .then(|| source.metadata().schedule.budget),
@@ -368,21 +381,23 @@ pub(super) async fn warm_called(
             .await;
         }
     }
-    let pending: Vec<Pending> = called
-        .iter()
-        .flat_map(|(called_provider, instances)| {
-            instances.iter().filter_map(move |instance| {
-                start_for_read(
-                    registry,
-                    cache,
-                    called_provider,
-                    &instance.source,
-                    instance.root.address(),
-                    read,
-                )
-            })
-        })
-        .collect();
+    let mut pending = Vec::new();
+    for (called_provider, instances) in &called {
+        for instance in instances {
+            if let Some(p) = start_for_read(
+                registry,
+                cache,
+                called_provider,
+                &instance.source,
+                instance.root.address(),
+                read,
+            )
+            .await
+            {
+                pending.push(p);
+            }
+        }
+    }
     let ended = settle(pending).await?;
     Ok((called, resolved || ended))
 }
@@ -532,14 +547,9 @@ pub(super) async fn climb(
             }
             if let Climb::Warm(read) = mode {
                 hear_tree(registry, cache, provider, &w.name, root.address(), read).await;
-                pending.extend(start_for_read(
-                    registry,
-                    cache,
-                    provider,
-                    &w.name,
-                    root.address(),
-                    read,
-                ));
+                pending.extend(
+                    start_for_read(registry, cache, provider, &w.name, root.address(), read).await,
+                );
             }
             out.reached.push(Instance {
                 source: w.name.clone(),
@@ -1131,7 +1141,8 @@ mod tests {
             "s",
             None,
             Read::new(false, true, Wait::Budget),
-        );
+        )
+        .await;
         settle(pending.into_iter().collect()).await
     }
 
@@ -1252,8 +1263,9 @@ mod tests {
             .unwrap();
         let (registry, cache) = (Arc::new(registry), Arc::new(Cache::new()));
         let read = Read::new(false, true, Wait::For(Duration::ZERO));
-        let pending =
-            start_for_read(&registry, &cache, "g", "s", None, read).expect("a cold instance runs");
+        let pending = start_for_read(&registry, &cache, "g", "s", None, read)
+            .await
+            .expect("a cold instance runs");
         let run = pending.run.clone();
         let answered = tokio_test::task::spawn(settle(vec![pending])).poll();
         go.send(()).unwrap();

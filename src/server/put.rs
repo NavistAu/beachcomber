@@ -89,8 +89,7 @@ fn names_underscore(data: &serde_json::Value) -> bool {
     }
 }
 
-/// A `put`: the request's handling, and a persisted put's replay at start
-/// ([`crate::daemon`]), which goes the same way.
+/// A `put`: the request's handling.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn put(
     cache: &Arc<Cache>,
@@ -102,6 +101,44 @@ pub(crate) async fn put(
     path: Option<&str>,
     persist: bool,
     store_name: Option<&str>,
+) -> Response {
+    put_inner(
+        cache, registry, scheduler, key, data, ttl, path, persist, store_name, true,
+    )
+    .await
+}
+
+/// Replay a persisted overlay at daemon startup: validates and seeds `cache` +
+/// `scheduler` without re-writing to SQLite (avoiding cross-store duplication).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn put_replay(
+    cache: &Arc<Cache>,
+    registry: &Arc<ProviderRegistry>,
+    scheduler: &SchedulerHandle,
+    key: &str,
+    data: &serde_json::Value,
+    ttl: Option<&str>,
+    path: Option<&str>,
+    store_name: Option<&str>,
+) -> Response {
+    put_inner(
+        cache, registry, scheduler, key, data, ttl, path, true, store_name, false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn put_inner(
+    cache: &Arc<Cache>,
+    registry: &Arc<ProviderRegistry>,
+    scheduler: &SchedulerHandle,
+    key: &str,
+    data: &serde_json::Value,
+    ttl: Option<&str>,
+    path: Option<&str>,
+    persist: bool,
+    store_name: Option<&str>,
+    write_store: bool,
 ) -> Response {
     // A put key addresses a node: `namespace` or `namespace.node…`,
     // the node in canonical form.
@@ -389,14 +426,18 @@ pub(crate) async fn put(
     }
     if persist {
         if let Some(store) = store {
-            let kept = Some(crate::persist::Persisted {
+            let kept = crate::persist::Persisted {
                 key: address.clone(),
                 path: effective_path.clone(),
                 data: data.clone(),
                 expires: ttl_secs.map(|secs| crate::persist::now_ms() + secs * 1000),
                 schema: crate::config::migrate::current(),
-            });
-            store.record_in_store(store_name, &address, effective_path.as_deref(), kept);
+            };
+            if write_store {
+                store.record_in_store(store_name, &address, effective_path.as_deref(), Some(kept));
+            } else {
+                store.seed_replayed(store_name.map(str::to_string), kept);
+            }
         }
         if let Some(value) = persisted {
             cache.mark_persisted(namespace, effective_path.as_deref(), node, &value);

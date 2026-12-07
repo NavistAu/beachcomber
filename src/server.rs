@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use tokio::net::UnixListener;
 use tracing::{debug, info, warn};
 
-pub(crate) use put::put;
+pub(crate) use put::put_replay;
 
 /// How long the accept loop waits after a failed accept. Out of descriptors, a
 /// pending connection stays readable (on Linux; macOS drops it), so without a

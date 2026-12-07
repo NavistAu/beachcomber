@@ -436,3 +436,53 @@ fn put_with_store_without_persist_is_refused() {
         "expected error mentioning persist/store, got: {err}"
     );
 }
+
+#[test]
+fn named_store_persist_replay_does_not_leak_into_default_store_on_restart() {
+    let h = Home::new();
+
+    {
+        let d = h.daemon();
+        let resp = send_raw(
+            &d.socket.path,
+            &Request::Put {
+                key: "deploy.tag".to_string(),
+                data: json!("v1"),
+                ttl: None,
+                path: None,
+                persist: true,
+                store: Some("history".to_string()),
+            },
+        );
+        assert!(resp.ok, "put failed: {resp:?}");
+    }
+
+    // Restart daemon: replay must hydrate cache from `history` without
+    // duplicating the entry into `default`.
+    let d2 = h.daemon();
+    assert_eq!(get(&d2, "deploy.tag", None), Some(json!("v1")));
+
+    let default_rows = history(
+        &d2,
+        "deploy.tag",
+        &HistoryOptions {
+            store: Some("default"),
+            ..Default::default()
+        },
+    );
+    assert!(
+        default_rows.is_empty(),
+        "replay must not leak named-store entry into default store: {default_rows:?}"
+    );
+
+    let history_rows = history(
+        &d2,
+        "deploy.tag",
+        &HistoryOptions {
+            store: Some("history"),
+            ..Default::default()
+        },
+    );
+    assert_eq!(history_rows.len(), 1, "history store should retain 1 row");
+    assert_eq!(history_rows[0].value, json!("v1"));
+}
