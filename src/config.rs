@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -249,7 +249,7 @@ pub struct DaemonConfig {
     /// template engine.
     #[serde(default)]
     pub limits: LimitsConfig,
-    /// `[daemon.persist]`: persistence engine (`json` or `sqlite`) and path.
+    /// `[daemon.persist]`: SQLite persistence stores and retention defaults.
     #[serde(default)]
     pub persist: PersistConfig,
     /// `[daemon.secrets]`: scoped secrets backends (`env`, `file`, `shuhi`, `cmd`).
@@ -285,21 +285,102 @@ impl SecretsConfig {
     }
 }
 
-/// Persistence storage backend for `comb persist`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PersistEngine {
-    #[default]
-    Json,
-    Sqlite,
+/// Retention age cap for a persistence store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaxAge {
+    Unlimited,
+    Duration(Duration),
 }
 
-/// `[daemon.persist]`: persistence engine and optional custom file path.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct PersistConfig {
-    #[serde(default)]
-    pub engine: PersistEngine,
+/// Parse a persistence `max_age` value: `"unlimited"` (case-insensitive) or a
+/// duration using units `y`, `w`, `d`, `h`, `m`, `s`, `ms` (largest first,
+/// each at most once).
+pub fn parse_max_age(s: &str) -> Result<MaxAge, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "invalid max_age ``: expected \"unlimited\" or a duration (ms, s, m, h, d, w, y)"
+                .into(),
+        );
+    }
+    if trimmed.eq_ignore_ascii_case("unlimited") {
+        return Ok(MaxAge::Unlimited);
+    }
+    const UNITS: [(&str, u64); 7] = [
+        ("y", 365 * 86_400_000),
+        ("w", 7 * 86_400_000),
+        ("d", 86_400_000),
+        ("h", 3_600_000),
+        ("m", 60_000),
+        ("s", 1_000),
+        ("ms", 1),
+    ];
+    let err = || {
+        format!(
+            "invalid max_age `{trimmed}`: expected \"unlimited\" or a duration with units y, w, d, h, m, s, ms"
+        )
+    };
+    let mut rest = trimmed;
+    let mut total_ms: u64 = 0;
+    let mut next_unit = 0;
+    while !rest.is_empty() {
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        if digits == 0 {
+            return Err(err());
+        }
+        let n: u64 = rest[..digits].parse().map_err(|_| err())?;
+        rest = &rest[digits..];
+        // Match longest unit first so `ms` is not read as `m` + `s`.
+        let Some((i, (unit, scale))) = UNITS
+            .iter()
+            .enumerate()
+            .skip(next_unit)
+            .filter(|(_, (u, _))| rest.starts_with(u))
+            .max_by_key(|(_, (u, _))| u.len())
+        else {
+            return Err(err());
+        };
+        rest = &rest[unit.len()..];
+        let added = n.checked_mul(*scale).ok_or_else(err)?;
+        total_ms = total_ms.checked_add(added).ok_or_else(err)?;
+        next_unit = i + 1;
+    }
+    Ok(MaxAge::Duration(Duration::from_millis(total_ms)))
+}
+
+/// `[daemon.persist.stores.<name>]`: per-store overrides for path and retention.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PersistStoreConfig {
     pub path: Option<String>,
+    pub max_rows: Option<u64>,
+    pub max_age: Option<String>,
+    pub dedupe: Option<bool>,
+}
+
+/// Fully resolved configuration for a single named SQLite persistence store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedStoreConfig {
+    pub name: String,
+    pub path: PathBuf,
+    pub max_rows: u64,
+    pub max_age: MaxAge,
+    pub dedupe: bool,
+}
+
+/// `[daemon.persist]`: SQLite persistence defaults and named stores.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PersistConfig {
+    pub path: Option<String>,
+    pub default_store: Option<String>,
+    pub max_rows: Option<u64>,
+    pub max_age: Option<String>,
+    pub dedupe: Option<bool>,
+    #[serde(default)]
+    pub stores: BTreeMap<String, PersistStoreConfig>,
 }
 
 /// `[daemon.limits]`: configurable resource and safety caps.
@@ -317,6 +398,8 @@ pub struct LimitsConfig {
     pub template_fuel: Option<u64>,
     /// Maximum HTTP response body size in bytes for `_.url()` (default: 10 MiB).
     pub max_http_bytes: Option<u64>,
+    /// Maximum rows returned by a single history query (default: 10,000).
+    pub max_history_rows: Option<usize>,
 }
 
 impl Default for Config {
@@ -364,6 +447,7 @@ impl Default for DaemonConfig {
 impl DaemonConfig {
     pub const DEFAULT_MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
     pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+    pub const DEFAULT_MAX_HISTORY_ROWS: usize = 10_000;
 
     pub fn max_read_bytes(&self) -> u64 {
         self.limits
@@ -401,6 +485,13 @@ impl DaemonConfig {
         self.limits
             .max_http_bytes
             .unwrap_or(crate::boundaries::http::DEFAULT_MAX_HTTP_BYTES)
+    }
+
+    pub fn max_history_rows(&self) -> usize {
+        self.limits
+            .max_history_rows
+            .unwrap_or(Self::DEFAULT_MAX_HISTORY_ROWS)
+            .max(1)
     }
 
     /// Apply configured safety limits to process-wide engine and HTTP boundaries.
@@ -822,6 +913,11 @@ impl Config {
             last: None,
         };
         errors.extend(config.watchdog_errors());
+        if let Err(persist_errors) = config.resolved_persist_stores() {
+            for e in persist_errors {
+                errors.push(config.locate(e));
+            }
+        }
         config.errors = errors;
         config
     }
@@ -1002,6 +1098,10 @@ impl Config {
         limits.insert(
             "max_http_bytes".into(),
             toml::Value::Integer(d.max_http_bytes() as i64),
+        );
+        limits.insert(
+            "max_history_rows".into(),
+            toml::Value::Integer(d.max_history_rows() as i64),
         );
         daemon.insert("limits".into(), toml::Value::Table(limits));
         let mut out = toml::Table::new();
@@ -1552,17 +1652,198 @@ impl Config {
         libbeachcomber::spawn::log_path()
     }
 
-    /// The persisted puts file: `$XDG_CACHE_HOME/beachcomber/puts.json`,
-    /// else `~/.cache/beachcomber/puts.json`. In the cache directory, which
-    /// may be cleared at any time: persistence is best effort.
-    pub fn puts_path() -> PathBuf {
+    /// Cache directory for persistence stores (`$XDG_CACHE_HOME/beachcomber`,
+    /// else `~/.cache/beachcomber`).
+    fn persist_cache_dir() -> PathBuf {
         let xdg = xdg::BaseDirectories::with_prefix("beachcomber");
-        xdg.get_cache_home()
-            .unwrap_or_else(|| {
-                let home = std::env::var("HOME").unwrap_or_default();
-                PathBuf::from(format!("{home}/.cache/beachcomber"))
-            })
-            .join("puts.json")
+        xdg.get_cache_home().unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            PathBuf::from(format!("{home}/.cache/beachcomber"))
+        })
+    }
+
+    /// The legacy persisted puts path: `$XDG_CACHE_HOME/beachcomber/puts.json`.
+    pub fn puts_path() -> PathBuf {
+        Self::persist_cache_dir().join("puts.json")
+    }
+
+    /// Name of the default persistence store (default: `"default"`).
+    pub fn default_persist_store_name(&self) -> &str {
+        self.daemon
+            .persist
+            .default_store
+            .as_deref()
+            .unwrap_or("default")
+    }
+
+    /// Resolve all configured persistence stores, merging built-in `"default"`
+    /// and `"history"` stores with user-defined `[daemon.persist.stores.<name>]`
+    /// tables and top-level `[daemon.persist]` defaults.
+    pub fn resolved_persist_stores(
+        &self,
+    ) -> Result<BTreeMap<String, ResolvedStoreConfig>, Vec<String>> {
+        let persist = &self.daemon.persist;
+        let cache_dir = Self::persist_cache_dir();
+        let mut errors = Vec::new();
+
+        let top_max_age = match persist.max_age.as_deref() {
+            Some(s) => match parse_max_age(s) {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    errors.push(format!("[daemon.persist] max_age: {e}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        let top_path = match persist.path.as_deref() {
+            Some(p) => match home_relative(p) {
+                Ok(expanded) => Some(expanded),
+                Err(e) => {
+                    errors.push(format!("[daemon.persist] path: {e}"));
+                    None
+                }
+            },
+            None => None,
+        };
+
+        let mut stores = BTreeMap::new();
+
+        // Built-in "default" store: max_rows = 1, max_age = unlimited, dedupe = false, persist.db
+        {
+            let override_cfg = persist.stores.get("default");
+            let path = match override_cfg.and_then(|s| s.path.as_deref()) {
+                Some(p) => match home_relative(p) {
+                    Ok(expanded) => expanded,
+                    Err(e) => {
+                        errors.push(format!("[daemon.persist.stores.default] path: {e}"));
+                        cache_dir.join("persist.db")
+                    }
+                },
+                None => top_path
+                    .clone()
+                    .unwrap_or_else(|| cache_dir.join("persist.db")),
+            };
+            let max_rows = override_cfg
+                .and_then(|s| s.max_rows)
+                .or(persist.max_rows)
+                .unwrap_or(1);
+            let max_age = match override_cfg.and_then(|s| s.max_age.as_deref()) {
+                Some(s) => match parse_max_age(s) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        errors.push(format!("[daemon.persist.stores.default] max_age: {e}"));
+                        MaxAge::Unlimited
+                    }
+                },
+                None => top_max_age.unwrap_or(MaxAge::Unlimited),
+            };
+            let dedupe = override_cfg
+                .and_then(|s| s.dedupe)
+                .or(persist.dedupe)
+                .unwrap_or(false);
+            stores.insert(
+                "default".to_string(),
+                ResolvedStoreConfig {
+                    name: "default".to_string(),
+                    path,
+                    max_rows,
+                    max_age,
+                    dedupe,
+                },
+            );
+        }
+
+        // Built-in "history" store: max_rows = 1000, max_age = 7d, dedupe = true, history.db
+        {
+            let override_cfg = persist.stores.get("history");
+            let default_history_age = MaxAge::Duration(Duration::from_secs(7 * 86_400));
+            let path = match override_cfg.and_then(|s| s.path.as_deref()) {
+                Some(p) => match home_relative(p) {
+                    Ok(expanded) => expanded,
+                    Err(e) => {
+                        errors.push(format!("[daemon.persist.stores.history] path: {e}"));
+                        cache_dir.join("history.db")
+                    }
+                },
+                None => cache_dir.join("history.db"),
+            };
+            let max_rows = override_cfg.and_then(|s| s.max_rows).unwrap_or(1000);
+            let max_age = match override_cfg.and_then(|s| s.max_age.as_deref()) {
+                Some(s) => match parse_max_age(s) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        errors.push(format!("[daemon.persist.stores.history] max_age: {e}"));
+                        default_history_age
+                    }
+                },
+                None => default_history_age,
+            };
+            let dedupe = override_cfg.and_then(|s| s.dedupe).unwrap_or(true);
+            stores.insert(
+                "history".to_string(),
+                ResolvedStoreConfig {
+                    name: "history".to_string(),
+                    path,
+                    max_rows,
+                    max_age,
+                    dedupe,
+                },
+            );
+        }
+
+        // User-defined named stores inherit top-level [daemon.persist] defaults.
+        for (name, cfg) in &persist.stores {
+            if name == "default" || name == "history" {
+                continue;
+            }
+            let path = match cfg.path.as_deref() {
+                Some(p) => match home_relative(p) {
+                    Ok(expanded) => expanded,
+                    Err(e) => {
+                        errors.push(format!("[daemon.persist.stores.{name}] path: {e}"));
+                        cache_dir.join(format!("{name}.db"))
+                    }
+                },
+                None => cache_dir.join(format!("{name}.db")),
+            };
+            let max_rows = cfg.max_rows.or(persist.max_rows).unwrap_or(1);
+            let max_age = match cfg.max_age.as_deref() {
+                Some(s) => match parse_max_age(s) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        errors.push(format!("[daemon.persist.stores.{name}] max_age: {e}"));
+                        MaxAge::Unlimited
+                    }
+                },
+                None => top_max_age.unwrap_or(MaxAge::Unlimited),
+            };
+            let dedupe = cfg.dedupe.or(persist.dedupe).unwrap_or(false);
+            stores.insert(
+                name.clone(),
+                ResolvedStoreConfig {
+                    name: name.clone(),
+                    path,
+                    max_rows,
+                    max_age,
+                    dedupe,
+                },
+            );
+        }
+
+        if let Some(default_name) = persist.default_store.as_deref()
+            && !stores.contains_key(default_name)
+        {
+            errors.push(format!(
+                "[daemon.persist] default_store: unknown store `{default_name}`"
+            ));
+        }
+
+        if errors.is_empty() {
+            Ok(stores)
+        } else {
+            Err(errors)
+        }
     }
 
     /// Keep persisted puts in [`Config::resolved_persist_path`], as `comb daemon` does.
@@ -1570,19 +1851,15 @@ impl Config {
         self.puts_file = Some(self.resolved_persist_path());
     }
 
-    /// The resolved path for the persistence store, honouring `[daemon.persist]
-    /// path` and defaulting to `puts.json` (for `json`) or `persist.db` (for
-    /// `sqlite`) in the cache directory.
+    /// The resolved path for the default persistence store (`persist.db` by
+    /// default, honouring `[daemon.persist]` and `[daemon.persist.stores.*]`).
     pub fn resolved_persist_path(&self) -> PathBuf {
-        if let Some(p) = self.daemon.persist.path.as_deref()
-            && let Ok(expanded) = home_relative(p)
+        if let Ok(stores) = self.resolved_persist_stores()
+            && let Some(store) = stores.get(self.default_persist_store_name())
         {
-            return expanded;
+            return store.path.clone();
         }
-        match self.daemon.persist.engine {
-            PersistEngine::Json => Self::puts_path(),
-            PersistEngine::Sqlite => Self::puts_path().with_file_name("persist.db"),
-        }
+        Self::persist_cache_dir().join("persist.db")
     }
 
     /// The file this daemon keeps persisted puts in, if any.
@@ -1906,5 +2183,144 @@ mod tests {
         let (_tmp, main, _conf_d) = config_dir();
         std::fs::write(&main, "[daemon]\nsocket_path = 3\n").unwrap();
         assert_eq!(Config::load_from(&main).errors().len(), 1);
+    }
+
+    // ── persist stores, max_age, and max_history_rows ────────────────────
+
+    #[test]
+    fn parse_max_age_supports_units_and_unlimited() {
+        assert_eq!(
+            parse_max_age("500ms"),
+            Ok(MaxAge::Duration(Duration::from_millis(500)))
+        );
+        assert_eq!(
+            parse_max_age("30s"),
+            Ok(MaxAge::Duration(Duration::from_secs(30)))
+        );
+        assert_eq!(
+            parse_max_age("5m"),
+            Ok(MaxAge::Duration(Duration::from_secs(300)))
+        );
+        assert_eq!(
+            parse_max_age("2h"),
+            Ok(MaxAge::Duration(Duration::from_secs(7200)))
+        );
+        assert_eq!(
+            parse_max_age("7d"),
+            Ok(MaxAge::Duration(Duration::from_secs(7 * 86_400)))
+        );
+        assert_eq!(
+            parse_max_age("2w"),
+            Ok(MaxAge::Duration(Duration::from_secs(14 * 86_400)))
+        );
+        assert_eq!(
+            parse_max_age("10y"),
+            Ok(MaxAge::Duration(Duration::from_secs(3650 * 86_400)))
+        );
+        assert_eq!(parse_max_age("unlimited"), Ok(MaxAge::Unlimited));
+        assert_eq!(parse_max_age("UNLIMITED"), Ok(MaxAge::Unlimited));
+
+        for bad in ["", "forever", "-1d", "5x", "1d2w", "1d1d", "abc"] {
+            assert!(parse_max_age(bad).is_err(), "expected Err for `{bad}`");
+        }
+    }
+
+    #[test]
+    fn resolved_persist_stores_provides_builtin_default_and_history() {
+        let cfg = Config::from_toml("[daemon.persist]\n");
+        assert!(cfg.errors().is_empty(), "{:?}", cfg.errors());
+        assert_eq!(cfg.default_persist_store_name(), "default");
+
+        let stores = cfg.resolved_persist_stores().expect("valid stores");
+        let default_store = stores.get("default").expect("builtin default store");
+        assert_eq!(default_store.name, "default");
+        assert_eq!(default_store.max_rows, 1);
+        assert_eq!(default_store.max_age, MaxAge::Unlimited);
+        assert!(!default_store.dedupe);
+        assert_eq!(
+            default_store.path.file_name().and_then(|n| n.to_str()),
+            Some("persist.db")
+        );
+
+        let history_store = stores.get("history").expect("builtin history store");
+        assert_eq!(history_store.name, "history");
+        assert_eq!(history_store.max_rows, 1000);
+        assert_eq!(
+            history_store.max_age,
+            MaxAge::Duration(Duration::from_secs(7 * 86_400))
+        );
+        assert!(history_store.dedupe);
+        assert_eq!(
+            history_store.path.file_name().and_then(|n| n.to_str()),
+            Some("history.db")
+        );
+    }
+
+    #[test]
+    fn resolved_persist_stores_merges_user_named_stores_and_rejects_bad_max_age() {
+        let cfg = Config::from_toml(
+            r#"
+[daemon.persist]
+max_rows = 250
+max_age = "2w"
+dedupe = true
+
+[daemon.persist.stores.metrics]
+path = "/tmp/custom-metrics.db"
+
+[daemon.persist.stores.audit]
+max_rows = 5000
+max_age = "unlimited"
+dedupe = false
+"#,
+        );
+        assert!(cfg.errors().is_empty(), "{:?}", cfg.errors());
+        let stores = cfg.resolved_persist_stores().expect("valid stores");
+
+        let metrics = stores.get("metrics").expect("metrics store");
+        assert_eq!(metrics.path, PathBuf::from("/tmp/custom-metrics.db"));
+        assert_eq!(metrics.max_rows, 250);
+        assert_eq!(
+            metrics.max_age,
+            MaxAge::Duration(Duration::from_secs(14 * 86_400))
+        );
+        assert!(metrics.dedupe);
+
+        let audit = stores.get("audit").expect("audit store");
+        assert_eq!(
+            audit.path.file_name().and_then(|n| n.to_str()),
+            Some("audit.db")
+        );
+        assert_eq!(audit.max_rows, 5000);
+        assert_eq!(audit.max_age, MaxAge::Unlimited);
+        assert!(!audit.dedupe);
+
+        let bad = Config::from_toml(
+            r#"
+[daemon.persist.stores.broken]
+max_age = "not-a-duration"
+"#,
+        );
+        assert!(
+            !bad.errors().is_empty(),
+            "expected config error for bad max_age"
+        );
+        assert!(
+            bad.errors()
+                .iter()
+                .any(|e| e.contains("max_age") && e.contains("broken")),
+            "unexpected errors: {:?}",
+            bad.errors()
+        );
+    }
+
+    #[test]
+    fn max_history_rows_limit_defaults_and_overrides() {
+        let default_cfg = Config::default();
+        assert_eq!(default_cfg.daemon().max_history_rows(), 10_000);
+
+        let custom_cfg = Config::from_toml("[daemon.limits]\nmax_history_rows = 2500\n");
+        assert!(custom_cfg.errors().is_empty(), "{:?}", custom_cfg.errors());
+        assert_eq!(custom_cfg.daemon().max_history_rows(), 2500);
     }
 }

@@ -228,7 +228,7 @@ impl PersistStore for SqlitePersistStore {
     }
 
     fn save_all(&self, entries: &[Persisted]) {
-        let res: Result<(), Box<dyn std::error::Error>> = (|| {
+        let write_once = || -> Result<(), Box<dyn std::error::Error>> {
             let mut conn = self.open_conn()?;
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM persisted_puts", [])?;
@@ -245,7 +245,16 @@ impl PersistStore for SqlitePersistStore {
             }
             tx.commit()?;
             Ok(())
-        })();
+        };
+        let res = match write_once() {
+            Ok(()) => Ok(()),
+            Err(_) if self.file.exists() => {
+                // If an existing file was corrupt, replace it with a fresh database.
+                let _ = std::fs::remove_file(&self.file);
+                write_once()
+            }
+            Err(e) => Err(e),
+        };
         if let Err(e) = res {
             warn!(
                 "could not write persisted sqlite {}: {e}",
@@ -274,18 +283,15 @@ impl PutStore {
     /// config schema ([`Persisted::migrated`]). The caller replays them
     /// through the put path, which records each again.
     pub fn open(file: PathBuf) -> (Self, Vec<Persisted>) {
-        Self::open_with(crate::config::PersistEngine::Json, file)
+        Self::open_backend(Box::new(JsonPersistStore::new(file)))
     }
 
-    /// Open a persistence store backed by `engine` (`json` or `sqlite`) at `file`.
-    pub fn open_with(
-        engine: crate::config::PersistEngine,
-        file: PathBuf,
-    ) -> (Self, Vec<Persisted>) {
-        let backend: Box<dyn PersistStore> = match engine {
-            crate::config::PersistEngine::Json => Box::new(JsonPersistStore::new(file)),
-            crate::config::PersistEngine::Sqlite => Box::new(SqlitePersistStore::new(file)),
-        };
+    /// Open a SQLite persistence store at `file`.
+    pub fn open_sqlite(file: PathBuf) -> (Self, Vec<Persisted>) {
+        Self::open_backend(Box::new(SqlitePersistStore::new(file)))
+    }
+
+    fn open_backend(backend: Box<dyn PersistStore>) -> (Self, Vec<Persisted>) {
         let entries = backend.load_all();
         let now = now_ms();
         let live = entries
@@ -500,20 +506,18 @@ mod tests {
             expires: Some(now - 10),
             ..entry("ns.dead", None)
         };
-        let (store, initial) =
-            PutStore::open_with(crate::config::PersistEngine::Sqlite, db.clone());
+        let (store, initial) = PutStore::open_sqlite(db.clone());
         assert!(initial.is_empty());
         store.record("ns.live", Some("/proj"), Some(live.clone()));
         store.record("ns.dead", None, Some(dead));
 
         // Reopen: expired entry is filtered out, live entry survives.
-        let (store2, loaded) =
-            PutStore::open_with(crate::config::PersistEngine::Sqlite, db.clone());
+        let (store2, loaded) = PutStore::open_sqlite(db.clone());
         assert_eq!(loaded, vec![live.clone()]);
         store2.record("ns.live", Some("/proj"), Some(live));
         store2.expire("ns.live", Some("/proj"));
 
-        let (_, after) = PutStore::open_with(crate::config::PersistEngine::Sqlite, db);
+        let (_, after) = PutStore::open_sqlite(db);
         assert!(after.is_empty());
     }
 }

@@ -428,7 +428,7 @@ impl Reader {
         for (key, value) in table {
             let min = match key.as_str() {
                 "max_read_bytes" | "max_request_bytes" | "max_http_bytes" => 1024,
-                "max_connections" | "max_glob_entries" => 1,
+                "max_connections" | "max_glob_entries" | "max_history_rows" => 1,
                 "template_fuel" => 1000,
                 _ => {
                     self.err(format!("unknown key '{key}' in [daemon.limits]"));

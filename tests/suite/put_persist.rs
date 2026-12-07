@@ -32,11 +32,15 @@ impl Home {
     }
 
     fn file(&self) -> PathBuf {
-        self.home.join(".cache/beachcomber/puts.json")
+        self.home.join(".cache/beachcomber/persist.db")
     }
 
     fn entries(&self) -> Vec<Value> {
-        serde_json::from_slice(&std::fs::read(self.file()).unwrap()).unwrap()
+        let store = beachcomber::persist::SqlitePersistStore::new(self.file());
+        beachcomber::persist::PersistStore::load_all(&store)
+            .into_iter()
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect()
     }
 }
 
@@ -82,20 +86,17 @@ fn a_persisted_ttl_put_comes_back_with_its_remaining_time_unless_it_expired() {
     }
     // The daemon is down: one entry's expiry passes, the other's is 100s away.
     let now = beachcomber::persist::now_ms();
-    let entries: Vec<Value> = h
-        .entries()
-        .into_iter()
-        .map(|mut e| {
-            let left: i64 = if e["key"] == "t.dead" {
-                -1_000
-            } else {
-                100_000
-            };
-            e["expires"] = json!(now as i64 + left);
-            e
-        })
-        .collect();
-    std::fs::write(h.file(), serde_json::to_vec(&entries).unwrap()).unwrap();
+    let store = beachcomber::persist::SqlitePersistStore::new(h.file());
+    let updated: Vec<beachcomber::persist::Persisted> =
+        beachcomber::persist::PersistStore::load_all(&store)
+            .into_iter()
+            .map(|mut e| {
+                let left: i64 = if e.key == "t.dead" { -1_000 } else { 100_000 };
+                e.expires = Some((now as i64 + left) as u64);
+                e
+            })
+            .collect();
+    beachcomber::persist::PersistStore::save_all(&store, &updated);
 
     let d = h.daemon();
     assert_eq!(get(&d, "t.dead", None), None);
@@ -175,7 +176,7 @@ fn a_corrupt_file_is_warned_about_ignored_and_replaced() {
     assert!(put.success());
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
-        text.contains("persisted puts") && text.contains("ignored"),
+        text.contains("persisted sqlite") && text.contains("ignored"),
         "{text}"
     );
     assert_eq!(
