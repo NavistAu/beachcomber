@@ -569,6 +569,21 @@ impl SqliteStore {
         self.with_write_conn(|conn| {
             let tx = conn.transaction()?;
 
+            // For `:persist`, writing a parent key tombstones any live child
+            // keys strictly below it at the same path — even if the parent's
+            // own value matches its previous row under `dedupe = true`.
+            if write.layer == "persist" {
+                Self::tombstone_persist_children(
+                    &tx,
+                    &write.key,
+                    path_str,
+                    recorded_i64,
+                    retain_until,
+                    write.schema,
+                    policy.max_rows,
+                )?;
+            }
+
             if policy.dedupe {
                 struct LatestRow {
                     data: Option<String>,
@@ -607,20 +622,6 @@ impl SqliteStore {
                     tx.commit()?;
                     return Ok(());
                 }
-            }
-
-            // For `:persist`, writing a parent key tombstones any live child
-            // keys strictly below it at the same path.
-            if write.layer == "persist" {
-                Self::tombstone_persist_children(
-                    &tx,
-                    &write.key,
-                    path_str,
-                    recorded_i64,
-                    retain_until,
-                    write.schema,
-                    policy.max_rows,
-                )?;
             }
 
             tx.execute(
@@ -799,7 +800,7 @@ impl SqliteStore {
                 continue;
             };
             if deleted != 0 {
-                return None;
+                continue;
             }
             if let Some(exp) = expires
                 && exp <= now_i64
@@ -2046,5 +2047,119 @@ mod tests {
                 value: serde_json::json!("main"),
             }]
         );
+    }
+
+    #[test]
+    fn query_latest_falls_back_to_ancestor_after_child_tombstone() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("persist.db");
+        let stores = stores_map(vec![test_store_cfg(
+            "default",
+            db,
+            10,
+            MaxAge::Unlimited,
+            false,
+        )]);
+        let mgr = PersistManager::open(&stores, "default", None);
+
+        mgr.write_at(
+            None,
+            RecordWrite {
+                key: "note.msg".into(),
+                path: Some("/repo".into()),
+                layer: "persist".into(),
+                source_name: String::new(),
+                data: Some(serde_json::json!("ancestor")),
+                meta: None,
+                expires: None,
+                schema: 2,
+            },
+            None,
+            1_000,
+        );
+        mgr.write_at(
+            None,
+            RecordWrite {
+                key: "note.msg".into(),
+                path: Some("/repo/sub".into()),
+                layer: "persist".into(),
+                source_name: String::new(),
+                data: Some(serde_json::json!("child")),
+                meta: None,
+                expires: None,
+                schema: 2,
+            },
+            None,
+            2_000,
+        );
+        assert_eq!(
+            mgr.query_latest(None, "persist", "note.msg", Some("/repo/sub")),
+            Some((serde_json::json!("child"), 2_000))
+        );
+
+        // Removing the child override should fall back to the live ancestor.
+        mgr.remove(None, "persist", "note.msg", Some("/repo/sub"));
+        assert_eq!(
+            mgr.query_latest(None, "persist", "note.msg", Some("/repo/sub")),
+            Some((serde_json::json!("ancestor"), 1_000))
+        );
+
+        // Removing the ancestor too leaves no live value along the walk.
+        mgr.remove(None, "persist", "note.msg", Some("/repo"));
+        assert_eq!(
+            mgr.query_latest(None, "persist", "note.msg", Some("/repo/sub")),
+            None
+        );
+    }
+
+    #[test]
+    fn dedupe_still_tombstones_persist_children_when_parent_value_unchanged() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("persist.db");
+        let stores = stores_map(vec![test_store_cfg(
+            "default",
+            db,
+            10,
+            MaxAge::Unlimited,
+            true,
+        )]);
+        let mgr = PersistManager::open(&stores, "default", None);
+
+        let parent = RecordWrite {
+            key: "ns".into(),
+            path: None,
+            layer: "persist".into(),
+            source_name: String::new(),
+            data: Some(serde_json::json!({"a": 1})),
+            meta: None,
+            expires: None,
+            schema: 2,
+        };
+        mgr.write_at(None, parent.clone(), None, 1_000);
+        mgr.write_at(
+            None,
+            RecordWrite {
+                key: "ns.a".into(),
+                path: None,
+                layer: "persist".into(),
+                source_name: String::new(),
+                data: Some(serde_json::json!(99)),
+                meta: None,
+                expires: None,
+                schema: 2,
+            },
+            None,
+            2_000,
+        );
+
+        // Re-writing parent `ns` with the exact same value under `dedupe = true`
+        // must still tombstone the child `ns.a`.
+        mgr.write_at(None, parent, None, 3_000);
+
+        assert_eq!(mgr.query_latest(None, "persist", "ns.a", None), None);
+        let overlays = mgr.load_all_overlays();
+        assert_eq!(overlays.len(), 1);
+        assert_eq!(overlays[0].key, "ns");
+        assert_eq!(overlays[0].data, serde_json::json!({"a": 1}));
     }
 }
