@@ -74,12 +74,21 @@ data = "{{ _.sql(_.secret('dsn'), 'SELECT state, count(*) AS n FROM jobs WHERE e
 result.rows = "{{ data }}"
 return = "{{ result | poll('30s') }}"
 ```
-For local SQLite databases, pair `_.sql('sqlite:///path/to/db.sqlite', ...)` with `watch('/path/to/db.sqlite')` (and `-wal`) instead of polling. `opts` accepts `timeout` (default `3s`) and `max_rows` (default `500`).
+For local SQLite databases, pair `_.sql('sqlite:///path/to/db.sqlite', ...)` with `watch('/path/to/db.sqlite')` (and `-wal`) instead of polling. `opts` accepts `timeout` (default `3s`) and `max_rows` (default `500`). To query a named persist store directly (read-only), pass `"store:<name>"` as the DSN (e.g. `_.sql('store:history', ...)`).
+
+### Persisting Sources, Memos & Historical Queries (`| persist(...)`, `_.history(...)`)
+
+- **Source persistence:** Pipe individual `result.<field>` expressions through `| persist(store?, max_rows?, max_age?, dedupe?)` (e.g. `result.percent = "{{ data.percent | persist('history', max_age='10y', max_rows=0) }}"`), or set `persist = true | "<store>"` / `[daemon.providers.<p>.sources.<s>.persist]` (`store`, `max_rows`, `max_age`, `dedupe`, `fields`, `exclude`).
+- **Memo persistence & composable pseudo-rollups:** Combine `| cache(...) | persist(...)` on client templates (`persist()` requires `cache()`). Place a stable gate before `_.history(...)` so warm reads never touch SQLite:
+  ```toml
+  template.stars_delta_1d = "{%- set _gate = 'github.stars_delta_1d' | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) -%}{{ _.history('github.stars', since='24h') | delta }}"
+  ```
+- **Querying & aggregating history:** `_.history(key, limit=50, since=none, until=none, store=none, layer=none)` returns newest-first `[{at, value}, ...]`. Pipe into series filters `values` (feeds `_.spark()`), `avg`, `delta`, or `rate(per='1h')`.
 
 ### Scoped Secrets: `_.secret('<name>')`
 
 Never hardcode credentials in TOML or rely on `[daemon] env_file` for secrets. `_.secret(name)` resolves credentials scoped strictly to `(provider, source, name)` then `(provider, *, name)`:
-- Never stored in `:comb`/`:eval` caches or disk persistence (`puts.json`/`persist.db`).
+- Never stored in `:comb`/`:eval` caches or disk persistence (`persist.db`/`history.db`).
 - Never placed in `std::env` or inherited by `_.exec()` subprocesses.
 - Automatically redacted from daemon logs, error messages, and `comb get -vv`.
 - Configured under `[daemon.secrets]` using one of four backends:
@@ -102,5 +111,5 @@ template.git = "{{ git.branch }}{% if git.dirty %}*{% endif %}"
 
 A `.comb.toml` in any directory configures `[client.providers.*]` and `[daemon.providers.<p>.sources.<s>]` for that directory and below (nearest file wins; watched automatically).
 - **Safe reads work untrusted:** providers, `env`, `_.read`, `_.lup`, `_.glob`, `which`, `pgrep`, local `'port' | listening`.
-- **Acting calls require explicit user trust:** `_.exec()`, `_.execa()`, `_.url()`, `_.plugin()`, `_.secret()`, and remote `'host:port' | listening` fail until the user runs `comb trust <path>`.
+- **Acting calls require explicit user trust:** `_.exec()`, `_.execa()`, `_.url()`, `_.plugin()`, `_.secret()`, `_.sql()`, writing to persist stores, and remote `'host:port' | listening` fail until the user runs `comb trust <path>`.
 - Always validate edits with `comb check config` (the daemon watches config files and reloads automatically).

@@ -453,13 +453,26 @@ comb p myapp.deploy.count 3                                # any node, any JSON 
 comb p myapp '{"status":"healthy"}' --ttl 30s              # live 30s, stale 30s more, gone at about 60s
 comb p myapp '{"status":"building"}' --path ~/project      # a directory instead of the cwd
 comb p myapp '{"status":"ok"}' --global                    # the global entry ($HOME)
-comb persist myapp '{"status":"ok"}' --global              # survive daemon restarts (backed by [daemon.persist])
+comb persist myapp '{"status":"ok"}' --global              # survive daemon restarts (default store)
+comb persist deploy.latency '42' --store history           # append to named history store
 echo '{"status":"ok"}' | comb p myapp -                    # read JSON from stdin (1 MB / 1s bound)
 comb p myapp:final.status '"maintenance"'                  # hard override bypassing :eval and :comb
 comb p myapp:template.greeting '"hello {{ env.USER }}"'    # a template — comb g myapp.greeting renders it
 comb rm myapp                                              # remove both :put and :persist at cwd
 comb rm myapp:put                                          # remove only ephemeral :put (reveals :persist)
+comb rm deploy.latency --store history                     # remove/tombstone in a specific persist store
 comb rm myapp:eval:memo.greeting                           # evict cached template memo
+```
+
+### `comb history <key> [path]`
+
+Query persisted historical samples for a key from SQLite (newest-first, default 50, up to `[daemon.limits] max_history_rows`). Supports all `-f` formats and format suffixes (`comb history.j`).
+
+```sh
+comb history battery.percent                               # recent persisted samples
+comb history battery.percent --since 24h --limit 200       # windowed query
+comb history.j deploy.latency --store history              # JSON array of {at, value}
+comb history github.stars_delta_1d --layer eval:memo       # target a specific layer
 ```
 
 > Acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, `_.secret`, `_.sql`, remote `listening`) written via `comb put`/`comb persist` to `:template`/`:macro`, or data `put`s read by acting templates, are untrusted: a prior trusted template/value continues running with a stderr warning (or fails if none exists).
@@ -618,7 +631,7 @@ The suffix is appended to the command (`g`, `w`, `s`) with a dot separator. It a
 A bare key `foo.bar` resolves `foo:final.bar` through a hierarchical facet cascade:
 
 ```text
-:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source ) )
+:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source > :latest ) )
 ```
 
 Nothing merges implicitly across stages: a layer's value replaces the one below it at its node, and `null` means absent, never `""`. Value facets (`:final`, `:eval*`, `:comb*`) always return values; code facets (`:template*`, `:macro`) always return template source text. Removing a layer exposes the one below at once. Each stage or tier is addressable via chained `:` facets:
@@ -630,9 +643,11 @@ Nothing merges implicitly across stages: a layer's value replaces the one below 
 | `kubecontext:memo.context` (`:eval:memo`) | the cached value a template leaf's `\| cache()` stored (multi-hash LRU of up to 8 hashes; evict with `comb rm`) |
 | `git:template.branch` (`:template:put`, `:template:persist`, `:template:config`) | the template text, unrendered |
 | `scanline:macro.rate` (`:template._.macro.*`) | a macro library's text, imported by client templates (`[client.providers.<p>] macro.<name>`) |
-| `git:comb.branch` | the daemon data stage (`:put > :persist > :source`) |
+| `git:comb.branch` | the daemon data stage (`:put > :persist > :source > :latest`) |
 | `git:put.branch` / `git:persist.branch` | what `comb put` / `comb persist` stored under `:comb` |
 | `git:source.branch` | what the Source computed, even where a `put` or `persist` hides it (read-only) |
+| `battery:latest.percent` (`:comb:latest`) | the latest persisted record from SQLite on cold start / eviction, type-uniform with `:source` (read-only) |
+| `battery:history.percent` (or `<layer>:history`) | newest-first `[{at, value}, ...]` series pulled on demand from SQLite (default 50, read-only) |
 | `git:cache.branch` (or `<layer>:cache`) | the daemon's metadata about `git.branch` (or a specific layer) |
 
 `git:cache` mirrors `git`: a leaf answers with an object, a whole node answers with the tree of its leaves' answers.
@@ -724,10 +739,23 @@ timeout = "10s"
 # max_glob_entries = 10000       # paths returned by a single glob call (≥ 1)
 # template_fuel = 500000         # MiniJinja execution fuel cap per render (≥ 1000)
 # max_http_bytes = 10485760      # HTTP response body cap for _.url() in bytes (≥ 1024)
+# max_history_rows = 10000       # hard row cap for history queries (≥ 1)
 
-# [daemon.persist]
-# engine = "json"                # "json" (default, puts.json) or "sqlite" (WAL-mode persist.db)
-# path = "~/.local/state/beachcomber/persist.db"
+# [daemon.persist]               # bundled SQLite (WAL mode); legacy puts.json auto-migrated
+# default_store = "default"
+# max_age = "7d"                 # default retention for history stores (ms/s/m/h/d/w/y or "unlimited")
+# max_rows = 1000                # per-(key, path, layer) cap (0 = unlimited)
+# dedupe = true                  # insert only when value changes
+#
+# [daemon.persist.stores.default]
+# path = "~/.cache/beachcomber/persist.db"
+# max_rows = 1                   # single-value KV semantics
+#
+# [daemon.persist.stores.history]
+# path = "~/.cache/beachcomber/history.db"
+# max_rows = 1000
+# max_age = "7d"
+# dedupe = true
 
 # [daemon.secrets]
 # env_prefix = "COMB_SECRET_"    # harvested & scrubbed from std::env at startup
@@ -825,6 +853,7 @@ return = "{{ result | poll('86400s') }}"
 | `max_glob_entries` | integer (≥ 1) | `10000` | Maximum paths returned by a single `glob` call |
 | `template_fuel` | integer (≥ 1000) | `500000` | MiniJinja execution fuel cap per template render |
 | `max_http_bytes` | integer (≥ 1024) | `10485760` (10 MiB) | Maximum HTTP response body size for `_.url()` |
+| `max_history_rows` | integer (≥ 1) | `10000` | Hard row limit for `comb history`, `:history`, and `_.history()` queries |
 
 **`[daemon.providers.<name>] enabled`** switches a provider (or an individual Source under `[daemon.providers.<name>.sources.<source>]`) on or off. Set `enabled = false` to disable statically, or use a polled check table (`enabled.template = "{{ 'docker' | which }}"`, `enabled.poll = "30s"`) that renders `none`/`false`/`0`/empty to disable without restarting the daemon. When disabled, a `get` is a miss, Sources are not run, polled, watched, or refreshed (`comb refresh <name>` returns `nothing to refresh: <name> is disabled`), and a later layer may override it back to `enabled = true`.
 
@@ -843,7 +872,7 @@ return = "{{ result | poll('86400s') }}"
 
 A `data` line, and a provider's `result` and `return` lines, may call a Source (`daemon.providers.<provider>.sources.<source>()`; a Source also calls a sibling, `sources.<source>()`), as in `return = "{{ result | merge(daemon.providers.gitstats.sources.repo()) | facet('template', template) }}"`. A call gives the called Source's stored record as a read from the same directory would find it. A Source with nothing stored is run inline, once, by the read or refresh that needs it, and is kept warm while it is called; its own failure is the caller's miss. Sources that call each other in a ring are a load error; were one run anyway, it fails the read with `sources: <p>.<s> calls itself`.
 
-**The engine.** A Source's lines can call `exec` (a string under `sh -c`, or a list as argv), `execa`, `url`, `plugin` (on `[daemon.plugin] path`), `secret` (scoped per provider/source via `[daemon.secrets]`), `sql` (read-only SQLite, Postgres, and MySQL/MariaDB with `?` placeholders), `read`, `stat`, `lup`, `fromjson` (including `fromjson(strict=false)`), `fromini`, `merge`, `map` over objects, `pluck`, `dirname`, `tojson`, and native read-only checks `_.os`, `_.net`, `which`, `pgrep`, and `listening`; the full table is in the [configuration reference](https://beachcomber.sh/docs/reference/configuration-reference#the-engine--what-a-sources-lines-can-call). **Decay is data**: `[daemon.providers._.cache._] decay = 4` ships in `defaults/00-comb.toml`, and `[daemon.providers.<p>.cache._] decay = N` or `comb put '<p>:cache._.decay' N` sets it for one provider (1 to 16). **An edit under `providers` reloads in place**; only the bare `[daemon]`/`[client]` keys (including `[daemon.limits]`) restart the daemon.
+**The engine.** A Source's lines can call `exec` (a string under `sh -c`, or a list as argv), `execa`, `url`, `plugin` (on `[daemon.plugin] path`), `secret` (scoped per provider/source via `[daemon.secrets]`), `sql` (read-only SQLite, Postgres, and MySQL/MariaDB with `?` placeholders, plus `"store:<name>"` for named persist stores), `history` (`_.history(key, limit=50, since=none, until=none, store=none, layer=none)` with series filters `values`, `avg`, `delta`, `rate(per='1h')`), `persist` (`| persist(store?, max_rows?, max_age?, dedupe?)` on Source `result.<field>` or memoised client templates with `| cache(...)`), `read`, `stat`, `lup`, `fromjson` (including `fromjson(strict=false)`), `fromini`, `merge`, `map` over objects, `pluck`, `dirname`, `tojson`, and native read-only checks `_.os`, `_.net`, `which`, `pgrep`, and `listening`; the full table is in the [configuration reference](https://beachcomber.sh/docs/reference/configuration-reference#the-engine--what-a-sources-lines-can-call). **Decay is data**: `[daemon.providers._.cache._] decay = 4` ships in `defaults/00-comb.toml`, and `[daemon.providers.<p>.cache._] decay = N` or `comb put '<p>:cache._.decay' N` sets it for one provider (1 to 16). **An edit under `providers` reloads in place**; only the bare `[daemon]`/`[client]` keys (including `[daemon.limits]`) restart the daemon.
 
 A table named `_` (`[daemon.providers.<name>.sources._]`, `[daemon.providers._.sources._]`) is a prototype: the defaults for every Source below it, never a Source itself. Prototypes apply to config Sources, and to a built-in Source's `return` only through `| super`: a built-in with no `return` of its own keeps its Rust schedule.
 
@@ -867,7 +896,7 @@ beachcomber ships 16 providers organized by category, plus template-backed names
 | `user` | none | `name` (string), `uid` (int) | poll 10m | 395 ns |
 | `load` | none | `one` (float), `five` (float), `fifteen` (float) | poll 10s | 550 ns |
 | `uptime` | none | `seconds` (int), `days` (int), `hours` (int), `minutes` (int) | poll 60s | 660 ns |
-| `battery` | none | `percent` (int), `charging` (bool), `time_remaining_secs` (int), `status` (string), `status_raw` (string, Linux) | poll 30s | 6 ms |
+| `battery` | none | `percent` (int), `charging` (bool), `time_remaining_secs` (int), `status` (string), `status_raw` (string, Linux), `trend` (string), `rate_per_hour` (float), `estimated_remaining_secs` (int) | poll 30s (`percent`/`charging`/`status` persisted 10y to `history`) | 6 ms |
 | `network` | none | `interface` (string), `ip` (string), `ipv6` (string), `vpn_active` (bool), `vpn_name` (string), `ssid` (string), `online` (bool) | poll 10s | 2 ms |
 | `sudo` | none | `active` (bool) | poll 30s | < 1 µs |
 | `uname` | none | `sysname` (string), `release` (string), `version` (string), `machine` (string) | poll 1h | < 1 µs |
@@ -888,7 +917,7 @@ beachcomber ships 16 providers organized by category, plus template-backed names
 }
 ```
 
-> **Platform note:** `time_remaining_secs` is absent when there is no estimate — a full battery, or the platform giving none (macOS `pmset`; on Linux the driver's own estimate, else the energy or charge over the rate in sysfs). The `status` field reports the battery state: `"charging"`, `"discharging"`, `"charged"`, `"calculating"` or `"unknown"`; on Linux `status_raw` is the kernel's own word. A machine with no battery has no `battery` fields.
+> **Platform note:** `time_remaining_secs` is absent when there is no estimate — a full battery, or the platform giving none (macOS `pmset`; on Linux the driver's own estimate, else the energy or charge over the rate in sysfs). The `status` field reports the battery state: `"charging"`, `"discharging"`, `"charged"`, `"calculating"` or `"unknown"`; on Linux `status_raw` is the kernel's own word. Core fields (`percent`, `charging`, `status`) persist to the `history` store for 10 years, powering the client template fields `trend` (`"charging"`/`"discharging"`/`"holding"`), `rate_per_hour`, and `estimated_remaining_secs` (falling back to the historical rate when the OS gives no estimate). A machine with no battery has no `battery` fields. An opt-in `github` provider (`defaults/github.toml`, `enabled = false` by default) also ships as a composable pseudo-rollup example: polling `github.stars` hourly (retained 7d) and persisting 24h-memoised `stars_delta_1d`, `stars_delta_7d`, and `stars_delta_30d` snapshots for 1 year.
 
 ```json
 // comb g.j network

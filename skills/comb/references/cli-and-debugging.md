@@ -6,8 +6,9 @@
 |---|---|---|
 | `comb get <key>...` | `comb g` | Read one or more keys or whole namespaces |
 | `comb put <key> <json>` | `comb p` | Write ephemeral value/template (`:put` tier) |
-| `comb persist <key> <json>` | — | Write durable value/template (`:persist` tier, survives restarts) |
-| `comb rm <key>` | — | Remove user overlays or evict `:eval:memo` |
+| `comb persist <key> <json>` | — | Write durable value/template (`:persist` tier, optional `--store <name>`) |
+| `comb rm <key>` | — | Remove user overlays (optional `--store <name>`) or evict `:eval:memo` |
+| `comb history <key>` | — | Query persisted history from SQLite (`--limit`, `--since`, `--until`, `--store`, `--layer`, `-f`/suffixes) |
 | `comb eval <template>` | `comb e` | Render an ad-hoc Jinja template over any keys in one request |
 | `comb watch <key>` | `comb w` | Stream values on change until Ctrl-C |
 | `comb refresh <key>` | `comb r` | Trigger recomputation of daemon Sources for `<key>` |
@@ -58,19 +59,29 @@ comb g -f '{{ branch }}{% if dirty %}*{% endif %}' git
 
 ## Writing and Removing (`put`, `persist`, `rm`)
 
-- Both `comb put` and `comb persist` accept `--ttl <duration>`, `-p <path>`, and `--global`.
+- Both `comb put` and `comb persist` accept `--ttl <duration>`, `-p <path>`, and `--global`. `comb persist` and `comb rm` also accept `--store <name>` to target a named SQLite store (e.g. `--store history`).
 - `put` writes `:put` (ephemeral, daemon lifetime or TTL) and **never** deletes `:persist`; it shadows `:persist` while live.
-- `persist` writes `:persist` (survives daemon restarts).
+- `persist` writes `:persist` (survives daemon restarts; defaults to `[daemon.persist] default_store`, i.e. `default`).
 - `comb rm <layer-address>` removes only what is addressed:
   ```sh
   comb rm tools.prompt                 # clears :comb:put + :comb:persist at cwd
   comb rm tools:comb:put.prompt        # clears only ephemeral :comb:put (shorthand: tools:put.prompt)
   comb rm tools:comb:persist.prompt    # clears only :comb:persist (shorthand: tools:persist.prompt)
+  comb rm deploy.latency --store history  # tombstones in a specific persist store
   comb rm tools:final.prompt           # clears :final:put + :final:persist
   comb rm tools:template.prompt        # clears :template:put + :template:persist
   comb rm tools:eval:memo.prompt       # evicts cached render (shorthand: tools:memo.prompt)
   ```
-- Attempting `comb rm` on read-only layers (`:comb:source`, `:template:config`, `:eval:live`) is refused.
+- Attempting `comb rm` on read-only layers (`:comb:source`, `:comb:latest`, `:history`, `:template:config`, `:eval:live`) is refused.
+
+## Querying History (`comb history`)
+
+```sh
+comb history battery.percent                               # last 50 persisted samples (newest-first)
+comb history battery.percent --since 24h --limit 200       # windowed query
+comb history.j deploy.latency --store history              # JSON [{at, value}, ...]
+comb history github.stars_delta_1d --layer eval:memo       # filter to a specific persisted layer
+```
 
 ## Debugging Workflow
 
@@ -94,7 +105,8 @@ tools.prompt  (:final)                                       🦀 1.95
 └─ tools:comb.prompt                 (daemon stage)          —
    ├─ tools:comb:put.prompt          —
    ├─ tools:comb:persist.prompt      —
-   └─ tools:comb:source.prompt       —
+   ├─ tools:comb:source.prompt       —
+   └─ tools:comb:latest.prompt       —
 ```
 Every row prints a canonical address you can pass directly to `comb get` or `comb rm`. `-v` shows a compact summary including project-file trust warnings.
 

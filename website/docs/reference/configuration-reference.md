@@ -179,6 +179,7 @@ Resource and safety caps applied by the daemon and template engine:
 | `max_glob_entries` | integer (≥ 1) | `10000` | Maximum paths returned by a single `glob` call |
 | `template_fuel` | integer (≥ 1000) | `500000` | MiniJinja execution fuel cap per template render |
 | `max_http_bytes` | integer (bytes, ≥ 1024) | `10485760` (10 MiB) | Maximum HTTP response body size for `_.url()` |
+| `max_history_rows` | integer (≥ 1) | `10000` | Hard row limit for `comb history`, `:history`, and `_.history()` queries |
 
 ```toml
 [daemon.limits]
@@ -186,19 +187,46 @@ max_read_bytes = 8388608
 template_fuel = 1000000
 ```
 
-## `[daemon.persist]`
+## `[daemon.persist]` and `[daemon.persist.stores.<name>]`
 
-Storage engine for durable entries written by `comb persist`:
+Persistence is backed exclusively by **bundled SQLite** (`rusqlite`, WAL mode, zero external runtime dependencies). On first startup, any legacy `~/.cache/beachcomber/puts.json` (or early-0.12 `persisted_puts` table) is automatically migrated into the `records` table of `persist.db`.
+
+Top-level `[daemon.persist]` sets global defaults:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `engine` | `"json"` or `"sqlite"` | `"json"` | `"json"` writes atomically to `puts.json`; `"sqlite"` uses a WAL-mode SQLite database |
-| `path` | path (`~/` expanded) | `$XDG_CACHE_HOME/beachcomber/puts.json` (`json`) or `$XDG_STATE_HOME/beachcomber/persist.db` (`sqlite`) | Override storage file path |
+| `path` | path (`~/` expanded) | `$XDG_CACHE_HOME/beachcomber/persist.db` | Optional path override for the `default` store |
+| `default_store` | string | `"default"` | Store targeted by `comb persist` and `\| persist()` when no store name is given |
+| `max_rows` | integer (`0` = unlimited) | `1000` | Default per-`(key, path, layer)` row cap for history stores |
+| `max_age` | duration (`ms`/`s`/`m`/`h`/`d`/`w`/`y`) or `"unlimited"` | `"7d"` | Default age retention for history stores |
+| `dedupe` | bool | `true` | Insert only when the value differs from the previous row |
+
+Named stores live under `[daemon.persist.stores.<name>]` and each accept `path`, `max_rows`, `max_age`, and `dedupe`. Two built-in stores are always defined unless overridden:
+
+- **`default`** (`<cache_dir>/persist.db`, `max_rows = 1`): single-value KV store backing `comb persist` (unless `--store` is set) and warm-start `\| persist()`.
+- **`history`** (`<cache_dir>/history.db`, `max_rows = 1000`, `max_age = "7d"`, `dedupe = true`): rolling append store used by shipped history-enabled Sources (such as `battery`) and available to any Source, memoised template, or `comb persist --store history`.
+
+Retention enforces both `max_rows` (when `> 0`) and `max_age` (when not `"unlimited"`), while **always preserving the single latest non-deleted row** per `(layer, key, path, source_name)` past `max_age` (unless expired by an explicit `--ttl`), so `:comb:latest` is never wiped for infrequently changing Sources.
 
 ```toml
 [daemon.persist]
-engine = "sqlite"
+default_store = "default"
+max_age = "7d"
+max_rows = 1000
+dedupe = true
+
+[daemon.persist.stores.default]
+path = "~/.cache/beachcomber/persist.db"
+max_rows = 1
+
+[daemon.persist.stores.history]
+path = "~/.cache/beachcomber/history.db"
+max_rows = 1000
+max_age = "7d"
+dedupe = true
 ```
+
+Sources opt into persistence either per-field with `\| persist(store?, max_rows?, max_age?, dedupe?)` on `result.<field>`, or at the Source level via `persist = true | "<store>"` (or a `[daemon.providers.<p>.sources.<s>.persist]` table supporting `store`, `max_rows`, `max_age`, `dedupe`, `fields`, and `exclude`). Setting `persist = false` disables inherited persistence from `sources._`. Untrusted `.comb.toml` files cannot write to persist stores or call `_.sql("store:<name>", ...)`.
 
 ## `[daemon.secrets]`
 

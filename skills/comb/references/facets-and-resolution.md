@@ -5,7 +5,7 @@
 Every key resolves through a strict hierarchy separating **values** (`:final`, `:eval*`, `:comb*`) from **template code** (`:template*`):
 
 ```text
-:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source ) )
+:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source > :latest ) )
 ```
 
 Expanded tree:
@@ -21,7 +21,8 @@ Value facets (always return values):
   └── :comb                             daemon data stage (matches `comb.<p>` in templates)
       ├── :comb:put                     ephemeral value (daemon lifetime or TTL)
       ├── :comb:persist                 persisted value (survives daemon restarts)
-      └── :comb:source                  daemon Source records
+      ├── :comb:source                  daemon Source records
+      └── :comb:latest                  latest persisted record from SQLite (cold-start fallback)
 
 Code facets (always return template source strings; feed :eval:live):
   :template                             winning template string (:put > :persist > :config)
@@ -45,17 +46,19 @@ Code facets (always return template source strings; feed :eval:live):
 | `p:comb:put.k` | `p:put.k` | value | Ephemeral user value |
 | `p:comb:persist.k` | `p:persist.k` | value | Persisted user value |
 | `p:comb:source.k` | `p:source.k` | value | Daemon Source output |
+| `p:comb:latest.k` | `p:latest.k` | value | Latest persisted SQLite record on cold miss (read-only, type-uniform) |
 | `p:template.k` | *(already short)* | code | Winning template string (`:put > :persist > :config`) |
 | `p:template:put.k` | — | code | Ephemeral template override |
 | `p:template:persist.k` | — | code | Persisted template override |
 | `p:template:config.k` | — | code | Config-defined template |
+| `p:<stage>:<layer>:history.k` | `p:history.k` | series | Newest-first `[{at, value}, ...]` pulled on demand from SQLite (default 50, read-only) |
 | `p:<stage>:<layer>:cache.k` | `p:cache.k` | metadata | Cache metadata/policy for that layer |
 
 ## Resolution Rules
 
 1. **`:final`** checks `:final:put > :final:persist`. If neither is present, it evaluates `:eval`. If `:eval` produces no value (no template exists, a multi-tag template renders blank, or a rendered ancestor object lacks the requested leaf), resolution falls through to `:comb`.
 2. **`:eval`** resolves `:eval:memo > :eval:live`. First `:template` picks the active template string (`:put > :persist > :config`). If `:eval:memo` is fresh and matches the active template text and input dependency hash, `:eval` returns it; otherwise `:eval:live` renders the template against `comb.*`, `env.*`, and macros.
-3. **`:comb`** resolves `:comb:put > :comb:persist > :comb:source`, applying any provider-level daemon `result`/`return` transform at the `:comb` boundary.
+3. **`:comb`** resolves `:comb:put > :comb:persist > :comb:source > :comb:latest`, applying any provider-level daemon `result`/`return` transform at the `:comb` boundary. `:comb:latest` is queried from SQLite only on a cold miss (restart, eviction, or failed initial run), keeping warm reads SQLite-free.
 4. **Bare stage names** always return their own branch's resolved result (`p.k`, `p:eval.k`, `p:comb.k`, `p:template.k`).
 
 ### Forcing a Static Value Over a Templated Key
@@ -98,9 +101,10 @@ Within each leaf layer (`put`, `persist`, `config`, `source`), **nearest directo
 - Cascade operates per leaf field: if `~/proj` sets `team.name` and `~` sets `team.channel`, reading `team` in `~/proj` merges both.
 - Sources with `| nearest` in `return` stop upward fallback at the nearest matching `root` (used by `git` so nested repos never inherit an outer repo's branch).
 
-## Persistence Backends (`[daemon.persist]`)
+## Named SQLite Persist Stores (`[daemon.persist]`)
 
-Persisted tiers (`:comb:persist`, `:template:persist`, `:final:persist`) are stored via `[daemon.persist]`:
-- `json` *(default)*: human-readable JSON file (e.g. `~/.cache/beachcomber/puts.json`).
-- `sqlite`: local SQLite database (e.g. `~/.cache/beachcomber/persist.db`) with atomic per-key writes.
-- Point `path` at `$XDG_RUNTIME_DIR` (Linux) or `/tmp`/`$TMPDIR` (macOS) for persistence across daemon restarts that clears on reboot.
+Persistence is backed exclusively by bundled SQLite (`rusqlite`, WAL mode; legacy `puts.json` auto-migrates on first startup) under `[daemon.persist.stores.<name>]`:
+- **`default`** (`~/.cache/beachcomber/persist.db`, `max_rows = 1`): single-value KV store backing `comb persist` and warm-start `| persist()`.
+- **`history`** (`~/.cache/beachcomber/history.db`, `max_rows = 1000`, `max_age = "7d"`, `dedupe = true`): rolling append store for historical Sources (`battery`), memoised templates, and `comb persist --store history`.
+- Unified retention: `max_rows` (`0` = unlimited), `max_age` (`ms`/`s`/`m`/`h`/`d`/`w`/`y` or `"unlimited"`), and `dedupe` (default `true`). Periodic pruning always keeps at least 1 latest non-deleted row past `max_age` (unless expired by explicit `--ttl`) so `:comb:latest` is never wiped.
+- Point a store's `path` at `$XDG_RUNTIME_DIR` (Linux) or `/tmp`/`$TMPDIR` (macOS) for persistence across daemon restarts that clears on reboot.

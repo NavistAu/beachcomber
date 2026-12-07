@@ -80,7 +80,7 @@ A key is a **head** and an **address** below it. The head is `<provider>` or a f
 - `[n]` — an array index, the same segment as `.n`: `p.list[0]` is `p.list.0`; a negative index counts from the end (`p.list[-1]`, `p.list.-1`);
 - `['…']` or `["…"]` — a quoted segment, where a backslash escapes only the quote and the backslash: `mise['go:golang.org/x/tools/gopls']`.
 
-Only a colon in the head names a facet; below it a colon is an ordinary character, so `git.branch:age` is an ordinary miss. Facets form a closed hierarchical set — `:final`, `:eval`, `:comb`, `:template`, `:macro`, `:memo`, `:put`, `:persist`, `:source`, `:cache`, and chained layer addresses (`:final:put`, `:final:persist`, `:eval:memo`, `:eval:live`, `:template:put`, `:template:persist`, `:template:config`, `:comb:put`, `:comb:persist`, `:comb:source`, plus `:cache` as a per-layer metadata suffix) — and any unknown facet name or empty provider before the colon is `invalid facet key: <head> (…)`, on every op. Anything else the grammar cannot read is `invalid key: <key>`: an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, an index that is not a canonical decimal (`[01]`).
+Only a colon in the head names a facet; below it a colon is an ordinary character, so `git.branch:age` is an ordinary miss. Facets form a closed hierarchical set — `:final`, `:eval`, `:comb`, `:template`, `:macro`, `:memo`, `:put`, `:persist`, `:source`, `:latest`, `:history`, `:cache`, and chained layer addresses (`:final:put`, `:final:persist`, `:eval:memo`, `:eval:live`, `:template:put`, `:template:persist`, `:template:config`, `:comb:put`, `:comb:persist`, `:comb:source`, `:comb:latest`, plus `:cache` and `:history` as read-only per-layer suffixes) — and any unknown facet name or empty provider before the colon is `invalid facet key: <head> (…)`, on every op. Anything else the grammar cannot read is `invalid key: <key>`: an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, an index that is not a canonical decimal (`[01]`).
 
 Every address the daemon or a client prints is in **canonical form**, so it can be sent back as a key: bare segments joined by `.`, and a segment that is empty or holds `.`, `[` or `]` written `['…']`.
 
@@ -93,6 +93,8 @@ Every facet has the provider's shape: `get git` returns that part of the tree, a
 - `<p>:memo` — the values `| cache()` stored for `<p>`'s template leaves, each at its leaf's address ([Memo half](#memo-half)). Read like `:template` (`get kubecontext:memo.context`); each value's `age_ms` is its memo's, and a memo of absence holds no value here. Written only by the `memo` op: a `put` to it is `<p>:memo is written by cache(); edit <p>:template.<f>, or refresh <p>`.
 - `<p>:put` — what `put` and `config:<file>` seeds stored.
 - `<p>:source` — what the provider's Sources produced. A `put` does not hide it here.
+- `<p>:latest` (`:comb:latest`) — the latest persisted record from SQLite (pulled on demand on cold miss, type-uniform with `:source`). Read-only.
+- `<p>:history` (or `<p>:<layer>:history`) — newest-first `[{"at": <unix_ms>, "value": <v>}, ...]` series pulled on demand from SQLite (default 50 entries). Read-only.
 - `<p>:cache` — the daemon's metadata about `<p>`, below.
 
 `<p>:put` and `<p>:source` are read-only: a `put` to either is `<p>:put and <p>:source are read-only; write <p>.<node>`, and they never warm a Source or start a lifecycle. `null` means absent, never `""`: a Source or put that has no value for a field has no node for it.
@@ -131,7 +133,7 @@ Response:
 {"ok":true,"data":{"daemon_version":"0.11.0","protocol_version":"2.1"},"age_ms":0}
 ```
 
-`protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.1` from comb 0.12.0 (additive over `2.0`: optional `physical` flag on `get`, optional `alts` array on memo records, and chained facet keys). A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.1, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.
+`protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.1` from comb 0.12.0 (additive over `2.0`: optional `physical`/`fresh` flags on `get`, optional `alts` array on memo records, chained facet keys including `:latest`/`:history`, `history` op, `Put.store`, and `Memo` persist fields). A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.1, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.
 
 ### `get`
 
@@ -262,6 +264,7 @@ Write static data at any node. `key` is `namespace` or `namespace.node…`, the 
 {"op":"put","key":"myapp.deploy.count","data":3}
 {"op":"put","key":"myapp","data":{"status":"ok"},"ttl":"30s","path":"/project"}
 {"op":"put","key":"myapp","data":{"status":"ok"},"persist":true}
+{"op":"put","key":"deploy.latency","data":42,"persist":true,"store":"history"}
 {"op":"put","key":"myapp","data":null}
 ```
 
@@ -275,7 +278,8 @@ Response: `{"ok":true}`, with a `log` of `warn` lines (origin `put`) when the pu
 - **Layering.** A put sits above the Source in the layer order, so it hides Source and seed values at its node. The Source keeps refreshing its own layer beneath it, and removing the put shows that layer at once.
 - **`path`** addresses the entry the record is written to: omitted, or `$HOME`, writes the global entry, which every path's chain ends at.
 - **`ttl`** (`"30s"`, `"5m"`, at least `1s`) makes the put a lifecycle entry of its own: live for the ttl, then stale (still served) for as long again, then evicted at about twice the ttl. Reads do not renew it; the next put does. Each put address (key and directory) has its own lifecycle, so `build.status` and `build.eta` put with different ttls expire independently, and a re-put without a `ttl` drops the expiry. `status` shows such a row as a lifecycle entry, source `put`; `<p>:cache.<node>` reports its `poll` and `decay`.
-- **`persist: true`** keeps the put across a daemon restart, best effort. The daemon keeps one entry per put address in `$XDG_CACHE_HOME/beachcomber/puts.json` (default `~/.cache/beachcomber/puts.json`): the key, the directory, the `data`, and for a put with a `ttl` the wall-clock expiry (`expires`, milliseconds since the Unix epoch). The file is written whole, through a temporary file and a rename, after each change. Before it serves, the daemon puts each entry again, with the ttl it has left; an entry whose expiry has passed is dropped. A missing file is nothing to replay; an unreadable or invalid one is a logged warning, ignored, and replaced on the next persisted write; an entry the daemon now refuses is logged and dropped. The latest put to an address decides: a put without `persist` there, a `null` put, or the ttl's eviction drops its entry, and a put at an address above it drops it as the put replaces the node. `<p>:cache.<node>.persist` is `true` while it is kept. It is not a guarantee: the cache directory may be cleared by the system or the user, so use it for convenience, not for data you cannot recreate.
+- **`persist: true`** keeps the put across a daemon restart in the bundled SQLite store configured under `[daemon.persist]` (defaulting to `[daemon.persist] default_store`, i.e. `default` at `~/.cache/beachcomber/persist.db`). Before serving, the daemon replays live `:persist` entries from all configured stores, dropping any whose `expires` passed while down.
+- **`store`** (optional, protocol `2.1`) — target a named store from `[daemon.persist.stores.*]` (e.g. `"history"`). Valid only when `persist: true` (or when tombstoning with `data: null` on a `:persist` tier); rejected otherwise.
 
 Errors:
 
@@ -305,6 +309,31 @@ Store what a template leaf's `| cache()` computed. The client's resolver sends i
 - `watch` (optional) — the absolute paths whose change invalidates the memo.
 - `ttl` (optional) — how long the memo is valid, whole seconds and at least `1s`, as a `put`'s.
 - `log` (optional) — the lines the leaf's render raised, as a `get`'s `log` lines: `info` and above, `debug` too when the read asked for it. Kept within a log's bounds (16 lines of 512 bytes) and sent back in the memo half to a `get` that asks for a `log`; not part of `<p>:cache.<field>`.
+- `persist_store` (optional, protocol `2.1`) — named SQLite store to persist the memo to (set when the template includes `| persist(...)`).
+- `max_rows` (optional, protocol `2.1`) — per-leaf row cap override (`0` = unlimited).
+- `max_age_ms` / `max_age_unlimited` (optional, protocol `2.1`) — per-leaf age retention override (`max_age_ms` in milliseconds, or `max_age_unlimited: true` for `"unlimited"`).
+- `dedupe` (optional, protocol `2.1`) — per-leaf deduplication override (default `true`).
+
+### `history`
+
+Query persisted historical samples from SQLite on demand (protocol `2.1`).
+
+```json
+{"op":"history","key":"battery.percent","path":".","layer":"comb:source","store":"history","limit":100,"since_ms":1733606400000,"until_ms":null}
+```
+
+- `key` (required) — canonical field or subtree key (`provider.field` or `provider`).
+- `path` (optional) — directory to walk up from (nearest ancestor with matching rows wins; omitted/`$HOME` queries global).
+- `layer` (optional) — filter to a specific layer (`comb:source`, `comb:persist`, `eval:memo`, `final:persist`, `template:persist`).
+- `store` (optional) — named store from `[daemon.persist.stores.*]`.
+- `limit` (optional, default `50`) — maximum rows returned, clamped to `[daemon.limits] max_history_rows` (default `10000`).
+- `since_ms` / `until_ms` (optional) — inclusive Unix-epoch-millisecond bounds.
+
+Response (newest-first, excluding tombstoned `deleted = 1` rows):
+
+```json
+{"ok":true,"data":[{"at":1733610000000,"value":87},{"at":1733609700000,"value":88}],"age_ms":0}
+```
 
 The write replaces the memo at that address and directory — its value, its stored keys and its age together — and any memo at an address above or below it there, and notifies the namespace's watchers at `path`. A memo's `hash`, `watch`, `poll` and `decay` are read back through `<p>:cache.<field>`, its value through `<p>:memo.<field>` and the memo half. Response: `{"ok": true}`.
 

@@ -426,31 +426,48 @@ A template is checked as the configuration's are: every `:template` leaf must be
 
 **`put` warns of what it changes beneath you**, on stderr: a put that hides a Source's value (`warning: git.branch: the put hides source(head) at ~`), one a template answers over so no read sees it, and one that replaced what was put below it (`warning: q: replaced, so these went: q.b`).
 
-## `comb persist` `<key> <json-data> [path] [--ttl <duration>] [-p <path>] [--global]`
+## `comb persist` `<key> <json-data> [path] [--store <name>] [--ttl <duration>] [-p <path>] [--global]`
 
 Write durable data to the `:persist` tier of `:comb` (default), `:final`, or `:template`, surviving daemon restarts.
 
 ```sh
 comb persist deploy.env '"staging"' --global
+comb persist deploy.latency '42' --store history
 comb persist tools:template.prompt '"{{ tools.style.label.full }}"' --global
 comb persist deploy.override '"pinned"' --ttl 1h
 ```
 
-Persisted records are stored by `[daemon.persist]` (`json` at `$XDG_CACHE_HOME/beachcomber/puts.json` by default, or WAL-mode `sqlite` at `$XDG_STATE_HOME/beachcomber/persist.db`). Entries whose `--ttl` expired while the daemon was down are dropped on startup. `comb g myapp:cache.status.persist` is `true` when the answering layer is `:persist`.
+Persisted records are stored in named bundled-SQLite databases configured under `[daemon.persist.stores.*]` (defaulting to `[daemon.persist] default_store`, i.e. `default` at `~/.cache/beachcomber/persist.db` with `max_rows = 1`; use `--store history` or another named store to append historical samples). Entries whose `--ttl` expired while the daemon was down are dropped on startup. `comb g myapp:cache.status.persist` is `true` when the answering layer is `:persist`.
 
-## `comb rm` `<key> [path] [-p <path>] [--global]`
+## `comb rm` `<key> [path] [--store <name>] [-p <path>] [--global]`
 
-Remove user overlays (`:put` / `:persist`) or evict a cached template memo (`:eval:memo`).
+Remove user overlays (`:put` / `:persist`) or evict a cached template memo (`:eval:memo`). Pass `--store <name>` to scope removal/tombstoning to a specific persist store.
 
 ```sh
 comb rm deploy.status               # clears both :comb:put and :comb:persist at cwd
 comb rm deploy:put.status           # clears only ephemeral :comb:put (exposes :persist)
 comb rm deploy:persist.status       # clears only durable :comb:persist
+comb rm deploy.latency --store history  # tombstones persisted entries in the history store
 comb rm tools:final:put.prompt      # clears only ephemeral hard override
 comb rm tools:eval:memo.prompt      # evicts cached template memo
 ```
 
-Read-only stages (`:source`, `:template:config`, `:eval`, `:eval:live`) cannot be removed and return an error.
+Read-only stages (`:source`, `:latest`, `:history`, `:template:config`, `:eval`, `:eval:live`) cannot be removed and return an error.
+
+## `comb history` `<key> [path] [--limit N] [--since DURATION] [--until DURATION] [--store NAME] [--layer LAYER] [-p PATH] [--global] [-f FORMAT]`
+
+Query persisted historical samples for `<key>` from SQLite, newest-first (default `--limit 50`, capped by `[daemon.limits] max_history_rows`, default `10000`). Supports all `-f` formats and format suffixes (`comb history.j`, `comb history.t`, etc.).
+
+```sh
+comb history battery.percent                               # last 50 persisted samples
+comb history battery.percent --since 24h --limit 200       # windowed query
+comb history.j deploy.latency --store history              # JSON array of {at, value}
+comb history github.stars_delta_1d --layer eval:memo       # filter to a specific layer
+```
+
+- `--since` / `--until` accept relative durations (`15m`, `24h`, `7d`, `1y`) or Unix timestamps.
+- `--layer` selects a specific persisted layer (`comb:source`, `comb:persist`, `eval:memo`, `final:persist`, `template:persist`).
+- `--store` queries a specific named store from `[daemon.persist.stores.*]`.
 
 **No field is named `_`.** `_` is a node's own, as the decay prototype and the metadata `comb get -v` keeps at each node are, so a put whose key or value names a field `_` is refused (`'_' is reserved: …`), and so is a template or a Source `result` field of that name at load. A Source whose whole `result` is an object with a `_` member is not checked.
 

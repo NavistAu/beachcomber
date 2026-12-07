@@ -53,7 +53,7 @@ Async tokio daemon on a Unix socket, one task per connection.
   (`defaults/<name>.toml` plus the user's), registered by `registry.rs`. Field values are `provider::Value`.
 - `src/plugin/` — compiled-in `sys`, `git`, and read-only `sql` (`sql-sqlite`/`sql-postgres`/`sql-mysql`) plugins; `src/boundaries/library.rs` loads `.so`/`.dylib` C-ABI plugins via `libloading`.
 - `src/secrets/` — scoped `[daemon.secrets]` backends (`env`, `file`, `shuhi`, `cmd`) for `_.secret()`.
-- `src/cache/persist/` — `PersistStore` trait with `json` and `sqlite` backends (`[daemon.persist]`).
+- `src/cache/persist/` — `PersistManager` managing named bundled-SQLite (`rusqlite`, WAL mode) stores (`[daemon.persist.stores.*]`, default `default` + `history`; `records` table with `max_rows`/`max_age`/`dedupe`, keep-latest pruning, and auto-migration from legacy `puts.json`/`persisted_puts`).
 - `src/cli/local_fast.rs` — client-local fast path evaluating pure-file Sources and pure client templates in-process without daemon IPC.
 - `src/daemon/` — process lifecycle, watchdog on the scheduler heartbeat.
 - Only actively queried keys poll at the base rate; idle keys decay with exponential backoff and are evicted.
@@ -61,8 +61,8 @@ Async tokio daemon on a Unix socket, one task per connection.
 
 ## Protocol and config
 
-- NDJSON over the socket, `{"op":"..."}` dispatch: `get`, `refresh`, `put`, `memo`, `watch`, `status`, `layers`,
-  `introspect`, `hello`. Keys are `provider.field` or `provider:facet.field`. Responses
+- NDJSON over the socket, `{"op":"..."}` dispatch: `get`, `refresh`, `put`, `memo`, `history`, `watch`, `status`,
+  `layers`, `introspect`, `hello`. Keys are `provider.field` or `provider:facet.field`. Responses
   `{"ok":true,"data":...,"age_ms":...}`, absent fields omitted. Wire contract:
   `website/docs/reference/protocol-reference.md`. A `put` writes the `:put` layer, which hides what it covers.
 - Config `~/.config/beachcomber/config.toml` (+ `conf.d/`): `[daemon]` and `[client]`; Sources at
@@ -76,8 +76,8 @@ Async tokio daemon on a Unix socket, one task per connection.
 ## How comb behaves
 
 - One tree, read at any depth: `comb get git` and `comb get git:cache` return that whole subtree. Hierarchical facet
-  cascade: `:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source ) )`,
-  with `:cache` as a per-layer metadata suffix and macros under `:template._.macro.*`.
+  cascade: `:final( :put > :persist > :eval( :memo > :live( :template( :put > :persist > :config ) ) ) > :comb( :put > :persist > :source > :latest ) )`,
+  with `:cache` and `:history` as read-only per-layer suffixes and macros under `:template._.macro.*`.
 - Warm reads serve directly from memory by default (relying on watchers/polls for invalidation); pass `--fresh`
   (`fresh: true` on wire) for synchronous input/root/barrier validation.
 - Nearer directory beats farther; globals (`~`) are defaults, never overrides. A Source's own setting beats its

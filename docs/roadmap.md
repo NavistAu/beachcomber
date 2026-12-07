@@ -41,6 +41,13 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 - [x] **Event-driven validity for a warm read (`--fresh`).** Default warm reads serve directly from memory (skipping
       per-read `kept_root` dir `stat`s, `record_state` input `stat`s, and `Barrier`), relying on file watchers/poll for
       invalidation; synchronous validation is opt-in via `--fresh` (`fresh: true`).
+- [x] **Named SQLite persist stores, `:latest` / `:history` facets, Source & memo persistence, and historical queries.**
+      Multiple named bundled-SQLite stores (`[daemon.persist.stores.*]`, default `default` + `history`) with unified
+      `max_rows`/`max_age`/`dedupe` retention and keep-latest pruning, `:comb:latest` cold-start fallback, `:history`
+      read-only structured suffix, `| persist(...)` on Source `result.*` and memoised client templates, `_.history()`,
+      series filters (`values`, `avg`, `delta`, `rate`), `_.sql("store:<name>", ...)`, `comb history`, `battery`
+      trends/rate/ETA, and opt-in `github` pseudo-rollup provider.
+      Spec: `docs/superpowers/specs/2026-12-08-persist-stores-and-history-design.md`.
 
 ### High Priority
 
@@ -61,6 +68,9 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### General
 
+- [ ] **Tiered compaction / downsampling rollups.** Built-in RRD-style multi-tier downsampling (e.g. minute → hourly →
+      daily averages inside a single persist store) if composable pseudo-rollups via derived Sources / memoised
+      templates ever prove insufficient.
 - [ ] **Precompute a directory's values before the prompt asks.** (Measured with `.comb.toml`, release build: the first
       read in a new directory with a project file is 0.22 ms over the socket against 0.17 ms without one, and the same
       within noise through `comb get`; the project file adds no lag worth precomputing for.) Entering a directory with a

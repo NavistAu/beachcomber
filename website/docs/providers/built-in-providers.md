@@ -117,16 +117,21 @@ Time since boot. Polled every minute. `days`, `hours` and `minutes` split `secon
 
 ### battery
 
-The battery's charge. Polled every 30 seconds. macOS reads `pmset -g batt`; Linux reads the first battery under
-`/sys/class/power_supply`. A machine with no battery has no `battery` fields.
+The battery's charge and historical trends. Polled every 30 seconds. macOS reads `pmset -g batt`; Linux reads the first
+battery under `/sys/class/power_supply`. Core fields (`percent`, `charging`, `status`) persist to the `history` store
+with 10-year retention (`max_age='10y', max_rows=0`), while jittery fields (`status_raw`, `time_remaining_secs`) remain
+unpersisted. A machine with no battery has no `battery` fields.
 
 | Field | Meaning | Example |
 |---|---|---|
-| `percent` | Charge, 0–100 | `80` |
-| `charging` | Whether it is charging | `false` |
-| `status` | `charging`, `discharging`, `charged`, `calculating` or `unknown` | `discharging` |
-| `time_remaining_secs` | Estimated seconds to empty or full; absent when there is no estimate | `7200` |
+| `percent` | Charge, 0–100 (persisted 10y) | `80` |
+| `charging` | Whether it is charging (persisted 10y) | `false` |
+| `status` | `charging`, `discharging`, `charged`, `calculating` or `unknown` (persisted 10y) | `discharging` |
+| `time_remaining_secs` | OS-reported seconds to empty or full; absent when there is no estimate | `7200` |
 | `status_raw` | Linux only: the kernel's own status word | `Discharging` |
+| `trend` | Client template: `charging`, `discharging`, or `holding` from the last 15m of `battery.percent` history; absent with `< 2` samples | `discharging` |
+| `rate_per_hour` | Client template: `% / hr` over the last 30m (`\| rate('1h')`); negative while discharging; absent with `< 2` samples | `-12.5` |
+| `estimated_remaining_secs` | Client template: prefers OS `time_remaining_secs`, otherwise estimates from `percent` and `rate_per_hour` | `7200` |
 
 ### network
 
@@ -653,3 +658,23 @@ It reads MIT Kerberos and macOS's Heimdal alike. There is no expiry field: `tick
 |---|---|---|
 | `ticket` | Whether the credential cache holds a valid ticket, the exit status of `klist -s` | `true` |
 | `principal` | The cache's principal (MIT's `Default principal:`, Heimdal's `Principal:`); absent when there is no cache | `josh@EXAMPLE.COM` |
+
+## Opt-in providers
+
+### github (disabled by default)
+
+Repository star counts and composable daily/weekly/monthly pseudo-rollups for git repositories whose `.git/config`
+references a `github.com` remote. Ships disabled (`enabled = false`) in `defaults/github.toml` because it queries
+`api.github.com`. Enable it in `config.toml`:
+
+```toml
+[daemon.providers.github]
+enabled = true
+```
+
+| Field | Meaning | Example |
+|---|---|---|
+| `stars` | Current repository star count, polled hourly and persisted to `history` for 7 days | `1420` |
+| `stars_delta_1d` | 24h star delta from `github.stars` history, memoised 24h and persisted 1y (`max_rows=365`) | `12` |
+| `stars_delta_7d` | 7d star delta from `github.stars` history, memoised 24h and persisted 1y (`max_rows=365`) | `85` |
+| `stars_delta_30d` | 30d star delta rolled up from persisted `stars_delta_1d` memos, memoised 24h and persisted 1y | `310` |
