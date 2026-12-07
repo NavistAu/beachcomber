@@ -128,7 +128,7 @@ Version negotiation. Clients should send this as the first op on any new connect
 Response:
 
 ```json
-{"ok":true,"data":{"daemon_version":"0.12.0","protocol_version":"2.1"},"age_ms":0}
+{"ok":true,"data":{"daemon_version":"0.11.0","protocol_version":"2.1"},"age_ms":0}
 ```
 
 `protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.1` from comb 0.12.0 (additive over `2.0`: optional `physical` flag on `get`, optional `alts` array on memo records, and chained facet keys). A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.1, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.

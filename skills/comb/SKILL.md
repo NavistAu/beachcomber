@@ -51,6 +51,7 @@ comb eval '{{ git.branch }}{% if git.dirty %}*{% endif %} on {{ hostname.short }
 # Validate config, refresh a key, inspect cache, and stop daemon
 comb check config                   # validate config.toml, conf.d/*.toml, .comb.toml
 comb refresh git.branch             # force-rerun Sources for a key immediately
+comb inspect                        # tree of warm providers & rendered templates at cwd
 comb status                         # table of cached values, age, poll, TTL
 comb kill                           # gracefully stop the daemon (auto-starts on next read)
 ```

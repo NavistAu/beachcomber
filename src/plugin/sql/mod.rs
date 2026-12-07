@@ -347,7 +347,7 @@ fn run_sqlite(
         return Err("write or DDL statements are not permitted (read-only)".to_string());
     }
 
-    let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let col_names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
     let bind_vals: Vec<SqliteValue> = params
         .iter()
         .map(|v| match v {

@@ -368,9 +368,14 @@ comb g -v git.branch .         # answering layer + warn/error/fatal lines
 comb g -vv git.branch .        # full layer chain, Source config origins, info lines
 comb g -vvv git.branch .       # full :cache metadata + debug lines
 
+# Force synchronous input/root/barrier validation (warm reads serve from memory by default)
+comb g --fresh git.branch .
+
 # Put stdin and read in one connection (same as `comb io`)
 echo '{"session_id":"s1","pct":42}' | comb g mybar.line --stdin 'sess.{session_id}' --ttl 5m
 ```
+
+Pure-file Sources (such as `git.sources.head` reading `.git/HEAD`) and pure client templates with no `comb.*` references, acting calls, or active daemon overlays evaluate directly in-process via the client-local fast path with zero Unix-socket I/O.
 
 Global flags on every client command include `--socket <path>`, `--no-autostart` (fail instead of auto-spawning a daemon when the socket is not serving), `--color=auto|always|never`, and `--ascii`.
 
@@ -411,6 +416,16 @@ comb s -f json
 A namespace holding a `[client.providers.<p>]` template renders one extra row per leaf visible from the caller's directory — resolved with this shell's environment and `_.exec()` enabled, exactly as `comb get` would render it — beside the raw template row and any cached value at that address; a field that's both cached and templated shows both rows. A rendered row's SOURCE is `rendered`, its VALUE is marked (cyan, or a `▸ `/`> ` lead-in without colour), and `--filter=lifecycle=rendered` selects just those rows.
 
 Use `comb check daemon` for daemon health (pid, uptime, version, active watchers, request counts).
+
+### `comb inspect [path]`
+
+Shorthand for `comb status --tree` scoped to `[path]`'s ancestor chain (defaulting to the current directory): shows every rendered template and warm provider visible at that path in one shot, with full `-f` and format-suffix support (`comb inspect.j`).
+
+```sh
+comb inspect                   # tree of all warm providers & rendered templates at cwd
+comb inspect ~/proj            # scoped to ~/proj and its ancestors
+comb inspect.j                 # JSON output
+```
 
 ### `comb d` (daemon) `[--socket <path>]`
 
@@ -1896,7 +1911,7 @@ Connect with `SOCK_STREAM`. Each message is a JSON object followed by `\n`. Each
 
 ### Operations
 
-**`hello`:** Version negotiation. Clients should send this as the first op on any new connection. Returns `{"ok":true,"data":{"daemon_version":"0.12.0","protocol_version":"2.1"},"age_ms":0}` (JSON key order is not part of the contract). `protocol_version` follows semver (major.minor) and is independent of the daemon binary version.
+**`hello`:** Version negotiation. Clients should send this as the first op on any new connection. Returns `{"ok":true,"data":{"daemon_version":"0.11.0","protocol_version":"2.1"},"age_ms":0}` (JSON key order is not part of the contract). `protocol_version` follows semver (major.minor) and is independent of the daemon binary version.
 
 **`get`:** Read a cached value. If the key has never been computed, the daemon executes the provider synchronously before returning. Successive calls are served from cache until the value's refresh interval elapses. `ok: true` with no `data` key is a miss: the provider exists but returned no value (e.g., a git provider queried outside a repository).
 

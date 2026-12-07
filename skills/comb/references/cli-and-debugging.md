@@ -12,8 +12,8 @@
 | `comb watch <key>` | `comb w` | Stream values on change until Ctrl-C |
 | `comb refresh <key>` | `comb r` | Trigger recomputation of daemon Sources for `<key>` |
 | `comb status` | `comb s` | Inspect cached rows, source, path, age, poll, TTL |
+| `comb inspect [path]` | — | Path-scoped `status --tree` showing warm providers & rendered templates at `[path]` (default cwd) |
 | `comb check [subject]` | `comb c` | Run health/config checks (`config`, `daemon`, `providers`, `cache`, `watches`, `timers`) |
-| `comb refresh <key>` | `r` | Re-execute the Sources a key demands at the answering directory |
 | `comb kill` | `comb k` | Gracefully stop the running daemon |
 | `comb trust <path>` | — | Review and approve a project `.comb.toml` (`--list` to inspect; `comb untrust <path>` to revoke) |
 
@@ -51,6 +51,7 @@ comb g -f '{{ branch }}{% if dirty %}*{% endif %}' git
 ## Freshness & Strictness Flags on `comb get`
 
 - `--strict`: exit `1` if any requested key is absent (default exits `0` with empty stdout).
+- `--fresh`: synchronously validate recorded input files, walked root directories, and tree-watch barriers before answering (default warm reads serve from memory and rely on background watchers/polls).
 - `--force`: re-execute all Sources required by the read before answering.
 - `--wait <duration>`: wait up to `<duration>` (e.g. `0`, `100ms`, `2s`, `forever`) for an in-flight/stale run. `--wait 0` returns whatever is cached immediately, even if stale.
 - `comb get foo:eval:live.bar`: force fresh template evaluation, bypassing `:eval:memo`.

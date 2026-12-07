@@ -372,6 +372,16 @@ The default output preset is `human` (coloured table) regardless of whether stdo
 
 Use `comb check daemon` for daemon health (pid, uptime, version, active watchers, request counts, watch backend). The watch backend line reports `native fs events` when the startup self-test confirmed kernel event delivery, or a WARN with `polling` when it didn't — provider file-watching still works, invalidating on a 1s scan instead of kernel events.
 
+## `comb inspect` `[path]`
+
+Shorthand for `comb status --tree` scoped to `[path]`'s ancestor chain (defaulting to the current working directory). Shows every rendered template and warm provider visible at that directory in one shot, without global entries for unrelated paths. Supports all `comb status` formatting options (`-f human|table|json|sh|tsv|csv`, `--no-trunc`, `--max-width`, `--color`, `--ascii`) as well as format suffixes (`comb inspect.j`, `comb inspect.t`).
+
+```sh
+comb inspect                 # tree of all warm providers & templates visible at cwd
+comb inspect ~/proj          # scoped to ~/proj and its ancestors
+comb inspect.j               # JSON output
+```
+
 ## `comb p` (put) `<key> <json-data> [path] [--ttl <duration>] [-p <path>] [--global]`
 
 Write ephemeral (`:put`) data into the cache. External processes use this to expose state to prompt/statusline consumers without writing a Source. For durable writes that survive daemon restarts, use [`comb persist`](#comb-persist-key-json-data-path---ttl-duration--p-path---global); to remove overlays or evict a memo, use [`comb rm`](#comb-rm-key-path--p-path---global).

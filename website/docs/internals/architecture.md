@@ -148,9 +148,11 @@ retuned in place; the rest are untouched). A change to a bare `[daemon]` or
 
 This traces the full path from CLI invocation to output on stdout.
 
-**Step 1: CLI entry point**
+**Step 1: CLI entry point (and client-local fast path)**
 
-The `comb get` subcommand resolves the socket path (`--socket` → `[daemon] socket_path` → `$BEACHCOMBER_SOCKET` → `/tmp/beachcomber-<uid>/sock`, `libbeachcomber::socket::resolve`). If no daemon serves it, `cli::connect` checks the configuration for an error a daemon would refuse to start over (`Config::refusals`: a `socket_path` it cannot use), reported before anything is spawned; every other error the daemon excises and starts without (`config::excise`) — then `libbeachcomber::spawn::ensure` starts `comb daemon --socket <path>` as a detached child, its stderr appended to the daemon's log, and waits up to ~1.6s for the socket to appear. Every SDK spawns through the same function.
+Before opening a socket, `comb get` checks whether the requested key qualifies for the **client-local fast path** (`src/cli/local_fast.rs`): pure-file Sources (such as `git.sources.head` reading `.git/HEAD`) and pure `[client.providers.*]` templates with no `comb.*` refs, no acting calls, and no active daemon overlay marker evaluate directly in-process with zero Unix-socket I/O (~19–22 µs).
+
+Otherwise, `comb get` resolves the socket path (`--socket` → `[daemon] socket_path` → `$BEACHCOMBER_SOCKET` → `/tmp/beachcomber-<uid>/sock`, `libbeachcomber::socket::resolve`). If no daemon serves it, `cli::connect` checks the configuration for an error a daemon would refuse to start over (`Config::refusals`: a `socket_path` it cannot use), reported before anything is spawned; every other error the daemon excises and starts without (`config::excise`) — then `libbeachcomber::spawn::ensure` starts `comb daemon --socket <path>` as a detached child, its stderr appended to the daemon's log, and waits up to ~1.6s for the socket to appear. Every SDK spawns through the same function.
 
 **Step 2: Socket connection**
 
@@ -178,7 +180,7 @@ and writes it as a single newline-terminated line.
 
 **Step 7: Cache lookup**
 
-`cache.record_state("git", Some(root), "head")` looks up the instance's record (the key `"git\0<root>"` in the DashMap) and checks it: within its lifetime, and its stat inputs as its run stamped them (`Source::inputs`, for `head` the repository's `HEAD`; for a config Source its `watch(...)` declaration and the files its lines read). One `stat(2)` per input, on the request task. A valid record is answered as it is; nothing runs.
+`cache.record_state("git", Some(root), "head")` looks up the instance's record (the key `"git\0<root>"` in the DashMap). By default, warm reads serve directly from memory (checking lifetime/staleness and relying on background file watchers and poll timers for invalidation — no per-read `kept_root` directory `stat`s, input `stat`s, or FSEvents `Barrier` waits). When `--fresh` (`fresh: true` on wire `get`, `Session::set_fresh(true)`) is set, the read synchronously validates the walked root directories, every stamped input (`Source::inputs`, `watch(...)`, and files read by the Source), and any tree-watch barrier before answering. A valid record is answered as it is; nothing runs.
 
 **Step 8: Field extraction**
 
@@ -200,7 +202,7 @@ The server finds no record for the instance and starts its run (`Runs::start`), 
 
 A record whose stat inputs changed since its run (a `git checkout` rewrote `HEAD`) is invalid; one older than its Source's poll interval is `stale`. Either way the read runs the Source and waits up to the Source's budget (`budget(...)`, else `[daemon] budget`, default `50ms`), counted from when the read began; a read's own `wait` (`--wait 0`, `--wait 2s`, `--wait forever`) replaces the budget, and replaces a cold read's or a forced one's wait for its run's end too. A stale record takes the run in flight; an invalid one takes it only if that run's own inputs are as they are now (it stamped them after the change, or has yet to), else the run queued behind it. In time, the read answers the fresh value; late, it answers the stored one (`stale` if it is past its lifetime) while `:cache.<field>.executing` says the run goes on, and the run records itself for the next read and for any `watch`. A namespace read starts every run it needs before it waits for any, so its Sources run together.
 
-So a read after a change answers the new value whether or not the file event has arrived: correctness does not wait for the watcher, which keeps the background warming. A run stamps its declared inputs immediately before it executes, so a change during the run fails the next check: one run more, never a stale answer.
+When `--fresh` is passed, a read after a change answers the new value whether or not the file event has arrived; without `--fresh`, warm reads answer from memory and background watchers/polls handle invalidation. A run stamps its declared inputs immediately before it executes, so a change during the run fails the next `--fresh` check: one run more, never a stale answer.
 
 A record's inputs are the files its Source declares and the files its run's lines read. A config Source's lines note each file they read in the run's account (`run::reads_here`, the `EngineCtx`'s `touched`), stamped immediately before it is read: `read`, `stat` and `realpath` the path, `lup` every path its walk probed (a marker made nearer is a change, so misses count as hits do), `glob` each directory it listed, as a node, and each literal component it found missing or ended on. The run's record is checked for its declared inputs and then those, a path both declared and read keeping its declared stamp. A run reads at most 64 files that count (`MOST_TOUCHED` in `libbeachcomber::fs`): past that, a file is not checked and the daemon logs once per Source (`<p>.<s>: 150 files read; the first 64 are checked on read`). A read that finds an input changed takes the run in flight only if that run's declared stamps, and the stamps of what its lines have read so far, are as the files are now. A `root` line's walk is not a run's input: the root a directory finds is kept by the registry.
 
