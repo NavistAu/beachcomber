@@ -984,6 +984,8 @@ struct FixtureFetch {
     values: HashMap<String, serde_json::Value>,
     history: HashMap<String, Vec<libbeachcomber::protocol::HistoryEntry>>,
     memos: Vec<libbeachcomber::resolve::MemoWrite>,
+    stored_memos: HashMap<String, serde_json::Value>,
+    history_queries: Vec<libbeachcomber::library::host::HistoryQuery>,
 }
 
 impl FixtureFetch {
@@ -1008,6 +1010,8 @@ impl FixtureFetch {
             values: HashMap::new(),
             history: HashMap::new(),
             memos: Vec::new(),
+            stored_memos: HashMap::new(),
+            history_queries: Vec::new(),
         }
     }
 }
@@ -1022,12 +1026,14 @@ impl libbeachcomber::resolve::Fetch for FixtureFetch {
     ) -> Result<Option<libbeachcomber::resolve::Got>, libbeachcomber::resolve::FetchError> {
         let data = self.values.get(key).cloned();
         let template = self.templates.get(key).cloned();
+        let memo = self.stored_memos.get(key).cloned();
         if data.is_none() && template.is_none() {
             return Ok(None);
         }
         Ok(Some(libbeachcomber::resolve::Got {
             data,
             template,
+            memo,
             ..Default::default()
         }))
     }
@@ -1036,6 +1042,15 @@ impl libbeachcomber::resolve::Fetch for FixtureFetch {
         &mut self,
         write: &libbeachcomber::resolve::MemoWrite,
     ) -> Result<(), libbeachcomber::resolve::FetchError> {
+        self.stored_memos.insert(
+            write.key.clone(),
+            json!({
+                "hash": format!("{:016x}", write.hash),
+                "stale": false,
+                "age_ms": 0,
+                "data": write.data,
+            }),
+        );
         self.memos.push(write.clone());
         Ok(())
     }
@@ -1045,6 +1060,7 @@ impl libbeachcomber::resolve::Fetch for FixtureFetch {
         query: &libbeachcomber::library::host::HistoryQuery,
     ) -> Result<Vec<libbeachcomber::protocol::HistoryEntry>, libbeachcomber::resolve::FetchError>
     {
+        self.history_queries.push(query.clone());
         Ok(self.history.get(&query.key).cloned().unwrap_or_default())
     }
 }
@@ -1315,14 +1331,24 @@ fn github_defaults_load_disabled_and_parse_pseudo_rollup_templates() {
         ],
     );
 
-    for (key, expected) in [
-        ("github.stars_delta_1d", json!(12)),
-        ("github.stars_delta_7d", json!(12)),
-        ("github.stars_delta_30d", json!(45)),
+    for (key, expected, expected_limit) in [
+        ("github.stars_delta_1d", json!(12), Some(50)),
+        ("github.stars_delta_7d", json!(12), Some(200)),
+        ("github.stars_delta_30d", json!(45), Some(60)),
     ] {
         fetch.memos.clear();
+        fetch.history_queries.clear();
         let res = resolve(key, &inputs, &mut fetch).unwrap();
         assert_eq!(res, Some(expected), "{key}");
+        assert_eq!(
+            fetch.history_queries.len(),
+            1,
+            "{key}: cold miss queries history once"
+        );
+        assert_eq!(
+            fetch.history_queries[0].limit, expected_limit,
+            "{key}: history query limit"
+        );
         assert_eq!(fetch.memos.len(), 1, "{key}: expected one memo write");
         let memo = &fetch.memos[0];
         let persist = memo
@@ -1333,5 +1359,113 @@ fn github_defaults_load_disabled_and_parse_pseudo_rollup_templates() {
         assert_eq!(persist.max_rows, Some(365), "{key}");
         assert_eq!(persist.max_age.as_deref(), Some("1y"), "{key}");
         assert_eq!(persist.dedupe, Some(false), "{key}");
+    }
+}
+
+#[test]
+fn github_defaults_warm_memo_hits_skip_history_queries() {
+    use libbeachcomber::protocol::HistoryEntry;
+    use libbeachcomber::resolve::{Inputs, Slot, resolve};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let now_ms: u64 = 1_750_000_000_000;
+    let now = UNIX_EPOCH + Duration::from_millis(now_ms);
+    let env = HashMap::new();
+    let inputs = Inputs {
+        cwd: "/",
+        env: &env,
+        slot: Slot::Global,
+        force: false,
+        wait: libbeachcomber::Wait::Budget,
+        allow_exec: false,
+        now,
+    };
+
+    let mut fetch = FixtureFetch::from_shipped("github.toml", "github");
+    fetch.history.insert(
+        "github.stars".into(),
+        vec![
+            HistoryEntry {
+                at: now_ms,
+                value: json!(112),
+            },
+            HistoryEntry {
+                at: now_ms - 12 * 3600 * 1000,
+                value: json!(100),
+            },
+        ],
+    );
+    fetch.history.insert(
+        "github.stars_delta_1d".into(),
+        vec![
+            HistoryEntry {
+                at: now_ms,
+                value: json!(12),
+            },
+            HistoryEntry {
+                at: now_ms - 86_400_000,
+                value: json!(15),
+            },
+            HistoryEntry {
+                at: now_ms - 2 * 86_400_000,
+                value: json!(18),
+            },
+        ],
+    );
+
+    // Cold reads populate the warm memos.
+    for (key, expected) in [
+        ("github.stars_delta_1d", json!(12)),
+        ("github.stars_delta_7d", json!(12)),
+        ("github.stars_delta_30d", json!(45)),
+    ] {
+        assert_eq!(resolve(key, &inputs, &mut fetch).unwrap(), Some(expected));
+    }
+
+    // Mutate underlying history (simulating intra-day star changes).
+    fetch.history.insert(
+        "github.stars".into(),
+        vec![
+            HistoryEntry {
+                at: now_ms + 3_600_000,
+                value: json!(999),
+            },
+            HistoryEntry {
+                at: now_ms - 12 * 3600 * 1000,
+                value: json!(100),
+            },
+        ],
+    );
+    fetch.history.insert(
+        "github.stars_delta_1d".into(),
+        vec![HistoryEntry {
+            at: now_ms + 3_600_000,
+            value: json!(899),
+        }],
+    );
+
+    // Warm reads must return the memoised values without invoking Fetch::history
+    // or writing duplicate memos.
+    for (key, expected) in [
+        ("github.stars_delta_1d", json!(12)),
+        ("github.stars_delta_7d", json!(12)),
+        ("github.stars_delta_30d", json!(45)),
+    ] {
+        fetch.history_queries.clear();
+        fetch.memos.clear();
+        assert_eq!(
+            resolve(key, &inputs, &mut fetch).unwrap(),
+            Some(expected),
+            "{key}: warm memo must return cached value"
+        );
+        assert!(
+            fetch.history_queries.is_empty(),
+            "{key}: warm memo hit must not invoke Fetch::history, got {:?}",
+            fetch.history_queries
+        );
+        assert!(
+            fetch.memos.is_empty(),
+            "{key}: warm memo hit must not write a new memo"
+        );
     }
 }

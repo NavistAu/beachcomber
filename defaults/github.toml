@@ -32,12 +32,13 @@ result.stars = "{{ data.stargazers_count | persist('history', max_age='7d') }}"
 return = "{{ result | poll('1h', 4) | failback('10m', 3) | nearest }}"
 
 [client.providers.github]
-# Daily star delta from the last 24 hours of `github.stars` history, memoised for 24h and logged for 1 year (up to 365 daily snapshots) as a composable pseudo-rollup.
-template.stars_delta_1d = "{{ _.history('github.stars', since='24h') | delta | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) }}"
-# Weekly star delta from the last 7 days of `github.stars` history, memoised for 24h and logged for 1 year.
-template.stars_delta_7d = "{{ _.history('github.stars', since='7d') | delta | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) }}"
+# Daily star delta from the last 24 hours of `github.stars` history, memoised for 24h and logged for 1 year (up to 365 daily snapshots) as a composable pseudo-rollup. Gated behind a stable `cache()` key before `_.history(...)` so warm reads never touch SQLite and intra-day star changes do not bust the 24h memo.
+template.stars_delta_1d = '''{%- set _gate = 'github.stars_delta_1d' | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) -%}{{ _.history('github.stars', since='24h') | delta }}'''
+# Weekly star delta from the last 7 days of `github.stars` history (`limit=200` covers 7d of hourly polls), memoised for 24h and logged for 1 year.
+template.stars_delta_7d = '''{%- set _gate = 'github.stars_delta_7d' | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) -%}{{ _.history('github.stars', limit=200, since='7d') | delta }}'''
 # 30-day star delta rolled up from persisted `github.stars_delta_1d` snapshots (since raw `github.stars` only retains 7d), memoised for 24h and logged for 1 year.
-template.stars_delta_30d = '''{%- set vals = _.history('github.stars_delta_1d', since='30d', store='history', layer='eval:memo') | values | select('number') | list -%}
+template.stars_delta_30d = '''{%- set _gate = 'github.stars_delta_30d' | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) -%}
+{%- set vals = _.history('github.stars_delta_1d', limit=60, since='30d', store='history', layer='eval:memo') | values | select('number') | list -%}
 {%- set s = namespace(total=0) -%}
 {%- for v in vals -%}{%- set s.total = s.total + v -%}{%- endfor -%}
-{{ (s.total if vals | length > 0) | ttl('24h') | cache() | persist('history', max_rows=365, max_age='1y', dedupe=false) }}'''
+{{ s.total if vals | length > 0 }}'''
