@@ -435,5 +435,174 @@ pub(super) async fn handle_layers(
             return Response::error(msg);
         }
     };
-    layers_response(cache, registry, &plan, &instances)
+    let mut response = layers_response(cache, registry, &plan, &instances);
+    if super::history::provider_has_persist(registry, &plan.provider)
+        && let Some(mgr) = cache.persist_manager()
+    {
+        attach_latest_layers(&mut response, &mgr, registry, &plan).await;
+    }
+    response
+}
+
+/// Append `:comb:latest` provenance records from SQLite into a `layers`
+/// response for any persisted Source fields of `plan.provider`. Marks
+/// `:comb:latest` as `answered: true` when no higher in-memory layer answered.
+async fn attach_latest_layers(
+    response: &mut Response,
+    mgr: &Arc<crate::persist::PersistManager>,
+    registry: &Arc<ProviderRegistry>,
+    plan: &QueryPlan,
+) {
+    use crate::cache::LayerRecord;
+
+    let dir = plan.requested_path.address().map(str::to_string);
+    let prov = plan.provider.clone();
+    let mgr = Arc::clone(mgr);
+    let reg = Arc::clone(registry);
+
+    if plan.target.is_field() {
+        let tpath = plan.target.path.clone();
+        let dir_q = dir.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            super::history::query_latest_for_target(&mgr, &reg, &prov, &tpath, dir_q.as_deref())
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some((val, recorded_at)) = found else {
+            return;
+        };
+        let age_ms = u128::from(crate::persist::now_ms().saturating_sub(recorded_at));
+        let mut record = LayerRecord {
+            label: ":comb:latest".to_string(),
+            facet: None,
+            path: dir,
+            value: val,
+            age_ms,
+            answered: false,
+        };
+        match response.data {
+            Some(serde_json::Value::Array(ref mut list)) => {
+                let already_answered = list
+                    .iter()
+                    .any(|r| r.get("answered") == Some(&serde_json::Value::Bool(true)));
+                if !already_answered {
+                    record.answered = true;
+                }
+                if let Ok(v) = serde_json::to_value(record) {
+                    list.push(v);
+                }
+            }
+            None => {
+                record.answered = true;
+                if let Ok(v) = serde_json::to_value(record) {
+                    *response = Response::ok(serde_json::Value::Array(vec![v]), 0);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    let fields: Vec<String> = registry
+        .provider_metadata(&plan.provider)
+        .map(|meta| {
+            let mut seen = Vec::new();
+            for sm in &meta.sources {
+                if let Some(source) = registry.source(&plan.provider, &sm.name) {
+                    for f in source.persisted_fields() {
+                        if !seen.contains(&f) {
+                            seen.push(f);
+                        }
+                    }
+                }
+            }
+            seen
+        })
+        .unwrap_or_default();
+    if fields.is_empty() {
+        return;
+    }
+
+    let dir_q = dir.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        fields
+            .into_iter()
+            .filter_map(|f| {
+                super::history::query_latest_field(&mgr, &reg, &prov, &f, dir_q.as_deref())
+                    .map(|(v, at)| (f, v, at))
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    if found.is_empty() {
+        return;
+    }
+
+    let now = crate::persist::now_ms();
+    let mut tree = match response.data.take() {
+        Some(serde_json::Value::Object(map)) => map,
+        other => {
+            response.data = other;
+            serde_json::Map::new()
+        }
+    };
+    for (field, val, recorded_at) in found {
+        let age_ms = u128::from(now.saturating_sub(recorded_at));
+        let record = LayerRecord {
+            label: ":comb:latest".to_string(),
+            facet: None,
+            path: dir.clone(),
+            value: val,
+            age_ms,
+            answered: false,
+        };
+        let segs = libbeachcomber::key::segments(&field);
+        append_layer_at(&mut tree, &segs, record);
+    }
+    if !tree.is_empty() {
+        *response = Response::ok(serde_json::Value::Object(tree), 0);
+    }
+}
+
+/// Append `record` to the layer array at `segments` inside `tree`, creating
+/// intermediate objects and marking `record.answered = true` if no existing
+/// layer at that leaf has `answered: true`.
+fn append_layer_at<S: AsRef<str>>(
+    tree: &mut serde_json::Map<String, serde_json::Value>,
+    segments: &[S],
+    mut record: crate::cache::LayerRecord,
+) {
+    match segments {
+        [] => {}
+        [last] => match tree.get_mut(last.as_ref()) {
+            Some(serde_json::Value::Array(list)) => {
+                let already_answered = list
+                    .iter()
+                    .any(|r| r.get("answered") == Some(&serde_json::Value::Bool(true)));
+                if !already_answered {
+                    record.answered = true;
+                }
+                if let Ok(v) = serde_json::to_value(record) {
+                    list.push(v);
+                }
+            }
+            None => {
+                record.answered = true;
+                if let Ok(v) = serde_json::to_value(record) {
+                    tree.insert(last.as_ref().to_string(), serde_json::Value::Array(vec![v]));
+                }
+            }
+            _ => {}
+        },
+        [head, below @ ..] => {
+            let child = tree
+                .entry(head.as_ref().to_string())
+                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+            if let serde_json::Value::Object(map) = child {
+                append_layer_at(map, below, record);
+            }
+        }
+    }
 }

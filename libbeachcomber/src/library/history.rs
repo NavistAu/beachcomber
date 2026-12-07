@@ -41,7 +41,7 @@ pub(super) fn add_rate(env: &mut Environment<'_>) {
 /// Parse a duration string with units `y`, `w`, `d`, `h`, `m`, `s`, `ms`
 /// (largest first, each at most once) or a bare integer number of seconds,
 /// returning milliseconds.
-pub(crate) fn parse_duration_ms(s: &str) -> Result<u64, String> {
+pub fn parse_duration_ms(s: &str) -> Result<u64, String> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return Err("invalid duration ``: expected units y, w, d, h, m, s, ms".into());
@@ -89,6 +89,47 @@ pub(crate) fn parse_duration_ms(s: &str) -> Result<u64, String> {
         next_unit = i + 1;
     }
     Ok(total_ms)
+}
+
+/// Parse a CLI `--since` / `--until` bound string into Unix milliseconds:
+/// - a bare non-negative integer: Unix epoch milliseconds if `>= 100_000_000_000`
+///   (12+ digits), otherwise Unix epoch seconds (`* 1000`),
+/// - a duration with units (`y`, `w`, `d`, `h`, `m`, `s`, `ms`, e.g. `1h`, `30m`, `7d`)
+///   relative to `now_ms`, or
+/// - an ISO-8601 timestamp (`2026-01-01T00:00:00Z`).
+pub fn parse_bound_arg_ms(s: &str, now_ms: u64) -> Result<u64, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err("empty time bound: expected a duration (e.g. 1h, 7d), ISO-8601 timestamp, or Unix epoch s/ms".into());
+    }
+    if let Ok(n) = trimmed.parse::<u64>() {
+        if n >= 100_000_000_000 {
+            return Ok(n);
+        }
+        return n
+            .checked_mul(1_000)
+            .ok_or_else(|| format!("timestamp `{trimmed}` overflows"));
+    }
+    if let Ok(dur_ms) = parse_duration_ms(trimmed) {
+        return Ok(now_ms.saturating_sub(dur_ms));
+    }
+    if let Ok(ts) = jiff::Timestamp::from_str(trimmed) {
+        let ms = ts.as_millisecond();
+        return u64::try_from(ms)
+            .map_err(|_| format!("timestamp `{trimmed}` is before Unix epoch"));
+    }
+    Err(format!(
+        "invalid time bound `{trimmed}`: expected a duration (e.g. 1h, 30m, 7d), ISO-8601 timestamp, or Unix epoch s/ms"
+    ))
+}
+
+/// Format a Unix millisecond timestamp as an RFC-3339 / ISO-8601 UTC string.
+pub fn format_timestamp_ms(at_ms: u64) -> String {
+    i64::try_from(at_ms)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .map(|ts| ts.to_string())
+        .unwrap_or_else(|| at_ms.to_string())
 }
 
 /// Parse a `since` or `until` bound into Unix milliseconds:

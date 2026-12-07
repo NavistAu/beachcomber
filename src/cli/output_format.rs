@@ -171,6 +171,21 @@ pub const ORIGINS: Formats = Formats {
     templates: false,
 };
 
+/// `history`: persisted samples as a table, json, csv or tsv.
+pub const HISTORY: Formats = Formats {
+    command: "history",
+    presets: &[
+        Preset::Human,
+        Preset::Table,
+        Preset::Json,
+        Preset::Csv,
+        Preset::CsvHeader,
+        Preset::Tsv,
+        Preset::TsvHeader,
+    ],
+    templates: false,
+};
+
 impl Formats {
     /// Read a `-f` value.
     pub fn parse(&self, value: &str) -> Result<Format, String> {
@@ -244,6 +259,11 @@ pub fn origins_format(value: &str) -> Result<Format, String> {
     ORIGINS.parse(value)
 }
 
+/// `-f` for `history`, as clap's value parser.
+pub fn history_format(value: &str) -> Result<Format, String> {
+    HISTORY.parse(value)
+}
+
 /// What a `-f` template sees beside every name a template reads: the value
 /// as `value` (or `values`, in key order, for several keys), and an object's
 /// fields as names of their own. A key with no value binds nothing.
@@ -301,6 +321,9 @@ const COMMANDS: &[(&str, &str)] = &[
     ("status", "s"),
     ("inspect", "inspect"),
     ("put", "p"),
+    ("persist", "persist"),
+    ("rm", "rm"),
+    ("history", "history"),
     ("refresh", "r"),
     ("watch", "w"),
     ("eval", "e"),
@@ -316,6 +339,7 @@ fn formats_of(command: &str) -> Option<&'static Formats> {
         "watch" | "w" => Some(&WATCH),
         "eval" | "e" => Some(&EVAL),
         "status" | "s" | "inspect" => Some(&STATUS),
+        "history" => Some(&HISTORY),
         _ => None,
     }
 }
@@ -337,7 +361,7 @@ pub fn rewrite_suffix(mut args: Vec<String>) -> Result<Vec<String>, String> {
     }
     let Some(formats) = formats_of(&command) else {
         return Err(format!(
-            "comb {command} takes no format: a format suffix applies to get, watch, status and eval"
+            "comb {command} takes no format: a format suffix applies to get, watch, status, eval and history"
         ));
     };
     let value = if suffix == "f" {

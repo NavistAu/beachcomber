@@ -1,6 +1,7 @@
 use beachcomber::cli::commands::check::{CheckCommands, run_check};
 use beachcomber::cli::commands::daemon::run_daemon;
 use beachcomber::cli::commands::get::{run_get, split_keys_and_path};
+use beachcomber::cli::commands::history::{HistoryArgs, run_history};
 use beachcomber::cli::commands::init::run_init;
 use beachcomber::cli::commands::kill::run_kill;
 use beachcomber::cli::commands::put::{run_put, run_rm};
@@ -9,8 +10,8 @@ use beachcomber::cli::commands::watch::run_watch;
 use beachcomber::cli::connect::Daemon;
 use beachcomber::cli::exit::Outcome;
 use beachcomber::cli::output_format::{
-    EVAL, Format, GET, STATUS, WATCH, eval_format, get_format, rewrite_suffix, status_format,
-    watch_format,
+    EVAL, Format, GET, HISTORY, STATUS, WATCH, eval_format, get_format, history_format,
+    rewrite_suffix, status_format, watch_format,
 };
 use beachcomber::cli::style::{ColorChoice, Glyphs, Style};
 use beachcomber::config::Config;
@@ -290,6 +291,9 @@ enum Commands {
         /// Expire the persisted node after this duration (e.g., "30m", "24h")
         #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
         ttl: Option<std::time::Duration>,
+        /// Target a named persist store (e.g., "history") instead of the default store
+        #[arg(long, value_name = "NAME")]
+        store: Option<String>,
         #[command(flatten)]
         path: PathArgs,
     },
@@ -304,8 +308,42 @@ enum Commands {
             value_parser = trailing_dir
         )]
         at: Option<String>,
+        /// Target a named persist store (e.g., "history") when removing persisted data
+        #[arg(long, value_name = "NAME")]
+        store: Option<String>,
         #[command(flatten)]
         path: PathArgs,
+    },
+    /// Show persisted history samples for a key (newest first)
+    History {
+        /// Key to query (e.g., "battery.percent", "metric.val")
+        key: String,
+        /// Directory to address, the same as --path; it starts with /, ~ or .
+        #[arg(
+            value_name = "PATH",
+            conflicts_with_all = ["path", "global"],
+            value_parser = trailing_dir
+        )]
+        at: Option<String>,
+        /// Maximum number of samples to return (default: 50)
+        #[arg(long, value_name = "N")]
+        limit: Option<u64>,
+        /// Only include samples at or after this bound: a duration relative to now (e.g., "1h", "7d"), ISO-8601 timestamp, or Unix epoch s/ms
+        #[arg(long, value_name = "DURATION")]
+        since: Option<String>,
+        /// Only include samples at or before this bound: a duration relative to now, ISO-8601 timestamp, or Unix epoch s/ms
+        #[arg(long, value_name = "DURATION")]
+        until: Option<String>,
+        /// Query a specific named persist store (e.g., "history")
+        #[arg(long, value_name = "NAME")]
+        store: Option<String>,
+        /// Filter by layer (e.g., "comb:source", "comb:persist", "eval:memo")
+        #[arg(long, value_name = "LAYER")]
+        layer: Option<String>,
+        #[command(flatten)]
+        path: PathArgs,
+        #[arg(short, long, default_value = "human", value_parser = history_format, help = HISTORY.help())]
+        format: Format,
     },
     /// Re-execute the Sources a key demands, each at the instance that answers for the directory
     #[command(visible_alias = "r")]
@@ -756,6 +794,7 @@ fn run(cli: Cli) -> Outcome {
                 &data,
                 ttl,
                 false,
+                None,
                 effective_path.as_deref(),
             )
         }
@@ -764,24 +803,64 @@ fn run(cli: Cli) -> Outcome {
             data,
             at,
             ttl,
+            store,
             path: PathArgs { path, global },
         } => {
             let effective_path = match cli_path(global, path.or(at)) {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_put(&daemon(), &key, &data, ttl, true, effective_path.as_deref())
+            run_put(
+                &daemon(),
+                &key,
+                &data,
+                ttl,
+                true,
+                store.as_deref(),
+                effective_path.as_deref(),
+            )
         }
         Commands::Rm {
             key,
             at,
+            store,
             path: PathArgs { path, global },
         } => {
             let effective_path = match cli_path(global, path.or(at)) {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_rm(&daemon(), &key, effective_path.as_deref())
+            run_rm(&daemon(), &key, store.as_deref(), effective_path.as_deref())
+        }
+        Commands::History {
+            key,
+            at,
+            limit,
+            since,
+            until,
+            store,
+            layer,
+            path: PathArgs { path, global },
+            format,
+        } => {
+            let effective_path = match cli_path(global, path.or(at)) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            run_history(
+                &daemon(),
+                &HistoryArgs {
+                    key: &key,
+                    path: effective_path.as_deref(),
+                    layer: layer.as_deref(),
+                    store: store.as_deref(),
+                    limit,
+                    since: since.as_deref(),
+                    until: until.as_deref(),
+                    format: &format,
+                    style,
+                },
+            )
         }
         Commands::Refresh {
             key,

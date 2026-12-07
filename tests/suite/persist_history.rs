@@ -792,3 +792,195 @@ template.val = "{{{{ '{path}' | watch | ttl('10m') | cache() | persist('history'
     assert!(!refreshed.memo_hit, "normal read must refresh stale memo");
     assert_eq!(refreshed.value, Some(json!("v2-updated")));
 }
+
+#[test]
+fn cli_comb_persist_store_and_comb_history_round_trip() {
+    let h = Home::new();
+    let d = h.daemon();
+
+    for val in ["10", "20", "30"] {
+        let out = d
+            .comb(&h.home)
+            .args([
+                "persist",
+                "--store",
+                "history",
+                "metric.val",
+                val,
+                "--global",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "comb persist --store history failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // `comb history` with --limit, --since, --store, -f json
+    let json_out = d
+        .comb(&h.home)
+        .args([
+            "history",
+            "metric.val",
+            "--store",
+            "history",
+            "--limit",
+            "2",
+            "--since",
+            "1h",
+            "--global",
+            "-f",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        json_out.status.success(),
+        "comb history -f json failed: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let rows: Value = serde_json::from_slice(&json_out.stdout).expect("valid JSON array");
+    let arr = rows.as_array().expect("JSON array");
+    assert_eq!(arr.len(), 2, "expected limit=2 rows: {arr:?}");
+    assert_eq!(arr[0]["value"], json!(30));
+    assert_eq!(arr[1]["value"], json!(20));
+    assert!(arr[0]["at"].as_u64().is_some());
+
+    // Format suffix `history.j` works identically.
+    let suffix_out = d
+        .comb(&h.home)
+        .args(["history.j", "metric.val", "--store", "history", "--global"])
+        .output()
+        .unwrap();
+    assert!(
+        suffix_out.status.success(),
+        "comb history.j failed: {}",
+        String::from_utf8_lossy(&suffix_out.stderr)
+    );
+    let suffix_rows: Value = serde_json::from_slice(&suffix_out.stdout).expect("valid JSON array");
+    assert_eq!(suffix_rows.as_array().unwrap().len(), 3);
+
+    // Default human table output renders all values cleanly.
+    let human_out = d
+        .comb(&h.home)
+        .args(["history", "metric.val", "--store", "history", "--global"])
+        .output()
+        .unwrap();
+    assert!(
+        human_out.status.success(),
+        "comb history human failed: {}",
+        String::from_utf8_lossy(&human_out.stderr)
+    );
+    let human_str = String::from_utf8_lossy(&human_out.stdout);
+    assert!(human_str.contains("30"), "expected 30 in:\n{human_str}");
+    assert!(human_str.contains("20"), "expected 20 in:\n{human_str}");
+    assert!(human_str.contains("10"), "expected 10 in:\n{human_str}");
+
+    // `comb rm --store history` removes the persisted value.
+    let rm_out = d
+        .comb(&h.home)
+        .args(["rm", "--store", "history", "metric.val", "--global"])
+        .output()
+        .unwrap();
+    assert!(
+        rm_out.status.success(),
+        "comb rm --store history failed: {}",
+        String::from_utf8_lossy(&rm_out.stderr)
+    );
+    assert_eq!(get(&d, "metric.val", None), None);
+}
+
+#[test]
+fn cli_comb_get_vv_shows_comb_latest_layer() {
+    let h = Home::new();
+    let val_file = h.home.join("sensor.txt");
+    std::fs::write(&val_file, "87").unwrap();
+
+    h.write_config(&format!(
+        r#"
+[daemon.providers.sensor.sources.state]
+data = "{{{{ '{path}' | read | trim }}}}"
+result.level = "{{{{ data | int | persist('history') }}}}"
+"#,
+        path = val_file.display()
+    ));
+
+    {
+        let d = h.daemon();
+        assert_eq!(get(&d, "sensor.level", None), Some(json!(87)));
+        poll_until(
+            "sensor.level persisted to history",
+            "at least 1 history entry",
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || {
+                history(
+                    &d,
+                    "sensor.level",
+                    &HistoryOptions {
+                        store: Some("history"),
+                        ..Default::default()
+                    },
+                )
+            },
+            |rows| !rows.is_empty() && rows[0].value == json!(87),
+        );
+
+        // Warm read: `-vv` shows `source(state)` answering and `:comb:latest` shadowed below it.
+        let warm = d
+            .comb(&h.home)
+            .args(["get", "-vv", "sensor.level", "--global"])
+            .output()
+            .unwrap();
+        assert!(warm.status.success());
+        assert_eq!(String::from_utf8_lossy(&warm.stdout).trim(), "87");
+        let warm_err = String::from_utf8_lossy(&warm.stderr);
+        assert!(
+            warm_err.contains("source(state)"),
+            "expected source(state) in warm -vv stderr:\n{warm_err}"
+        );
+        assert!(
+            warm_err.contains(":comb:latest"),
+            "expected :comb:latest in warm -vv stderr:\n{warm_err}"
+        );
+    }
+
+    // Remove input file so Source fails on cold start after restart.
+    std::fs::remove_file(&val_file).unwrap();
+
+    let d2 = h.daemon();
+    let cold = d2
+        .comb(&h.home)
+        .args(["get", "-vv", "sensor.level", "--global"])
+        .output()
+        .unwrap();
+    assert!(
+        cold.status.success(),
+        "comb get -vv failed: {}",
+        String::from_utf8_lossy(&cold.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&cold.stdout).trim(), "87");
+    let cold_err = String::from_utf8_lossy(&cold.stderr);
+    assert!(
+        cold_err.contains(":comb:latest"),
+        "expected :comb:latest in cold -vv stderr:\n{cold_err}"
+    );
+
+    // JSON metadata shows `:comb:latest` as the answering layer.
+    let cold_json = d2
+        .comb(&h.home)
+        .args(["get", "-vv", "-f", "json", "sensor.level", "--global"])
+        .output()
+        .unwrap();
+    assert!(cold_json.status.success());
+    let meta: Value = serde_json::from_slice(&cold_json.stderr).expect("valid JSON stderr");
+    let chain = meta["_"]["chain"].as_array().expect("chain array");
+    assert!(
+        chain.iter().any(|row| row["layer"] == ":comb:latest"
+            && row["answered"] == true
+            && row["value"] == 87),
+        "expected :comb:latest answering row in chain: {chain:?}"
+    );
+}

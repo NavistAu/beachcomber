@@ -8,6 +8,7 @@ pub mod check;
 pub mod daemon;
 pub mod eval;
 pub mod get;
+pub mod history;
 pub mod init;
 pub mod kill;
 pub mod migrate;

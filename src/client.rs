@@ -154,8 +154,23 @@ impl Client {
         path: Option<&str>,
         persist: bool,
     ) -> std::io::Result<Response> {
+        self.put_with_store(key, data, ttl, path, persist, None)
+    }
+
+    /// Store `data` at `key`, optionally targeting a named persist `store`
+    /// when `persist` is true.
+    pub fn put_with_store(
+        &self,
+        key: &str,
+        data: serde_json::Value,
+        ttl: Option<&str>,
+        path: Option<&str>,
+        persist: bool,
+        store: Option<&str>,
+    ) -> std::io::Result<Response> {
         to_response(
-            self.inner().put_logged(key, data, ttl, path, persist),
+            self.inner()
+                .put_with_store(key, data, ttl, path, persist, store),
             |log| {
                 let mut response = Response::miss();
                 response.log = log;

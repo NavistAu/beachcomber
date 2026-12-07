@@ -24,6 +24,7 @@ pub fn run_put(
     data_str: &str,
     ttl: Option<std::time::Duration>,
     persist: bool,
+    store: Option<&str>,
     path: Option<&str>,
 ) -> Outcome {
     let ttl = match ttl_arg(ttl) {
@@ -63,7 +64,7 @@ pub fn run_put(
     // addresses — an object at the root, anything below it — which only the
     // daemon knows. It reports the mismatch.
     let removes = data.is_null();
-    match client.put(key, data, ttl.as_deref(), path, persist) {
+    match client.put_with_store(key, data, ttl.as_deref(), path, persist, store) {
         Ok(response) => {
             if response.ok {
                 // The daemon's own warnings (what the put dropped), then
@@ -94,7 +95,12 @@ pub fn run_put(
 /// clears both its `:put` and `:persist` tiers; addressing a specific tier
 /// (`foo:put.bar`, `foo:persist.bar`, `foo:final:put.bar`, `foo:eval:memo.bar`)
 /// clears only that tier.
-pub fn run_rm(daemon: &crate::cli::connect::Daemon<'_>, key: &str, path: Option<&str>) -> Outcome {
+pub fn run_rm(
+    daemon: &crate::cli::connect::Daemon<'_>,
+    key: &str,
+    store: Option<&str>,
+    path: Option<&str>,
+) -> Outcome {
     use libbeachcomber::key::Facet;
     let (head, _) = match libbeachcomber::key::split_key(key) {
         Ok(split) => split,
@@ -110,14 +116,16 @@ pub fn run_rm(daemon: &crate::cli::connect::Daemon<'_>, key: &str, path: Option<
             return Outcome::Error;
         }
     };
-    let targets: Vec<bool> = match facet {
+    let targets: Vec<(bool, Option<&str>)> = match facet {
         None | Some(Facet::Comb | Facet::Final | Facet::Template | Facet::Macro) => {
-            vec![false, true]
+            vec![(false, None), (true, store)]
         }
         Some(Facet::Put | Facet::FinalPut | Facet::TemplatePut | Facet::Memo | Facet::Cache) => {
-            vec![false]
+            vec![(false, store)]
         }
-        Some(Facet::Persist | Facet::FinalPersist | Facet::TemplatePersist) => vec![true],
+        Some(Facet::Persist | Facet::FinalPersist | Facet::TemplatePersist) => {
+            vec![(true, store)]
+        }
         Some(
             Facet::Source
             | Facet::TemplateConfig
@@ -138,8 +146,15 @@ pub fn run_rm(daemon: &crate::cli::connect::Daemon<'_>, key: &str, path: Option<
         Err(outcome) => return outcome,
     };
     let client = crate::client::Client::new(socket_path);
-    for persist in targets {
-        match client.put(key, serde_json::Value::Null, None, path, persist) {
+    for (persist, target_store) in targets {
+        match client.put_with_store(
+            key,
+            serde_json::Value::Null,
+            None,
+            path,
+            persist,
+            target_store,
+        ) {
             Ok(response) if response.ok => {}
             Ok(response) => {
                 crate::cli::report::error(key, response.error.unwrap_or_default());
