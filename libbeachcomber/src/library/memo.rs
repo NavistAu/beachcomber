@@ -20,7 +20,7 @@
 //! ([`crate::eval::evaluate`]). So whatever follows `cache()` in the leaf — an
 //! `_.exec()` above all — never runs on a hit.
 
-use super::{is_absent, is_absent_text};
+use super::{arguments, is_absent, is_absent_text, whole};
 use crate::engine::{EngineCtx, ctx, op_error};
 use crate::protocol::Wait;
 use crate::validity::{Hasher, hex};
@@ -48,6 +48,46 @@ pub(super) fn add_ttl(env: &mut Environment<'_>) {
     env.add_filter("ttl", |piped: MjValue, args: Rest<MjValue>| {
         ttl(&ctx(), piped, &args)
     });
+}
+
+pub(super) fn add_persist(env: &mut Environment<'_>) {
+    env.add_filter(
+        "persist",
+        |piped: MjValue, args: Rest<MjValue>, kwargs: Kwargs| {
+            persist(&ctx(), piped, &args, &kwargs)
+        },
+    );
+}
+
+/// Retention and store directive recorded by `| persist(...)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersistDirective {
+    pub store: Option<String>,
+    pub max_rows: Option<u64>,
+    pub max_age: Option<String>,
+    pub dedupe: Option<bool>,
+}
+
+/// Parse a `max_age` value into milliseconds, or `Ok(None)` for `"unlimited"`.
+/// Supports units `y`, `w`, `d`, `h`, `m`, `s`, `ms` (largest first, each at most once).
+pub fn parse_max_age_ms(s: &str) -> Result<Option<u64>, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "invalid max_age ``: expected \"unlimited\" or a duration (ms, s, m, h, d, w, y)"
+                .into(),
+        );
+    }
+    if trimmed.eq_ignore_ascii_case("unlimited") {
+        return Ok(None);
+    }
+    super::history::parse_duration_ms(trimmed)
+        .map(Some)
+        .map_err(|_| {
+            format!(
+                "invalid max_age `{trimmed}`: expected \"unlimited\" or a duration with units y, w, d, h, m, s, ms"
+            )
+        })
 }
 
 /// The memo the daemon holds for a leaf, as a `get`'s memo half carries it
@@ -119,6 +159,8 @@ pub struct Leaf {
     pub ttl: Option<Duration>,
     /// What `cache()` decided, once it has run.
     pub cached: Option<Cached>,
+    /// What `persist()` recorded for this leaf, if any.
+    pub persist: Option<PersistDirective>,
 }
 
 impl Leaf {
@@ -131,6 +173,7 @@ impl Leaf {
             paths: Vec::new(),
             ttl: None,
             cached: None,
+            persist: None,
         }
     }
 
@@ -472,6 +515,104 @@ fn ttl(ctx: &EngineCtx, piped: MjValue, args: &[MjValue]) -> Result<MjValue, Err
         }
         Ok(())
     })?;
+    Ok(piped)
+}
+
+/// `v | persist(store?, max_rows?, max_age?, dedupe?)`: records a
+/// [`PersistDirective`] on the current leaf (requiring `| cache()` in client
+/// templates) and on [`EngineCtx`], and passes `v` through unchanged.
+/// In daemon Source `result.*` expressions (`ctx.memo` is `None`), works
+/// without `| cache()`.
+fn persist(
+    ctx: &EngineCtx,
+    piped: MjValue,
+    args: &[MjValue],
+    kwargs: &Kwargs,
+) -> Result<MjValue, Error> {
+    if let Some(frames) = &ctx.memo
+        && matches!(frames.frames().last(), Some(Frame::Format))
+    {
+        return Ok(piped);
+    }
+
+    let [store, max_rows, max_age, dedupe] = arguments(
+        "persist",
+        args,
+        kwargs,
+        ["store", "max_rows", "max_age", "dedupe"],
+    )?;
+
+    let store = match store.filter(|v| !is_absent(v)) {
+        None => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| op_error("persist(): store must be a non-empty string"))?;
+            Some(s.to_string())
+        }
+    };
+
+    let max_rows = match max_rows.filter(|v| !is_absent(v)) {
+        None => None,
+        Some(v) => {
+            let n = whole("persist", "max_rows", &v)?;
+            let n = u64::try_from(n)
+                .map_err(|_| op_error("persist(): max_rows must be a non-negative integer"))?;
+            Some(n)
+        }
+    };
+
+    let max_age = match max_age.filter(|v| !is_absent(v)) {
+        None => None,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| {
+                op_error("persist(): max_age must be a duration string or 'unlimited'")
+            })?;
+            parse_max_age_ms(s).map_err(|e| op_error(format!("persist(): {e}")))?;
+            Some(s.trim().to_string())
+        }
+    };
+
+    let dedupe = match dedupe.filter(|v| !is_absent(v)) {
+        None => None,
+        Some(v) => {
+            if v.kind() != ValueKind::Bool {
+                return Err(op_error("persist(): dedupe must be a boolean"));
+            }
+            Some(v.is_true())
+        }
+    };
+
+    let directive = PersistDirective {
+        store,
+        max_rows,
+        max_age,
+        dedupe,
+    };
+
+    if let Some(frames) = &ctx.memo {
+        let mut frames = frames.frames();
+        match frames.last_mut() {
+            Some(Frame::Format) => return Ok(piped),
+            Some(Frame::Leaf(leaf)) => {
+                if leaf.cached.is_none() {
+                    return Err(op_error("persist(): persist() requires cache()"));
+                }
+                if leaf.persist.is_some() {
+                    return Err(op_error("persist(): given twice"));
+                }
+                leaf.persist = Some(directive.clone());
+                ctx.set_persist(directive);
+            }
+            None => {
+                ctx.set_persist(directive);
+            }
+        }
+    } else {
+        ctx.set_persist(directive);
+    }
+
     Ok(piped)
 }
 
@@ -901,5 +1042,60 @@ mod tests {
             })
         );
         assert_eq!(Memo::from_half(&json!("x")), None);
+    }
+
+    #[test]
+    fn persist_filter_records_store_and_retention_kwargs() {
+        // Client template with cache()
+        let ctx = client(&[], None);
+        let (out, leaf) = leaf_render(
+            ctx.clone(),
+            None,
+            false,
+            "'val' | cache() | persist('history', max_rows=500, max_age='7d', dedupe=true)",
+        );
+        assert_eq!(out.unwrap(), "val");
+        let want = PersistDirective {
+            store: Some("history".into()),
+            max_rows: Some(500),
+            max_age: Some("7d".into()),
+            dedupe: Some(true),
+        };
+        assert_eq!(leaf.persist, Some(want.clone()));
+        assert_eq!(ctx.take_persist(), Some(want));
+
+        // Daemon Source render (no memo frames) works without cache()
+        let daemon_ctx = ctx_with(&[], None);
+        let out = with_ctx(daemon_ctx.clone(), || {
+            engine_env()
+                .compile_expression(
+                    "42 | persist(store='metrics', max_age='unlimited', dedupe=false)",
+                )
+                .unwrap()
+                .eval(())
+                .unwrap()
+                .to_string()
+        });
+        assert_eq!(out, "42");
+        assert_eq!(
+            daemon_ctx.take_persist(),
+            Some(PersistDirective {
+                store: Some("metrics".into()),
+                max_rows: None,
+                max_age: Some("unlimited".into()),
+                dedupe: Some(false),
+            })
+        );
+    }
+
+    #[test]
+    fn persist_filter_without_cache_in_client_template_errors() {
+        let (out, leaf) = render("'val' | persist('history')");
+        let err = out.unwrap_err();
+        assert!(
+            err.contains("persist() requires cache()"),
+            "unexpected error: {err}"
+        );
+        assert!(leaf.persist.is_none());
     }
 }

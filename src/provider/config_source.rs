@@ -814,6 +814,7 @@ fn source_ctx(
         net: Default::default(),
         // A Source an untrusted project file defines reads, but does not act.
         untrusted: std::sync::Mutex::new(untrusted),
+        ..Default::default()
     };
     Arc::new(ctx)
 }

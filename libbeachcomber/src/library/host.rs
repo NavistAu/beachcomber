@@ -13,6 +13,26 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, LazyLock, OnceLock};
 
+/// Query parameters passed to [`Host::history`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryQuery {
+    pub key: String,
+    pub path: Option<String>,
+    pub layer: Option<String>,
+    pub store: Option<String>,
+    pub limit: Option<u64>,
+    pub since_ms: Option<u64>,
+    pub until_ms: Option<u64>,
+}
+
+/// Host hooks that templates can invoke (implemented by client and daemon).
+pub trait Host: Send + Sync {
+    /// Query persisted historical samples for `query.key` (newest-first).
+    fn history(&self, _query: &HistoryQuery) -> Result<Vec<crate::protocol::HistoryEntry>, String> {
+        Ok(Vec::new())
+    }
+}
+
 pub(super) fn add_os(env: &mut Environment<'_>) {
     env.add_global("os", MjValue::from_object(Os));
 }
