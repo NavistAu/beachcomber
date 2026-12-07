@@ -185,7 +185,7 @@ return function(suite, test, skip, assert_eq, assert_true, assert_nil, assert_no
 
   test("put with persist invokes comb persist", function()
     assert_true(c:put("sppersist", { p = 1 }, { persist = true }))
-    assert_true(last_argv(guard):sub(1, #"persist ") == "persist ", last_argv(guard))
+    assert_true(last_argv(guard):find(" persist ", 1, true) ~= nil, last_argv(guard))
   end)
 
   test("io puts the input, reads with it bound, and refuses a missing placeholder field", function()
