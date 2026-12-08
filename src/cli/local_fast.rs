@@ -470,7 +470,8 @@ mod tests {
 
     #[test]
     fn bench_client_local_git_branch() {
-        let config = crate::config::Config::load();
+        // The shipped defaults, not the user's config: an override there must not fail this.
+        let config = crate::config::Config::from_layers(crate::daemon::defaults::shipped_layers());
         let index = LocalIndex::build(&config);
         let entry = index
             .entries
