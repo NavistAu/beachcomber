@@ -1,5 +1,6 @@
-//! Numbers shown: `ramp`, `pct`, `compact` and `bytes`.
+//! Numbers shown and chosen: `ramp`, `pct`, `compact`, `bytes`, `rand`, `choice`, `floor` and `ceil`.
 
+use super::entropy::{float_in, int_in, next_u64, unit};
 use super::{UNDEFINED, arguments, is_absent, number};
 use crate::engine::op_error;
 use minijinja::value::{Kwargs, Rest, Value as MjValue, ValueKind};
@@ -25,6 +26,130 @@ pub(super) fn add_compact(env: &mut Environment<'_>) {
 
 pub(super) fn add_bytes(env: &mut Environment<'_>) {
     env.add_filter("bytes", bytes);
+}
+
+pub(super) fn add_rand(env: &mut Environment<'_>) {
+    env.add_function("rand", rand);
+}
+
+pub(super) fn add_choice(env: &mut Environment<'_>) {
+    env.add_filter("choice", choice);
+}
+
+pub(super) fn add_floor(env: &mut Environment<'_>) {
+    env.add_filter("floor", |n: MjValue| round("floor", n, f64::floor));
+}
+
+pub(super) fn add_ceil(env: &mut Environment<'_>) {
+    env.add_filter("ceil", |n: MjValue| round("ceil", n, f64::ceil));
+}
+
+/// One `rand` bound: an int (as `i64`) or a float.
+enum Bound {
+    Int(i64),
+    Float(f64),
+}
+
+impl Bound {
+    fn f64(&self) -> f64 {
+        match self {
+            Bound::Int(i) => *i as f64,
+            Bound::Float(f) => *f,
+        }
+    }
+}
+
+/// A value as the error texts show it: a string in double quotes.
+fn quoted(v: &MjValue) -> String {
+    v.as_str()
+        .map_or_else(|| format!("{v:?}"), |s| format!("{s:?}"))
+}
+
+fn bound(what: &str, v: &MjValue) -> Result<Bound, Error> {
+    if v.kind() != ValueKind::Number {
+        return Err(op_error(format!(
+            "rand(): {what} is not a number: {}",
+            quoted(v)
+        )));
+    }
+    if v.is_integer() {
+        return i64::try_from(v.clone())
+            .map(Bound::Int)
+            .map_err(|_| op_error(format!("rand(): {what} is out of range")));
+    }
+    match f64::try_from(v.clone()) {
+        Ok(f) if f.is_finite() => Ok(Bound::Float(f)),
+        _ => Err(op_error(format!("rand(): {what} is not finite"))),
+    }
+}
+
+/// `_.rand()`: a float in `[0, 1)`. `_.rand(lo, hi)`: an int in `[lo, hi]` for
+/// two ints, else a float in `[lo, hi)`.
+fn rand(args: Rest<MjValue>, kwargs: Kwargs) -> Result<MjValue, Error> {
+    if kwargs.args().next().is_some() {
+        return Err(op_error("rand(): takes no keyword arguments"));
+    }
+    let (lo, hi) = match args.as_slice() {
+        [] => return Ok(MjValue::from(unit(next_u64()))),
+        [_] => return Err(op_error("rand(): give no bounds or both")),
+        [lo, hi] => (bound("lo", lo)?, bound("hi", hi)?),
+        _ => return Err(op_error("rand(): takes at most 2 arguments (lo, hi)")),
+    };
+    if let (Bound::Int(lo), Bound::Int(hi)) = (&lo, &hi) {
+        if lo > hi {
+            return Err(op_error(format!("rand(): lo {lo} is above hi {hi}")));
+        }
+        return Ok(MjValue::from(int_in(*lo, *hi, &mut next_u64)));
+    }
+    let (lo, hi) = (lo.f64(), hi.f64());
+    if lo > hi {
+        return Err(op_error(format!("rand(): lo {lo} is above hi {hi}")));
+    }
+    if lo == hi {
+        return Ok(MjValue::from(lo));
+    }
+    Ok(MjValue::from(float_in(lo, hi, unit(next_u64()))))
+}
+
+/// `seq | choice`: one member, or one character of a string. Empty is undefined.
+fn choice(v: MjValue) -> Result<MjValue, Error> {
+    if is_absent(&v) {
+        return Ok(UNDEFINED);
+    }
+    let items: Vec<MjValue> = match v.kind() {
+        ValueKind::String => v
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| MjValue::from(c.to_string()))
+            .collect(),
+        ValueKind::Seq | ValueKind::Iterable => v.try_iter()?.collect(),
+        _ => return Err(op_error("choice(): not a list or a string")),
+    };
+    if items.is_empty() {
+        return Ok(UNDEFINED);
+    }
+    let i = int_in(0, items.len() as i64 - 1, &mut next_u64);
+    Ok(items[i as usize].clone())
+}
+
+/// `floor` and `ceil`: an int passes through, a float rounds to an `i64`.
+fn round(name: &str, n: MjValue, f: fn(f64) -> f64) -> Result<MjValue, Error> {
+    if is_absent(&n) {
+        return Ok(UNDEFINED);
+    }
+    if n.is_integer() {
+        return Ok(n);
+    }
+    if n.kind() != ValueKind::Number {
+        return Err(op_error(format!("{name}(): not a number: {}", quoted(&n))));
+    }
+    let r = f(f64::try_from(n).unwrap_or(f64::NAN));
+    // Exact i64 edges: -2^63 is representable, 2^63 is the first float past i64::MAX.
+    if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&r) {
+        return Err(op_error(format!("{name}(): out of range")));
+    }
+    Ok(MjValue::from(r as i64))
 }
 
 /// A list argument's elements, or an error `ramp(): <what> must be a list`.
@@ -321,5 +446,92 @@ mod tests {
         let e = err("'x' | bytes");
         assert!(e.contains("bytes(): the subject x is not a number"), "{e}");
         assert_eq!(ok("(none | bytes) is undefined"), "True");
+    }
+
+    #[test]
+    fn rand_draws_within_its_bounds() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..2000 {
+            let n: i64 = ok("_.rand(1, 6)").parse().unwrap();
+            assert!((1..=6).contains(&n));
+            seen.insert(n);
+        }
+        assert_eq!(seen.len(), 6);
+        for _ in 0..200 {
+            let f: f64 = ok("_.rand()").parse().unwrap();
+            assert!((0.0..1.0).contains(&f), "{f}");
+            let n: i64 = ok("_.rand(-3, -1)").parse().unwrap();
+            assert!((-3..=-1).contains(&n));
+        }
+        assert_eq!(ok("(_.rand(1, 2.5)) is float"), "True");
+        assert_eq!(ok("_.rand(3, 3)"), "3");
+        assert_eq!(ok("_.rand(2.5, 2.5)"), "2.5");
+    }
+
+    #[test]
+    fn rand_rejects_bad_input() {
+        for (expr, want) in [
+            ("_.rand(5, 1)", "rand(): lo 5 is above hi 1"),
+            ("_.rand(1)", "rand(): give no bounds or both"),
+            ("_.rand('x', 1)", "rand(): lo is not a number: \"x\""),
+            ("_.rand(none, 3)", "rand(): lo is not a number"),
+            ("_.rand(1, 'y')", "rand(): hi is not a number: \"y\""),
+            ("_.rand(1, 1e308 * 10)", "rand(): hi is not finite"),
+            (
+                "_.rand(0, 18446744073709551615)",
+                "rand(): hi is out of range",
+            ),
+            ("_.rand(lo=1, hi=2)", "rand(): takes no keyword arguments"),
+            ("_.rand(1, 2, 3)", "rand(): takes at most 2 arguments"),
+        ] {
+            let e = err(expr);
+            assert!(e.contains(want), "{expr}: {e}");
+        }
+    }
+
+    #[test]
+    fn choice_picks_a_member_or_a_character() {
+        for _ in 0..50 {
+            assert!(["1", "2", "3"].contains(&ok("[1, 2, 3] | choice").as_str()));
+            assert!(["0", "1", "2"].contains(&ok("range(3) | choice").as_str()));
+        }
+        assert_eq!(ok("'é' | choice"), "é");
+        assert_eq!(ok("([] | choice) is undefined"), "True");
+        assert_eq!(ok("('' | choice) is undefined"), "True");
+        assert_eq!(ok("(none | choice) is undefined"), "True");
+        for bad in ["{'a': 1}", "5"] {
+            let e = err(&format!("{bad} | choice"));
+            assert!(e.contains("choice(): not a list or a string"), "{e}");
+        }
+    }
+
+    #[test]
+    fn floor_and_ceil_give_ints() {
+        for (expr, want) in [
+            ("3.7 | floor", "3"),
+            ("3.2 | ceil", "4"),
+            ("-0.5 | floor", "-1"),
+            ("-0.5 | ceil", "0"),
+            ("7 | floor", "7"),
+            ("(3.7 | floor) is integer", "True"),
+            ("9223372036854775807 | floor", "9223372036854775807"),
+            ("-9223372036854775808.0 | floor", "-9223372036854775808"),
+            ("(none | floor) is undefined", "True"),
+        ] {
+            assert_eq!(ok(expr), want, "{expr}");
+        }
+    }
+
+    #[test]
+    fn floor_and_ceil_reject_the_unrepresentable() {
+        for (expr, want) in [
+            ("9223372036854775808.0 | floor", "floor(): out of range"),
+            ("(1e308*10 - 1e308*10) | ceil", "ceil(): out of range"),
+            ("(1e308*10) | ceil", "ceil(): out of range"),
+            ("'x' | floor", "floor(): not a number: \"x\""),
+        ] {
+            let e = err(expr);
+            assert!(e.contains(want), "{expr}: {e}");
+        }
     }
 }

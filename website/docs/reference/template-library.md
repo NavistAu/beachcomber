@@ -44,6 +44,7 @@ Each item has a tier, and the tier says where it is available.
 | tier | reads | client | Source lines | provider lines, `return` decorators |
 |---|---|---|---|---|
 | pure | its arguments (and `_.os`, read once per process) | yes | yes | yes |
+| clock (`now`, `strftime`, `fromiso`, `ago`, `spinner`, `rand`, `choice`) | the render's clock, time zone or randomness | yes | yes, and in `enabled` checks | no |
 | io | files, the process table, sockets, the network's settings | yes | yes | no |
 | exec (`exec`, `execa`) | processes | when `exec` is allowed | yes | no |
 | memo | the template leaf being rendered | a template leaf; in `-f` and `comb eval` they pass their input through | no: a load error | no |
@@ -100,6 +101,41 @@ the clock of the run they render in, so a stored value is frozen until the next 
 
 `comb status`, `comb check` and every other place comb shows a duration use the same form, `duration` at its defaults:
 `2d3h`, `2h14m`, `1m18s`, `250ms`, `1s500ms`.
+
+### Numbers and chance
+
+An int is an integer value; `6.0` is a float. `rand` and `choice` read randomness, so they are clock items: on the
+client, in a Source's lines and in `enabled` checks, not on a provider's lines. `floor` and `ceil` are pure.
+
+| item | meaning |
+|---|---|
+| `_.rand()` | a float in `[0, 1)` |
+| `_.rand(lo, hi)` | both ints: an int in `[lo, hi]`, inclusive, so `_.rand(1, 6)` is a die. Either a float: a float in `[lo, hi)`. `lo == hi` is that value (`lo` for floats). The bounds are positional only. `lo` above `hi`, one bound alone, a bound that is not a number (`none` included), not finite, or an int beyond 64 bits is an error: `rand(): lo 5 is above hi 1`, `rand(): give no bounds or both`, `rand(): lo is not a number: "x"`, `rand(): lo is not finite`, `rand(): lo is out of range` |
+| `seq \| choice` | one member of a list (a lazy sequence is collected first), or one character of a string, each equally likely. Empty or absent is undefined; a map is an error, `choice(): not a list or a string` |
+| `n \| floor` | the greatest int `<= n`; an int passes through. A float that is NaN, infinite or outside 64 bits is an error, `floor(): out of range`; text is `floor(): not a number: "x"` |
+| `n \| ceil` | the least int `>= n`; otherwise as `floor` |
+
+**A draw that holds.** Under `cache()` a draw is stored as the leaf's memo, so `ttl()` says how long it holds and
+`comb refresh` draws again: a Magic 8-Ball.
+
+```toml
+[client.providers.eightball]
+template.reading = '''{{ ['It is certain', 'Outlook not so good', 'Ask again later', 'Signs point to yes']
+  | ttl('1h') | cache() | choice }}'''
+```
+
+- The memo hashes the list (the `cache()` input), so editing the answers draws afresh; the draw itself is the leaf's
+  value and is served for the hour.
+- `comb refresh eightball` drops the hash, so the next read draws again: a shake.
+- Terminals share the memo, so they agree. A memo is stored at the directory of the read that rendered it and serves
+  the directories below it, so terminals in unrelated directories each draw their own until one is stored above them.
+- Two cold reads at the same moment each draw; the later write becomes the memo, and the other terminal shows a draw
+  that is then replaced.
+- In `comb eval` and `-f`, `cache()` in the text passes through, so every render draws. Reading a field whose own
+  template caches still uses that leaf's memo.
+
+The draws are statistically fine for picking a status line. They are not cryptographic: never use them for a secret,
+a token or a password.
 
 ### Hashing and encoding
 

@@ -18,6 +18,7 @@ pub mod absent;
 pub mod bar;
 pub mod check;
 pub mod data;
+mod entropy;
 pub mod fs;
 pub mod hash;
 pub mod history;
@@ -44,7 +45,7 @@ use std::sync::Arc;
 pub enum Tier {
     /// Its arguments, and the render `env` for `~` and the colour depth.
     Pure,
-    /// The render's clock or a time zone.
+    /// The render's clock, time zone or randomness.
     Clock,
     /// Files.
     Io,
@@ -143,6 +144,10 @@ pub const ITEMS: &[Item] = &[
     item!("pct", Filter, Pure, number::add_pct),
     item!("compact", Filter, Pure, number::add_compact),
     item!("bytes", Filter, Pure, number::add_bytes),
+    item!("rand", Function, Clock, number::add_rand),
+    item!("choice", Filter, Clock, number::add_choice),
+    item!("floor", Filter, Pure, number::add_floor),
+    item!("ceil", Filter, Pure, number::add_ceil),
     item!("fg", Filter, Pure, style::add_fg),
     item!("bg", Filter, Pure, style::add_bg),
     item!("bold", Filter, Pure, style::add_bold),
@@ -624,6 +629,10 @@ mod tests {
             ("pct", "'x' | pct"),
             ("compact", "'x' | compact"),
             ("bytes", "-1 | bytes"),
+            ("rand", "_.rand(5, 1)"),
+            ("choice", "{} | choice"),
+            ("floor", "'x' | floor"),
+            ("ceil", "'x' | ceil"),
             ("pick", "[1] | pick('a')"),
             ("omit", "[1] | omit('a')"),
             ("clamp", "'x' | clamp(0, 1)"),

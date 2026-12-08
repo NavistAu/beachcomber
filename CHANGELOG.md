@@ -4,6 +4,12 @@ All notable changes to beachcomber will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Template randomness and rounding: `_.rand()`, `choice`, `floor`, `ceil`.** `_.rand()` is a float in `[0, 1)` and `_.rand(lo, hi)` an int in `[lo, hi]` (both ints, inclusive) or a float in `[lo, hi)`; `seq | choice` picks one member of a list or one character of a string. Both are clock-tier (client, Source lines, `enabled` checks; refused on provider lines) and kept off the client fast path; under `| ttl(...) | cache()` a draw is stored as the leaf's memo and `comb refresh` draws again. `n | floor` and `n | ceil` round a float to a 64-bit int (an int passes through; NaN, infinity and out-of-range floats are errors). The source is std-only (`RandomState` over a per-process counter, unbiased via Lemire's method), no new dependency, and not cryptographic; a `test-hooks` Cargo feature adds `COMB_RAND_SEED` for deterministic draws in tests.
+
 ## [0.12.1] - 2026-12-08
 
 ### Added

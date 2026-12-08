@@ -98,6 +98,8 @@ $ comb eval "{{ _.now() | strftime('%H:%M') }}"
 09:41
 $ comb eval "{{ 1288490188 | bytes }} {{ 56789 | compact }}"
 1.2G 57k
+$ comb eval "{{ 3.7 | floor }} {{ 3.2 | ceil }} {{ _.rand(1, 6) }} {{ ['heads', 'tails'] | choice }}"
+3 4 5 tails
 ```
 
 `ramp` picks a word, icon or colour by where a number falls, which is handy for a battery or a load average:
