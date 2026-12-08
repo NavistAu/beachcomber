@@ -68,6 +68,12 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### General
 
+- [ ] **`_.rand()`, `| choice`, `| floor`, `| ceil`.** Randomness held still by the memo, and the two missing
+      rounding filters. Spec: `docs/superpowers/specs/2026-12-08-template-rand-and-rounding-design.md`.
+- [ ] **Run statistics: the `:stats` facet and `[daemon.stats]`.** Per-layer run timings (Source runs, memo renders,
+      persist reads) kept in memory, a `slow_ms` threshold that warns, and history on by default, written in batches
+      off the run path to a built-in `stats` store, to find an intermittently slow Source. Spec: `docs/superpowers/specs/2026-12-08-stats-facet-design.md`.
+
 - [ ] **Tiered compaction / downsampling rollups.** Built-in RRD-style multi-tier downsampling (e.g. minute → hourly →
       daily averages inside a single persist store) if composable pseudo-rollups via derived Sources / memoised
       templates ever prove insufficient.
@@ -125,33 +131,13 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 ### Documentation
 
-- [ ] Fun examples — copy-paste config Source recipes for the website. Show beachcomber as a general-purpose cached data
-      layer, not just a devtools daemon. Practical: local weather, quote of the day, today's Wordle number, countdown to
-      next One Piece episode, ISS overhead pass, Hacker News top story, Spotify current track, Home Assistant entity
-      state (front door lock, thermostat, lights via HA REST API). Weird/fun (not all committed, pick the best):
-  - Mercury Retrograde deploy guard — a Source polling an astrology API with `url()`, git pre-push hook refuses to push
-    to production during retrograde. `mercury_yolo_mode = true` to override.
-  - Don't Deploy On Friday — same pattern, simpler astrology. Block or warn on pushes to production branches after
-    Thursday EOD.
-  - Physical deploy confidence gauge — combine git.dirty, git.ahead, load, battery, time-since-commit into a 0-100
-    score. Pipe via `comb watch` to an Arduino servo gauge on your desk. Zones: "YOLO", "Maybe", "Safe", "It's Friday
-    Don't".
-  - Vibe check emoji — single emoji in prompt computed from weather, day of week, battery, git state, load. Monday +
-    rain + dirty repo + low battery = 💀. Friday + sunshine + clean = 🏖️. Full decision tree as a flowchart.
-  - Office thermostat wars — poll HA thermostat, alert in tmux when someone changes it with who and by how much. Rolling
-    sparkline of temperature battles over the day.
-  - Banana scale — compute physical length of terminal scrollback in bananas (lines x font size x approximate character
-    height ÷ 17.78cm). Display as a literal string of 🍌 emoji. Utterly useless, deeply satisfying.
-  - Claude token odometer — `wc -l` of Claude Code conversation history from the last 24 hours. Show in tmux/prompt as a
-    rolling count of how much you've been talking to your AI pair programmer today.
-  - Magic 8-Ball deploy oracle — config Source that caches a random 8-ball response ("Outlook not so good", "Signs point
-    to yes", etc.) and reshakes at random intervals. Git pre-push hook checks `comb get 8ball.sentiment` and blocks
-    deploys on negative readings. Show the current reading in tmux. The universe has opinions about your release
-    schedule.
-- [ ] Timeseries / sparkline guide — document how to use `comb put` to accumulate rolling timeseries data (e.g. service
-      response times, error rates, CPU samples) and render sparkline/histogram status tickers in tmux or prompts. Cover
-      append-to-array patterns, TTL-based expiry, and how to structure the data for consumers that render sparklines
-      (e.g. oh-my-tmux, tmux-sparkline, unicode block characters).
+- [ ] **Recipes.** A docs section of fun, tested configurations (one page each, config included from
+      `examples/recipes/`, tests on the release pipeline against recorded fixtures), showing beachcomber as a
+      general-purpose cached data layer. Spec: `docs/superpowers/specs/2026-12-08-recipes-design.md`.
+- [ ] **History / sparkline guide.** Partly superseded: `persist()`, `_.history()`, `comb history` and the series filters
+      replace the append-to-array `comb put` pattern this item was written for. What is left: a how-to taking one value
+      (service latency, error rate, CPU) from a Source through `persist('history')` to `_.spark()` / `rate()` in the
+      status bar and prompt, covering retention (`max_rows`, `max_age`, `dedupe`) and the daily-gate rollup.
 
 ### CAAS
 
