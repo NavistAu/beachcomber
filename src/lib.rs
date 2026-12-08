@@ -81,6 +81,21 @@ fn isolate_state_dirs() {
     }
 }
 
+/// No `GIT_*` variable of the caller's reaches a unit test's git: under
+/// `git rebase --exec` the caller's `GIT_DIR` would point it at the
+/// developer's own repository.
+#[cfg(test)]
+#[ctor::ctor(unsafe)]
+fn isolate_git_env() {
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            // SAFETY: a constructor runs before `main`, while the process
+            // has one thread.
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+}
+
 #[cfg(test)]
 extern "C" fn remove_state_dirs() {
     let _ = std::fs::remove_dir_all(
