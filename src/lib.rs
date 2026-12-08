@@ -20,6 +20,7 @@ pub mod secrets;
 pub mod server;
 pub mod shape;
 pub mod singleton;
+pub mod stats;
 pub mod trust;
 pub mod watcher;
 pub mod watcher_registry;
