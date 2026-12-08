@@ -8,6 +8,7 @@ mod introspect;
 mod put;
 mod read;
 mod refresh;
+mod stats_facet;
 mod status;
 mod watch;
 

@@ -149,6 +149,7 @@ mod seed;
 mod server;
 mod shipped;
 mod shutdown;
+mod stats;
 mod status_shape;
 mod store;
 mod template_log;

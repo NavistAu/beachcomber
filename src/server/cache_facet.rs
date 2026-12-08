@@ -141,16 +141,18 @@ pub(super) fn cache_facet_tree(
         Some(answer.into())
     };
 
-    let template_leaf = |tail: &str| -> serde_json::Value {
-        match cache.memo_record(provider, requested, registry.home(), tail) {
-            // Every memo is a lifecycle entry (`apply_memo_written`).
-            Some(memo) => {
-                let mut answer = memo.cache_answer();
-                inherit_decay(&mut answer, memo.entry.as_deref());
-                answer.into()
-            }
-            None => serde_json::json!({"source": "template"}),
-        }
+    let template_leaf = |tail: &str| -> Option<serde_json::Value> {
+        Some(
+            match cache.memo_record(provider, requested, registry.home(), tail) {
+                // Every memo is a lifecycle entry (`apply_memo_written`).
+                Some(memo) => {
+                    let mut answer = memo.cache_answer();
+                    inherit_decay(&mut answer, memo.entry.as_deref());
+                    answer.into()
+                }
+                None => serde_json::json!({"source": "template"}),
+            },
+        )
     };
 
     cache_facet_node(
@@ -165,14 +167,15 @@ pub(super) fn cache_facet_tree(
 /// The tree of leaf answers for the node at `tail`: the one place the answer
 /// for an object node lives. `value` is the data at the node, `template` the
 /// template tree at it; a template wins over data at the same leaf, as it does
-/// in a read, and `template_leaf` answers for it. An object with no answer
-/// anywhere below it is no answer.
+/// in a read, and `template_leaf` answers for it. A leaf either closure has no
+/// answer for is left out, and an object with no answer anywhere below it is
+/// no answer.
 pub(super) fn cache_facet_node(
     tail: &str,
     value: Option<&crate::provider::Value>,
     template: Option<&serde_json::Value>,
     leaf: &dyn Fn(&str) -> Option<serde_json::Value>,
-    template_leaf: &dyn Fn(&str) -> serde_json::Value,
+    template_leaf: &dyn Fn(&str) -> Option<serde_json::Value>,
 ) -> Option<serde_json::Value> {
     use crate::provider::Value;
     let child = |key: &str| libbeachcomber::key::push(tail, key);
@@ -203,7 +206,7 @@ pub(super) fn cache_facet_node(
                 .collect();
             (!tree.is_empty()).then(|| tree.into())
         }
-        (_, Some(_)) => Some(template_leaf(tail)),
+        (_, Some(_)) => template_leaf(tail),
         (Some(Value::Object(map)), None) if !map.is_empty() => {
             let tree: serde_json::Map<String, serde_json::Value> = map
                 .iter()

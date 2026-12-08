@@ -410,6 +410,9 @@ pub struct Cache {
     /// Each Source instance's run timings, by entry and Source name: beside
     /// the entry, not in it, so the clones a read makes never copy them.
     run_stats: DashMap<(CacheKey, Arc<str>), Arc<crate::stats::Series>>,
+    /// Each memo's render timings, by entry (`make_cache_key(provider, path)`)
+    /// and the memo's canonical leaf address.
+    pub(super) memo_stats: DashMap<(CacheKey, String), Arc<crate::stats::Series>>,
 }
 
 /// Overlay marker directory path derived from a daemon socket path (stored in
@@ -480,6 +483,7 @@ impl Cache {
             comb_overlay_changed: DashMap::new(),
             overlay_dir: std::sync::OnceLock::new(),
             run_stats: DashMap::new(),
+            memo_stats: DashMap::new(),
         }
     }
 
@@ -496,6 +500,7 @@ impl Cache {
             comb_overlay_changed: DashMap::new(),
             overlay_dir: std::sync::OnceLock::new(),
             run_stats: DashMap::new(),
+            memo_stats: DashMap::new(),
         }
     }
 
@@ -958,9 +963,29 @@ impl Cache {
         slow
     }
 
-    /// A run of a Source at `(provider, root)` was counted. Hook for the
-    /// `:stats` watches; nothing listens yet.
-    pub fn stats_ran(&self, _provider: &str, _root: Option<&str>) {}
+    /// A run of a Source at `(provider, root)` was counted: wake the `:stats`
+    /// watches there, whether or not its value changed.
+    pub fn stats_ran(&self, provider: &str, root: Option<&str>) {
+        if let Some(watchers) = &self.watchers {
+            watchers.notify_stats(provider, root);
+        }
+    }
+
+    /// The render timings of the memo at `leaf` entered exactly at `entry`
+    /// (`None` the global entry): an ancestor's are another memo's.
+    pub fn memo_stats(
+        &self,
+        provider: &str,
+        entry: Option<&str>,
+        leaf: &str,
+    ) -> Option<Arc<crate::stats::Series>> {
+        if self.memo_stats.is_empty() {
+            return None;
+        }
+        self.memo_stats
+            .get(&(make_cache_key(provider, entry), leaf.to_string()))
+            .map(|s| Arc::clone(&s))
+    }
 
     /// Every path `source` of `provider` has a record at.
     pub fn source_paths(&self, provider: &str, source: &str) -> Vec<Option<String>> {
@@ -1385,5 +1410,39 @@ mod tests {
             ),
             2
         );
+    }
+
+    /// A memo's stats are its own entry's: never an ancestor memo's.
+    #[test]
+    fn memo_stats_are_the_entrys_own() {
+        let cache = Cache::new();
+        let series = |path: Option<&str>| {
+            let s = Arc::new(crate::stats::Series {
+                id: crate::stats::SeriesId {
+                    layer: "memo:stats",
+                    key: "p.f".into(),
+                    path: path.map(Arc::from),
+                    source_name: "".into(),
+                },
+                stats: crate::stats::Stats::new(),
+            });
+            cache
+                .memo_stats
+                .insert((make_cache_key("p", path), "f".into()), Arc::clone(&s));
+            s
+        };
+        assert!(cache.memo_stats("p", Some("/a/b"), "f").is_none());
+        let global = series(None);
+        let a = series(Some("/a"));
+        let at = |path| cache.memo_stats("p", path, "f").map(|s| s.id.path.clone());
+        assert_eq!(at(Some("/a")), Some(a.id.path.clone()));
+        assert_eq!(at(None), Some(global.id.path.clone()));
+        assert_eq!(
+            at(Some("/a/b")),
+            None,
+            "the memo at /a/b has none of its own"
+        );
+        assert_eq!(at(Some("/x")), None);
+        assert!(cache.memo_stats("p", Some("/a"), "g").is_none());
     }
 }

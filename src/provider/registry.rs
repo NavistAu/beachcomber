@@ -248,10 +248,19 @@ impl DaemonRead for RegistryReader {
             .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
             .unwrap_or(crate::server::history::DEFAULT_HISTORY_LIMIT)
             .min(max_rows);
+        let Some(key) = crate::server::history::explicit_stats_key(
+            &cache,
+            &registry,
+            &query.key,
+            query.path.as_deref(),
+        )?
+        else {
+            return Ok(Vec::new());
+        };
         crate::server::history::query_history_entries(
             &mgr,
             &registry,
-            &query.key,
+            &key,
             query.path.as_deref(),
             query.layer.as_deref(),
             query.store.as_deref(),

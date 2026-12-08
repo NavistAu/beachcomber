@@ -661,9 +661,24 @@ pub(super) async fn handle_get(
         );
     }
 
-    // `p:stats` is answered by a later change; until then every read misses.
+    // `p:stats` reports run timings as `p:cache` reports records: nothing is
+    // warmed and no demand is signalled.
     if plan.layers == crate::cache::Layers::Stats {
-        return Response::miss();
+        let instances = match all_instances(registry, &plan).await {
+            Ok(instances) => instances,
+            Err(msg) => {
+                warn!("get {key}: {msg}");
+                return Response::error(msg);
+            }
+        };
+        return super::stats_facet::stats_facet_response(
+            cache,
+            registry,
+            super::stats_facet::stats_head(key),
+            &plan.target,
+            &plan.requested_path,
+            &instances,
+        );
     }
 
     // `p:history`, `p:source:persist`, and `p:memo:persist` read on demand from
