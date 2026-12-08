@@ -26,7 +26,7 @@ macro_rules! recipes {
     };
 }
 
-recipes!();
+recipes!(quote_of_the_day);
 
 /// Every recipe directory has a module here, and every module a directory.
 #[test]

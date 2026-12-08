@@ -1,0 +1,16 @@
+{
+  "body": [
+    {
+      "a": "Earl Nightingale",
+      "date": "2026-12-08",
+      "h": "<blockquote>&ldquo;Success is not the result of making money; making money is the result of success - and success is in direct proportion to our service.&rdquo; &mdash; <footer>Earl Nightingale</footer></blockquote>",
+      "i": "https://zenquotes.io/img/earl-nightingale.jpg",
+      "q": "Success is not the result of making money; making money is the result of success - and success is in direct proportion to our service."
+    }
+  ],
+  "headers": [],
+  "method": "GET",
+  "request_body": null,
+  "status": 200,
+  "url": "https://zenquotes.io/api/today"
+}

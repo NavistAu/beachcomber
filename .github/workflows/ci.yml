@@ -371,3 +371,30 @@ jobs:
         run: python -m py_compile beachcomber_installer/__init__.py
       - name: Verify package builds
         run: pip install build && python -m build
+
+  # The site, on pull requests that touch it or the recipes its pages include:
+  # a missing included file fails the build before merge.
+  website:
+    name: Website
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Touched?
+        id: touched
+        run: |
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(website|examples/recipes)/'; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.touched.outputs.build == 'true'
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Build
+        if: steps.touched.outputs.build == 'true'
+        working-directory: website
+        run: npm ci && npm run build
