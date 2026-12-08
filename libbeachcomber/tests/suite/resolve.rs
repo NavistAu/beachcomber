@@ -767,6 +767,24 @@ fn the_walk_misses_on_a_scalar_with_address_left_over() {
     );
 }
 
+#[test]
+fn a_plain_template_leaf_is_timed_only_when_a_log_level_is_asked_for() {
+    let env = spec_env();
+    let seed = || {
+        let mut f = MapFetch::default();
+        f.seed("scanline", Some(CWD), tmpl(json!("{{ 1 + 1 }}")));
+        f
+    };
+    let level = Some(libbeachcomber::protocol::Level::Info);
+    let timed =
+        libbeachcomber::resolve::resolve_logged("scanline", &inputs(&env), &mut seed(), level)
+            .unwrap();
+    assert_eq!(timed.renders.len(), 1, "{:?}", timed.renders);
+    assert_eq!(timed.renders[0].0, "scanline");
+    let quiet = resolve_traced("scanline", &inputs(&env), &mut seed()).unwrap();
+    assert!(quiet.renders.is_empty());
+}
+
 // ── 3. One fetch per distinct (key, path) ─────────────────────────────────────
 
 #[test]

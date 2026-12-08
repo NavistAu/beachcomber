@@ -240,11 +240,11 @@ fn a_failure_hidden_today_is_an_error_line(d: &TestDaemon, home: &std::path::Pat
     let group = d.comb(home).args(["get", "t", "-v"]).output().unwrap();
     assert_eq!(group.stdout, b"x  r\n");
     let text = rows(&group.stderr);
-    assert_eq!(text[0], "FIELD  SOURCE    VALUE  PATH  AGE");
-    assert_eq!(text[1], "t.bad  rendered  null   ~");
+    assert_eq!(text[0], "FIELD  SOURCE    VALUE  PATH  AGE  RUN");
+    assert_eq!(text[1], "t.bad  rendered  null   ~       -");
     assert!(text[2].starts_with("  ┆    [error] t.bad: "), "{text:?}");
     assert!(text[2].ends_with("broken leaf"), "{text:?}");
-    assert_eq!(text[3], "t.x    rendered  ▸ r    ~");
+    assert_eq!(text[3], "t.x    rendered  ▸ r    ~       -");
     assert_eq!(text[4], "  ┆    [warn] rendered warn");
     let tree = json(
         &d.comb(home)

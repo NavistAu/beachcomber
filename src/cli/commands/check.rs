@@ -440,8 +440,12 @@ fn render_daemon(payload: &serde_json::Value) -> (String, Outcome) {
             } else {
                 lines.push_str("  [INFO] config   no config.toml\n");
             }
+            let dropped = match d.stats_dropped {
+                0 => String::new(),
+                n => format!("  stats_dropped={n}"),
+            };
             lines.push_str(&format!(
-                "  [PASS] requests_total={}  in_flight={}  active_watchers={}  cache_entries={}\n",
+                "  [PASS] requests_total={}  in_flight={}  active_watchers={}  cache_entries={}{dropped}\n",
                 d.requests_total, d.in_flight, d.active_watchers, d.cache_entries
             ));
             lines.push_str(&vlines);
@@ -1005,5 +1009,24 @@ mod tests {
             text.contains("  [INFO] git (/w)   last_query=1m30s ago\n"),
             "{text}"
         );
+    }
+
+    fn daemon_payload(dropped: u64) -> serde_json::Value {
+        serde_json::json!({
+            "pid": 1, "version": "x", "uptime_secs": 5, "socket_path": "/s",
+            "requests_total": 1, "in_flight": 0, "active_watchers": 0, "cache_entries": 0,
+            "watch_backend": "native", "verdicts": [], "stats_dropped": dropped,
+        })
+    }
+
+    #[test]
+    fn the_daemon_line_shows_stats_dropped_when_nonzero() {
+        let (text, _) = render_daemon(&daemon_payload(7));
+        assert!(
+            text.contains("cache_entries=0  stats_dropped=7\n"),
+            "{text}"
+        );
+        let (text, _) = render_daemon(&daemon_payload(0));
+        assert!(!text.contains("stats_dropped"), "{text}");
     }
 }
