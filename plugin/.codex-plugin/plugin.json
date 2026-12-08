@@ -1,6 +1,6 @@
 {
   "name": "comb",
-  "version": "0.4.0",
+  "version": "0.12.1",
   "description": "Claude Code session state in comb (beachcomber): sessions, statusline facts and settings as a `claude` provider, a built-in comb-only status line, and a skill that teaches comb",
   "skills": "./skills/",
   "hooks": "./hooks/hooks.json"

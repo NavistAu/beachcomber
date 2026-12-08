@@ -4,6 +4,16 @@ All notable changes to beachcomber will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] - 2026-12-08
+
+### Added
+
+- **Multi-harness `comb` agent plugin (`plugin/`).** Folded the `comb` coding-agent plugin (Claude Code session-state provider `comb/claude.toml`, `SessionStart` installer hook, statusline wrapper, and `/comb:statusline` command) directly into `plugin/` with native manifests for Claude Code, Antigravity (`agy`), OpenAI Codex, Cursor, Gemini CLI, and Pi. Moved `skills/comb/` into `plugin/skills/comb/` with a root `skills/comb -> ../plugin/skills/comb` symlink so `git-subdir` marketplace installs are self-contained with zero skill duplication.
+
+### Fixed
+
+- Fixed detached-HEAD `local_fast` test and SDK `persist`/`io` tests for 0.12, plus Lua subprocess `persist` test matching after `--socket`.
+
 ## [0.12.0] - 2026-12-08
 
 ### Added

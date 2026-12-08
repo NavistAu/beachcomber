@@ -14,7 +14,7 @@
       {
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "beachcomber";
-          version = "0.12.0";
+          version = "0.12.1";
 
           src = ../..;
 
