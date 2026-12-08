@@ -26,5 +26,18 @@ New to comb's Sources? Start with [Quote of the day](./quote-of-the-day.mdx).
 ## From this machine
 
 - [**Today's Wordle**](./wordle.mdx) — `Wordle #1998`. The answer is one `comb get` away. We're not your mum.
+- [**Now playing**](./now-playing.mdx) — `Eiffel 65 — Blue`. One cached command feeds every field, and it is skipped while the app is closed.
 - [**Dev server up?**](./dev-server.mdx) — `▲ localhost:3000` once the port answers, a spinner while it starts. Two checks in a client template, no Source.
+- [**Coffee-shop detector**](./coffee-shop.mdx) — 🏠, ☕ or 🔒☕ from the gateway, resolvers and VPN interfaces.
 - [**Pomodoro**](./pomodoro.mdx) — a bar that drains over 25 minutes. A put's ttl and the `:cache` facet, no timer.
+- [**Tech-debt meter**](./tech-debt.mdx) — `9 TODO ▁█`. A memoised `rg` count, a daily history gate, and a sparkline.
+- [**Shell-history stats**](./shell-history.mdx) — `⌨ 6 commands, git status the favourite, 33% failed`. atuin's database, read as it is.
+- [**Worst battery day this month**](./worst-battery-day.mdx) — `🪫 worst day this month: 2026-12-05, down to 12%`. SQL over the history comb already keeps.
+- [**node_modules, in black holes**](./node-modules-mass.mdx) — `shop 1.4.0  1.0G of node_modules, a black hole 3.2 am across`.
+- [**Rust target/, in blue whales**](./rust-target-whales.mdx) — `0.3.1  3.2M t of target/, 21k blue whales 🐳`. It reruns when `target/` changes, not on a timer.
+- [**The Norway problem**](./norway-problem.mdx) — comb reads `["GB","NO","SE"]`; PyYAML reads `['GB', False, 'SE']`. One YAML file, two parsers.
+- [**Banana scale**](./banana-scale.mdx) — `🍌🍌🍌🍌🍌`. Unpushed lines, printed on A4 and laid end to end.
+- [**Claude odometer**](./claude-odometer.mdx) — `$12.50 today · 2.0M tokens · 160k tokens/$ · $3.5/h`. A Source that keeps history, then asks it questions.
+- [**Presentation mode**](./presentation-mode.mdx) — your cloud prompt segments go blank while you share your screen. An override above every layer, lifted with `comb rm`.
+- [**Vibe check**](./vibe-check.mdx) — `💀`. Monday, rain, a dirty repo and a low battery.
+- [**Werewolf mode**](./werewolf-mode.mdx) — `🌕` in the prompt, and a pre-push hook that stays home on a full moon. A 20-line C plugin does the arithmetic.

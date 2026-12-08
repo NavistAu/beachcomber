@@ -1,0 +1,17 @@
+# ~/.config/beachcomber/conf.d/werewolf.toml
+schema.version = 2
+
+# The plugin: a few lines of C, run inside the daemon with no process started.
+[daemon.providers.moon.sources.main]
+data = "{{ _.plugin('moon', 'phase', _.now()) }}"
+result.age = "{{ data.age }}"
+result.phase = "{{ data.phase }}"
+result.name = "{{ ['new', 'waxing crescent', 'first quarter', 'waxing gibbous', 'full', 'waning gibbous', 'last quarter', 'waning crescent'][data.phase] }}"
+result.icon = "{{ ['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'][data.phase] }}"
+return = "{{ result | poll('1h') }}"
+
+# The same age from python3, one process per run, for the timing on the page.
+[daemon.providers.moon_py.sources.main]
+data = '''{{ _.exec("python3 -c 'import sys; print(round(((float(sys.argv[1]) - 947182440) / 86400) % 29.530588853, 2))' " ~ _.now()) | trim }}'''
+result.age = "{{ data }}"
+return = "{{ result | poll('1h') }}"

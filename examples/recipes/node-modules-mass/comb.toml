@@ -1,0 +1,19 @@
+# ~/.config/beachcomber/conf.d/node-modules-mass.toml
+schema.version = 2
+
+[daemon.providers.nodemass.sources.main]
+root = "{{ _.lup('package.json') | dirname }}"
+data = '''{{ {
+  'pkg': 'package.json' | read | fromjson,
+  'bytes': (_.exec('du -sk node_modules 2>/dev/null || echo 0') | split | first | int) * 1024
+} }}'''
+result.name = "{{ data.pkg.name }}"
+result.version = "{{ data.pkg.version }}"
+result.bytes = "{{ data.bytes }}"
+result.icon = "{{ _.file_icon('package.json') }}"
+# Schwarzschild diameter d = 4GM/c^2, one byte weighing one kilogram, in attometres (1e-18 m).
+result.diameter_am = "{{ 4 * 6.6743e-11 * data.bytes / 299792458 ** 2 * 1e18 }}"
+return = "{{ result | watch('package.json', 'package-lock.json') | poll('15m') | nearest }}"
+
+[client.providers.nodemass.template]
+line = "{% if nodemass.name %}{{ nodemass.icon }} {{ nodemass.name }} {{ nodemass.version }}  {{ nodemass.bytes | bytes }} of node_modules, a black hole {{ '%.1f' | format(nodemass.diameter_am) }} am across{% endif %}"

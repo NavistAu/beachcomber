@@ -1,0 +1,49 @@
+---
+title: Coffee-shop detector
+description: A house, a coffee cup or a lock in your prompt, from the network settings of the machine.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/coffee-shop/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/coffee-shop/usage.sh';
+
+# Coffee-shop detector
+
+```
+🏠      at home
+☕      anywhere else
+🔒☕    anywhere else, with a VPN up
+```
+
+Your laptop can tell where it is without asking anyone: the gateway it talks to and the resolvers it uses are the
+same at home every day, and nowhere else. This recipe turns that into one glyph for your prompt, and puts a lock in
+front of it when a VPN interface is up.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/coffee-shop.toml">{config}</CodeBlock>
+
+Change `192.168.1.1` to your own router's address (`comb eval '{{ _.net.route.gateway }}'` prints it).
+
+## Using it
+
+<CodeBlock language="sh" title="prompt or status bar">{usage}</CodeBlock>
+
+## How it works
+
+- [`_.net`](../reference/template-library.md#checks) is the network's settings, read when first used in a render:
+  `route.gateway` is the IPv4 default route's gateway, `dns` the list of resolvers (each `{servers, domains}`) and
+  `interfaces` a map of every interface to `{up, addrs}`. Nothing is cached; the prompt asks the machine each time.
+- `net` is a provider of three small leaves over those readings, and `coffee` is a second one that decides. Keeping
+  the raw readings in their own leaves is what lets you [put](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global)
+  a value over one and see the rest follow: `comb put net:template.gateway '"172.20.10.1"'`.
+- A VPN is an up interface called `utun*`, `wg*`, `tun*` or `tailscale*` that holds an IPv4 address. macOS keeps idle
+  `utun` interfaces up with only IPv6 on them, so the address is the part that says it is in use.
+- A plain `comb put net.gateway ...` would not change anything: a template that answers at a name is read before a
+  put at it, and comb warns you so. Writing to the `:template` layer (`net:template.gateway`) replaces the template.
+
+## Shows
+
+- [`_.net`](../reference/template-library.md#checks): `route`, `dns`, `interfaces`
+- [client templates with no Source](../reference/configuration-reference.md#template-leaves), reading each other
+- [`comb put`](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global) on the `:template` layer

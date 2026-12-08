@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for ripgrep: counts each call, prints one match per line, as many as $RECIPE_TMP/matches says.
+echo x >> "$RECIPE_TMP/rg.calls"
+n=$(cat "$RECIPE_TMP/matches")
+i=0
+while [ "$i" -lt "$n" ]; do echo TODO; i=$((i + 1)); done

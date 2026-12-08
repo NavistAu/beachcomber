@@ -1,0 +1,19 @@
+# ~/.config/beachcomber/conf.d/tech-debt.toml
+schema.version = 2
+
+[client.providers.debt.template]
+# How many TODO, FIXME and HACK the repository holds. `rg` runs when the repository's `.git` changes (a `git add`, a
+# commit, a checkout) and at most every 15 minutes: editing a file touches neither the index nor `.git`, so the ttl is
+# what catches that. `_.lup` finds the repository from any subdirectory. A hit ends the render, so `rg` is skipped; and
+# `persist()` keeps the answer in SQLite, so it survives a restart.
+count = '''{%- set root = _.lup('.git') | watch() | ttl('15m') | cache() | persist() -%}
+{{ ['sh', '-c', 'rg -o -N --no-filename -e TODO -e FIXME -e HACK "$1" | wc -l', 'sh', root | dirname] | exec() | trim | int }}'''
+
+# One reading a day, kept for 35 days: a hit on this leaf's memo is all that happens until the 24 hours are up.
+daily = '''{%- set day = 'debt' | ttl('24h') | cache() | persist('history', max_rows=40, max_age='35d', dedupe=false) -%}
+{{ debt.count }}'''
+
+# The trend: those daily readings, oldest first, as a sparkline.
+trend = "{{ _.spark(_.history('debt.daily', since='30d', limit=40, layer='eval:memo') | values | reverse | list) }}"
+
+line = "{{ debt.count }} TODO {{ debt.trend }}"

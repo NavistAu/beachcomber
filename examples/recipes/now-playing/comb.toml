@@ -1,0 +1,20 @@
+# ~/.config/beachcomber/conf.d/now-playing.toml
+schema.version = 2
+
+[client.providers.music]
+# The process to look for. NP_APP (set in the shell that runs `comb get`) overrides it; unset, it is Spotify, whose process name
+# differs between macOS and Linux.
+var.app = "{{ env.NP_APP or ('Spotify' if _.os.name == 'Darwin' else 'spotify') }}"
+# One command asks the player, and every field below parses its answer. It is skipped while the app is closed, and
+# remembered for 5 seconds while it is open: one `osascript` per change, not one per field.
+var.np = '''{{ (('osascript -e \'tell application "Spotify" to (name of current track) & tab & (artist of current track) & tab & (player state as text)\''
+    if _.os.name == 'Darwin' else
+    "playerctl metadata --format '{{ title }}\t{{ artist }}\t{{ status }}'")
+  | ttl('5s') | cache() | execa(ok=[0, 1])) if app | pgrep }}'''
+var.parts = "{{ np.stdout | trim | split('\t') if np.exit_code == 0 }}"
+
+[client.providers.music.template]
+title = "{{ parts[0] }}"
+artist = "{{ parts[1] }}"
+state = "{{ parts[2] | lower }}"
+line = "{{ _.icon('md-music') ~ ' ' ~ music.artist ~ ' — ' ~ music.title ~ (' (paused)' if music.state == 'paused' else '') if music.title }}"

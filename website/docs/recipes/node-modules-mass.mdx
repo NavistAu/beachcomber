@@ -1,0 +1,51 @@
+---
+title: node_modules, in black holes
+description: The weight of node_modules as the width of a black hole of that mass, per project, from any subdirectory.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/node-modules-mass/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/node-modules-mass/usage.sh';
+
+# node_modules, in black holes
+
+```
+ shop 1.4.0  1.0G of node_modules, a black hole 3.2 am across
+```
+
+Count each byte as a kilogram and collapse the pile: a gigabyte of `node_modules` becomes a black hole 3.2 attometres
+across (3.2 × 10⁻¹⁸ m, hundreds of times smaller than a proton). That is the unit the joke needs, and the width comes
+from `d = 4GM/c²`. The idea under it is a Source that belongs to a project: it finds the project from any
+subdirectory, and each project has its own number.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/node-modules-mass.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc">{usage}</CodeBlock>
+
+## How it works
+
+- `root` is where the Source lives: [`_.lup('package.json')`](../reference/template-library.md#files-and-parsing) finds the
+  nearest `package.json` at or above the directory you read from, and the Source runs there. Two projects are two
+  instances, and a directory with no `package.json` above it has none.
+- `data` reads the manifest with `read` and [`fromjson`](../reference/template-library.md#files-and-parsing), and asks
+  `du -sk node_modules` for the size in kilobytes. The command runs in the root, so `node_modules` is the project's own.
+- `result.diameter_am` is the physics: `4 * G * bytes / c²`, times 10¹⁸ to give attometres. The page's number is a
+  1 GiB tree.
+- `return` re-runs the Source when `package.json` or `package-lock.json` changes, with a quarter-hourly
+  [`poll()`](../concepts/keeping-a-source-current.md) behind it, and `nearest` stops a nested project borrowing its
+  parent's values.
+- The `line` template is a client template: [`bytes`](../reference/template-library.md#text-and-terminal) writes
+  `1073741824` as `1.0G`, and [`_.file_icon()`](../reference/template-library.md#text-and-terminal) picks the glyph for
+  `package.json`. Outside a project it renders nothing.
+
+## Shows
+
+- [`_.lup()`](../reference/template-library.md#files-and-parsing) and a Source's [`root`](../concepts/your-own-provider.md): one instance per project
+- [`fromjson`](../reference/template-library.md#files-and-parsing)
+- [`bytes`](../reference/template-library.md#text-and-terminal)
+- [`_.file_icon()`](../reference/template-library.md#text-and-terminal)
+- [`watch()` and `nearest`](../concepts/keeping-a-source-current.md)

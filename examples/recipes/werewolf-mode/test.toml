@@ -1,0 +1,39 @@
+[env]
+COMB_CLOCK = "1764890040"   # 2025-12-04 23:14 UTC, a full moon
+
+[[step]]
+sh = "cd \"$RECIPE_DIR\" && sh build.sh"
+
+# Built but not trusted: the plugin does not load.
+[[step]]
+sh = "comb get -v moon 2>&1"
+contains = ["plugin(): not trusted: comb trust"]
+
+[[step]]
+sh = "python3 -I \"$RECIPE_DIR/trust.py\" comb trust \"$XDG_CONFIG_HOME\"/beachcomber/plugins/libmoon.*"
+contains = ["Trusted."]
+
+[[step]]
+comb = ["get", "moon", "-f", "{{ icon }} {{ name }}"]
+stdout = "🌕 full"
+
+[[step]]
+sh = "sh \"$RECIPE_DIR/pre-push\" 2>&1"
+exit = 1
+stdout = "🌕 full moon. Nothing leaves this machine tonight."
+
+# The python3 Source computes the same age.
+[[step]]
+comb = ["get", "moon_py.age"]
+stdout = "14.42"
+
+# A new moon, 2025-12-20 01:43 UTC: a fresh daemon with its own clock.
+[[step]]
+sh = "comb kill >/dev/null; sleep 1; COMB_CLOCK=1766194980 comb get moon -f '{{ icon }} {{ name }}'"
+stdout = "🌑 new"
+
+[[step]]
+sh = "sh \"$RECIPE_DIR/pre-push\" 2>&1"
+
+[[step]]
+sh = "comb kill"

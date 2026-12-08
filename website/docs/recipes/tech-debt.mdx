@@ -1,0 +1,52 @@
+---
+title: Tech-debt meter
+description: How many TODO, FIXME and HACK your repository holds, and whether that is getting worse.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/tech-debt/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/tech-debt/usage.sh';
+
+# Tech-debt meter
+
+```
+9 TODO ▁█
+```
+
+A count of the TODO, FIXME and HACK comments in the repository, and a sparkline of that count over the last month. The
+count comes from `rg`, which is not free on a big tree, so it runs when the repository changes, or every fifteen
+minutes, and in between you read what it found. The sparkline gets one reading a day.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/tech-debt.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="prompt or status bar">{usage}</CodeBlock>
+
+## How it works
+
+- `count` is a [memoised template](../reference/template-library.md#caching-a-template). `_.lup('.git')` finds the
+  repository from any subdirectory (and from a worktree), `watch()` records it as a file whose change invalidates the
+  memo, and `ttl('15m')` bounds the age. An edit touches neither the index nor `.git`, which is why there is a ttl at all:
+  a `git add`, a commit or a checkout drops the memo at once, and a plain edit is picked up within fifteen minutes.
+- In a linked worktree `.git` is a file that `git add` and `git commit` never touch (they write inside the main repository's `.git/worktrees`), so there only the fifteen-minute ttl applies.
+- A memo hit ends the render there, so the `rg` line below the gate never runs. The count is read out of memory.
+- `persist()` keeps the memo in SQLite as well. After `comb kill`, the next read answers at once from there and `rg` is not
+  run: `comb get -v debt.count` shows the answer as coming from `memo`, and the stored copy is
+  `comb get debt:eval:memo:persist.count`.
+- `daily` is a gate: a leaf that hashes a constant, lives 24 hours and persists each rendering to the `history` store,
+  which keeps 40 rows or 35 days. `dedupe=false` stores a day's reading even when it is the same as yesterday's.
+  `trend` then asks [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) for them,
+  newest first, and `values | reverse | list` turns them into a list, oldest first, for
+  [`_.spark()`](../reference/template-library.md#text-and-terminal).
+- History is kept per directory that was read, so read it from the repository's root, as the usage does. The count is
+  found from anywhere.
+
+## Shows
+
+- a client memo with [`watch()`, `ttl()` and `cache()`](../reference/template-library.md#caching-a-template), and `_.lup()`
+- [`persist()`](../reference/template-library.md#caching-a-template) and the `:eval:memo:persist` fallback after a restart
+- a daily gate as a pseudo-rollup, over [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters)
+- [`_.spark()`](../reference/template-library.md#text-and-terminal)

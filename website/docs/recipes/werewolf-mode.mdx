@@ -1,0 +1,78 @@
+---
+title: Werewolf mode
+description: The moon in your prompt, a pre-push hook that stays home on a full moon, and a C plugin to compute it.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/werewolf-mode/comb.toml';
+import moon from '!!raw-loader!@site/../examples/recipes/werewolf-mode/moon.c';
+import build from '!!raw-loader!@site/../examples/recipes/werewolf-mode/build.sh';
+import hook from '!!raw-loader!@site/../examples/recipes/werewolf-mode/pre-push';
+import usage from '!!raw-loader!@site/../examples/recipes/werewolf-mode/usage.sh';
+
+# Werewolf mode
+
+```
+🌕 full
+```
+
+The prompt shows the moon. On a full moon the `pre-push` hook refuses, and says why:
+
+```
+🌕 full moon. Nothing leaves this machine tonight.
+```
+
+The phase is arithmetic, so it is a good size for a **plugin**: a shared library the daemon loads and calls with no process
+started. The page builds a 20-line C one, then runs the same sum through `python3` beside it to show what a plugin is for.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/werewolf.toml">{config}</CodeBlock>
+
+## The plugin
+
+<CodeBlock language="c" title="moon.c">{moon}</CodeBlock>
+
+Build it into the plugin directory, then review and trust it. A plugin is code that runs inside the daemon, so it loads
+only after you have said yes on a terminal.
+
+<CodeBlock language="sh" title="build.sh">{build}</CodeBlock>
+
+```sh
+comb trust ~/.config/beachcomber/plugins/libmoon.dylib   # libmoon.so on Linux
+```
+
+## Using it
+
+<CodeBlock language="sh" title="your prompt">{usage}</CodeBlock>
+
+<CodeBlock language="sh" title=".git/hooks/pre-push">{hook}</CodeBlock>
+
+## How it works
+
+- `moon.main` calls the plugin with [`_.plugin('moon', 'phase', _.now())`](../custom-providers/plugins.md#call-it-from-a-source):
+  the library name, the symbol, then the arguments, which arrive in C as a JSON array (`[1765190000]`). The function
+  returns a JSON object, and `data` is that object parsed.
+- Until the library is [trusted](../concepts/trust.md#plugin-libraries) the call fails with `plugin(): not trusted`, and
+  `comb get -v moon` says so. Rebuild the library and it is a new library: trust it again, then `comb kill` so the next
+  daemon loads it.
+- The `result` lines turn the eighth of the cycle (0 new, 4 full) into a name and an emoji.
+- `moon_py` computes the same age by running `python3` through [`_.exec()`](../custom-providers/from-a-command.md).
+  Time it against the plugin:
+
+  ```sh
+  hyperfine 'comb get --force moon_py.age' 'comb get --force moon.age'
+  ```
+
+  The plugin starts no process, so expect it to win by a wide margin. That is what a plugin is for: speed, not spawning
+  processes, and logic too involved for a template. It is also why `git` is a plugin inside comb.
+- The hook reads `moon.name` and refuses on `full`. That is an eighth of the cycle centred on the full moon, so the hook
+  refuses for about 3.7 days at a time, not for a night. The phase comes from the mean lunar cycle, so the edges can
+  be off by a few hours.
+
+## Shows
+
+- [`_.plugin()`](../custom-providers/plugins.md), a C-ABI library called from a Source
+- [`comb trust`](../concepts/trust.md#plugin-libraries) of a built library
+- [`_.exec()`](../custom-providers/from-a-command.md) as the slower alternative
+- [`poll()`](../concepts/keeping-a-source-current.md)

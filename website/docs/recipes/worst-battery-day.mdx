@@ -1,0 +1,38 @@
+---
+title: Worst battery day this month
+description: The day your battery got lowest, from history comb already keeps.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/worst-battery-day/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/worst-battery-day/usage.sh';
+
+# Worst battery day this month
+
+```
+🪫 worst day this month: 2026-12-05, down to 12%
+```
+
+You did not set anything up to record this. The shipped `battery` provider writes each reading to the `history` store, and the store is a SQLite file comb can query. The battery Source keeps those readings for ten years, so a month is just a `WHERE` clause. (The date above is an example; the test checks the day it computes.)
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/worst-battery-day.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc, or a status bar">{usage}</CodeBlock>
+
+## How it works
+
+- The config has no store settings. The shipped [`battery` provider](../reference/configuration-reference.md) persists `percent` to the `history` store with `max_age='10y', max_rows=0` (unlimited), so the "month" is a bound in the query: `recorded_at >= ?`, bound to thirty days before [`_.now()`](../reference/template-library.md#time-and-durations).
+- [`_.sql('store:history', ...)`](../reference/template-library.md#daemon-only-functions-_secret-_sql) is a read-only alias for that store's database. Its `records` table holds the key, the value as text in `data`, and `recorded_at` in milliseconds, so one `GROUP BY` of the local day (`'localtime'`) gives the lowest reading of each.
+- The Source polls every ten minutes; the page's number moves only when a lower reading is recorded.
+- `comb history battery.percent --since 30d` ([`cli-commands`](../reference/cli-commands.md)) prints the samples behind it.
+- The test writes five samples, one of them forty days old and so ignored, with `comb persist` and ages them by editing the store, since a sample is stamped when it is written.
+
+## Shows
+
+- [`_.sql('store:history', ...)`](../reference/template-library.md#daemon-only-functions-_secret-_sql) over data comb already keeps
+- `comb history`, with `--since` ([`cli-commands`](../reference/cli-commands.md))
+- Query parameters in `_.sql()`, and the `history` store's retention ([configuration reference](../reference/configuration-reference.md))

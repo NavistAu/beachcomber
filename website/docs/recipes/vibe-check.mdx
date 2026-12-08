@@ -1,0 +1,47 @@
+---
+title: Vibe check
+description: One emoji from the weather, the day, your battery, your repository and the load. Monday, rain and a dirty tree is a skull.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/vibe-check/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/vibe-check/usage.sh';
+
+# Vibe check
+
+```
+💀
+```
+
+It is Monday, it is raining, the working tree is dirty and the battery is at 15%. The face says so. Change any of
+the five and it changes: on a dry Saturday with a clean tree it is 😎. The idea under it: a decision tree is
+a macro, a template is a call of it, and both are data you can replace while the daemon runs.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/vibe-check.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="shell">{usage}</CodeBlock>
+
+## How it works
+
+- `macro.mood` is a [macro library](../reference/macros.md#libraries): one `face()` macro holding the whole tree, the
+  most specific case first. It prints nothing outside the macro, which is what makes it a library.
+- The `face` template [imports it](../reference/macros.md#importing-a-library) by address, `vibe:macro.mood`, and passes
+  in the day (`_.now() | strftime('%A')`), the weather, `battery.percent`, `git.dirty` and `load.one`.
+- Weather is not something comb ships, so you supply it with
+  [`comb put`](../custom-providers/data-you-push.md): `weather.condition` is a value like any other, and the
+  template reads it the same way. A put over `battery.percent` or `load.one` hides the real reading while it lasts,
+  which is also how the test sets the mood.
+- A template is a value in the `:template` facet, so `comb put vibe:template.face '"🥳"'` replaces it for
+  everything that reads it, with no config edit and no restart. The argument is JSON, hence the quotes inside the
+  quotes. `comb rm vibe:template:put.face` removes the put and the configured template is back.
+
+## Shows
+
+- [Macros](../reference/macros.md) as a library, imported by a template
+- Writing a template at runtime with [`comb put`](../custom-providers/data-you-push.md), and undoing it with `comb rm`
+- A template composed from several providers: `git`, `battery`, `load` and one of your own
+- [`strftime`](../reference/template-library.md#time-and-durations)

@@ -1,0 +1,18 @@
+# ~/.config/beachcomber/conf.d/rust-target-whales.toml
+schema.version = 2
+
+# Cargo.lock sits at the workspace root beside target/, so it marks the root from any crate below it.
+[daemon.providers.whales.sources.main]
+root = "{{ _.lup('Cargo.lock') | dirname }}"
+data = '''{{ {
+  'version': 'Cargo.toml' | read | fromtoml | pluck('package.version'),
+  'bytes': (_.exec('du -sk target 2>/dev/null || echo 0') | split | first | int) * 1024
+} }}'''
+result.version = "{{ data.version }}"
+# One byte weighs one kilogram; a blue whale about 150 tonnes.
+result.kg = "{{ data.bytes }}"
+result.whales = "{{ data.bytes / 150000 }}"
+return = "{{ result | watch('target') | nearest }}"
+
+[client.providers.whales.template]
+line = "{% if whales.kg %}{{ whales.version }}  {{ (whales.kg / 1000) | compact }} t of target/, {{ whales.whales | compact }} blue whales \U0001F433{% endif %}"

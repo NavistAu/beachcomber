@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for kubectl: the one context, and its namespace.
+case "$*" in
+  *current-context*) echo prod-eks ;;
+  *) printf 'payments' ;;
+esac

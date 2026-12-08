@@ -1,0 +1,49 @@
+---
+title: Banana scale
+description: Unpushed work, printed on A4 and laid end to end, in bananas, in your prompt.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/banana-scale/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/banana-scale/usage.sh';
+
+# Banana scale
+
+```
+🍌🍌🍌🍌🍌
+```
+
+Two hundred unpushed lines, printed at 60 lines to an A4 page, is 3.3 pages. Laid end to end that is 99 cm, and a
+banana is 17.78 cm, so your prompt shows five. Push, and they are gone. The idea under it is a command worth running
+once per change rather than once per prompt: `git diff` runs when the shipped `git` provider's `status` Source runs again,
+and every other read is answered from memory.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/banana-scale.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc">{usage}</CodeBlock>
+
+## How it works
+
+- `root` is the repository, as the shipped `git` provider has it:
+  [`_.lup('.git', root=true)`](../reference/template-library.md#files-and-parsing).
+- `data` calls two of the `git` provider's Sources, `head` and `status`. A Source that calls another goes stale with
+  it, so this one runs again when `status` does: after a commit or push, and also after an edit anywhere in the work
+  tree, since `status` watches it. That is the cost of a key this simple; the diff is still a command per change, not
+  per prompt. This works in a linked worktree and with packed refs too, which watching `.git` paths yourself would
+  miss. It reads `status.upstream` first: with no upstream
+  there is nothing to measure, and the diff never runs.
+- Only then does [`_.exec()`](../reference/template-library.md#files-and-parsing) run `git diff --shortstat @{u}..`, and
+  [`regex_search`](../reference/template-library.md#files-and-parsing) pulls the insertions and deletions out of it.
+- The arithmetic is in the client template, where it is free: lines over 60 pages, times 29.7 cm, over 17.78 cm,
+  through [`floor`](../reference/template-library.md#numbers-and-chance), then the emoji repeated that many times.
+  It takes 36 lines to make a first banana.
+
+## Shows
+
+- A cached command keyed on another provider's values: [Sources calling Sources](../reference/configuration-reference.md#daemonproviderspsourcess)
+- [`floor`](../reference/template-library.md#numbers-and-chance)
+- [`_.lup()`](../reference/template-library.md#files-and-parsing) and [`nearest`](../concepts/keeping-a-source-current.md)

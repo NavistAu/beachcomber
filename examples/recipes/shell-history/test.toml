@@ -1,0 +1,38 @@
+private = true
+
+[env]
+COMB_CLOCK = "1765190000"
+
+# A small stand-in for atuin's history.db with made-up commands (atuin's `history` table, timestamps in nanoseconds).
+[[step]]
+sh = '''
+mkdir -p "$HOME/.local/share/atuin"
+sqlite3 "$HOME/.local/share/atuin/history.db" "
+CREATE TABLE history (id TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, duration INTEGER NOT NULL, exit INTEGER NOT NULL,
+  command TEXT NOT NULL, cwd TEXT NOT NULL, session TEXT NOT NULL, hostname TEXT NOT NULL, deleted_at INTEGER);
+INSERT INTO history VALUES
+ ('1', 1765100000000000000, 1, 0, 'git log', '/work', 's', 'h', NULL),
+ ('2', 1765152100000000000, 1, 0, 'git status', '/work', 's', 'h', NULL),
+ ('3', 1765153000000000000, 1, 0, 'git status', '/work', 's', 'h', NULL),
+ ('4', 1765160000000000000, 1, 1, 'cargo build', '/work', 's', 'h', NULL),
+ ('5', 1765170000000000000, 1, 0, 'git status', '/work', 's', 'h', NULL),
+ ('6', 1765175000000000000, 1, 1, 'cargo build', '/work', 's', 'h', NULL),
+ ('7', 1765180000000000000, 1, 0, 'ls', '/work', 's', 'h', NULL),
+ ('8', 1765181000000000000, 1, 0, 'rm -rf node_modules', '/work', 's', 'h', 1765181500000000000);
+"
+'''
+
+[[step]]
+comb = ["get", "shellstats.line"]
+stdout = "⌨ 6 commands, git status the favourite, 33% failed"
+
+# A quiet day: no commands at all, and the percentage is 0 rather than a division by zero.
+[[step]]
+sh = 'sqlite3 "$HOME/.local/share/atuin/history.db" "DELETE FROM history"'
+
+[[step]]
+restart = true
+
+[[step]]
+comb = ["get", "shellstats.line"]
+contains = ["⌨ 0 commands", "0% failed"]

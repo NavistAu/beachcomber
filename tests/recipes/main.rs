@@ -36,8 +36,21 @@ recipes!(
     thermostat_wars,
     business_pulse,
     wordle,
+    now_playing,
     dev_server,
+    coffee_shop,
     pomodoro,
+    tech_debt,
+    shell_history,
+    worst_battery_day,
+    node_modules_mass,
+    rust_target_whales,
+    norway_problem,
+    banana_scale,
+    claude_odometer,
+    presentation_mode,
+    vibe_check,
+    werewolf_mode,
 );
 
 /// Every recipe directory has a module here, and every module a directory.

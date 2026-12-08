@@ -1,0 +1,36 @@
+private = true
+
+[env]
+TZ = "UTC"
+
+# Four days of charge, written the way the shipped battery Source writes them, then aged (comb stamps each sample "now").
+[[step]]
+sh = '''
+comb persist battery.percent 80 --store history
+comb persist battery.percent 12 --store history
+comb persist battery.percent 35 --store history
+comb persist battery.percent 20 --store history
+comb persist battery.percent 3 --store history
+sqlite3 "$HOME/.cache/beachcomber/history.db" "
+UPDATE records SET recorded_at = recorded_at - 3*86400000 WHERE data = '12';
+UPDATE records SET recorded_at = recorded_at - 10*86400000 WHERE data = '35';
+UPDATE records SET recorded_at = recorded_at - 20*86400000 WHERE data = '20';
+UPDATE records SET recorded_at = recorded_at - 40*86400000 WHERE data = '3';"
+'''
+
+[[step]]
+comb = ["get", "worstbattery.low"]
+stdout = "12"
+
+[[step]]
+sh = 'test "$(comb get worstbattery.day)" = "$(sqlite3 :memory: "select date(\"now\", \"-3 days\")")" && echo same-day'
+stdout = "same-day"
+
+[[step]]
+comb = ["get", "worstbattery.line"]
+contains = ["🪫 worst day this month: ", ", down to 12%"]
+
+# The 40-day-old reading of 3% is outside the window: the query ignored it.
+[[step]]
+comb = ["history", "battery.percent", "--since", "60d", "-f", "json"]
+contains = ["80", "12", "35", "20", "3"]

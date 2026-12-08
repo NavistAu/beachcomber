@@ -1,0 +1,56 @@
+private = true
+
+[[step]]
+sh = "echo '5.00 1200000' > $RECIPE_TMP/today"
+
+[[step]]
+comb = ["get", "odometer.line"]
+stdout = "$5.00 today · 1.2M tokens · 240k tokens/$"
+
+[[step]]
+sleep = "0.7s"
+
+# That reading is a week old now (less ten minutes: inside the hour that began 7 days ago).
+[[step]]
+sh = "sqlite3 \"$XDG_CACHE_HOME/beachcomber/history.db\" 'UPDATE records SET recorded_at = recorded_at - 7*86400000 + 600000'"
+
+[[step]]
+sh = "echo '9.00 1500000' > $RECIPE_TMP/today"
+
+[[step]]
+comb = ["refresh", "odometer"]
+
+[[step]]
+comb = ["get", "odometer.cost"]
+within = "10s"
+stdout = "9"
+
+# And that one is an hour old.
+[[step]]
+sleep = "0.7s"
+
+[[step]]
+sh = "sqlite3 \"$XDG_CACHE_HOME/beachcomber/history.db\" 'UPDATE records SET recorded_at = recorded_at - 3600000 WHERE recorded_at > (strftime(\"%s\",\"now\")-1800)*1000'"
+
+[[step]]
+sh = "echo '12.50 2000000' > $RECIPE_TMP/today"
+
+[[step]]
+comb = ["refresh", "odometer"]
+
+[[step]]
+comb = ["get", "odometer.line"]
+within = "10s"
+stdout = "$12.50 today · 2.0M tokens · 160k tokens/$ · $3.5/h · $5.00 this hour last week"
+
+# Before the day's first use ccusage has no entry for today: the line is empty, not an error.
+[[step]]
+sh = "touch $RECIPE_TMP/new-day"
+
+[[step]]
+comb = ["refresh", "odometer"]
+
+[[step]]
+comb = ["get", "odometer.line"]
+within = "10s"
+stdout = ""

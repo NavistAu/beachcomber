@@ -1,0 +1,19 @@
+# ~/.config/beachcomber/conf.d/norway-problem.toml
+schema.version = 2
+
+# ~/countries.yml holds:  [GB, NO, SE]
+[daemon.providers.norway.sources.main]
+data = '''{{ {
+  'comb': '~/countries.yml' | read | fromyaml,
+  'pyyaml': _.exec('python3 -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1])))" ~/countries.yml')
+} }}'''
+result.comb = "{{ data.comb }}"
+result.pyyaml = "{{ data.pyyaml }}"
+return = "{{ result | watch('~/countries.yml') }}"
+
+[client.providers.norway.template]
+report = '''comb    [{{ norway.comb | map('tojson') | join(', ') }}]
+PyYAML  {{ norway.pyyaml }}
+{%- if 'False' in norway.pyyaml %}
+
+Norway is False to PyYAML.{% endif %}'''

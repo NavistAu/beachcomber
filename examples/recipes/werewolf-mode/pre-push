@@ -1,0 +1,5 @@
+#!/bin/sh
+# .git/hooks/pre-push: no pushes while the moon is full (an eighth of the cycle, about 3.7 days).
+[ "$(comb get moon.name)" = full ] || exit 0
+echo "$(comb get moon.icon) full moon. Nothing leaves this machine tonight." >&2
+exit 1

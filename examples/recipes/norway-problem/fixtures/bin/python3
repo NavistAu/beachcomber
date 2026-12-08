@@ -1,0 +1,3 @@
+#!/bin/sh
+# Prints what PyYAML 6 really prints for the file the recipe reads: its YAML 1.1 resolver turns NO into False.
+echo "['GB', False, 'SE']"

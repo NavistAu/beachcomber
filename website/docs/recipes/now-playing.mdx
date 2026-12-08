@@ -1,0 +1,49 @@
+---
+title: Now playing
+description: What Spotify is playing, in your status bar, without asking it once per field.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/now-playing/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/now-playing/usage.sh';
+
+# Now playing
+
+```
+󰝚 Eiffel 65 — Blue
+```
+
+Your status bar knows what is playing, and Spotify is asked about it once every few seconds, not once for the artist, once
+for the track and once for the state. One command's answer is kept for five seconds and every field reads its share of
+it. While Spotify is closed, nothing is asked at all.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/now-playing.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="tmux.conf or your prompt">{usage}</CodeBlock>
+
+On Linux the same config asks `playerctl`; the macOS branch uses `osascript`.
+
+## How it works
+
+- `var.np` is a [var](../reference/configuration-reference.md#vars): a named expression the leaves below share. Piped
+  through [`cache()`](../reference/template-library.md#caching-a-template) with a `ttl('5s')`, it is a **cached var**:
+  the command runs once, and every leaf that reads `np` takes the remembered answer until five seconds are up.
+- `if app | pgrep` is the gate. [`pgrep`](../reference/template-library.md#checks) matches the app's process name, so a
+  closed Spotify costs one look at the process table and the line is simply absent. A leaf that answered earlier is not
+  kept past the quit: the gate comes before the cache.
+- `_.os.name` picks the command: `osascript` on Darwin, `playerctl` elsewhere. The leaves do not care which ran.
+- `execa(ok=[0, 1])` returns the exit code with the output, so `parts` can ignore a player that answered nothing
+  instead of failing the whole line.
+- [`_.icon('md-music')`](../reference/template-library.md#text-and-terminal) is a Nerd Fonts glyph, so the line needs a
+  patched font.
+
+## Shows
+
+- a cached var, [`ttl()` and `cache()`](../reference/template-library.md#caching-a-template)
+- [`pgrep`](../reference/template-library.md#checks) as a gate, and `_.os` to branch on the platform
+- [`execa()`](../reference/template-library.md#files-and-parsing)
+- [`_.icon()`](../reference/template-library.md#text-and-terminal)

@@ -1,0 +1,6 @@
+# ~/.config/beachcomber/conf.d/presentation-mode.toml
+schema.version = 2
+
+# Your prompt's cloud segment: kube context, AWS profile and GCP project, from the providers comb ships.
+[client.providers.cloud.template]
+line = "{{ [kubecontext.context, aws.profile, gcloud.project] | select | join(' · ') }}"

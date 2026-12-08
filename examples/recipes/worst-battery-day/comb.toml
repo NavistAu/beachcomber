@@ -1,0 +1,15 @@
+# ~/.config/beachcomber/conf.d/worst-battery-day.toml
+schema.version = 2
+
+# No store settings needed: the shipped battery Source persists `percent` to the `history` store for 10 years, unlimited rows.
+[daemon.providers.worstbattery.sources.month]
+# The lowest charge on each local day of the last 30 days, and the day it was. recorded_at is milliseconds.
+data = """{{ _.sql('store:history',
+  "SELECT date(recorded_at / 1000, 'unixepoch', 'localtime') AS day, min(CAST(data AS REAL)) AS low FROM records WHERE key = 'battery.percent' AND deleted = 0 AND recorded_at >= ? GROUP BY day ORDER BY low, day DESC LIMIT 1",
+  [(_.now() - 30 * 86400) * 1000]) }}"""
+result.day = "{{ data[0].day }}"
+result.low = "{{ data[0].low }}"
+return = "{{ result | poll('10m') }}"
+
+[client.providers.worstbattery]
+template.line = "🪫 worst day this month: {{ worstbattery.day }}, down to {{ worstbattery.low | round | int }}%"

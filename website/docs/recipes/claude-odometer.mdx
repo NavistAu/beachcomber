@@ -1,0 +1,54 @@
+---
+title: Claude odometer
+description: Tokens and dollars spent on Claude Code today, the burn rate, and what the same hour cost last week.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/claude-odometer/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/claude-odometer/usage.sh';
+
+# Claude odometer
+
+```
+$12.50 today · 2.0M tokens · 160k tokens/$ · $3.5/h · $5.00 this hour last week
+```
+
+A dashboard light for a habit. The first three figures are today's; the burn is the last three hours of readings; the
+last is the cost at the same hour a week ago, which only means something because comb kept it. The idea under it:
+a Source that records what it reads, and a template that asks the record questions.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/claude-odometer.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="status bar or prompt">{usage}</CodeBlock>
+
+## How it works
+
+- `data` runs `ccusage daily --json`, which reads Claude Code's own usage logs, and
+  [`fromjson`](../reference/template-library.md#files-and-parsing) parses it. `daily` lists the days you used Claude Code, so today's entry is picked by its date (`selectattr` against
+  [`strftime('%F')`](../reference/template-library.md#time-and-durations)): before your first use of the day there is
+  none, the fields stay empty and the line prints nothing.
+- `| persist('history', max_age='8d', max_rows=0)` on `result.tokens` and `result.cost` writes each reading that changed
+  to the `history` store. The store keeps seven days and a thousand rows by default, so the config asks for eight days
+  and no row cap (`0` is unlimited): a week of five-minute readings is more than a thousand rows, and the same hour
+  last week must still be there.
+- `var.burn` is [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) over the last
+  three hours, through `rate(per='1h')`: the slope of those readings in dollars an hour.
+- `var.then` is a window: `since='7d', until='6d23h'` is the hour that began a week ago, and `first` takes its newest
+  reading. A day with no reading in that hour, or a first week of use, shows nothing and the line drops the part.
+- Both are [vars](../reference/configuration-reference.md#vars), so each is worked out once per read and only when the
+  line uses it. The source polls every five minutes while something reads it.
+
+The `claude` provider that ships with the comb plugin tracks live sessions rather than spend, so this recipe does not
+need it; the two read side by side.
+
+## Shows
+
+- A Source over a command: [`_.exec()`](../reference/template-library.md#files-and-parsing) and `fromjson`
+- [`persist('history')`](../reference/template-library.md#caching-a-template) on a Source's result
+- [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) with a window, `since` and `until`
+- [`rate(per='1h')`](../reference/template-library.md#historical-queries-and-series-filters)
+- [`compact`](../reference/template-library.md#text-and-terminal) and [vars](../reference/configuration-reference.md#vars)
