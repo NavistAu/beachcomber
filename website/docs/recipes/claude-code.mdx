@@ -1,0 +1,95 @@
+---
+title: "Case study: Claude Code, as comb sees it"
+description: Three programs that never call each other share one state tree in comb. comb as an application's state engine.
+sidebar_position: 100
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import provider from '!!raw-loader!@site/../plugin/comb/claude.toml';
+import wrapper from '!!raw-loader!@site/../plugin/bin/claude-comb-statusline';
+import test from '!!raw-loader!@site/../examples/recipes/claude-code/test.toml';
+
+# Case study: Claude Code, as comb sees it
+
+```
+$ CLAUDE_CODE_SESSION_ID=s1 comb get claude.statusline
+Opus · high  ctx ████░░░░ 50%
+$ comb get --global pulse.sessions
+s1
+└─ lane  waiting
+```
+
+The recipes so far each take one fact and show it. This one is about what happens when several programs share the
+facts. Three tools run around Claude Code: the `claude` provider in this repository's
+[`plugin/`](https://github.com/NavistAu/beachcomber/tree/develop/plugin), [scanline](https://github.com/NavistAu/agent-scanline)
+(the statusline) and [pulse](https://github.com/NavistAu/agent-pulse) (a session sidebar for tmux). None of them
+knows the others exist. Each writes what it knows into comb and reads what it needs from comb. **The tree is the
+contract.**
+
+## Who writes what
+
+| writer | key | when | ttl |
+|---|---|---|---|
+| the `claude` provider's `sessions` Source | `claude.sessions.<session_id>` | when Claude Code's session registry changes | none: a Source |
+| the statusline wrapper (`claude-comb-statusline`) | `claude_statusline.<session_id>` | every statusline render | 5 minutes, renewed by each render |
+| pulse | `pulse.sessions.<session_id>` | a heartbeat every 5 seconds | 15 seconds |
+
+And who reads it: the `claude` provider's client templates (`claude.model`, `claude.context`, `claude.statusline`),
+scanline's widgets, pulse's sidebar, and anything else you point at the same keys, your shell prompt included.
+
+## The provider
+
+The plugin's SessionStart hook installs this file into `conf.d/` with `@CLAUDE_DIR@` and `@STATE_DIR@` filled in
+(watch paths must be constants).
+
+<CodeBlock language="toml" title="plugin/comb/claude.toml">{provider}</CodeBlock>
+
+- The `sessions` Source enumerates live Claude Code processes with
+  [`pgrep(regex=true)`](../reference/template-library.md#checks) (a Claude Code process is named after its version)
+  and reads each one's registry file. It [`watch()`](../concepts/keeping-a-source-current.md)es the registry directory,
+  so a session that starts or changes status reruns it at once, and a 30-second poll drops one that crashed without
+  touching the directory.
+- The `settings` Source calls the first one, `sources.sessions()`, and joins each live session to the settings file
+  the plugin writes beside it. A [Source call](../concepts/your-own-provider.md) makes the caller go stale with the
+  Source it calls.
+- `[client.providers.claude]` is what every reader asks for. `claude.session` picks the caller's session: from
+  `input.session_id` under `comb io` (the statusline's own input names it), otherwise from
+  `CLAUDE_CODE_SESSION_ID` in the caller's environment. Every other template keys off it. `claude.live` answers only
+  for a session that is in the registry, because a put outlives the process that wrote it.
+
+## The statusline
+
+Claude Code runs a statusline command with a JSON description of the session on stdin. The plugin's wrapper puts that
+JSON into comb and hands the same input to the real renderer, scanline:
+
+<CodeBlock language="sh" title="plugin/bin/claude-comb-statusline">{wrapper}</CodeBlock>
+
+`comb io --global --ttl 5m 'claude_statusline.{session_id}'` fills `{session_id}` from the input it reads, so one
+command line serves every session. The 5-minute ttl is renewed by every render: while the session is open, the put
+never lapses; once it closes, the put is served stale for one more ttl and then goes. The provider's
+`template.statusline` is a statusline in its own right for anyone who wants one without scanline.
+
+## The sidebar
+
+pulse heartbeats each session's record to `pulse.sessions.<session_id>` every 5 seconds with a 15-second ttl, and
+reads comb's `claude.cache` in the same call. A session whose heartbeats stop is past its ttl after 15 seconds and
+[gone at about 30](../custom-providers/data-you-push.md#values-that-expire): a put is served stale for as long again as its ttl, so a
+consumer that wants live sessions only drops what is past the ttl. The sidebar itself is a `comb watch` consumer: it
+redraws when the tree under `pulse.sessions` changes, and never polls.
+
+## The test
+
+The recipe test runs the plugin's own files: its installer, a stand-in Claude Code process with its registry file,
+the statusline wrapper, then a heartbeat at a 1-second ttl that a watch hears arrive and that is then removed.
+
+<CodeBlock language="toml" title="examples/recipes/claude-code/test.toml">{test}</CodeBlock>
+
+## Shows
+
+- comb as an application's state engine: independent writers and readers sharing one tree
+- [`comb io`](../reference/cli-commands.md#comb-io-put-key-get-key--p-path---global--f-format---force---wait-duration---ttl-duration---persist) with `{session_id}` placeholders and a renewed
+  [`--ttl`](../custom-providers/data-you-push.md#values-that-expire)
+- Sources that [`watch()`](../concepts/keeping-a-source-current.md) another program's files, and a
+  [Source call](../concepts/your-own-provider.md)
+- Client templates choosing the caller's session from `input` or the environment
+- [`comb watch`](../reference/cli-commands.md#comb-w-watch-key-path--p-path---global--f-format) consumers

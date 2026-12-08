@@ -49,3 +49,7 @@ New to comb's Sources? Start with [Quote of the day](./quote-of-the-day.mdx).
 - [**Deploy freeze**](./deploy-freeze.mdx) — `Deploy freeze: Holiday freeze.` A Source in the repo reads the freeze calendar, off until you trust the file.
 - [**Magic 8-Ball**](./magic-8-ball.mdx) — `Outlook not so good.` One draw an hour, the same in every terminal, until you shake it.
 - [**Deploy confidence gauge**](./deploy-confidence.mdx) — `pushing at 10% confidence. Ballsy.` A 0-100 score, a hook that only comments, and a servo that points at it.
+
+## Case study
+
+- [**Claude Code, as comb sees it**](./claude-code.mdx) — three programs that never call each other, sharing one state tree.

@@ -56,6 +56,7 @@ recipes!(
     deploy_freeze,
     magic_8_ball,
     deploy_confidence,
+    claude_code,
 );
 
 /// Every recipe directory has a module here, and every module a directory.

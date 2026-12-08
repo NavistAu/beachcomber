@@ -1,0 +1,58 @@
+# The plugin's own files, as Claude Code runs them: its SessionStart hook installs the
+# `claude` provider, a fake Claude Code process stands in for a session, and the
+# statusline wrapper feeds the statusline JSON through `comb io`.
+
+# A process named like a Claude Code version (a copy of sleep is killed on macOS, so a
+# compiled one), with its registry file, as Claude Code writes them.
+[[step]]
+sh = '''
+set -e
+plugin="$RECIPE_DIR/../../../plugin"
+PLUGIN_ROOT="$plugin" PLUGIN_DATA="$RECIPE_TMP/data" CLAUDE_CONFIG_DIR="$RECIPE_TMP/claude" sh "$plugin/hooks/install.sh"
+printf '#include <stdlib.h>\n#include <unistd.h>\nint main(int c, char **v) { sleep(c > 1 ? atoi(v[1]) : 30); return 0; }\n' > "$RECIPE_TMP/sleeper.c"
+cc -o "$RECIPE_TMP/2.1.330" "$RECIPE_TMP/sleeper.c"
+"$RECIPE_TMP/2.1.330" 20 >/dev/null 2>&1 &
+mkdir -p "$RECIPE_TMP/claude/sessions"
+printf '{"sessionId":"s1","pid":%s,"cwd":"/work","name":"demo","version":"2.1.330","kind":"interactive","status":"busy"}' $! > "$RECIPE_TMP/claude/sessions/$!.json"
+'''
+
+[[step]]
+restart = true
+
+[[step]]
+comb = ["get", "claude.sessions", "-f", "{{ s1.status }} {{ s1.name }}"]
+stdout = "busy demo"
+
+# A render of Claude Code's statusline: the wrapper puts the input under the session's
+# key, then runs the renderer (here `cat`) on the same input.
+[[step]]
+sh = '''printf '{"session_id":"s1","model":{"id":"claude-opus","display_name":"Opus"},"effort":{"level":"high"},"context_window":{"used_percentage":50}}' | sh "$RECIPE_DIR/../../../plugin/bin/claude-comb-statusline" -- cat >/dev/null'''
+
+# Any program in that session reads the same facts, by its environment.
+[[step]]
+sh = "CLAUDE_CODE_SESSION_ID=s1 comb get claude.statusline"
+stdout = "Opus · high  ctx ████░░░░ 50%"
+
+# pulse's heartbeat, at a test's 1s ttl in place of its 15s: a watch hears it arrive,
+# it is served stale past its ttl, and then removed.
+[[step]]
+watch = ["watch", "--global", "pulse.sessions"]
+as = "sidebar"
+
+[[step]]
+comb = ["put", "--global", "--ttl", "1s", "pulse.sessions.s1", '{"lane":"waiting"}']
+
+[[step]]
+collect = "sidebar"
+events = 2
+contains = ["s1", "waiting"]
+
+[[step]]
+comb = ["get", "--global", "pulse:cache.sessions.s1.lane", "-f", "{{ poll.interval }}"]
+stdout = "1s"
+
+# Removed past its ttl: wait for it.
+[[step]]
+comb = ["get", "--global", "pulse.sessions", "-f", "json"]
+stdout = "null"
+within = "10s"
