@@ -16,6 +16,12 @@ New to comb's Sources? Start with [Quote of the day](./quote-of-the-day.mdx).
 
 - [**Quote of the day**](./quote-of-the-day.mdx) — `“Success is not the result of making money…” — Earl Nightingale`. The smallest Source; start here.
 - [**Local weather**](./weather.mdx) — `21.3° ▁▅█ (avg 19.4°)`. Open-meteo, a day of history as a sparkline, and an answer that survives a restart with the network off.
+- [**Next One Piece episode**](./one-piece.mdx) — `Episode 1181 airs in 2d3h`. A GraphQL POST an hour apart, the countdown rendered on every read.
+- [**ISS pass**](./iss-pass.mdx) — `🛰 look NW in 3h12m, up to 58.7°`. The next station pass, with the API key in a secrets file and a bad key stopping the Source.
+- [**Hacker News top story**](./hacker-news.mdx) — a spinner, then the top story as a link. One Source calling another, and a prompt that never blocks.
+- [**Home Assistant**](./home-assistant.mdx) — `🔒 2 lights on`. A revoked token keeps the last answer, and `comb get -v` names the 401.
+- [**Office thermostat wars**](./thermostat-wars.mdx) — `18° ▅█▁ -3° today, 3 moves, last by Dana`. Setpoint history, a sparkline and a `comb watch` alert.
+- [**Business pulse**](./business-pulse.mdx) — `📈 3 signups · 2 orders today`. Read-only SQL against the database, with the DSN from `_.secret()`.
 
 ## From this machine
 

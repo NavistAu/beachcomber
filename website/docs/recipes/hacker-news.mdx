@@ -1,0 +1,46 @@
+---
+title: Hacker News top story
+description: The front page's first story as a link, never making your prompt wait for it.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/hacker-news/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/hacker-news/usage.sh';
+
+# Hacker News top story
+
+```
+ Allstate CEO: widespread tech outage was 'necessary' and done 'intentionally'
+```
+
+The story is a link, so you can click it, and while a fetch is under way the line is a spinner:
+`⠋ fetching`. Your prompt reads with `--wait 0`, which means it answers with whatever is stored and never blocks, so
+the prompt never waits on Hacker News; it shows the spinner for as long as a fetch runs, on the first read and again
+every ten minutes, in place of the story.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/hacker-news.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc">{usage}</CodeBlock>
+
+## How it works
+
+- Hacker News takes two requests: `topstories.json` lists ids, then `item/<id>.json` has the story. Each is a Source of
+  the one provider `hn`: `ids` holds the first id, `item` reads it with `sources.ids().top`. A Source that calls
+  another reruns when the one it calls changes, so a new top story reaches `item` without a line of glue.
+- `url` falls back to the discussion page for a story that links nowhere, as an Ask HN does.
+- `hn:cache` is the [`:cache` facet](../concepts/facets.md), the daemon's notes on a value, and `executing` is true
+  while a run is under way. The template draws
+  [`_.spinner()`](../reference/template-library.md#time-and-durations) while that is so, or while there is no title yet,
+  and otherwise [`_.icon()`](../reference/template-library.md#text-and-terminal) and
+  [`_.hyperlink()`](../reference/template-library.md#text-and-terminal).
+
+## Shows
+
+- [A Source calling another Source](../concepts/your-own-provider.md)
+- [`--wait 0`](../reference/cli-commands.md) with `:cache.executing`, a read that never blocks and says when a run is under way
+- [`_.spinner()`](../reference/template-library.md#time-and-durations),
+  [`_.hyperlink()`, `_.icon()`](../reference/template-library.md#text-and-terminal)

@@ -1,0 +1,38 @@
+---
+title: Business pulse
+description: Signups and orders today, straight from the database, in the status bar.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/business-pulse/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/business-pulse/usage.sh';
+
+# Business pulse
+
+```
+📈 3 signups · 2 orders today
+```
+
+The business, one glance at the bottom of the terminal, without a dashboard tab. This is beachcomber as a small service: one read-only query a minute against the production database, shared by every terminal, tmux pane and bar that wants the number, with the database password nowhere in your config.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/business-pulse.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="tmux status-right, polybar or a prompt">{usage}</CodeBlock>
+
+## How it works
+
+- [`_.sql()`](../reference/template-library.md#daemon-only-functions-_secret-_sql) takes a DSN and a query with `?` placeholders. It is strictly read-only: the engine refuses any write (`BEGIN READ ONLY` on Postgres), so the number is safe to poll, though you should still give it a read-only role.
+- The DSN comes from [`_.secret('biz_dsn')`](../reference/configuration-reference.md#daemonsecrets), so the password lives in the `0600` secrets file (`COMB_SECRET_PULSE_BIZ_DSN`) and is redacted from errors.
+- `created_at >= ?` is given midnight UTC from the clock as an integer, so the same query works on SQLite and Postgres when `created_at` is a Unix timestamp column. With a `timestamptz` column, write the bound in your database's own terms.
+- [`poll('1m')`](../concepts/keeping-a-source-current.md) with `failback` keeps it fresh while something reads it, and backs off when the database is down.
+- The test points the secret at a seeded SQLite file so the template and queries run without a database; the Postgres driver is covered by the plugin's own tests.
+
+## Shows
+
+- [`_.sql()`](../reference/template-library.md#daemon-only-functions-_secret-_sql) with a Postgres DSN, read-only by construction
+- [`_.secret()`](../reference/configuration-reference.md#daemonsecrets)
+- [`poll()`](../concepts/keeping-a-source-current.md) and [`failback()`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback)

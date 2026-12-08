@@ -1,0 +1,8 @@
+{
+  "method": "GET",
+  "url": "http://homeassistant.local:8123/api/states/climate.office",
+  "headers": ["authorization"],
+  "request_body": null,
+  "status": 200,
+  "body": {"entity_id": "climate.office", "state": "heat", "attributes": {"temperature": 18.0, "current_temperature": 20.5, "friendly_name": "Office"}}
+}

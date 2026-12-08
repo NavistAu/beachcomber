@@ -1,0 +1,12 @@
+{
+  "body": [
+    50803268,
+    50800677,
+    50798828
+  ],
+  "headers": [],
+  "method": "GET",
+  "request_body": null,
+  "status": 200,
+  "url": "https://hacker-news.firebaseio.com/v0/topstories.json"
+}

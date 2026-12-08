@@ -29,6 +29,12 @@ macro_rules! recipes {
 recipes!(
     quote_of_the_day,
     weather,
+    one_piece,
+    iss_pass,
+    hacker_news,
+    home_assistant,
+    thermostat_wars,
+    business_pulse,
     wordle,
     dev_server,
     pomodoro,

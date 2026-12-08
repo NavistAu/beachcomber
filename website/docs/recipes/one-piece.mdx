@@ -1,0 +1,43 @@
+---
+title: Next One Piece episode
+description: A countdown to the next episode, from a GraphQL POST the daemon makes once an hour.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/one-piece/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/one-piece/usage.sh';
+
+# Next One Piece episode
+
+```
+Episode 1181 airs in 2d3h
+```
+
+The episode will be along. Until then your prompt can tell you how long. The daemon asks AniList once an hour for
+the air time, which does not change between asks; what changes is the clock, and the clock is read by your shell, so
+the countdown is right on every prompt at the price of one request an hour.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/one-piece.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc">{usage}</CodeBlock>
+
+## How it works
+
+- AniList answers GraphQL over POST only. [`_.url()`](../custom-providers/from-an-http-api.md#_url-arguments) takes
+  `method='POST'`, a `headers` map and a `body`, and `{...} | tojson` builds the JSON body from a map.
+- `data.data.Media.nextAiringEpisode` is the answer's own nesting (`data` is the parsed response, and GraphQL wraps
+  its result in another `data`). Two `result` lines pick out the episode number and its air time, a Unix timestamp.
+- The Source only
+  [`poll('1h')`](../concepts/keeping-a-source-current.md)s the stored values. The `next` template runs in your shell
+  on each read, and [`ago`](../reference/template-library.md#time-and-durations) takes a timestamp and prints the
+  distance to the clock: `in 2d3h` for the future, `3h12m ago` once it has passed.
+
+## Shows
+
+- [`_.url()` with POST, headers and a body](../custom-providers/from-an-http-api.md#_url-arguments)
+- [`poll()`](../concepts/keeping-a-source-current.md)
+- [`ago` and the render clock](../reference/template-library.md#time-and-durations)

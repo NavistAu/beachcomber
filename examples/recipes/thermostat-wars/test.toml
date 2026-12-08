@@ -1,0 +1,43 @@
+private = true
+
+[[step]]
+sh = "mkdir -p \"$HOME/.config/beachcomber\" && printf 'COMB_SECRET_THERMOSTAT_HA_TOKEN=FAKETOKEN\\n' > \"$HOME/.config/beachcomber/secrets\" && chmod 600 \"$HOME/.config/beachcomber/secrets\""
+
+[[step]]
+comb = ["get", "thermostat.setpoint"]
+stdout = "21"
+
+[[step]]
+watch = ["watch", "thermostat.setpoint"]
+as = "w"
+
+[[step]]
+sleep = "0.3s"
+
+[[step]]
+http = "noon"
+
+[[step]]
+comb = ["refresh", "thermostat"]
+
+[[step]]
+sleep = "0.3s"
+
+[[step]]
+http = "evening"
+
+[[step]]
+comb = ["refresh", "thermostat"]
+
+[[step]]
+collect = "w"
+events = 3
+stdout = "21\n24\n18"
+
+[[step]]
+comb = ["get", "thermostat.line"]
+stdout = "18° ▅█▁ -3° today, 3 moves, last by Dana"
+
+[[step]]
+comb = ["history", "thermostat.setpoint", "-f", "json"]
+contains = ["18", "24", "21"]

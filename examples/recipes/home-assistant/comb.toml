@@ -1,0 +1,16 @@
+# ~/.config/beachcomber/conf.d/home-assistant.toml
+schema.version = 2
+
+# ~/.config/beachcomber/secrets (chmod 600), one line: COMB_SECRET_HA_HA_TOKEN=<a long-lived access token>
+[daemon.secrets]
+file = "~/.config/beachcomber/secrets"
+
+[daemon.providers.ha.sources.main]
+data = """{{ _.url('http://homeassistant.local:8123/api/states',
+  headers={'Authorization': 'Bearer ' ~ _.secret('ha_token'), 'Content-Type': 'application/json'}) | fromjson }}"""
+result.door = "{{ data | selectattr('entity_id', 'eq', 'lock.front_door') | map(attribute='state') | first }}"
+result.lights = "{{ data | selectattr('state', 'eq', 'on') | selectattr('entity_id', 'in', ['light.hallway', 'light.kitchen', 'light.porch']) | list | length }}"
+return = "{{ result | poll('30s') | failback('1m', 2) }}"
+
+[client.providers.ha]
+template.line = "{{ '🔒' if ha.door == 'locked' else '🔓' }} {{ ha.lights }} lights on"

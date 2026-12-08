@@ -1,0 +1,29 @@
+private = true
+
+[env]
+COMB_CLOCK = "1765190000"
+
+# The DSN secret points at a seeded SQLite file, so the template and queries run and the Postgres driver does not.
+[[step]]
+sh = '''
+sqlite3 biz.db "
+CREATE TABLE signups (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL);
+CREATE TABLE orders (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, amount_cents INTEGER NOT NULL);
+INSERT INTO signups (created_at) VALUES (1765100000), (1765152000), (1765160000), (1765185000);
+INSERT INTO orders (created_at, amount_cents) VALUES (1765100000, 900), (1765170000, 4900), (1765180000, 1900);
+"
+mkdir -p "$HOME/.config/beachcomber"
+printf 'COMB_SECRET_PULSE_BIZ_DSN=sqlite://%s/biz.db\n' "$PWD" > "$HOME/.config/beachcomber/secrets"
+chmod 600 "$HOME/.config/beachcomber/secrets"
+'''
+
+[[step]]
+comb = ["get", "pulse.line"]
+stdout = "📈 3 signups · 2 orders today"
+
+[[step]]
+sh = "sqlite3 biz.db \"INSERT INTO signups (created_at) VALUES (1765189000)\""
+
+[[step]]
+comb = ["get", "pulse.signups", "--force"]
+stdout = "4"

@@ -1,0 +1,20 @@
+# ~/.config/beachcomber/conf.d/hacker-news.toml
+schema.version = 2
+
+[daemon.providers.hn.sources.ids]
+data = "{{ _.url('https://hacker-news.firebaseio.com/v0/topstories.json') | fromjson }}"
+result.top = "{{ data[0] }}"
+return = "{{ result | poll('10m') }}"
+
+[daemon.providers.hn.sources.item]
+data = "{{ _.url('https://hacker-news.firebaseio.com/v0/item/' ~ sources.ids().top ~ '.json') | fromjson }}"
+result.title = "{{ data.title }}"
+result.url = "{{ data.url or 'https://news.ycombinator.com/item?id=' ~ data.id }}"
+return = "{{ result | poll('10m') }}"
+
+[client.providers.hn]
+template.line = '''{%- if comb['hn:cache'].title.executing or not hn.title -%}
+{{ _.spinner('⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏') }} fetching
+{%- else -%}
+{{ _.icon('fa-hacker_news') }} {{ _.hyperlink(hn.url, hn.title) }}
+{%- endif -%}'''

@@ -1,0 +1,39 @@
+---
+title: Office thermostat wars
+description: Who moved the setpoint, and the day as a sparkline, from Home Assistant.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/thermostat-wars/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/thermostat-wars/usage.sh';
+
+# Office thermostat wars
+
+```
+18° ▅█▁ -3° today, 3 moves, last by Dana
+```
+
+One dial, two people, a sparkline of the argument. The daemon polls Home Assistant's climate entity once a minute and keeps every setpoint it sees, so the day's history is a query away. A second Source reads the logbook and names whoever touched it last. `comb watch` turns the same value into a push alert: it prints a line the moment the setpoint changes.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/thermostat-wars.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc, and a notifier">{usage}</CodeBlock>
+
+## How it works
+
+- the `state` Source reads the entity with the token from [`_.secret()`](../reference/configuration-reference.md#daemonsecrets), and `| persist('history', max_rows=500, max_age='2d')` on `result.setpoint` writes each new value to the `history` store. A value that did not change is not written again.
+- The `log` Source reads the logbook and picks the last entry's user id. The logbook names users by id; the small map in the config turns it into a name.
+- The client template asks [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) for the last 24 hours. History is newest first, so `values | reverse | list` puts it in time order for [`_.spark()`](../reference/template-library.md#text-and-terminal), and `delta` is the newest minus the oldest.
+- `comb watch thermostat.setpoint` ([`cli-commands`](../reference/cli-commands.md)) prints the current value first, then a line for each change of the resolved value (the alert in `usage.sh` skips that first line). The test moves the setpoint 21, 24, 18 by swapping Home Assistant's answers, and collects those three lines.
+- The token is `COMB_SECRET_THERMOSTAT_HA_TOKEN` in the secrets file. The fixtures are hand-written; what your own Home Assistant records in its logbook for a setpoint change is unverified.
+
+## Shows
+
+- [`persist('history')`](../reference/template-library.md#caching-a-template) on third-party data
+- [`delta`](../reference/template-library.md#historical-queries-and-series-filters) and [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters)
+- [`_.spark()`](../reference/template-library.md#text-and-terminal)
+- `comb watch` as a push alert ([`cli-commands`](../reference/cli-commands.md))

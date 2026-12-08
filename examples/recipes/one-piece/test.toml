@@ -1,0 +1,6 @@
+[env]
+COMB_CLOCK = "1798802160"
+
+[[step]]
+comb = ["get", "onepiece.next"]
+stdout = "Episode 1181 airs in 2d3h"

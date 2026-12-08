@@ -1,0 +1,19 @@
+{
+  "body": {
+    "data": {
+      "Media": {
+        "nextAiringEpisode": {
+          "airingAt": 1798985760,
+          "episode": 1181
+        }
+      }
+    }
+  },
+  "headers": [
+    "content-type"
+  ],
+  "method": "POST",
+  "request_body": "{\"query\": \"query { Media(id: 21, type: ANIME) { nextAiringEpisode { episode airingAt } } }\"}",
+  "status": 200,
+  "url": "https://graphql.anilist.co"
+}
