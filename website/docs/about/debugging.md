@@ -78,6 +78,22 @@ comb check demand     # demand-tracked keys and last-query times
 comb check providers  # provider health and failure-suppress state
 ```
 
+## Finding a slow Source
+
+comb times every Source run, so a slow prompt can be traced to the Source behind it.
+
+```sh
+comb s                                   # the RUN column: last run, and p95 beside it when more than double
+comb get git:comb:source:stats.branch    # run_ms, p50_ms, p95_ms, max_ms, runs, slow, failed, slow_ms
+comb history git:comb:source:stats.branch --since 1d   # every run in the last day
+```
+
+- `RUN` is in the warning colour when the last run was slow. `comb inspect` shows the same column.
+- `<p>:comb:source:stats.<f>` answers for the Source that owns `<f>`, even one that has only ever failed.
+- A run longer than `slow_ms` (default `1s`) logs a `WARN` in the daemon log, `Source 'git.status' took 6.1s (slow_ms 1s)`; a Source that is always slow logs once, then counts repeats. Raise `slow_ms` for a Source that is meant to be slow, with a [`stats` table](../reference/configuration-reference.md#daemonstats).
+- The history is what finds the run that was slow at 3am. It is kept in the `stats` store (7 days, 2000 rows by default); `comb check daemon` shows `stats_dropped` when samples were lost.
+- A Source that `comb get` evaluates in-process (a pure-file one) never reaches the daemon and has no stats.
+
 ## Killing and restarting the daemon
 
 The daemon will restart automatically the next time any client queries it (socket activation). To force a restart, use the built-in `kill` command:

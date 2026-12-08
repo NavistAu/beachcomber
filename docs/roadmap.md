@@ -70,8 +70,8 @@ Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git hist
 
 - [ ] **`_.rand()`, `| choice`, `| floor`, `| ceil`.** Randomness held still by the memo, and the two missing
       rounding filters. Spec: `docs/superpowers/specs/2026-12-08-template-rand-and-rounding-design.md`.
-- [ ] **Run statistics: the `:stats` facet and `[daemon.stats]`.** Per-layer run timings (Source runs, memo renders,
-      persist reads) kept in memory, a `slow_ms` threshold that warns, and history on by default, written in batches
+- [x] **Run statistics: the `:stats` facet and `[daemon.stats]`.** Per-layer run timings (Source runs, memo renders)
+      kept in memory, a `slow_ms` threshold that warns, and opt-in history (off by default: it cost 4-10% in a saturating run bench), written in batches
       off the run path to a built-in `stats` store, to find an intermittently slow Source. Spec: `docs/superpowers/specs/2026-12-08-stats-facet-design.md`.
 
 - [ ] **Tiered compaction / downsampling rollups.** Built-in RRD-style multi-tier downsampling (e.g. minute → hourly →

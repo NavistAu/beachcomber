@@ -71,6 +71,23 @@ watch
 
 `git.branch` was made 26 seconds ago by git's `head` source, and is made again when `.git/HEAD` changes.
 
+## How long it took (`:stats`)
+
+`:stats` answers "how long did this take, and how often is it slow?". It is a read-only suffix like `:cache`, with three heads:
+
+- **`<p>:stats.<f>`**: the layer that answers the read, as bare `:cache` does.
+- **`<p>:comb:source:stats.<f>`**: the run of the Source that owns `<f>`, at the instance answering for the directory. Every field of one Source shares one set of stats, and a Source that has only ever failed still answers.
+- **`<p>:eval:memo:stats.<f>`**: the client's renders of a memoised leaf, as the `memo` op reports them.
+
+```shell-session
+$ comb get git:comb:source:stats.branch
+{"run_ms": 41, "max_ms": 6120, "p50_ms": 38, "p95_ms": 2210, "runs": 412, "slow": 3, "failed": 1, "window": 32, "slow_ms": 1000}
+```
+
+`run_ms` is the last run's wall time, in whole milliseconds (a run under 1 ms is `0`). `max_ms`, `p50_ms` and `p95_ms` cover the last `window` runs (up to 32). `runs`, `slow` and `failed` count since the daemon started. A run is slow when it took strictly longer than `slow_ms`, judged against the threshold in force when it finished. A memo has no `failed`: a failed render writes no memo. A layer with nothing timed (a `put`, a `config` seed, a template with no `cache()`, a persisted seed) is a miss, and a Source `comb get` evaluates in-process has no stats.
+
+`<p>:comb:source:stats:history.<f>` returns each run as `{"at": …, "value": {"run_ms": 41, "slow": false, "failed": false}}`, newest first, from the `stats` store (empty when `history = false`). Settings are in [`[daemon.stats]`](../reference/configuration-reference.md#daemonstats); to find the Source that was slow at 3am, see [Finding a slow Source](../about/debugging.md#finding-a-slow-source).
+
 ## Persisted fallback (`:comb:source:persist`, `:eval:memo:persist`) and series (`:history`)
 
 - **`:comb:source:persist`** (shorthand `:source:persist`) sits at the bottom of `:comb` (`:put > :put:persist > :source > :source:persist`). It is queried on demand from SQLite only on a cold miss (after a daemon restart, decay eviction, or failed initial run), so warm reads never touch disk. Because it returns the leaf's own scalar/object value (`battery:source:persist.percent` → `87`), the cascade stays 100% type-uniform.

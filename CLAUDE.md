@@ -56,7 +56,7 @@ Async tokio daemon on a Unix socket, one task per connection.
   (`defaults/<name>.toml` plus the user's), registered by `registry.rs`. Field values are `provider::Value`.
 - `src/plugin/` — compiled-in `sys`, `git`, and read-only `sql` (`sql-sqlite`/`sql-postgres`/`sql-mysql`) plugins; `src/boundaries/library.rs` loads `.so`/`.dylib` C-ABI plugins via `libloading`.
 - `src/secrets/` — scoped `[daemon.secrets]` backends (`env`, `file`, `shuhi`, `cmd`) for `_.secret()`.
-- `src/persist.rs` — `PersistManager` managing named bundled-SQLite (`rusqlite`, WAL mode) stores (`[daemon.persist.stores.*]`, default `default` + `history`; `records` table with `max_rows`/`max_age`/`dedupe`, keep-latest pruning, and auto-migration from legacy `puts.json`/`persisted_puts`).
+- `src/persist.rs` — `PersistManager` managing named bundled-SQLite (`rusqlite`, WAL mode) stores (`[daemon.persist.stores.*]`, default `default` + `history` + `stats`; `records` table with `max_rows`/`max_age`/`dedupe`, keep-latest pruning, and auto-migration from legacy `puts.json`/`persisted_puts`). Also the stats writer: a bounded in-memory queue of run samples drained in batches by its own thread (`start_stats_writer`, final drain at shutdown), never SQLite on the run path; run timing is in `src/run.rs`, series in `src/stats.rs`.
 - `src/cli/local_fast.rs` — client-local fast path evaluating pure-file Sources and pure client templates in-process without daemon IPC.
 - `src/daemon/` — process lifecycle, watchdog on the scheduler heartbeat.
 - Only actively queried keys poll at the base rate; idle keys decay with exponential backoff and are evicted.
