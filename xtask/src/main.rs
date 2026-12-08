@@ -302,6 +302,15 @@ fn run(args: &[String]) -> Result<(), String> {
 /// hand-written, so no key or personal data reaches the repository.
 fn recipes(record: Option<&String>) -> Result<(), String> {
     let root = repo_root();
+    // The C ABI library the SDK recipes (deploy-confidence's servo.py) load.
+    let built = std::process::Command::new("cargo")
+        .current_dir(&root)
+        .args(["build", "-p", "libbeachcomber-ffi"])
+        .status()
+        .map_err(|e| format!("cargo build: {e}"))?;
+    if !built.success() {
+        return Err(format!("cargo build -p libbeachcomber-ffi: {built}"));
+    }
     let mut cmd = std::process::Command::new("cargo");
     cmd.current_dir(&root).args([
         "nextest",

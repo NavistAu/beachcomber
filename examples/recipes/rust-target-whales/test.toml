@@ -7,10 +7,12 @@ cwd = "crates/core"
 stdout = "0.3.1  3.2M t of target/, 21k blue whales 🐳"
 
 [[step]]
-sh = "echo 6291456 > $RECIPE_TMP/kb && touch target/libapp.rlib"
+sh = "echo 6291456 > $RECIPE_TMP/kb"
 
+# A build writes into target/: the watch reruns the Source. Each try writes again, as a build
+# goes on writing, so a write the watch has not yet started to hear is not the only one.
 [[step]]
-comb = ["get", "whales.line"]
+sh = "touch ../../target/libapp.rlib && comb get whales.line"
 within = "10s"
 cwd = "crates/core"
 stdout = "0.3.1  6.4M t of target/, 43k blue whales 🐳"
