@@ -1,0 +1,98 @@
+schema.version = 2
+
+# claude-comb: Claude Code session state. The `claude` provider's Sources compute
+# per-session fields (keyed by session id, live sessions only); its client templates
+# select the caller's session. The statusline facts are not a Source:
+# any statusline command puts them (global, ttl 5m, renewed by every render) to claude_statusline.<sid>
+# (internal; the claude.* keys are the API), and the
+# templates below read that put for live sessions only. @CLAUDE_DIR@ and @STATE_DIR@ are filled in
+# by the installer (watch paths must be constants).
+
+# ─── Sessions: Claude Code's registry, one file per live process ─────────────────
+[daemon.providers.claude.sources.sessions]
+# A Claude Code process is named after its version (2.1.330); its own ugrep children are too,
+# but have no registry file. Enumerating by live pid means a crashed session's file is never read.
+data = '''{{ '^[0-9]+[.][0-9]+[.][0-9]+$' | pgrep(regex=true) or [] }}'''
+result.sessions = '''
+{%- set ns = namespace(out={}) -%}
+{%- for p in data -%}
+  {%- set text = ('@CLAUDE_DIR@/sessions/' ~ p ~ '.json') | read -%}
+  {%- set s = (text | fromjson(strict=false)) if text else none -%}
+  {%- if s and s.sessionId and s.pid == p -%}
+    {%- set ns.out = _.merge(ns.out, {s.sessionId: {
+        'pid': p, 'cwd': s.cwd, 'name': s.name, 'version': s.version, 'kind': s.kind,
+        'pane': s.tmux, 'status': s.status, 'status_since': s.statusUpdatedAt,
+        'started': s.startedAt}}) -%}
+  {%- endif -%}
+{%- endfor -%}
+{{- ns.out -}}
+'''
+# The directory watch is recursive (a status rewrite re-runs it); the poll drops a crashed session.
+return = "{{ result | watch('@CLAUDE_DIR@/sessions') | poll('30s') }}"
+
+# ─── Settings: the engine's merge, as the claude-comb mod writes it ─────────────
+[daemon.providers.claude.sources.settings]
+data = "{{ sources.sessions().sessions or {} }}"
+result.settings = '''
+{%- set ns = namespace(out={}) -%}
+{%- for sid, s in data | items -%}
+  {%- set text = ('@STATE_DIR@/' ~ sid ~ '.settings.json') | read -%}
+  {%- set f = (text | fromjson(strict=false)) if text else none -%}
+  {%- if f and f.pid == s.pid -%}
+    {%- set ns.out = _.merge(ns.out, {sid: {'sandbox': f.sandbox}}) -%}
+  {%- endif -%}
+{%- endfor -%}
+{{- ns.out -}}
+'''
+return = "{{ result | watch('@STATE_DIR@', '@CLAUDE_DIR@/sessions') | poll('30s') }}"
+
+# ─── The caller's session ───────────────────────────────────────────────────────
+[client.providers.claude]
+# Under `comb io` the statusline's own input names the session (a statusline command may not
+# have CLAUDE_CODE_SESSION_ID); elsewhere (`comb get`, hooks) `input` is absent and the env answers.
+template.session = "{{ input.session_id or env.CLAUDE_CODE_SESSION_ID }}"
+template.status  = "{{ comb.claude.sessions[claude.session].status }}"
+# A put outlives its session (its ttl is minutes), so the statusline facts answer only for a sid
+# in the registry. No `| cache()` on a front template: a memo is dropped only by a write under its
+# own leaf, so it would hold a stale answer.
+template.live    = "{{ comb.claude_statusline[claude.session] if claude.session in comb.claude.sessions }}"
+template.cache   = "{{ claude.live.prompt_cache }}"
+template.limits  = "{{ claude.live.rate_limits }}"
+template.context = "{{ claude.live.context_window }}"
+template.model   = '''{{ {'id': claude.live.model.id, 'display_name': claude.live.model.display_name,
+  'effort': claude.live.effort.level, 'output_style': claude.live.output_style.name,
+  'thinking': claude.live.thinking.enabled, 'fast': claude.live.fast_mode} if claude.live.model }}'''
+template.vim     = "{{ claude.live.vim.mode }}"
+template.sandbox = "{{ comb.claude.settings[claude.session].sandbox.enabled }}"
+
+# ─── The built-in status line (needs only comb) ─────────────────────────────────
+# Fed by `comb io --global --ttl 5m 'claude_statusline.{session_id}' claude.statusline`. Parts, in
+# priority order, are dropped from the right until the line fits env.COLUMNS (120 when unset).
+# No colour: no hue holds 7:1 on both dark and light terminals, so the line is plain text. A bar is
+# glyphs, because `_.bar` fills with a background colour.
+template.statusline = '''
+{%- set m = claude.model -%}
+{%- if m -%}
+{%- set cols = (env.COLUMNS or 120) | int -%}
+{%- set ctx = claude.context.used_percentage -%}
+{%- set exp = claude.cache.expires_at -%}
+{%- set five = claude.limits.five_hour.used_percentage -%}
+{%- set parts = [(m.display_name or m.id) ~ (' · ' ~ m.effort if m.effort else '')] -%}
+{%- if ctx is number -%}
+  {%- set n = (ctx / 12.5) | round | int | clamp(0, 8) -%}
+  {%- set parts = parts + ['ctx ' ~ '████████'[:n] ~ '░░░░░░░░'[:8 - n] ~ ' ' ~ (ctx | round | int) ~ '%'] -%}
+{%- endif -%}
+{%- if claude.cache -%}
+  {%- set parts = parts + ['cache ' ~ (((exp - _.now()) | duration(parts=1, floor='m')) if exp and exp > _.now() else 'cold')] -%}
+{%- endif -%}
+{%- if five is number -%}
+  {%- set parts = parts + ['5h ' ~ (five | round | int) ~ '%'] -%}
+{%- endif -%}
+{%- set ns = namespace(line='', full=false) -%}
+{%- for p in parts -%}
+  {%- set try = ns.line ~ ('  ' if ns.line else '') ~ p -%}
+  {%- if not ns.full and (loop.first or (try | width) <= cols) -%}{%- set ns.line = try -%}{%- else -%}{%- set ns.full = true -%}{%- endif -%}
+{%- endfor -%}
+{{- ns.line -}}
+{%- endif -%}
+'''

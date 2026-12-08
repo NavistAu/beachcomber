@@ -1,0 +1,11 @@
+{
+  "comb": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./hooks/install.sh",
+        "timeout": 10
+      }
+    ]
+  }
+}
