@@ -1323,6 +1323,7 @@ mod tests {
             let mut spec = spec(None, "{{ 1 }}", fields(&[("f", "{{ data }}")]));
             spec.stats = Arc::new(crate::stats::StatsSettings {
                 slow_ms: Duration::from_secs(5),
+                history: true,
                 ..Default::default()
             });
             spec.project = Some(Scope {

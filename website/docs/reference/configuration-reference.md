@@ -235,14 +235,14 @@ Run statistics: every Source run is timed into the [`:stats` facet](../concepts/
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `slow_ms` | duration string (`"500ms"`, `"1s"`) | `"1s"` | A run strictly longer than this counts as slow. A bare integer is refused; `"0s"` makes every run slow |
-| `history` | bool | `true` | Keep every run's time as history (`:comb:source:stats:history`) |
+| `history` | bool | `false` | Keep every run's time as history (`:comb:source:stats:history`). Off by default: the writer thread's SQLite work measurably slows a saturated run loop |
 | `store` | store name | `"stats"` | The [persist store](#daemonpersist-and-daemonpersiststoresname) the history is written to |
 | `max_rows`, `max_age`, `dedupe` | as a store's | the store's | Retention for stats samples, over the store's own |
 
 ```toml
 [daemon.stats]
 slow_ms = "1s"
-history = true
+history = true      # off by default
 store = "stats"
 max_age = "3d"
 

@@ -2502,7 +2502,7 @@ max_rows = 3
         assert_eq!(cfg.errors().len(), 2, "{:?}", cfg.errors());
         let stats = cfg.daemon().stats_settings();
         assert_eq!(stats.slow_ms, Duration::from_secs(1));
-        assert!(stats.history);
+        assert!(!stats.history, "history is off by default");
         assert_eq!(stats.max_rows, Some(3));
     }
 }

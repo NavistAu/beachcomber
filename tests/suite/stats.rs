@@ -130,6 +130,9 @@ result.m = "{{ data }}"
 }
 
 const TWICE: &str = r#"
+[daemon.stats]
+history = true
+
 [daemon.providers.timed.sources.state]
 data = "{{ 1 }}"
 result.n = "{{ data }}"

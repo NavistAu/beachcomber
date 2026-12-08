@@ -220,6 +220,7 @@ fn stats_keys_resolve_each_on_its_own() {
 [daemon.stats]
 slow_ms = "2s"
 max_age = "3d"
+history = true
 
 [daemon.providers._.sources._.stats]
 history = false

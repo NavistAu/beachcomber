@@ -91,7 +91,7 @@ comb history git:comb:source:stats.branch --since 1d   # every run in the last d
 - `RUN` is in the warning colour when the last run was slow. `comb inspect` shows the same column.
 - `<p>:comb:source:stats.<f>` answers for the Source that owns `<f>`, even one that has only ever failed.
 - A run longer than `slow_ms` (default `1s`) logs a `WARN` in the daemon log, `Source 'git.status' took 6.1s (slow_ms 1s)`; a Source that is always slow logs once, then counts repeats. Raise `slow_ms` for a Source that is meant to be slow, with a [`stats` table](../reference/configuration-reference.md#daemonstats).
-- The history is what finds the run that was slow at 3am. It is kept in the `stats` store (7 days, 2000 rows by default); `comb check daemon` shows `stats_dropped` when samples were lost.
+- The history is what finds the run that was slow at 3am. It is off by default: set `[daemon.stats] history = true` (or `history = true` in one Source's `stats` table) to keep run times. It is kept in the `stats` store (7 days, 2000 rows by default); `comb check daemon` shows `stats_dropped` when samples were lost.
 - A Source that `comb get` evaluates in-process (a pure-file one) never reaches the daemon and has no stats.
 
 ## Killing and restarting the daemon

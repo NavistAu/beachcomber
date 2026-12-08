@@ -86,7 +86,7 @@ $ comb get git:comb:source:stats.branch
 
 `run_ms` is the last run's wall time, in whole milliseconds (a run under 1 ms is `0`). `max_ms`, `p50_ms` and `p95_ms` cover the last `window` runs (up to 32). `runs`, `slow` and `failed` count since the daemon started. A run is slow when it took strictly longer than `slow_ms`, judged against the threshold in force when it finished. A memo has no `failed`: a failed render writes no memo. A layer with nothing timed (a `put`, a `config` seed, a template with no `cache()`, a persisted seed) is a miss, and a Source `comb get` evaluates in-process has no stats.
 
-`<p>:comb:source:stats:history.<f>` returns each run as `{"at": …, "value": {"run_ms": 41, "slow": false, "failed": false}}`, newest first, from the `stats` store (empty when `history = false`). Settings are in [`[daemon.stats]`](../reference/configuration-reference.md#daemonstats); to find the Source that was slow at 3am, see [Finding a slow Source](../about/debugging.md#finding-a-slow-source).
+`<p>:comb:source:stats:history.<f>` returns each run as `{"at": …, "value": {"run_ms": 41, "slow": false, "failed": false}}`, newest first, from the `stats` store, when `history = true` (off by default; empty otherwise). Settings are in [`[daemon.stats]`](../reference/configuration-reference.md#daemonstats); to find the Source that was slow at 3am, see [Finding a slow Source](../about/debugging.md#finding-a-slow-source).
 
 ## Persisted fallback (`:comb:source:persist`, `:eval:memo:persist`) and series (`:history`)
 

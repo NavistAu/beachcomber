@@ -141,7 +141,7 @@ impl Default for StatsSettings {
     fn default() -> Self {
         Self {
             slow_ms: Duration::from_secs(1),
-            history: true,
+            history: false,
             store: "stats".into(),
             max_rows: None,
             max_age: None,
