@@ -30,6 +30,7 @@ fn lc_counter_source_meta() -> SourceMetadata {
             },
             ..Schedule::poll(5, 2)
         },
+        stats: Default::default(),
     }
 }
 

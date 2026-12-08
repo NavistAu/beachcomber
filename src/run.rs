@@ -1040,6 +1040,7 @@ mod tests {
                 timeout,
                 ..Schedule::poll(60, 2)
             },
+            stats: Default::default(),
         }
     }
 
@@ -1271,6 +1272,7 @@ mod tests {
             recorded: poll.schedule,
             persist: None,
             project: None,
+            stats: Default::default(),
         };
         let vars: Arc<HashMap<String, String>> = Arc::new(std::env::vars().collect());
         let plugins = Arc::new(crate::engine::PluginSet::new(vec![], Arc::new(loader)));

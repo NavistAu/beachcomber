@@ -240,6 +240,7 @@ fn flaky_meta() -> beachcomber::provider::SourceMetadata {
             },
             ..Schedule::poll(60, 2)
         },
+        stats: Default::default(),
     }
 }
 

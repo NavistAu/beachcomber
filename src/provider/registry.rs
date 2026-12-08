@@ -443,6 +443,8 @@ pub struct ProviderRegistry {
     /// The Sources project files define, by (provider, source): each is also the Source
     /// registered, which picks the definition by directory ([`Self::source_at`]).
     scoped: HashMap<(String, String), Arc<crate::provider::scoped::Scoped>>,
+    /// `[daemon.stats]` resolved ([`Self::daemon_stats`]).
+    daemon_stats: Arc<crate::stats::StatsSettings>,
     /// The configuration [`Self::load`] built this from: what a project file's Sources are
     /// layered over when the project files in force change.
     config: Option<Arc<Config>>,
@@ -517,10 +519,17 @@ impl ProviderRegistry {
             vars: Arc::default(),
             excised: Arc::default(),
             scoped: HashMap::new(),
+            daemon_stats: Arc::default(),
             config: None,
             base: None,
             overlays_built: Default::default(),
         }
+    }
+
+    /// `[daemon.stats]` over the defaults: what a memo, which has no Source,
+    /// records its stats by.
+    pub fn daemon_stats(&self) -> Arc<crate::stats::StatsSettings> {
+        self.daemon_stats.clone()
     }
 
     /// The `$HOME` that is the global entry: every directory this registry's
@@ -1140,7 +1149,12 @@ impl ProviderRegistry {
         }
         // What builds is checked further whatever else does not: one broken
         // table hides no other.
-        let (decls, shape_errors) = crate::shape::build(providers, &engine_defaults(config), env);
+        let (decls, shape_errors) = crate::shape::build(
+            providers,
+            &engine_defaults(config),
+            &config.daemon().stats_settings(),
+            env,
+        );
         errors.extend(shape_errors);
         let mut out = Vec::new();
         for decl in decls {
@@ -1408,6 +1422,7 @@ impl ProviderRegistry {
             gate_errors: Arc::clone(&self.gate_errors),
             vars: Arc::clone(&base.vars),
             excised: Arc::clone(&base.excised),
+            daemon_stats: base.daemon_stats.clone(),
             config: base.config.clone(),
             ..Self::new()
         };
@@ -1589,6 +1604,7 @@ impl ProviderRegistry {
         }
         registry.vars = Arc::new(vars.clone());
         registry.config = Some(Arc::new(config.clone()));
+        registry.daemon_stats = Arc::new(config.daemon().stats_settings());
         registry.load_gates(providers, &mut errors);
 
         // ── Config Sources ────────────────────────────────────────────────────
@@ -1845,6 +1861,7 @@ impl ProviderRegistry {
             vars: Arc::clone(&self.vars),
             excised: Arc::clone(&self.excised),
             scoped: self.scoped.clone(),
+            daemon_stats: self.daemon_stats.clone(),
             config: self.config.clone(),
             base: self.base.clone(),
             overlays_built: Default::default(),
@@ -2130,6 +2147,7 @@ mod tests {
                 },
                 ..Schedule::poll(30, 2)
             },
+            stats: Default::default(),
         }
     }
 

@@ -80,6 +80,7 @@ fn meta(source: &str, field: &str, budget: Duration, failback: u32) -> SourceMet
             timeout: Duration::from_secs(600),
             ..Schedule::poll(60, 2)
         },
+        stats: Default::default(),
     }
 }
 

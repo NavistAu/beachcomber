@@ -488,6 +488,9 @@ pub struct SourceMetadata {
     pub name: String,
     pub fields: Vec<FieldSchema>,
     pub schedule: Schedule,
+    /// `stats`, resolved: the run path's slow threshold and history.
+    #[serde(skip)]
+    pub stats: std::sync::Arc<crate::stats::StatsSettings>,
 }
 
 /// What a Source produces on a successful execute. Disjoint with sibling
@@ -760,6 +763,7 @@ mod tests {
                 },
                 ..Schedule::poll(30, 2)
             },
+            stats: Default::default(),
         }
     }
 

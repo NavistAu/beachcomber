@@ -55,6 +55,7 @@ fn watched_meta() -> SourceMetadata {
             },
             ..Schedule::poll(60, 1)
         },
+        stats: Default::default(),
     }
 }
 

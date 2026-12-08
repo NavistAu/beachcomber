@@ -7,10 +7,12 @@
 //! Source resolves through, its `return` chain rendered once into a schedule,
 //! and the rules between Sources of one provider.
 
+use crate::config::StatsConfig;
 use crate::provider::Schedule;
 use crate::provider::config_source::{ConfigSourceSpec, ResultSpec, SourcePersistConfig};
 use crate::shape::decorators::{EngineDefaults, record_return, return_env};
 use crate::shape::prototype::{Kind, Link, chain, effective, source_prototypes, super_chain};
+use crate::stats::StatsSettings;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -112,6 +114,20 @@ fn parse_source_persist(value: &toml::Value) -> Option<Option<SourcePersistConfi
     }
 }
 
+/// A Source's `stats`: each key resolves on its own, the nearest table of the
+/// chain that sets it over the farther ones, all over `base` (`[daemon.stats]`
+/// resolved). `None` when a table's value is of the wrong type: the file
+/// check's error, and the Source is skipped.
+fn source_stats(links: &[Link<'_>], base: &StatsSettings) -> Option<StatsSettings> {
+    links
+        .iter()
+        .rev()
+        .filter_map(|link| link.table.get("stats"))
+        .try_fold(base.clone(), |under, table| {
+            table.clone().try_into::<StatsConfig>().ok()?.over(&under)
+        })
+}
+
 fn result_spec(value: &toml::Value) -> Option<ResultSpec> {
     match value {
         toml::Value::String(s) => Some(ResultSpec::Whole(s.clone())),
@@ -176,14 +192,16 @@ pub fn prototype_lines(providers: &toml::Table) -> Vec<PrototypeLines> {
 
 /// The config Sources `providers` (the composed `[daemon.providers]`) declare.
 /// `defaults` is what a Source gets for a decorator its `return` chain does not
-/// name, and `vars` the variables a `watch()` path expands from, shared by every
-/// render.
+/// name, `stats` the `[daemon.stats]` every Source's `stats` table is laid
+/// over, and `vars` the variables a `watch()` path expands from, shared by
+/// every render.
 ///
 /// What builds is returned beside every error found, so a table that does
 /// not build hides none of the others: each is checked further on its own.
 pub fn build(
     providers: &toml::Table,
     defaults: &EngineDefaults,
+    stats: &StatsSettings,
     vars: &Arc<HashMap<String, String>>,
 ) -> (Vec<ProviderDecl>, Vec<String>) {
     let mut errors: BTreeSet<String> = BTreeSet::new();
@@ -254,6 +272,9 @@ pub fn build(
                     None => continue,
                 },
             };
+            let Some(stats) = source_stats(&links, stats) else {
+                continue;
+            };
             specs.push(ConfigSourceSpec {
                 provider: provider.clone(),
                 name: source.clone(),
@@ -262,6 +283,7 @@ pub fn build(
                 result,
                 recorded,
                 persist,
+                stats: Arc::new(stats),
                 project: None,
             });
         }

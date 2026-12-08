@@ -57,6 +57,7 @@ fn slow_source_meta() -> SourceMetadata {
             nearest: false,
             ..Schedule::poll(60, 2)
         },
+        stats: Default::default(),
     }
 }
 

@@ -1286,6 +1286,7 @@ mod tests {
                     timeout: Duration::from_secs(600),
                     ..crate::provider::Schedule::poll(60, 2)
                 },
+                stats: Default::default(),
             })
         }
 

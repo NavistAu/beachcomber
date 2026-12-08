@@ -3,10 +3,11 @@
 //!
 //! One file, the same TOML as `config.toml`, that may set `[daemon.providers.…]` and `[client]`
 //! only: what one repository sets must not change comb everywhere, so a process-wide setting
-//! (`[daemon] socket_path`, `log_level`, `budget`, `[daemon.plugin]`, …) is ignored with a
-//! warning. `include = [...]` names more files (globs, relative to the file's directory, `~`
-//! expanded), read after it in order, a later one winning; each is part of the file's approval
-//! closure, wherever it lives.
+//! (`[daemon] socket_path`, `log_level`, `budget`, `[daemon.plugin]`, `[daemon.stats]`, …) is
+//! ignored with a warning, as are a Source's `stats` `store` and retention keys. `include =
+//! [...]` names more files (globs, relative to the file's directory, `~` expanded), read after
+//! it in order, a later one winning; each is part of the file's approval closure, wherever it
+//! lives.
 //!
 //! The file is read through the trust registry ([`read`]), so what is checked is what applies.
 //! An untrusted file applies its read-only parts; its acting calls ([`acting_calls`]) are off
@@ -181,6 +182,8 @@ fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<Strin
                 let mut kept = toml::Table::new();
                 for (k, v) in daemon {
                     if k == "providers" {
+                        let mut v = v;
+                        refuse_stats_store(shown, &mut v, warnings);
                         kept.insert(k, v);
                     } else {
                         warnings.push(format!(
@@ -198,6 +201,37 @@ fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<Strin
         }
     }
     out
+}
+
+/// A Source's `stats` table keeps `slow_ms` and `history` only: its `store` and retention name
+/// stores the daemon opens at start, which are the user's to choose, not a repository's.
+fn refuse_stats_store(shown: &str, providers: &mut toml::Value, warnings: &mut Vec<String>) {
+    let Some(providers) = providers.as_table_mut() else {
+        return;
+    };
+    for (p, provider) in providers {
+        let Some(sources) = provider
+            .get_mut("sources")
+            .and_then(toml::Value::as_table_mut)
+        else {
+            continue;
+        };
+        for (s, source) in sources {
+            let Some(stats) = source.get_mut("stats").and_then(toml::Value::as_table_mut) else {
+                continue;
+            };
+            stats.retain(|key, _| {
+                let keep = matches!(key, "slow_ms" | "history");
+                if !keep {
+                    warnings.push(format!(
+                        "{shown}: [daemon.providers.{p}.sources.{s}.stats] {key} is ignored: a \
+                         project file sets a Source's stats slow_ms and history only"
+                    ));
+                }
+                keep
+            });
+        }
+    }
 }
 
 /// The acting calls in a line: what runs a program (`exec`, `execa`), sends data out (`url`, a
@@ -352,5 +386,45 @@ mod tests {
         assert!(kept["daemon"].get("log_level").is_none());
         assert!(kept.contains_key("client") && !kept.contains_key("other"));
         assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    #[test]
+    fn daemon_stats_in_a_project_file_is_ignored_with_a_warning() {
+        let mut warnings = Vec::new();
+        let table: toml::Table = toml::from_str("[daemon.stats]\nslow_ms = '9s'\n").unwrap();
+        let kept = allowed("f", table, true, &mut warnings);
+        assert!(kept["daemon"].get("stats").is_none());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("[daemon] stats is ignored"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_project_source_stats_store_is_refused_with_a_warning() {
+        let mut warnings = Vec::new();
+        let table: toml::Table = toml::from_str(
+            "[daemon.providers.p.sources.s.stats]\nslow_ms = '5s'\nhistory = false\n\
+             store = 'mine'\nmax_rows = 1\nmax_age = '1d'\ndedupe = true\n",
+        )
+        .unwrap();
+        let kept = allowed("f", table, true, &mut warnings);
+        let stats = kept["daemon"]["providers"]["p"]["sources"]["s"]["stats"]
+            .as_table()
+            .unwrap();
+        assert_eq!(
+            stats.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["history", "slow_ms"]
+        );
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        for key in ["store", "max_rows", "max_age", "dedupe"] {
+            assert!(
+                warnings.iter().any(|w| w.contains(&format!(
+                    "[daemon.providers.p.sources.s.stats] {key} is ignored"
+                ))),
+                "{key}: {warnings:?}"
+            );
+        }
     }
 }

@@ -239,6 +239,8 @@ pub struct ConfigSourceSpec {
     pub recorded: crate::provider::Schedule,
     /// Source-level persistence configuration, if any.
     pub persist: Option<SourcePersistConfig>,
+    /// `stats`, each key resolved along the chain over `[daemon.stats]`.
+    pub stats: Arc<crate::stats::StatsSettings>,
     /// Set when a project file defines the Source: where it applies.
     pub project: Option<Scope>,
 }
@@ -547,10 +549,21 @@ impl ConfigSource {
                 }
             }
         }
+        // An untrusted project file's Source keeps no history, as it writes no persist.
+        let stats = match &spec.project {
+            Some(Scope {
+                untrusted: Some(_), ..
+            }) if spec.stats.history => Arc::new(crate::stats::StatsSettings {
+                history: false,
+                ..(*spec.stats).clone()
+            }),
+            _ => spec.stats.clone(),
+        };
         let meta = SourceMetadata {
             name: spec.name.clone(),
             fields,
             schedule: spec.recorded.clone(),
+            stats,
         };
         Ok(Self {
             spec,
@@ -1242,6 +1255,7 @@ mod tests {
             result,
             recorded: recorded(),
             persist: None,
+            stats: Default::default(),
             project: None,
         }
     }
@@ -1299,6 +1313,28 @@ mod tests {
             Some(Value::String(s)) => s.clone(),
             other => panic!("{field}: not a string: {other:?}"),
         }
+    }
+
+    /// A project Source's stats history waits on trust, as its persist writes do; the rest
+    /// of its settings stand.
+    #[test]
+    fn an_untrusted_project_source_keeps_no_stats_history() {
+        let with = |untrusted: Option<&str>| {
+            let mut spec = spec(None, "{{ 1 }}", fields(&[("f", "{{ data }}")]));
+            spec.stats = Arc::new(crate::stats::StatsSettings {
+                slow_ms: Duration::from_secs(5),
+                ..Default::default()
+            });
+            spec.project = Some(Scope {
+                dir: "/p".into(),
+                untrusted: untrusted.map(String::from),
+            });
+            source(spec).metadata().stats.clone()
+        };
+        let untrusted = with(Some("/p/.comb.toml"));
+        assert!(!untrusted.history);
+        assert_eq!(untrusted.slow_ms, Duration::from_secs(5));
+        assert!(with(None).history);
     }
 
     #[test]

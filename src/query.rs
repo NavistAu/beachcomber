@@ -1044,6 +1044,7 @@ mod instance_chain_tests {
                     nearest: self.nearest,
                     ..Schedule::poll(30, 2)
                 },
+                stats: Default::default(),
             }
         }
     }

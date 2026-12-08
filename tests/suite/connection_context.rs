@@ -31,6 +31,7 @@ impl Source for RootedSourceImpl {
                 },
                 ..Schedule::poll(60, 2)
             },
+            stats: Default::default(),
         })
     }
 
@@ -79,6 +80,7 @@ impl Source for GlobalSourceImpl {
                 },
                 ..Schedule::watch(vec![], vec![])
             },
+            stats: Default::default(),
         })
     }
 
