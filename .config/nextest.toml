@@ -81,3 +81,14 @@ path = "target/nextest/junit.xml"
 [[profile.default.overrides]]
 filter = 'test(/^shipped::git::/) + test(/^validity::/) + test(/^cli_ffi_equivalence::/) + test(/^provider_conformance::/)'
 priority = 100
+
+# ---------------------------------------------------------------------------
+# Recipes profile — `cargo xtask recipes`: the `recipes` binary, built with
+# `--features test-hooks`. Each recipe starts a daemon and walks its steps,
+# some sleeping through a real 1-2s ttl, so it gets more room than the suite.
+# ---------------------------------------------------------------------------
+[profile.recipes]
+default-filter = "binary(recipes)"
+global-timeout = "5m"
+fail-fast = false
+test-threads = "num-cpus"

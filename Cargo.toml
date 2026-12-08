@@ -86,6 +86,13 @@ mockall = "0.15"
 temp-env = "0.3"
 mockito = "1"
 
+# The recipes in `examples/recipes/`, run on recorded HTTP: built only with
+# `--features test-hooks` (`cargo xtask recipes`), never in the default loop.
+[[test]]
+name = "recipes"
+path = "tests/recipes/main.rs"
+required-features = ["test-hooks"]
+
 [[bench]]
 name = "cache"
 harness = false

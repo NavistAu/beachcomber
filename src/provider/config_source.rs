@@ -1147,7 +1147,7 @@ fn source_ctx(
         cwd,
         allow_exec: true,
         // One clock for the run these lines are rendered in.
-        now: std::time::SystemTime::now(),
+        now: libbeachcomber::engine::clock_now(),
         touched,
         // A Source's records are the daemon's: no leaf to memoise, so
         // `cache()`, `watch()` and `ttl()` refuse (and its load does first).

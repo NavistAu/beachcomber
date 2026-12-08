@@ -756,7 +756,7 @@ mod tests {
             force: false,
             wait: crate::Wait::Budget,
             allow_exec: false,
-            now: std::time::SystemTime::now(),
+            now: crate::engine::clock_now(),
         };
         let locals = ctx.as_object().cloned().unwrap_or_default();
         eval_with(src, "<test>", &inputs, &mut NoDaemon, &locals)

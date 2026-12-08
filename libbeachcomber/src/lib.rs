@@ -1405,7 +1405,7 @@ fn get_here(
         force: false,
         wait: Wait::Budget,
         allow_exec,
-        now: std::time::SystemTime::now(),
+        now: crate::engine::clock_now(),
     };
     resolve::resolve(key, &inputs, fetch)
 }

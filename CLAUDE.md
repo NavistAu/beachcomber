@@ -38,6 +38,9 @@ cargo fmt -- --check
   `FsWatcher::new`.
 - Unit tests are `#[cfg(test)]` modules in `src/`. Integration tests are one binary per crate,
   `tests/suite/main.rs`, with a module per file.
+- The exception: `tests/recipes/main.rs`, the recipes in `examples/recipes/` (one module each, steps in
+  `test.toml`, HTTP replayed from `fixtures/http/`). It builds only with `--features test-hooks`, so the default run
+  skips it; `cargo xtask recipes` runs it, `cargo xtask recipes record <slug>` re-records a public recipe.
 
 ## Architecture
 
