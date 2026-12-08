@@ -35,6 +35,9 @@ pub(super) async fn handle_status(ctx: &Ctx, registry: &Arc<ProviderRegistry>) -
             rows.push((
                 key.source.clone(),
                 crate::cache::CacheRow {
+                    run_ms: None,
+                    p95_ms: None,
+                    slow: false,
                     warn: None,
                     shadowed: false,
                     provider: key.provider.clone(),
@@ -127,6 +130,16 @@ pub(super) async fn handle_status(ctx: &Ctx, registry: &Arc<ProviderRegistry>) -
 
             // Failure backoff: per-source.
             row.failure = instances.get(&key).and_then(|i| i.failure.clone());
+            // Its Source's run times, when it has run.
+            if let Some(row_stats) = origin
+                .source_name()
+                .and_then(|s| cache.source_stats(&row.provider, row.path.as_deref(), s))
+                .and_then(|series| series.stats.row())
+            {
+                row.run_ms = Some(row_stats.run_ms);
+                row.p95_ms = Some(row_stats.p95_ms);
+                row.slow = row_stats.slow;
+            }
             // The latest warning its stored run raised.
             if !is_put && !is_memo {
                 row.warn = registry

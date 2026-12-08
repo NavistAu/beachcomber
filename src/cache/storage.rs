@@ -947,6 +947,48 @@ impl Cache {
                     })
                 }),
         );
+        self.count(series, took, failed, settings)
+    }
+
+    /// Count one client render of the memo at `field` of `(provider, path)`
+    /// into its stats, made at its first timed write, and queue its sample
+    /// as [`Self::record_run`] does. Returns whether it was slow.
+    pub fn record_memo_render(
+        &self,
+        provider: &str,
+        path: Option<&str>,
+        field: &str,
+        took: std::time::Duration,
+        settings: &Arc<crate::stats::StatsSettings>,
+    ) -> bool {
+        let series = Arc::clone(
+            &self
+                .memo_stats
+                .entry((make_cache_key(provider, path), field.to_string()))
+                .or_insert_with(|| {
+                    Arc::new(crate::stats::Series {
+                        id: crate::stats::SeriesId {
+                            layer: "memo:stats",
+                            key: libbeachcomber::key::join(provider, field).into(),
+                            path: path.map(Arc::from),
+                            source_name: "".into(),
+                        },
+                        stats: crate::stats::Stats::new(),
+                    })
+                }),
+        );
+        self.count(series, took, false, settings)
+    }
+
+    /// Count one run into `series`, and queue its sample when `settings`
+    /// keep history and the daemon keeps a store.
+    fn count(
+        &self,
+        series: Arc<crate::stats::Series>,
+        took: std::time::Duration,
+        failed: bool,
+        settings: &Arc<crate::stats::StatsSettings>,
+    ) -> bool {
         let slow = series.stats.record(took, failed, settings.slow_ms);
         if settings.history
             && let Some(store) = self.put_store.get()

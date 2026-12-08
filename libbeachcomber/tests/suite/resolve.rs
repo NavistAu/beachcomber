@@ -2327,7 +2327,10 @@ fn a_miss_renders_and_queues_a_write_with_the_leafs_final_output() {
         ttl: Some(std::time::Duration::from_secs(600)),
         log: Vec::new(),
         persist: None,
+        // How long it took is the render's: whatever it was, it was taken.
+        render_ms: traced.memos[0].render_ms,
     };
+    assert!(want.render_ms.is_some(), "a miss times its render");
     assert_eq!(traced.memos, std::slice::from_ref(&want));
     assert!(f.writes.is_empty(), "traced: the caller writes");
 
@@ -2335,7 +2338,27 @@ fn a_miss_renders_and_queues_a_write_with_the_leafs_final_output() {
         resolve("p.f", &exec_inputs(&env), &mut f),
         Ok(Some(json!("X")))
     );
-    assert_eq!(f.writes, [want], "resolve writes before it returns");
+    assert_eq!(f.writes.len(), 1, "resolve writes before it returns");
+    assert_eq!(
+        MemoWrite {
+            render_ms: want.render_ms,
+            ..f.writes[0].clone()
+        },
+        want
+    );
+}
+
+/// A miss's `render_ms` is its render's wall time, the commands it runs
+/// included.
+#[test]
+fn a_miss_times_its_render() {
+    let env = env_of(&[]);
+    let t = "{{ 'sleep 0.03; echo x' | cache() | exec() }}";
+    let mut f = MapFetch::default();
+    f.seed("p.f", Some(CWD), cached(t, None));
+    let traced = resolve_traced("p.f", &exec_inputs(&env), &mut f).unwrap();
+    let render_ms = traced.memos[0].render_ms.expect("timed");
+    assert!((30..5000).contains(&render_ms), "{render_ms}");
 }
 
 /// A hit is the memo, and nothing after `cache()` runs: `false` would fail.

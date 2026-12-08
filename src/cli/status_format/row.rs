@@ -274,6 +274,9 @@ pub fn tree_display_rows(
         let layers: Vec<_> = layers.iter().filter(|l| !is_the_row(row, l)).collect();
         for (i, layer) in layers.iter().enumerate() {
             display.push(CacheRow {
+                run_ms: None,
+                p95_ms: None,
+                slow: false,
                 warn: None,
                 shadowed: false,
                 provider: row.provider.clone(),

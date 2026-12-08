@@ -174,6 +174,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             max_age_ms,
             max_age_unlimited,
             dedupe,
+            render_ms,
         } => {
             handle_memo(
                 ctx,
@@ -189,6 +190,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
                 *max_age_ms,
                 *max_age_unlimited,
                 *dedupe,
+                *render_ms,
             )
             .await
         }

@@ -312,3 +312,105 @@ fn bare_stats_history_follows_the_answering_layer() {
     // The Source's own series is still there to read.
     assert_eq!(history(&d, "timed:comb:source:stats.n"), stored);
 }
+
+/// A Home with no Sources, for the memo tests: a template put over the
+/// socket is what a memo is written for.
+fn templated() -> (Home, TestDaemon) {
+    let h = Home::new("");
+    let d = h.daemon();
+    let r = send(
+        &d,
+        json!({"op": "put", "key": "demo:template.f", "data": "{{ 1 }}"}),
+    );
+    assert_eq!(r["ok"], json!(true), "{r}");
+    (h, d)
+}
+
+fn memo(d: &TestDaemon, data: Option<Value>, render_ms: Option<u32>) {
+    let mut request = json!({"op": "memo", "key": "demo.f", "hash": "9c6001d328a94690"});
+    if let Some(data) = data {
+        request["data"] = data;
+    }
+    if let Some(ms) = render_ms {
+        request["render_ms"] = json!(ms);
+    }
+    let r = send(d, request);
+    assert_eq!(r["ok"], json!(true), "memo: {r}");
+}
+
+#[test]
+fn a_memo_write_with_render_ms_shows_in_eval_memo_stats() {
+    let (_h, d) = templated();
+    memo(&d, Some(json!("v")), Some(12));
+    memo(&d, Some(json!("v")), Some(12));
+    let stats = get(&d, "demo:eval:memo:stats.f").expect("a timed memo has stats");
+    assert_eq!(stats["runs"], json!(2), "{stats}");
+    assert_eq!(stats["run_ms"], json!(12), "{stats}");
+    assert_eq!(stats["slow"], json!(0), "{stats}");
+    assert!(stats.get("failed").is_none(), "a memo never fails: {stats}");
+}
+
+#[test]
+fn a_memo_write_without_render_ms_pushes_nothing() {
+    let (_h, d) = templated();
+    // An old client's write, then an absence memo: neither is timed.
+    memo(&d, Some(json!("v")), None);
+    memo(&d, None, Some(12));
+    assert_eq!(get(&d, "demo:eval:memo:stats.f"), None);
+}
+
+#[test]
+fn a_watch_on_memo_stats_fires_on_a_timed_write() {
+    let (_h, d) = templated();
+    let mut stream = UnixStream::connect(&d.socket.path).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .write_all(
+            format!(
+                "{}\n",
+                json!({"op": "watch", "key": "demo:eval:memo:stats.f"})
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let mut frames = BufReader::new(stream);
+    let mut frame = || -> Value {
+        let mut line = String::new();
+        frames.read_line(&mut line).expect("a frame within 5s");
+        serde_json::from_str(&line).unwrap()
+    };
+    assert!(frame().get("data").is_none(), "nothing timed yet");
+    memo(&d, Some(json!("v")), Some(7));
+    // The value's own notification may come first; the timed one follows.
+    let runs = (0..3)
+        .map(|_| frame()["data"]["runs"].clone())
+        .find(|runs| *runs == json!(1));
+    assert_eq!(runs, Some(json!(1)));
+}
+
+#[test]
+fn status_rows_carry_run_ms() {
+    let h = Home::new(TWICE);
+    let d = h.daemon();
+    assert_eq!(get(&d, "timed.n"), Some(json!(1)));
+    let r = send(&d, json!({"op": "status"}));
+    let rows = r["data"].as_array().expect("rows").clone();
+    let row = rows
+        .iter()
+        .find(|r| r["provider"] == json!("timed") && r["field"] == json!("n"))
+        .unwrap_or_else(|| panic!("a row for timed.n: {rows:?}"));
+    assert!(row["run_ms"].is_u64(), "{row}");
+    assert!(row["p95_ms"].is_u64(), "{row}");
+    assert!(row.get("slow").is_none(), "not slow, so absent: {row}");
+}
+
+#[test]
+fn introspect_daemon_reports_stats_dropped() {
+    let h = Home::new("");
+    let d = h.daemon();
+    let r = send(&d, json!({"op": "introspect", "subject": "daemon"}));
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(r["data"]["stats_dropped"], json!(0), "{r}");
+}

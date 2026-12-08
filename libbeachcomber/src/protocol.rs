@@ -13,7 +13,7 @@ use std::time::Duration;
 
 /// Wire protocol version. Semver: minor = additive, major = breaking.
 /// See `website/docs/reference/protocol-reference.md` for what counts as additive vs breaking.
-pub const PROTOCOL_VERSION: &str = "2.1";
+pub const PROTOCOL_VERSION: &str = "2.2";
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -200,6 +200,12 @@ pub enum Request {
         /// Optional deduplication override for consecutive identical values.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dedupe: Option<bool>,
+        /// The leaf's render time in whole milliseconds, from after its
+        /// dependencies were bound to its rendered value: what
+        /// `<p>:eval:memo:stats` counts. Since 2.2; a client sends it only
+        /// to a daemon whose `hello` reports 2.2 or later.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        render_ms: Option<u32>,
     },
     Introspect {
         subject: IntrospectSubject,
@@ -556,6 +562,16 @@ pub struct CacheRow {
     /// (`_.log.warn`), while that run stands; `None` for any other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warn: Option<String>,
+    /// The owning Source instance's last run, in whole milliseconds; `None`
+    /// for a row no Source run made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_ms: Option<u32>,
+    /// The 95th percentile of that Source's recent runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p95_ms: Option<u32>,
+    /// That Source's last run took longer than its `slow_ms`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub slow: bool,
 }
 
 /// How a row's entry lives: the status formatter's choice of rendering.
@@ -631,6 +647,10 @@ pub struct DaemonHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reaper: Option<ReaperStatus>,
     pub verdicts: Vec<Verdict>,
+    /// Run-stat samples dropped before reaching their store: a full queue,
+    /// or a batch write that failed.
+    #[serde(default)]
+    pub stats_dropped: u64,
 }
 
 /// The reaper's capability, in [`DaemonHealth`].
@@ -692,6 +712,7 @@ mod tests {
                 max_age_ms: None,
                 max_age_unlimited: false,
                 dedupe: None,
+                render_ms: None,
             })
             .unwrap(),
             serde_json::json!({"op": "memo", "key": "p.f", "hash": "0000000000000000"})
@@ -746,6 +767,7 @@ mod tests {
                 max_age_ms: Some(3_600_000),
                 max_age_unlimited: false,
                 dedupe: Some(true),
+                render_ms: Some(3),
             },
             Request::History {
                 key: "battery.percent".into(),
@@ -852,6 +874,45 @@ mod tests {
         assert_eq!(
             "nope".parse::<IntrospectSubject>(),
             Err("unknown introspect subject: nope".to_string())
+        );
+    }
+
+    /// The protocol a client checks `render_ms` against.
+    #[test]
+    fn protocol_version_is_2_2() {
+        assert_eq!(PROTOCOL_VERSION, "2.2");
+    }
+
+    /// A memo's render time goes on the wire when the client took it, and
+    /// is absent (not null) when it did not.
+    #[test]
+    fn a_memo_carries_render_ms_and_omits_it_when_absent() {
+        let memo = |render_ms| Request::Memo {
+            key: "p.f".into(),
+            path: None,
+            hash: "0000000000000000".into(),
+            data: Some(serde_json::json!("v")),
+            watch: Vec::new(),
+            ttl: None,
+            log: Vec::new(),
+            persist_store: None,
+            max_rows: None,
+            max_age_ms: None,
+            max_age_unlimited: false,
+            dedupe: None,
+            render_ms,
+        };
+        let timed = serde_json::to_value(memo(Some(12))).unwrap();
+        assert_eq!(timed["render_ms"], serde_json::json!(12));
+        assert_eq!(
+            serde_json::from_value::<Request>(timed).unwrap(),
+            memo(Some(12))
+        );
+        let untimed = serde_json::to_value(memo(None)).unwrap();
+        assert!(untimed.get("render_ms").is_none(), "{untimed}");
+        assert_eq!(
+            serde_json::from_value::<Request>(untimed).unwrap(),
+            memo(None)
         );
     }
 }

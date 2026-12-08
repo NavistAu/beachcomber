@@ -219,6 +219,9 @@ pub struct MemoWrite {
     pub log: Vec<crate::protocol::LogLine>,
     /// Optional persistence directive recorded by `| persist(...)`.
     pub persist: Option<PersistDirective>,
+    /// The render's wall time, whole milliseconds, from after the leaf's
+    /// dependencies were bound to its rendered value.
+    pub render_ms: Option<u32>,
 }
 
 /// Store each memo a resolution's cached leaves rendered, after its value has
@@ -981,6 +984,8 @@ impl<'a> Resolver<'a> {
         // What the render read and how long it took, where a read asks.
         let started = crate::library::log::wanted(crate::protocol::Level::Debug)
             .then(std::time::Instant::now);
+        // Everything it reads is bound: from here on is the render's own time.
+        let render_started = std::time::Instant::now();
         let (rendered, lines) = if leaf {
             let min = if crate::library::log::wanted(crate::protocol::Level::Debug) {
                 crate::protocol::Level::Debug
@@ -1020,7 +1025,8 @@ impl<'a> Resolver<'a> {
             );
         }
         if let Some(Frame::Leaf(leaf)) = self.frames.pop() {
-            self.settle(leaf, &rendered, lines);
+            let took = render_started.elapsed();
+            self.settle(leaf, &rendered, lines, took);
         }
         rendered
     }
@@ -1033,6 +1039,7 @@ impl<'a> Resolver<'a> {
         leaf: Leaf,
         rendered: &Result<Option<JsonValue>, ResolveError>,
         lines: Vec<crate::protocol::LogLine>,
+        took: std::time::Duration,
     ) {
         self.last_hit = leaf.cached == Some(Cached::Hit);
         match (leaf.cached, rendered) {
@@ -1066,6 +1073,7 @@ impl<'a> Resolver<'a> {
                     .filter(|l| l.origin != crate::library::memo::ORIGIN)
                     .collect(),
                 persist: leaf.persist,
+                render_ms: Some(u32::try_from(took.as_millis()).unwrap_or(u32::MAX)),
             }),
             _ => {}
         }

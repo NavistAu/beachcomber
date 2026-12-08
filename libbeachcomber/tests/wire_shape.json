@@ -1,5 +1,5 @@
 {
-  "protocol_version": "2.1",
+  "protocol_version": "2.2",
   "shape": {
     "enums": {
       "introspect_subject": [
@@ -69,6 +69,7 @@
       },
       "requests_total": "number",
       "socket_path": "string",
+      "stats_dropped": "number",
       "uptime_secs": "number",
       "verdicts": [
         {
@@ -134,6 +135,7 @@
         "op": "memo",
         "path": "string",
         "persist_store": "string",
+        "render_ms": "number",
         "ttl": "string",
         "watch": [
           "string"
@@ -201,12 +203,15 @@
         "watches_files": "bool"
       },
       "next_poll_in_secs": "number",
+      "p95_ms": "number",
       "path": "string",
       "poll_count": "number",
       "poll_interval_secs": "number",
       "polls_elapsed": "number",
       "provider": "string",
+      "run_ms": "number",
       "shadowed": "bool",
+      "slow": "bool",
       "source": "string",
       "value": "string",
       "warn": "string"

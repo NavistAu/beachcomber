@@ -825,6 +825,9 @@ mod tests {
 
     fn failing_row(error: &str) -> CacheRow {
         CacheRow {
+            run_ms: None,
+            p95_ms: None,
+            slow: false,
             warn: None,
             shadowed: false,
             provider: "p".into(),
