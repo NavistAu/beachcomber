@@ -661,6 +661,11 @@ pub(super) async fn handle_get(
         );
     }
 
+    // `p:stats` is answered by a later change; until then every read misses.
+    if plan.layers == crate::cache::Layers::Stats {
+        return Response::miss();
+    }
+
     // `p:history`, `p:source:persist`, and `p:memo:persist` read on demand from
     // SQLite: nothing is warmed, no demand is signalled, and no template is attached.
     if plan.layers == crate::cache::Layers::History {

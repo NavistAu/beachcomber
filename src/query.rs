@@ -65,6 +65,7 @@ impl Key {
             Some(Facet::Macro) => (format!("{base}:macro"), Layers::All),
             Some(Facet::Cache) => (base.to_string(), Layers::Cache),
             Some(Facet::History) => (base.to_string(), Layers::History),
+            Some(Facet::Stats) => (base.to_string(), Layers::Stats),
         };
         let key = Key {
             provider,
@@ -938,6 +939,15 @@ mod tests {
         let (key, layers) = Key::parse("mise:cache['go:x.y']").unwrap();
         assert_eq!((key.provider.as_str(), key.rest()), ("mise", "['go:x.y']"));
         assert_eq!(layers, crate::cache::Layers::Cache);
+    }
+
+    #[test]
+    fn a_stats_head_parses_to_the_stats_layer() {
+        let (key, layers) = Key::parse("git:comb:source:stats.branch").unwrap();
+        assert_eq!((key.provider.as_str(), key.rest()), ("git", "branch"));
+        assert_eq!(layers, crate::cache::Layers::Stats);
+        let (_, layers) = Key::parse("git:comb:source:stats:history.branch").unwrap();
+        assert_eq!(layers, crate::cache::Layers::History);
     }
 
     /// The template and macro facets are namespaces of their own, read whole.

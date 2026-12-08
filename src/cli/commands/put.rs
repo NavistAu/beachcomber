@@ -134,7 +134,8 @@ pub fn run_rm(
             | Facet::TemplateConfig
             | Facet::Eval
             | Facet::EvalLive
-            | Facet::History,
+            | Facet::History
+            | Facet::Stats,
         ) => {
             crate::cli::report::error(
                 key,

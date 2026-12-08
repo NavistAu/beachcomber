@@ -545,6 +545,7 @@ pub(super) fn answer_read(
         | Layers::Source
         | Layers::NoPut
         | Layers::Cache
+        | Layers::Stats
         | Layers::SourcePersist
         | Layers::MemoPersist
         | Layers::History => Answered {

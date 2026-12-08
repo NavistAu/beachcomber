@@ -270,7 +270,8 @@ async fn put_inner(
             | Facet::EvalLive
             | Facet::TemplateConfig
             | Facet::SourcePersist
-            | Facet::History,
+            | Facet::History
+            | Facet::Stats,
         ) => {
             return Response::error(format!(
                 "{namespace} is read-only and cannot be written directly"
