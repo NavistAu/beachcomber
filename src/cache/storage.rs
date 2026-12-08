@@ -39,6 +39,67 @@ pub(super) fn is_prototype(tail: &str) -> bool {
     tail == "_" || tail.starts_with("_.")
 }
 
+/// A Source instance's `run_stats` key, by its parts, so a lookup borrows
+/// them rather than building a key (`(provider, root, source)` as
+/// `&dyn RunKeyParts` finds a `RunKey`).
+#[derive(Clone)]
+struct RunKey {
+    provider: Arc<str>,
+    root: Option<Arc<str>>,
+    source: Arc<str>,
+}
+
+trait RunKeyParts {
+    fn parts(&self) -> (&str, Option<&str>, &str);
+}
+
+impl RunKeyParts for RunKey {
+    fn parts(&self) -> (&str, Option<&str>, &str) {
+        (&self.provider, self.root.as_deref(), &self.source)
+    }
+}
+
+impl RunKeyParts for (&str, Option<&str>, &str) {
+    fn parts(&self) -> (&str, Option<&str>, &str) {
+        *self
+    }
+}
+
+impl std::hash::Hash for dyn RunKeyParts + '_ {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.parts().hash(h);
+    }
+}
+
+impl PartialEq for dyn RunKeyParts + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn RunKeyParts + '_ {}
+
+// Hash and Eq agree with the borrowed form's, as `Borrow` requires.
+impl std::hash::Hash for RunKey {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.parts().hash(h);
+    }
+}
+
+impl PartialEq for RunKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for RunKey {}
+
+impl<'a> std::borrow::Borrow<dyn RunKeyParts + 'a> for RunKey {
+    fn borrow(&self) -> &(dyn RunKeyParts + 'a) {
+        self
+    }
+}
+
 /// Build a compact cache key from a provider name and optional path.
 /// Uses a null byte as separator since it cannot appear in valid paths.
 pub(super) fn make_cache_key(provider: &str, path: Option<&str>) -> CacheKey {
@@ -409,7 +470,7 @@ pub struct Cache {
     overlay_dir: std::sync::OnceLock<std::path::PathBuf>,
     /// Each Source instance's run timings, by entry and Source name: beside
     /// the entry, not in it, so the clones a read makes never copy them.
-    run_stats: DashMap<(CacheKey, Arc<str>), Arc<crate::stats::Series>>,
+    run_stats: DashMap<RunKey, Arc<crate::stats::Series>>,
     /// Each memo's render timings, by entry (`make_cache_key(provider, path)`)
     /// and the memo's canonical leaf address.
     pub(super) memo_stats: DashMap<(CacheKey, String), Arc<crate::stats::Series>>,
@@ -873,7 +934,8 @@ impl Cache {
 
         let key = make_cache_key(provider, path);
         self.changed.remove(&(key.clone(), source.to_string()));
-        self.run_stats.remove(&(key.clone(), Arc::from(source)));
+        self.run_stats
+            .remove(&(provider, path, source) as &dyn RunKeyParts);
         // Drop the source under the shard lock, recording whether anything
         // actually changed. The `get_mut` guard must be released before the
         // `remove_if` below or DashMap deadlocks on the same shard.
@@ -901,9 +963,8 @@ impl Cache {
             self.remove_source(provider, path.as_deref(), source);
         }
         // An instance that has only failed has stats and no record.
-        self.run_stats.retain(|(key, name), _| {
-            !(&**name == source && key.split('\0').next() == Some(provider))
-        });
+        self.run_stats
+            .retain(|k, _| !(&*k.source == source && &*k.provider == provider));
     }
 
     /// The run timings of `source` at `(provider, root)`, from its first
@@ -915,7 +976,7 @@ impl Cache {
         source: &str,
     ) -> Option<Arc<crate::stats::Series>> {
         self.run_stats
-            .get(&(make_cache_key(provider, root), Arc::from(source)))
+            .get(&(provider, root, source) as &dyn RunKeyParts)
             .map(|s| Arc::clone(&s))
     }
 
@@ -931,22 +992,31 @@ impl Cache {
         failed: bool,
         settings: &Arc<crate::stats::StatsSettings>,
     ) -> bool {
-        let series = Arc::clone(
-            &self
-                .run_stats
-                .entry((make_cache_key(provider, root), Arc::from(source)))
-                .or_insert_with(|| {
-                    Arc::new(crate::stats::Series {
-                        id: crate::stats::SeriesId {
-                            layer: "stats",
-                            key: format!("{provider}.{source}").into(),
-                            path: root.map(Arc::from),
-                            source_name: source.into(),
-                        },
-                        stats: crate::stats::Stats::new(),
-                    })
-                }),
-        );
+        // A read lock and no allocation once the series exists; the entry
+        // (a shard write lock) only on the first run.
+        let found = self
+            .run_stats
+            .get(&(provider, root, source) as &dyn RunKeyParts)
+            .map(|s| Arc::clone(&s));
+        let series = found.unwrap_or_else(|| {
+            let key = RunKey {
+                provider: provider.into(),
+                root: root.map(Arc::from),
+                source: source.into(),
+            };
+            let id = crate::stats::SeriesId {
+                layer: "stats",
+                key: format!("{provider}.{source}").into(),
+                path: key.root.clone(),
+                source_name: Arc::clone(&key.source),
+            };
+            Arc::clone(&self.run_stats.entry(key).or_insert_with(|| {
+                Arc::new(crate::stats::Series {
+                    id,
+                    stats: crate::stats::Stats::new(),
+                })
+            }))
+        });
         self.count(series, took, failed, settings)
     }
 
