@@ -407,6 +407,9 @@ pub struct Cache {
     /// (`<socket>.overlays/<provider>`) so client-local fast-path reads can
     /// verify no `:put`/`:persist` overlay exists without a socket round trip.
     overlay_dir: std::sync::OnceLock<std::path::PathBuf>,
+    /// Each Source instance's run timings, by entry and Source name: beside
+    /// the entry, not in it, so the clones a read makes never copy them.
+    run_stats: DashMap<(CacheKey, Arc<str>), Arc<crate::stats::Series>>,
 }
 
 /// Overlay marker directory path derived from a daemon socket path (stored in
@@ -476,6 +479,7 @@ impl Cache {
             changed: DashMap::new(),
             comb_overlay_changed: DashMap::new(),
             overlay_dir: std::sync::OnceLock::new(),
+            run_stats: DashMap::new(),
         }
     }
 
@@ -491,6 +495,7 @@ impl Cache {
             changed: DashMap::new(),
             comb_overlay_changed: DashMap::new(),
             overlay_dir: std::sync::OnceLock::new(),
+            run_stats: DashMap::new(),
         }
     }
 
@@ -863,6 +868,7 @@ impl Cache {
 
         let key = make_cache_key(provider, path);
         self.changed.remove(&(key.clone(), source.to_string()));
+        self.run_stats.remove(&(key.clone(), Arc::from(source)));
         // Drop the source under the shard lock, recording whether anything
         // actually changed. The `get_mut` guard must be released before the
         // `remove_if` below or DashMap deadlocks on the same shard.
@@ -889,7 +895,72 @@ impl Cache {
         for path in self.source_paths(provider, source) {
             self.remove_source(provider, path.as_deref(), source);
         }
+        // An instance that has only failed has stats and no record.
+        self.run_stats.retain(|(key, name), _| {
+            !(&**name == source && key.split('\0').next() == Some(provider))
+        });
     }
+
+    /// The run timings of `source` at `(provider, root)`, from its first
+    /// counted run until it is evicted.
+    pub fn source_stats(
+        &self,
+        provider: &str,
+        root: Option<&str>,
+        source: &str,
+    ) -> Option<Arc<crate::stats::Series>> {
+        self.run_stats
+            .get(&(make_cache_key(provider, root), Arc::from(source)))
+            .map(|s| Arc::clone(&s))
+    }
+
+    /// Count one finished run of `source` at `(provider, root)` into its
+    /// stats, made at its first run, and queue its sample when `settings`
+    /// keep history and the daemon keeps a store. Returns whether it was slow.
+    pub fn record_run(
+        &self,
+        provider: &str,
+        root: Option<&str>,
+        source: &str,
+        took: std::time::Duration,
+        failed: bool,
+        settings: &Arc<crate::stats::StatsSettings>,
+    ) -> bool {
+        let series = Arc::clone(
+            &self
+                .run_stats
+                .entry((make_cache_key(provider, root), Arc::from(source)))
+                .or_insert_with(|| {
+                    Arc::new(crate::stats::Series {
+                        id: crate::stats::SeriesId {
+                            layer: "stats",
+                            key: format!("{provider}.{source}").into(),
+                            path: root.map(Arc::from),
+                            source_name: source.into(),
+                        },
+                        stats: crate::stats::Stats::new(),
+                    })
+                }),
+        );
+        let slow = series.stats.record(took, failed, settings.slow_ms);
+        if settings.history
+            && let Some(store) = self.put_store.get()
+        {
+            store.manager().push_stats(crate::stats::StatsSample {
+                at_ms: crate::persist::now_ms(),
+                series,
+                run_ms: crate::stats::whole_ms(took),
+                slow,
+                failed,
+                settings: Arc::clone(settings),
+            });
+        }
+        slow
+    }
+
+    /// A run of a Source at `(provider, root)` was counted. Hook for the
+    /// `:stats` watches; nothing listens yet.
+    pub fn stats_ran(&self, _provider: &str, _root: Option<&str>) {}
 
     /// Every path `source` of `provider` has a record at.
     pub fn source_paths(&self, provider: &str, source: &str) -> Vec<Option<String>> {
