@@ -1,0 +1,8 @@
+# <repo>/.comb.toml
+# freeze.txt, in this directory, holds one window per line: first day, last day, why.
+[daemon.providers.freeze.sources.calendar]
+data = '''{{ _.exec(['awk', '-v', 'today=' ~ (_.now() | strftime('%F', tz='UTC')),
+      '$1 <= today && today <= $2 { sub(/^[^ ]+ +[^ ]+ +/, ""); print; exit }', 'freeze.txt']) }}'''
+result.frozen = "{{ data | length > 0 }}"
+result.reason = "{{ data or none }}"
+return = "{{ result | watch('freeze.txt') }}"

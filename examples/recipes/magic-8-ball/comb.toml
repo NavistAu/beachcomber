@@ -1,0 +1,14 @@
+# ~/.config/beachcomber/conf.d/eightball.toml
+schema.version = 2
+
+[client.providers.eightball.template]
+yes = '''{{ ['It is certain', 'It is decidedly so', 'Without a doubt', 'Yes, definitely', 'You may rely on it',
+          'As I see it, yes', 'Most likely', 'Outlook good', 'Yes', 'Signs point to yes'] }}'''
+maybe = '''{{ ['Reply hazy, try again', 'Ask again later', 'Better not tell you now',
+            'Cannot predict now', 'Concentrate and ask again'] }}'''
+no = '''{{ ["Don't count on it", 'My reply is no', 'My sources say no', 'Outlook not so good',
+         'Very doubtful'] }}'''
+answers = "{{ eightball.yes + eightball.maybe + eightball.no }}"
+# One draw an hour, the same in every terminal until it expires or you shake it.
+reading = "{{ eightball.answers | ttl('1h') | cache() | choice }}"
+negative = "{{ eightball.reading in eightball.no }}"

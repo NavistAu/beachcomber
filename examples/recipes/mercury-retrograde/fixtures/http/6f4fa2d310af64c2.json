@@ -1,0 +1,10 @@
+{
+  "body": {
+    "is_retrograde": false
+  },
+  "headers": [],
+  "method": "GET",
+  "request_body": null,
+  "status": 200,
+  "url": "https://mercuryretrogradeapi.com"
+}

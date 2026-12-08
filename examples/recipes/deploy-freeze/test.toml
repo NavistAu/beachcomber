@@ -1,0 +1,43 @@
+project = true
+git = true
+
+[env]
+COMB_CLOCK = "1766577600"   # 2025-12-24 12:00 UTC
+
+[[step]]
+sh = "cp \"$RECIPE_DIR/freeze.txt\" ."
+
+# Not yet trusted: the Source that runs awk is off, and says why.
+[[step]]
+sh = "comb get -v freeze 2>&1"
+contains = ["exec() is off", "comb trust"]
+
+[[step]]
+sh = "echo 'refs/heads/x 0 refs/heads/main 0' | sh \"$RECIPE_DIR/pre-push\" 2>&1"
+exit = 1
+contains = ["Can't read the freeze calendar"]
+
+[[step]]
+sh = "python3 -I \"$RECIPE_DIR/trust.py\" comb trust .comb.toml"
+contains = ["Trusted."]
+
+[[step]]
+comb = ["get", "freeze", "-f", "{{ frozen }} {{ reason }}"]
+stdout = "True Holiday freeze"
+
+[[step]]
+sh = "echo 'refs/heads/x 0 refs/heads/main 0' | sh \"$RECIPE_DIR/pre-push\" 2>&1"
+exit = 1
+stdout = "Deploy freeze: Holiday freeze. Not pushing to main."
+
+# Edit the calendar and the Source runs again.
+[[step]]
+sh = "printf '2026-03-02 2026-03-03 Audit\\n' > freeze.txt"
+
+[[step]]
+comb = ["get", "freeze.frozen"]
+within = "10s"
+stdout = "false"
+
+[[step]]
+sh = "echo 'refs/heads/x 0 refs/heads/main 0' | sh \"$RECIPE_DIR/pre-push\""

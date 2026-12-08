@@ -1,0 +1,23 @@
+#!/bin/sh
+# Installed as .git/hooks/pre-push (chmod +x). Refuses a push while Mercury is
+# in retrograde, unless `comb put --global mercury.yolo true --ttl 10m` is still live.
+
+# --strict: no reading at all exits 1, an unreachable daemon 2. Don't block on either.
+retro=$(comb --strict get mercury.retrograde) || {
+  echo "pre-push: no word on Mercury, pushing anyway" >&2
+  exit 0
+}
+[ "$retro" = true ] || exit 0
+
+# A lapsed put may still be served for a moment, so compare its age to its ttl.
+age=$(comb --strict get mercury:cache.yolo.age_ms 2>/dev/null) &&
+  ttl=$(comb --strict get mercury:cache.yolo.poll.interval 2>/dev/null) &&
+  [ "$(comb --strict get mercury.yolo 2>/dev/null)" = true ] &&
+  [ "${age%.*}" -lt $((${ttl%s} * 1000)) ] && {
+  echo "pre-push: Mercury is in retrograde. Pushing anyway. Your funeral." >&2
+  exit 0
+}
+
+echo "pre-push: Mercury is in retrograde. Push refused." >&2
+echo "          Override for ten minutes: comb put --global mercury.yolo true --ttl 10m" >&2
+exit 1

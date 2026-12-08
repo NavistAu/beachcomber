@@ -1,0 +1,3 @@
+#!/bin/sh
+# .git/hooks/pre-push: never refuses, only comments.
+echo "pushing at $(comb get confidence.score)% confidence. $(comb get confidence.quip)" >&2

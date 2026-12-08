@@ -1,0 +1,44 @@
+---
+title: Magic 8-Ball
+description: A random answer that holds still for an hour, the same in every terminal, until you shake it.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/magic-8-ball/comb.toml';
+import hook from '!!raw-loader!@site/../examples/recipes/magic-8-ball/pre-push';
+import usage from '!!raw-loader!@site/../examples/recipes/magic-8-ball/usage.sh';
+
+# Magic 8-Ball
+
+```
+Outlook not so good
+```
+
+Ask the status bar and the answer is one of twenty. Ask again a minute later, or from another terminal, and it is the same
+answer: the draw is stored, not repeated. `comb refresh --global eightball` shakes the ball. The `pre-push` hook consults it, and
+refuses on a no.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/eightball.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="your status bar">{usage}</CodeBlock>
+
+<CodeBlock language="sh" title=".git/hooks/pre-push">{hook}</CodeBlock>
+
+## How it works
+
+- [`choice`](../reference/template-library.md#numbers-and-chance) picks one member of a list at random. Alone it would pick
+  again on every read.
+- [`ttl('1h') | cache()`](../reference/template-library.md#caching-a-template) in front of it stores the draw as the leaf's
+  memo for an hour. The memo's hash is the list of answers, so editing the answers draws afresh. Every read here is `--global`, so the memo lives at `~` and every terminal, in any directory, shares it and agrees.
+- `comb refresh --global eightball` drops the hash, and the next read draws again.
+- `negative` asks whether the held reading is in the `no` list.
+- Without `--global` a memo belongs to the directory it was read from: each project would hold its own draw.
+
+## Shows
+
+- [`_.rand` and `choice`](../reference/template-library.md#numbers-and-chance)
+- [A memo that holds a value](../reference/template-library.md#caching-a-template), with `ttl()` and `comb refresh`

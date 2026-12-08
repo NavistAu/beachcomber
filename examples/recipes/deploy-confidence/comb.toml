@@ -1,0 +1,18 @@
+# ~/.config/beachcomber/conf.d/confidence.toml
+schema.version = 2
+
+# Reads weather.temp from the Local weather recipe.
+[client.providers.confidence.template]
+score = '''{% set s = namespace(v=100) -%}
+{% if git.dirty %}{% set s.v = s.v - 25 %}{% endif -%}
+{% set s.v = s.v - [(git.ahead or 0) * 5, 20] | min -%}
+{% if git.last_commit_age_secs is number and git.last_commit_age_secs < 600 %}{% set s.v = s.v - 15 %}{% endif -%}
+{% if load.one > 4 %}{% set s.v = s.v - 15 %}{% endif -%}
+{% if battery.percent is number and battery.percent < 20 and not battery.charging %}{% set s.v = s.v - 15 %}{% endif -%}
+{% if weather.temp is number and (weather.temp > 35 or weather.temp < 0) %}{% set s.v = s.v - 10 %}{% endif -%}
+{{ [s.v, 0] | max }}'''
+zone = '''{{ "It's Friday Don't" if _.now() | strftime('%u') == '5'
+   else confidence.score | int | ramp([34, 67], ['YOLO', 'Maybe', 'Safe']) }}'''
+quip = '''{{ {'YOLO': 'Ballsy.', 'Maybe': 'Fingers crossed.', 'Safe': 'Boring. Good.',
+   "It's Friday Don't": "It's Friday. Why."}[confidence.zone] }}'''
+line = "{{ confidence.score }}% {{ confidence.zone }}"

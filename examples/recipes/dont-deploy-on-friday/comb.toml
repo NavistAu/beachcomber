@@ -1,0 +1,8 @@
+# <repo>/.comb.toml
+[client.providers.deploy.template]
+zone = "Australia/Sydney"
+cutoff = "15:00"
+# Frozen from Thursday's cutoff until Monday, by the team's clock, whatever zone this machine is in.
+frozen = '''{% set now = _.now() -%}
+{{ now | strftime('%u', tz=deploy.zone) | int > 4
+   or (now | strftime('%u', tz=deploy.zone) | int == 4 and now | strftime('%H:%M', tz=deploy.zone) >= deploy.cutoff) }}'''

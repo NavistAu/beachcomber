@@ -51,6 +51,11 @@ recipes!(
     presentation_mode,
     vibe_check,
     werewolf_mode,
+    mercury_retrograde,
+    dont_deploy_on_friday,
+    deploy_freeze,
+    magic_8_ball,
+    deploy_confidence,
 );
 
 /// Every recipe directory has a module here, and every module a directory.

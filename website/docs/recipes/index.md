@@ -41,3 +41,11 @@ New to comb's Sources? Start with [Quote of the day](./quote-of-the-day.mdx).
 - [**Presentation mode**](./presentation-mode.mdx) — your cloud prompt segments go blank while you share your screen. An override above every layer, lifted with `comb rm`.
 - [**Vibe check**](./vibe-check.mdx) — `💀`. Monday, rain, a dirty repo and a low battery.
 - [**Werewolf mode**](./werewolf-mode.mdx) — `🌕` in the prompt, and a pre-push hook that stays home on a full moon. A 20-line C plugin does the arithmetic.
+
+## Deploy guards
+
+- [**Mercury Retrograde**](./mercury-retrograde.mdx) — `Mercury is in retrograde. Push refused.` A pre-push hook on `comb --strict` exit codes, with an override that lapses on its own.
+- [**Don't deploy on Friday**](./dont-deploy-on-friday.mdx) — `Not pushing to main after 15:00 Thursday (Australia/Sydney time).` The repo's `.comb.toml` holds the team's zone and cutoff.
+- [**Deploy freeze**](./deploy-freeze.mdx) — `Deploy freeze: Holiday freeze.` A Source in the repo reads the freeze calendar, off until you trust the file.
+- [**Magic 8-Ball**](./magic-8-ball.mdx) — `Outlook not so good.` One draw an hour, the same in every terminal, until you shake it.
+- [**Deploy confidence gauge**](./deploy-confidence.mdx) — `pushing at 10% confidence. Ballsy.` A 0-100 score, a hook that only comments, and a servo that points at it.
