@@ -1,0 +1,11 @@
+#!/bin/sh
+# claude-comb-statusline -- <renderer...>
+# Feeds Claude Code's statusline JSON to comb (claude_statusline.<session_id>, global, ttl 5m), then
+# runs the renderer with the same stdin and passes its output and exit status through. A comb
+# failure (not installed, daemon down) never blocks the renderer.
+[ "$1" = "--" ] && shift
+[ $# -gt 0 ] || { echo "usage: claude-comb-statusline -- <command> [args...]" >&2; exit 2; }
+in=$(cat)
+# comb io reads the session id from the input itself (no JSON parsing here); the get is a throwaway.
+printf '%s' "$in" | comb io --global --ttl 5m 'claude_statusline.{session_id}' env.CLAUDE_COMB_FEED >/dev/null 2>&1 || :
+printf '%s\n' "$in" | exec "$@"

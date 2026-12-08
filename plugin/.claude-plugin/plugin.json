@@ -1,0 +1,21 @@
+{
+  "name": "comb",
+  "version": "0.4.0",
+  "description": "Claude Code session state in comb (beachcomber): sessions, statusline facts and settings as a `claude` provider, a built-in comb-only status line, and a skill that teaches comb",
+  "author": {
+    "name": "jhogendorn"
+  },
+  "license": "MIT",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/install.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
