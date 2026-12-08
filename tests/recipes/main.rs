@@ -26,7 +26,13 @@ macro_rules! recipes {
     };
 }
 
-recipes!(quote_of_the_day);
+recipes!(
+    quote_of_the_day,
+    weather,
+    wordle,
+    dev_server,
+    pomodoro,
+);
 
 /// Every recipe directory has a module here, and every module a directory.
 #[test]

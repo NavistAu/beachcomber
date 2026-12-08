@@ -1,0 +1,12 @@
+# ~/.config/beachcomber/conf.d/wordle.toml
+schema.version = 2
+
+[daemon.providers.wordle.sources.main]
+data = "{{ _.url('https://www.nytimes.com/svc/wordle/v2/' ~ (_.now() | strftime('%F')) ~ '.json') | fromjson }}"
+result.number = "{{ data.days_since_launch }}"
+result.solution = "{{ data.solution }}"
+result.editor = "{{ data.editor }}"
+return = "{{ result | poll('1h') }}"
+
+[client.providers.wordle]
+template.line = "Wordle #{{ wordle.number }}: {{ '?' * (wordle.solution | length) }}"

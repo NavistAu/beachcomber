@@ -1,0 +1,13 @@
+# ~/.config/beachcomber/conf.d/weather.toml
+schema.version = 2
+
+[daemon.providers.weather.sources.main]
+data = '''{{ _.url('https://api.open-meteo.com/v1/forecast?latitude=-33.87&longitude=151.21&current=temperature_2m,weather_code')
+  | fromjson }}'''
+result.temp = "{{ data.current.temperature_2m | persist('history', max_rows=200, max_age='2d') }}"
+return = "{{ result | poll('15m') | failback('1m', 3) }}"
+
+[client.providers.weather]
+template.trend = "{{ _.spark(_.history('weather.temp', since='24h', limit=100) | values | reverse | list) }}"
+template.mean = "{{ _.history('weather.temp', since='24h', limit=100) | avg | round(1) }}"
+template.line = "{{ weather.temp }}° {{ weather.trend }} (avg {{ weather.mean }}°)"

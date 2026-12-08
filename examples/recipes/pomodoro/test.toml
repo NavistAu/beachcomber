@@ -1,0 +1,42 @@
+[env]
+NO_COLOR = "1"
+
+# Nothing started: nothing shown.
+[[step]]
+comb = ["get", "pomo.bar"]
+stdout = ""
+
+# The page says 25m; the test runs the same put with a ttl of 2s.
+[[step]]
+comb = ["put", "--global", "--ttl", "2s", "pomo.started", "1"]
+
+[[step]]
+comb = ["get", "pomo.left"]
+stdout = "2"
+
+[[step]]
+comb = ["get", "pomo.bar"]
+stdout = " 0:02               "
+
+[[step]]
+sleep = "1.1s"
+
+[[step]]
+comb = ["get", "pomo.left"]
+stdout = "1"
+
+# Past the ttl the value is stale but still served: the bar sits empty at 0:00.
+[[step]]
+sleep = "1.5s"
+
+[[step]]
+comb = ["get", "pomo.bar"]
+stdout = " 0:00               "
+
+# At about twice the ttl (a sweep runs now and then, so the test looks well past it) it is gone, and so is the bar.
+[[step]]
+sleep = "3.8s"
+
+[[step]]
+comb = ["get", "pomo.bar"]
+stdout = ""

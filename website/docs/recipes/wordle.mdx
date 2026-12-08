@@ -1,0 +1,41 @@
+---
+title: Today's Wordle
+description: Wordle's number in your prompt, with the answer hidden in plain sight.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/wordle/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/wordle/usage.sh';
+
+# Today's Wordle
+
+```
+Wordle #1998: ?????
+```
+
+The New York Times publishes each day's puzzle as a small JSON file, answer included, and the daemon fetches it. Your
+prompt shows the number and five question marks. `comb get wordle.solution` is right there. Don't. Or do; we're not
+your mum.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/wordle.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc">{usage}</CodeBlock>
+
+## How it works
+
+- The URL is built from the date: [`_.now() | strftime('%F')`](../reference/template-library.md#time-and-durations)
+  is `2026-12-08`, in your local time zone, since Wordle changes at local midnight. The Source runs again each hour, so a new day gets a new file.
+- `result` keeps the puzzle number, the solution and the editor. The `line` template prints the number and only the
+  length of the solution.
+- A provider's tree holds more than any template renders. Every field a Source stores is one
+  [`comb get`](../reference/cli-commands.md) away, whatever the prompt shows.
+
+## Shows
+
+- [`_.url()`](../custom-providers/from-an-http-api.md) with a URL built from the clock
+- [`strftime`](../reference/template-library.md#time-and-durations)
+- [Fields a template does not render are still in the tree](../concepts/your-own-provider.md)

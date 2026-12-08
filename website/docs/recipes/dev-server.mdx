@@ -1,0 +1,47 @@
+---
+title: Dev server up?
+description: Is the dev server listening yet? A client template with no Source, using the checks comb has built in.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/dev-server/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/dev-server/usage.sh';
+
+# Dev server up?
+
+```
+⠹ vite starting…
+▲ localhost:3000
+```
+
+The first line is the process starting; the second is the port answering. In between you stop alt-tabbing to the
+terminal to see whether it is ready. There is no Source and no daemon work here: a client template checks the machine
+each time it is read, which is cheap enough to do in a prompt.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/dev-server.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="prompt or status bar">{usage}</CodeBlock>
+
+The port and the process pattern come from `$DEV_PORT` and `$DEV_PROC` when they are set, and are `3000` and `vite`
+when not, so another project only needs a different environment.
+
+## How it works
+
+- [`3000 | listening`](../reference/template-library.md#checks) connects to the loopback port and closes again, sending
+  nothing, and answers within 200 ms. It is true or absent, so `is defined` turns it into a boolean.
+- [`pgrep(full=true, regex=true)`](../reference/template-library.md#checks) looks at the whole command line, since the
+  process behind `npm run dev` is called `node`, and searches it with a regex: a glob must match the whole line.
+- [`_.spinner()`](../reference/template-library.md#text-and-terminal) takes the frame for the current second (here a
+  tenth of one), so each read of the prompt shows the next frame.
+- Both checks are io items: they read the machine and are allowed in a client template.
+
+## Shows
+
+- [`listening`](../reference/template-library.md#checks)
+- [`pgrep`](../reference/template-library.md#checks) with `full` and `regex`
+- [`_.spinner()`](../reference/template-library.md#text-and-terminal)
+- [client templates with no Source](../reference/configuration-reference.md#template-leaves)

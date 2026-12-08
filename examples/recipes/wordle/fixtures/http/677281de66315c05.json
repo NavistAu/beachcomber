@@ -1,0 +1,14 @@
+{
+  "body": {
+    "days_since_launch": 1998,
+    "editor": "Tracy Bennett",
+    "id": 1521,
+    "print_date": "2026-12-08",
+    "solution": "smoky"
+  },
+  "headers": [],
+  "method": "GET",
+  "request_body": null,
+  "status": 200,
+  "url": "https://www.nytimes.com/svc/wordle/v2/2026-12-08.json"
+}

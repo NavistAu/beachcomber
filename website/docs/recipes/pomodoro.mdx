@@ -1,0 +1,42 @@
+---
+title: Pomodoro
+description: A progress bar that drains over 25 minutes, with no timer program running.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/pomodoro/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/pomodoro/usage.sh';
+
+# Pomodoro
+
+```
+ 17:42               (twenty columns of red, draining as the time goes)
+```
+
+Start one with a single command and your prompt grows a bar that empties over 25 minutes. Nothing counts down: the
+value you stored has a time to live, and comb reports how long it has been there. The bar is the subtraction.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/pomodoro.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="start one, and read it">{usage}</CodeBlock>
+
+## How it works
+
+- `comb put --global --ttl 25m pomo.started 1` stores a value that lasts 25 minutes. A put is live for its ttl, served stale for
+  as long again, then gone: the bar sits empty at 0:00 for the second half and disappears at about fifty minutes.
+- `comb['pomo:cache'].started` is the [`:cache` facet](../concepts/facets.md#what-the-daemon-knows), the daemon's own
+  metadata about that value as data. Its `age_ms` is how long it has been there, and a put's ttl reads back as
+  `poll.interval`, so the seconds left are the interval minus the age, never below zero.
+- [`_.bar()`](../reference/template-library.md#bars) draws a track filled to `left / total`, with the time laid over it
+  as text. Its colour is `red`; with `NO_COLOR` set you get the text alone.
+- `pomo.left` is absent when nothing has been started, and the bar is absent with it.
+
+## Shows
+
+- [`comb put --ttl`](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global)
+- the [`:cache` facet](../concepts/facets.md#what-the-daemon-knows) as data
+- [`_.bar()`](../reference/template-library.md#bars)

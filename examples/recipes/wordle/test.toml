@@ -1,0 +1,12 @@
+[env]
+COMB_CLOCK = "1796731200"
+TZ = "UTC"
+
+[[step]]
+comb = ["get", "wordle.line"]
+stdout = "Wordle #1998: ?????"
+
+# The template hides it; the tree does not.
+[[step]]
+comb = ["get", "wordle.solution"]
+stdout = "smoky"

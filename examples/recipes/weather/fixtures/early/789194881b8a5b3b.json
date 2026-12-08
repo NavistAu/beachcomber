@@ -1,0 +1,28 @@
+{
+  "body": {
+    "current": {
+      "interval": 900,
+      "temperature_2m": 17.2,
+      "time": "2026-12-08T06:30",
+      "weather_code": 0
+    },
+    "current_units": {
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "time": "iso8601",
+      "weather_code": "wmo code"
+    },
+    "elevation": 69.0,
+    "generationtime_ms": 0.07522106170654297,
+    "latitude": -33.848858,
+    "longitude": 151.19551,
+    "timezone": "GMT",
+    "timezone_abbreviation": "GMT",
+    "utc_offset_seconds": 0
+  },
+  "headers": [],
+  "method": "GET",
+  "request_body": null,
+  "status": 200,
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=-33.87&longitude=151.21&current=temperature_2m,weather_code"
+}

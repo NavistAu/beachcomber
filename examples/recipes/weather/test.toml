@@ -1,0 +1,41 @@
+# Three polls, 17.2 then 19.6 then 21.3, fill the history the sparkline reads.
+[[step]]
+http = "early"
+
+[[step]]
+comb = ["get", "weather.temp"]
+stdout = "17.2"
+
+[[step]]
+http = "midday"
+
+[[step]]
+comb = ["refresh", "weather"]
+
+[[step]]
+comb = ["get", "weather.temp"]
+stdout = "19.6"
+
+[[step]]
+http = "http"
+
+[[step]]
+comb = ["refresh", "weather"]
+
+[[step]]
+comb = ["get", "weather.line"]
+stdout = "21.3° ▁▅█ (avg 19.4°)"
+
+[[step]]
+http = ""
+
+[[step]]
+restart = true
+
+[[step]]
+comb = ["get", "weather.line"]
+stdout = "21.3° ▁▅█ (avg 19.4°)"
+
+[[step]]
+sh = "comb get -v weather.temp 2>&1"
+contains = ["21.3", ":comb:source:persist", "in failback backoff"]

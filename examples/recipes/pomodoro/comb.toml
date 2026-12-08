@@ -1,0 +1,10 @@
+# ~/.config/beachcomber/conf.d/pomodoro.toml
+schema.version = 2
+
+# `comb put --global --ttl 25m pomo.started 1` starts a pomodoro. The put's ttl is the timer: the bar reads it
+# back from the `pomo:cache` facet, so no Source and no clock of your own.
+[client.providers.pomo.template]
+# Seconds left, never below zero; absent when no pomodoro has been started (or it ended long enough ago to be gone).
+left = '''{% set c = comb['pomo:cache'].started %}{{ [(c.poll.interval | seconds) - c.age_ms / 1000, 0] | max | round | int if c }}'''
+# A bar that drains: full at the start, empty when the time is up.
+bar = """{{ _.bar(20, {'value': pomo.left / (comb['pomo:cache'].started.poll.interval | seconds), 'colour': 'red', 'text': ' ' ~ ('%d:%02d' | format(pomo.left // 60, pomo.left % 60))}) if pomo.left is defined }}"""
