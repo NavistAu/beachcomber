@@ -110,6 +110,10 @@ name = "socket"
 harness = false
 
 [[bench]]
+name = "stats"
+harness = false
+
+[[bench]]
 name = "throughput"
 harness = false
 
