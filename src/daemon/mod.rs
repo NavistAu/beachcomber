@@ -371,9 +371,10 @@ async fn run_daemon_with_cancel(
     let scheduler_handle = handle.clone();
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
 
-    let persist_prune_task = if let Some(file) = config.puts_file() {
+    let persist = if let Some(file) = config.puts_file() {
         let mgr = init_persistence(&cache, &registry, &handle, &config, file.to_path_buf()).await;
-        Some(spawn_persist_prune(mgr, cancel.clone()))
+        mgr.start_stats_writer();
+        Some((Arc::clone(&mgr), spawn_persist_prune(mgr, cancel.clone())))
     } else {
         None
     };
@@ -426,14 +427,16 @@ async fn run_daemon_with_cancel(
     if let Some(task) = watchdog_task {
         task.abort();
     }
-    if let Some(task) = persist_prune_task {
-        task.abort();
-    }
     gate_task.abort();
     if scheduler_done || stop_scheduler(&scheduler_handle, scheduler_task).await {
         info!("Daemon shut down cleanly");
     } else {
         warn!("the scheduler did not stop within {SCHEDULER_STOP:?}; leaving it");
+    }
+    if let Some((mgr, prune)) = persist {
+        prune.abort();
+        // Last: the scheduler's final runs have queued their samples.
+        let _ = tokio::task::spawn_blocking(move || mgr.stop_stats_writer()).await;
     }
 }
 
