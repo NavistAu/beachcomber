@@ -1,8 +1,18 @@
 [client.providers.python]
-# The interpreter version in effect: an explicit selector, then a tool manager, then the venv.
-template.version = "{{ env.PYENV_VERSION or env.MISE_PYTHON_VERSION or comb.mise.python or comb.asdf.python or comb.python.venv_version }}"
+# The interpreter version in effect as `{full, major, minor, patch}`: an explicit selector, then a tool manager, then the venv.
+var.version_json = '''{%- set raw = env.PYENV_VERSION or env.MISE_PYTHON_VERSION or comb.mise.python or comb.asdf.python or comb.python.venv_version -%}
+{%- if raw -%}
+  {%- set s = raw ~ '' -%}
+  {%- set m = s | regex_search('(\d+)(?:\.(\d+))?(?:\.(\d+))?') -%}
+  {%- if m -%}
+    {{- {'full': s, 'major': m[1] | int, 'minor': (m[2] | int) if m[2] else 0, 'patch': (m[3] | int) if m[3] else 0} | tojson -}}
+  {%- else -%}
+    {{- {'full': s} | tojson -}}
+  {%- endif -%}
+{%- endif -%}'''
+template.version = "{{ (version_json | fromjson) if version_json }}"
 # The active virtualenv's name: a local .venv, else the basename of $VIRTUAL_ENV; absent when neither is there.
-template.venv_name = "{{ comb.python.local_venv_name or (env.VIRTUAL_ENV | basename) }}"
+template.venv_name = "{{ comb.python.venv_local_name or (env.VIRTUAL_ENV | basename) }}"
 
 [daemon.providers.python.sources.venv]
 # A Python project: the nearest directory, walking up to `/`, with a `pyproject.toml` or a virtualenv
@@ -21,7 +31,7 @@ data = '''{% set found = namespace(venv=none) %}
 {% endfor %}
 {{ found.venv }}'''
 result.venv = "{{ true if data }}"
-result.local_venv_name = "{{ data.name }}"
+result.venv_local_name = "{{ data.name }}"
 # The interpreter version the virtualenv records: the value of its `version` key, when it has one.
 result.venv_version = '''{{ (data.cfg | regex_search('(?m)^[[:blank:]]*version[[:blank:]]*=[[:blank:]]*([^[:space:]].*?)[[:space:]]*$'))[1] }}'''
 # Run again when the virtualenv or `pyproject.toml` changes; a failure is retried every minute, three times. The nearest project answers alone.

@@ -312,8 +312,12 @@ async fn a_later_file_replaces_one_template_leaf_and_keeps_the_rest() {
     let _h = e.serve().await;
     let mut s = e.connect().await;
 
+    let mut got = data(&mut s, "python:template").await;
+    // Shipped `defaults/python.toml` carries helper `var.*` entries; check the
+    // merged template leaves from `MAIN_TEMPLATE` and `DROP_IN_TEMPLATE`.
+    got.as_object_mut().unwrap().remove("var");
     assert_eq!(
-        data(&mut s, "python:template").await,
+        got,
         json!({
             "venv_name": "{{ python.venv }}",
             "version": "{{ python.version }}",

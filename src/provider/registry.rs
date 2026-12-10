@@ -2570,7 +2570,7 @@ result.x = "{{ data }}"
         for (provider, source, nearest) in rooted {
             let want = matches!(
                 provider.as_str(),
-                "git" | "github" | "direnv" | "mise" | "python" | "terraform" | "tools"
+                "deps" | "git" | "github" | "direnv" | "mise" | "python" | "terraform" | "tools"
             );
             assert_eq!(nearest, want, "{provider}.{source}");
         }

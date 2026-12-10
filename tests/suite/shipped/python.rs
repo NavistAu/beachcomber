@@ -14,7 +14,7 @@ fn venv(dir: &Path, name: &str, cfg: &str) {
     std::fs::write(venv.join("pyvenv.cfg"), cfg).unwrap();
 }
 
-/// The fields are `venv`, `local_venv_name` and `venv_version`, never
+/// The fields are `venv`, `venv_local_name` and `venv_version`, never
 /// `version` (the template's name).
 #[test]
 fn python_field_is_venv_version_not_version() {
@@ -22,17 +22,17 @@ fn python_field_is_venv_version_not_version() {
     venv(&s.project, ".venv", "version = 3.12.1\nhome = /usr/bin\n");
     assert_eq!(
         s.get("python", Some(&s.project)),
-        Some(json!({"venv": true, "local_venv_name": ".venv", "venv_version": "3.12.1"}))
+        Some(json!({"venv": true, "venv_local_name": ".venv", "venv_version": "3.12.1"}))
     );
 }
 
-/// `local_venv_name` is the virtualenv directory's own name.
+/// `venv_local_name` is the virtualenv directory's own name.
 #[test]
-fn python_local_venv_name_field_present() {
+fn python_venv_local_name_field_present() {
     let s = served(&[], "");
     venv(&s.project, ".venv", "version = 3.11.0\n");
     assert_eq!(
-        s.get("python.local_venv_name", Some(&s.project)),
+        s.get("python.venv_local_name", Some(&s.project)),
         Some(json!(".venv"))
     );
 }
@@ -66,7 +66,7 @@ fn python_venv_version_exact_key_match_no_version_info_bleed() {
     );
     assert_eq!(
         s.get("python", Some(&s.project)),
-        Some(json!({"venv": true, "local_venv_name": ".venv"}))
+        Some(json!({"venv": true, "venv_local_name": ".venv"}))
     );
 }
 
@@ -95,7 +95,7 @@ fn python_the_four_venv_names_in_order() {
     venv(&s.project, "env", "version = 3.9.0\n");
     venv(&s.project, ".virtualenv", "version = 3.10.0\n");
     assert_eq!(
-        s.get("python.local_venv_name", Some(&s.project)),
+        s.get("python.venv_local_name", Some(&s.project)),
         Some(json!(".virtualenv")),
         "an empty .venv is passed over; .virtualenv comes before env"
     );
@@ -103,7 +103,7 @@ fn python_the_four_venv_names_in_order() {
     venv(&s.project, ".venv", "version = 3.12.0\n");
     assert_eq!(
         s.get("python", Some(&s.project)),
-        Some(json!({"venv": true, "local_venv_name": ".venv", "venv_version": "3.12.0"}))
+        Some(json!({"venv": true, "venv_local_name": ".venv", "venv_version": "3.12.0"}))
     );
 }
 
@@ -169,7 +169,7 @@ fn python_nested_projects_answer_the_nearest() {
     venv(&inner, "venv", "version = 3.13.0\n");
     assert_eq!(
         s.get("python", Some(&inner)),
-        Some(json!({"venv": true, "local_venv_name": "venv", "venv_version": "3.13.0"}))
+        Some(json!({"venv": true, "venv_local_name": "venv", "venv_version": "3.13.0"}))
     );
     assert_eq!(
         s.get("python.venv_version", Some(&s.project)),
@@ -220,7 +220,10 @@ fn python_the_templates_render_over_the_source() {
     };
     let s = scenario();
     venv(&s.project, ".venv", "version = 3.12.4\n");
-    assert_eq!(s.get("python.version", &s.project), Some(json!("3.12.4")));
+    assert_eq!(
+        s.get("python.version", &s.project),
+        Some(json!({"full": "3.12.4", "major": 3, "minor": 12, "patch": 4}))
+    );
     assert_eq!(
         s.get_in_env(
             "python.venv_name",
@@ -231,7 +234,7 @@ fn python_the_templates_render_over_the_source() {
     );
     assert_eq!(
         s.get_in_env("python.version", &s.project, &[("PYENV_VERSION", "3.9.1")]),
-        Some(json!("3.9.1"))
+        Some(json!({"full": "3.9.1", "major": 3, "minor": 9, "patch": 1}))
     );
 }
 
@@ -257,7 +260,7 @@ fn python_keeps_its_schedule() {
 }
 
 /// A shipped Source takes any line from a later file, one leaf at a time:
-/// here `result.venv_version`, while `venv` and `local_venv_name` stay as
+/// here `result.venv_version`, while `venv` and `venv_local_name` stay as
 /// shipped.
 #[test]
 fn python_a_later_file_sets_one_result_line() {
@@ -269,6 +272,6 @@ fn python_a_later_file_sets_one_result_line() {
     venv(&s.project, ".venv", "version = 3.12.1\n");
     assert_eq!(
         s.get("python", Some(&s.project)),
-        Some(json!({"venv": true, "local_venv_name": ".venv", "venv_version": "py3.12.1"}))
+        Some(json!({"venv": true, "venv_local_name": ".venv", "venv_version": "py3.12.1"}))
     );
 }

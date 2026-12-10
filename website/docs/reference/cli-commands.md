@@ -155,7 +155,7 @@ comb g --wait forever git.branch .
 comb g --wait 0 git.branch .
 
 # Template-backed keys render here, with this shell's environment
-comb g python.version .              # → 3.12.1 (defaults/python.toml's cascade)
+comb g python.version.full .         # → 3.12.1 (defaults/python.toml's cascade)
 comb g kubecontext.context           # → prod-cluster (kubectl, through _.exec())
 comb g scanline:template.widgets.foo # → {{ env.SCANLINE_FOO }} (the raw template)
 

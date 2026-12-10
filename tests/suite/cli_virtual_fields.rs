@@ -506,7 +506,7 @@ fn python_version_env_pyenv_version_wins() {
                 ("PYENV_VERSION", "3.12.0"),
                 ("MISE_PYTHON_VERSION", "3.13.0")
             ],
-            "python.version"
+            "python.version.full"
         ),
         "3.12.0"
     );
@@ -520,7 +520,7 @@ fn python_version_mise_env_when_pyenv_unset() {
             &d,
             &cwd,
             &[("MISE_PYTHON_VERSION", "3.13.0")],
-            "python.version"
+            "python.version.full"
         ),
         "3.13.0"
     );

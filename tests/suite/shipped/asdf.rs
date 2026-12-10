@@ -150,7 +150,10 @@ fn asdf_python_version_falls_through_to_asdf() {
     };
     let s = scenario();
     tool_versions(&s.project, "python 3.11.9\n");
-    assert_eq!(s.get("python.version", &s.project), Some(json!("3.11.9")));
+    assert_eq!(
+        s.get("python.version", &s.project),
+        Some(json!({"full": "3.11.9", "major": 3, "minor": 11, "patch": 9}))
+    );
     assert_eq!(s.get("asdf.python", &s.project), Some(json!("3.11.9")));
 }
 

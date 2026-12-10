@@ -94,7 +94,10 @@ fn bc_get_renders_a_managed_default_template() {
         cwd.path().to_str().unwrap(),
         Some(r#"{"PYENV_VERSION":"3.12"}"#),
     );
-    assert_eq!(hit(&v), &serde_json::json!("3.12"));
+    assert_eq!(
+        hit(&v),
+        &serde_json::json!({"full": "3.12", "major": 3, "minor": 12, "patch": 0})
+    );
 
     unsafe { bc_client_free(client) };
 }

@@ -27,7 +27,7 @@ template.trend = '''{%- set out = namespace(val=none) -%}
 # Percentage change per hour over the last 30 minutes (negative while discharging, positive while charging); absent when fewer than 2 samples exist.
 template.rate_per_hour = "{{ (_.history('battery.percent', since='30m') | rate('1h')) if comb.battery.percent is number }}"
 # Estimated seconds remaining until empty (discharging) or full (charging): prefers the OS-reported `time_remaining_secs` when present, otherwise computes from `battery.percent` and `battery.rate_per_hour`.
-template.estimated_remaining_secs = '''{%- set out = namespace(val=none) -%}
+template.time_remaining_estimated_secs = '''{%- set out = namespace(val=none) -%}
 {%- if comb.battery.time_remaining_secs is number -%}
   {%- set out.val = comb.battery.time_remaining_secs -%}
 {%- elif comb.battery.percent is number -%}
