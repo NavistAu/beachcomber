@@ -50,23 +50,31 @@ Verify docs reflect the new version's features:
 
 ## 4. Release PR (`develop` → `main`) — the release gate
 
-Commit steps 1–3 to `develop` and push it. Then open a PR from `develop` into `main`:
+Commit steps 1–3 to `develop` and push it. Then open a PR from `develop` into `main`.
+
+**Release PR body rules** (draw from both `CHANGELOG.md` and the ticked `### Target: X.Y` items in `docs/roadmap.md`):
+
+- **Breaking changes go first.** State clearly what changed and what the user needs to update in their config, prompts, or scripts.
+- **Write for an end user, not an implementer.** Explain *what* the feature does for someone using `comb` and *why* they'd care — avoid internal jargon (protocol revision numbers, internal batching/queue mechanics, engine tiers) unless a user directly configures it.
+- **Group by user-facing theme with `####` headings**, not a single dense wall of terse, parenthetical bullets.
+- **Stay concrete and scannable.** Name the command, config table, or provider field the user actually touches, and link to `CHANGELOG.md` for full technical details (never use `--fill` or dump raw changelog paragraphs).
 
 ```sh
 git push origin develop
-# Write a descriptive, end-user-facing summary using BOTH `CHANGELOG.md` and the ticked
-# `### Target: X.Y` items in `docs/roadmap.md` — outline the top-line changes and explicitly
-# call out any breaking changes (avoid `--fill` commit walls or raw changelog dumps):
 gh pr create --base main --head develop --title "Release vX.Y.Z" --body-file - <<'EOF'
 ## Release vX.Y.Z
 
-### Highlights
+### Breaking Changes (pre-1.0)
 - ...
 
-### Notable Changes
-- ...
+---
 
-Full details in [`CHANGELOG.md`](https://github.com/NavistAu/beachcomber/blob/develop/CHANGELOG.md).
+### What's New
+
+#### <User-facing theme>
+...
+
+Full technical details in [`CHANGELOG.md`](https://github.com/NavistAu/beachcomber/blob/develop/CHANGELOG.md).
 EOF
 ```
 
