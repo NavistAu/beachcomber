@@ -88,7 +88,7 @@ serving.
 |---|---|
 | anything under `[daemon.providers]` or `[client.providers]` | reloading in place, within seconds; puts are untouched |
 | `[daemon.stats]` `slow_ms` and `history`, and a Source's `stats` `slow_ms` and `history` | reloading in place, as `[daemon.providers]` |
-| a bare `[daemon]` key, `[daemon.plugin]`, `[daemon.persist]`, `[daemon.secrets]`, or `[daemon.stats]` `store` and retention keys | the daemon exiting; the next read starts one on the new settings. Ephemeral puts and the cache are lost; `:persist` entries reload from `[daemon.persist]` |
+| a bare `[daemon]` key, `[daemon.http]`, `[daemon.plugin]`, `[daemon.persist]`, `[daemon.secrets]`, or `[daemon.stats]` `store` and retention keys | the daemon exiting; the next read starts one on the new settings. Ephemeral puts and the cache are lost; `:persist` entries reload from `[daemon.persist]` |
 | the env file | `comb kill`; the next read starts a daemon that loads it |
 
 On an in-place reload, a Source whose `root`, `data` or `result` changed is evicted and runs on its next read; one whose
@@ -187,6 +187,25 @@ Resource and safety caps applied by the daemon and template engine:
 max_read_bytes = 8388608
 template_fuel = 1000000
 ```
+
+## `[daemon.http]`
+
+Default per-host pacing applied to outbound `_.url()` requests so Sources looping over multiple API calls do not burst an upstream service:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `rate` | rate string (`"2/s"`, `"30/m"`, `"60/h"`) or duration (`"250ms"`, `"1s"`) | unset (`0s`: no pacing) | Minimum interval between requests to the same `host[:port]`. Rates accept a positive finite number per `/s`, `/m`, or `/h` |
+| `jitter` | duration string (`"100ms"`, `"1s"`) | unset (`0s`: no jitter) | Maximum random jitter (`0..=jitter`) added to each scheduled per-host request slot |
+
+```toml
+[daemon.http]
+rate = "2/s"
+jitter = "100ms"
+```
+
+- Individual `_.url(..., rate=..., jitter=...)` calls override these defaults when set (passing `rate='0s'` or `jitter='0ms'` disables the corresponding default for that call).
+- Pacing is tracked per lowercased `host[:port]`, so requests to different hosts do not block each other.
+- Project files: a `.comb.toml` cannot set `[daemon.http]` (ignored with a warning).
 
 ## `[daemon.persist]` and `[daemon.persist.stores.<name>]`
 

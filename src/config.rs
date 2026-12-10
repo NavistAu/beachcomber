@@ -249,6 +249,9 @@ pub struct DaemonConfig {
     /// template engine.
     #[serde(default)]
     pub limits: LimitsConfig,
+    /// `[daemon.http]`: default per-host rate limiting and jitter for `_.url()`.
+    #[serde(default)]
+    pub http: HttpConfig,
     /// `[daemon.persist]`: SQLite persistence stores and retention defaults.
     #[serde(default)]
     pub persist: PersistConfig,
@@ -428,6 +431,18 @@ impl StatsConfig {
     }
 }
 
+/// `[daemon.http]`: default per-host rate limiting and jitter for `_.url()`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct HttpConfig {
+    /// Minimum interval between requests to the same host, as a rate
+    /// (`"2/s"`, `"30/m"`, `"60/h"`) or a duration (`"250ms"`, `"1s"`).
+    pub rate: Option<String>,
+    /// Maximum random jitter added to each per-host request slot
+    /// (a duration such as `"100ms"`).
+    pub jitter: Option<String>,
+}
+
 /// `[daemon.limits]`: configurable resource and safety caps.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct LimitsConfig {
@@ -483,6 +498,7 @@ impl Default for DaemonConfig {
             providers: empty_table(),
             plugin: empty_table(),
             limits: LimitsConfig::default(),
+            http: HttpConfig::default(),
             persist: PersistConfig::default(),
             secrets: SecretsConfig::default(),
             stats: StatsConfig::default(),
@@ -540,6 +556,25 @@ impl DaemonConfig {
             .max(1)
     }
 
+    pub fn http_pacing(&self) -> crate::boundaries::http::HttpPacing {
+        let min_interval = self
+            .http
+            .rate
+            .as_deref()
+            .and_then(|s| crate::boundaries::http::parse_rate(s).ok())
+            .unwrap_or(Duration::ZERO);
+        let max_jitter = self
+            .http
+            .jitter
+            .as_deref()
+            .and_then(parse_duration)
+            .unwrap_or(Duration::ZERO);
+        crate::boundaries::http::HttpPacing {
+            min_interval,
+            max_jitter,
+        }
+    }
+
     /// Apply configured safety limits to process-wide engine and HTTP boundaries.
     pub fn apply_limits(&self) {
         libbeachcomber::engine::set_limits(
@@ -548,6 +583,7 @@ impl DaemonConfig {
             self.template_fuel(),
         );
         crate::boundaries::http::set_max_http_bytes(self.max_http_bytes());
+        crate::boundaries::http::set_default_pacing(self.http_pacing());
     }
     /// Whole seconds, at least 1: a zero interval would panic the timer, so
     /// the accessor refuses it as well as the configuration check.
@@ -1164,6 +1200,17 @@ impl Config {
             toml::Value::Integer(d.max_history_rows() as i64),
         );
         daemon.insert("limits".into(), toml::Value::Table(limits));
+        if d.http.rate.is_some() || d.http.jitter.is_some() {
+            let pacing = d.http_pacing();
+            let mut http = toml::Table::new();
+            if let Some(ref rate) = d.http.rate {
+                http.insert("rate".into(), text(rate.clone()));
+            }
+            if d.http.jitter.is_some() {
+                http.insert("jitter".into(), duration(pacing.max_jitter));
+            }
+            daemon.insert("http".into(), toml::Value::Table(http));
+        }
         let mut out = toml::Table::new();
         out.insert("daemon".into(), toml::Value::Table(daemon));
         toml::Value::Table(out)

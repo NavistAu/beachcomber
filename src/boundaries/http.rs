@@ -1,6 +1,8 @@
 //! HTTP fetch boundary: the one place the daemon makes an HTTP request.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Default upper bound on an HTTP response body (10 MiB).
 pub const DEFAULT_MAX_HTTP_BYTES: u64 = 10 * 1024 * 1024;
@@ -16,14 +18,167 @@ pub fn max_http_bytes() -> u64 {
     MAX_HTTP_BYTES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Per-host pacing for outbound `_.url()` requests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HttpPacing {
+    /// Minimum spacing between requests to the same host.
+    pub min_interval: Duration,
+    /// Maximum random jitter added to each scheduled slot (`0..=max_jitter`).
+    pub max_jitter: Duration,
+}
+
+impl HttpPacing {
+    pub const ZERO: Self = Self {
+        min_interval: Duration::ZERO,
+        max_jitter: Duration::ZERO,
+    };
+
+    pub fn is_active(self) -> bool {
+        !self.min_interval.is_zero() || !self.max_jitter.is_zero()
+    }
+}
+
+static DEFAULT_PACING: Mutex<HttpPacing> = Mutex::new(HttpPacing::ZERO);
+
+/// Set the process-wide default HTTP pacing (from `[daemon.http]`).
+pub fn set_default_pacing(pacing: HttpPacing) {
+    *DEFAULT_PACING.lock().unwrap_or_else(|e| e.into_inner()) = pacing;
+}
+
+/// Read the process-wide default HTTP pacing.
+pub fn default_pacing() -> HttpPacing {
+    *DEFAULT_PACING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+static HOST_SLOTS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+/// Parse a rate string into a minimum interval between requests.
+///
+/// Accepts:
+/// - `"N/s"`, `"N/m"`, `"N/h"` (positive finite float `N`, e.g. `"2/s"` -> 500ms,
+///   `"30/m"` -> 2s, `"0.5/s"` -> 2s)
+/// - or any duration in the standard grammar via `libbeachcomber::duration::parse`
+///   (e.g. `"250ms"`, `"1s"`, `"0s"`).
+pub fn parse_rate(s: &str) -> Result<Duration, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "invalid rate ``: expected N/s, N/m, N/h or a duration (e.g. \"2/s\", \"30/m\", \"250ms\")"
+                .into(),
+        );
+    }
+    if let Some((num_str, unit_str)) = trimmed.split_once('/') {
+        let period_secs = match unit_str.trim() {
+            "s" => 1.0_f64,
+            "m" => 60.0_f64,
+            "h" => 3600.0_f64,
+            _ => {
+                return Err(format!(
+                    "invalid rate `{trimmed}`: unit must be /s, /m or /h"
+                ));
+            }
+        };
+        let n: f64 = num_str.trim().parse().map_err(|_| {
+            format!("invalid rate `{trimmed}`: expected a positive number before /{unit_str}")
+        })?;
+        if !n.is_finite() || n <= 0.0 {
+            return Err(format!(
+                "invalid rate `{trimmed}`: rate must be a finite number greater than 0"
+            ));
+        }
+        let interval_secs = period_secs / n;
+        if !interval_secs.is_finite() {
+            return Err(format!("invalid rate `{trimmed}`: interval overflows"));
+        }
+        return Duration::try_from_secs_f64(interval_secs)
+            .map_err(|_| format!("invalid rate `{trimmed}`: interval overflows"));
+    }
+    libbeachcomber::duration::parse(trimmed).ok_or_else(|| {
+        format!(
+            "invalid rate `{trimmed}`: expected N/s, N/m, N/h or a duration (e.g. \"2/s\", \"30/m\", \"250ms\")"
+        )
+    })
+}
+
+/// Extract the lowercased `host[:port]` key used for per-host pacing.
+pub(crate) fn host_key(url: &str) -> Option<String> {
+    let uri = ureq::http::Uri::try_from(url).ok()?;
+    let host = uri.host()?.to_ascii_lowercase();
+    match uri.port_u16() {
+        Some(port) => Some(format!("{host}:{port}")),
+        None => Some(host),
+    }
+}
+
+/// Pure slot calculation: advances `slots[host]` to `max(now, prev + min_interval) + jitter`
+/// and returns how long the caller must wait from `now` (`Duration::ZERO` if immediate).
+pub(crate) fn schedule_slot(
+    slots: &mut HashMap<String, Instant>,
+    host: &str,
+    now: Instant,
+    min_interval: Duration,
+    jitter: Duration,
+) -> Duration {
+    let base = match slots.get(host).copied() {
+        Some(prev) => prev.checked_add(min_interval).unwrap_or(now).max(now),
+        None => now,
+    };
+    let slot = base.checked_add(jitter).unwrap_or(base);
+    slots.insert(host.to_string(), slot);
+    slot.saturating_duration_since(now)
+}
+
+/// Uniformly sample a jitter duration in `0..=max_jitter` using std `RandomState`.
+fn random_jitter(max_jitter: Duration) -> Duration {
+    let max_nanos = max_jitter.as_nanos();
+    if max_nanos == 0 {
+        return Duration::ZERO;
+    }
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(0);
+    let r = hasher.finish() as u128;
+    let span = max_nanos.saturating_add(1);
+    let nanos = r % span;
+    Duration::from_nanos(nanos.min(u64::MAX as u128) as u64)
+}
+
+fn pace_host(url: &str, pacing: HttpPacing) {
+    if !pacing.is_active() {
+        return;
+    }
+    let Some(host) = host_key(url) else {
+        return;
+    };
+    let jitter = random_jitter(pacing.max_jitter);
+    let wait = {
+        let mut slots = HOST_SLOTS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        schedule_slot(
+            &mut slots,
+            &host,
+            Instant::now(),
+            pacing.min_interval,
+            jitter,
+        )
+    };
+    if !wait.is_zero() {
+        std::thread::sleep(wait);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
 }
 
-/// One request. `method` is GET, POST, PUT or PATCH; anything else is an
-/// error. A non-2xx status is a response, not an error: the caller judges it.
+/// One request using the process-wide default pacing. `method` is GET, POST,
+/// PUT or PATCH; anything else is an error. A non-2xx status is a response,
+/// not an error: the caller judges it.
 pub fn fetch(
     method: &str,
     url: &str,
@@ -31,14 +186,28 @@ pub fn fetch(
     body: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<HttpResponse, String> {
+    fetch_paced(method, url, headers, body, timeout, None)
+}
+
+/// One request with optional per-call [`HttpPacing`] (falling back to
+/// [`default_pacing()`] when `None`).
+pub fn fetch_paced(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<Vec<u8>>,
+    timeout: Duration,
+    pacing: Option<HttpPacing>,
+) -> Result<HttpResponse, String> {
     #[cfg(feature = "test-hooks")]
     if let Some(dir) = std::env::var_os("COMB_HTTP_REPLAY") {
         return fixtures::replay(dir.as_ref(), method, url, headers, body.as_deref());
     }
+    let effective = pacing.unwrap_or_else(default_pacing);
     #[cfg(feature = "test-hooks")]
     if let Some(dir) = std::env::var_os("COMB_HTTP_RECORD") {
         let request_body = body.clone();
-        let response = live(method, url, headers, body, timeout)?;
+        let response = live(method, url, headers, body, timeout, effective)?;
         fixtures::record(
             dir.as_ref(),
             method,
@@ -49,7 +218,7 @@ pub fn fetch(
         )?;
         return Ok(response);
     }
-    live(method, url, headers, body, timeout)
+    live(method, url, headers, body, timeout, effective)
 }
 
 fn live(
@@ -58,7 +227,9 @@ fn live(
     headers: &[(String, String)],
     body: Option<Vec<u8>>,
     timeout: Duration,
+    pacing: HttpPacing,
 ) -> Result<HttpResponse, String> {
+    pace_host(url, pacing);
     let config = ureq::config::Config::builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
@@ -311,6 +482,108 @@ mod fixtures {
             .unwrap();
             let got = replay(dir.path(), "GET", "https://x.test/", &[], None).unwrap();
             assert_eq!((got.status, got.body), (401, b"nope".to_vec()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::*;
+
+    #[test]
+    fn http_host_key_extracts_lowercased_host_and_optional_port() {
+        assert_eq!(
+            host_key("https://API.GitHub.COM/repos/a/b?q=1").as_deref(),
+            Some("api.github.com")
+        );
+        assert_eq!(
+            host_key("http://LocalHost:8080/v1/query").as_deref(),
+            Some("localhost:8080")
+        );
+        assert_eq!(
+            host_key("https://Example.Test:8443/path").as_deref(),
+            Some("example.test:8443")
+        );
+        assert_eq!(
+            host_key("http://[::1]:9000/status").as_deref(),
+            Some("[::1]:9000")
+        );
+        assert_eq!(host_key("not a url"), None);
+    }
+
+    #[test]
+    fn http_parse_rate_supports_rates_and_durations() {
+        assert_eq!(parse_rate("2/s").unwrap(), Duration::from_millis(500));
+        assert_eq!(parse_rate("30/m").unwrap(), Duration::from_secs(2));
+        assert_eq!(parse_rate("0.5/s").unwrap(), Duration::from_secs(2));
+        assert_eq!(parse_rate("60/h").unwrap(), Duration::from_secs(60));
+        assert_eq!(parse_rate(" 4 / s ").unwrap(), Duration::from_millis(250));
+        assert_eq!(parse_rate("250ms").unwrap(), Duration::from_millis(250));
+        assert_eq!(parse_rate("1s").unwrap(), Duration::from_secs(1));
+        assert_eq!(parse_rate("0s").unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn http_parse_rate_rejects_invalid_inputs() {
+        for bad in [
+            "",
+            "0/s",
+            "-2/s",
+            "NaN/s",
+            "inf/s",
+            "-inf/m",
+            "2/d",
+            "2/ms",
+            "abc/s",
+            "not-a-rate",
+            "1e-309/h",
+        ] {
+            assert!(
+                parse_rate(bad).is_err(),
+                "expected parse_rate({bad:?}) to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn http_schedule_slot_paces_same_host_and_isolates_other_hosts() {
+        let mut slots = HashMap::new();
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(500);
+        let jitter = Duration::from_millis(100);
+
+        // First call to host A: starts at now + jitter.
+        assert_eq!(
+            schedule_slot(&mut slots, "a.test", t0, interval, jitter),
+            jitter
+        );
+
+        // Immediate second call to host A at t0: prev was t0+100ms, so next is t0+600ms+50ms = 650ms wait.
+        let wait2 = schedule_slot(
+            &mut slots,
+            "a.test",
+            t0,
+            interval,
+            Duration::from_millis(50),
+        );
+        assert_eq!(wait2, Duration::from_millis(650));
+
+        // Call to a different host B at t0 is completely independent (no wait with zero jitter).
+        let wait_b = schedule_slot(&mut slots, "b.test", t0, interval, Duration::ZERO);
+        assert_eq!(wait_b, Duration::ZERO);
+
+        // Later call to host A well after prev + min_interval: starts at now, no extra wait.
+        let t_later = t0 + Duration::from_secs(5);
+        let wait3 = schedule_slot(&mut slots, "a.test", t_later, interval, Duration::ZERO);
+        assert_eq!(wait3, Duration::ZERO);
+    }
+
+    #[test]
+    fn http_random_jitter_stays_within_bounds() {
+        assert_eq!(random_jitter(Duration::ZERO), Duration::ZERO);
+        let max = Duration::from_millis(100);
+        for _ in 0..64 {
+            assert!(random_jitter(max) <= max);
         }
     }
 }

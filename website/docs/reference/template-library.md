@@ -402,9 +402,13 @@ The series filters below accept either a list of numbers (`[87, 88, 90]`) or a l
 | `series \| delta` | `newest - oldest` across the series (absent when fewer than 2 numeric samples exist) |
 | `series \| rate(per='1h')` | linear slope `(newest - oldest) / elapsed_in_unit` over `{at, value}` samples (absent when `< 2` samples or `elapsed == 0`), ideal for `% / hr` battery drain and ETA |
 
-### Daemon-only functions (`_.secret`, `_.sql`)
+### Daemon-only functions (`_.url`, `_.secret`, `_.sql`)
 
 Available inside daemon Sources (and refused in untrusted `.comb.toml` files):
 
+- **`_.url(address, method='GET', headers={}, body=none, timeout='10s', strict=true, rate=none, jitter=none)`** — performs an HTTP(S) request (`GET`, `POST`, `PUT`, or `PATCH`; `body` requires a non-`GET` method) and returns the response body as UTF-8 text. Response size is capped by `[daemon.limits] max_http_bytes` (default `10 MiB`).
+  - `strict=false` — returns `undefined` instead of failing the render on network errors, non-2xx HTTP statuses, or non-UTF-8 bodies (invalid arguments such as bad URLs, methods, `rate=`, or `jitter=` still error).
+  - `rate` — optional per-host minimum request spacing, as a rate (`'2/s'`, `'30/m'`, `'60/h'`, `'0.5/s'`) or a duration (`'250ms'`, `'1s'`, `'0s'`). Falls back to `[daemon.http] rate` when omitted or `none`.
+  - `jitter` — optional maximum random jitter duration (`'100ms'`, `'150ms'`) added to each scheduled per-host slot (`0..=jitter`). Falls back to `[daemon.http] jitter` when omitted or `none`.
 - **`_.secret(name)`** — resolves a scoped secret from `[daemon.secrets]` for the calling `(provider, source)` (falling back to provider-wide `(provider, *)`). Returns a plain string for interpolation (e.g. `'Bearer ' ~ _.secret('token')` or passing a DSN to `_.sql`). Secrets are never stored in `:comb`/`:eval` caches, never exposed via `env.*` or `_.exec()` children, refused if they would leak into a Source's output, and scrubbed as `[REDACTED]` in error messages and logs.
 - **`_.sql(dsn, query, params=[], opts={})`** — runs a strictly read-only parameterized SQL query against `sqlite://`, `postgres://`, `mysql://` (including `mariadb://`), or **`"store:<name>"`** (a read-only alias resolving to the named `[daemon.persist.stores.<name>]` SQLite database) and returns a list of row objects keyed by column name. Uses `?` positional placeholders across all drivers (rewritten to `$1, $2, ...` for Postgres outside string literals and comments). `opts` accepts `timeout` (default `3s`, max `30s`) and `max_rows` (default `500`, max `5000`). Mutations (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`) are rejected by the database engine (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`, `BEGIN READ ONLY`, `START TRANSACTION READ ONLY`), and DSN credentials are redacted from errors.

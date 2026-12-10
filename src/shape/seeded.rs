@@ -359,6 +359,7 @@ impl Reader {
                 "providers" | "plugin" | "persist" | "secrets" => {}
                 "stats" => self.stats("[daemon] stats", "[daemon.stats] ", "[daemon.stats]", value),
                 "limits" => self.daemon_limits(value),
+                "http" => self.daemon_http(value),
                 "socket_path" | "env_file" => match value.as_str() {
                     Some("") => self.err(format!("[daemon] {key} must not be empty")),
                     Some(path) => {
@@ -446,6 +447,40 @@ impl Reader {
                     "[daemon.limits] {key} must be an integer, not {}",
                     value.type_str()
                 )),
+            }
+        }
+    }
+
+    /// `[daemon.http]`: default per-host rate limiting and jitter for `_.url()`.
+    fn daemon_http(&mut self, http: &toml::Value) {
+        let Some(table) = http.as_table() else {
+            return self.err("[daemon.http] must be a table".into());
+        };
+        for (key, value) in table {
+            match key.as_str() {
+                "rate" => match value.as_str() {
+                    Some(s) => {
+                        if let Err(why) = crate::boundaries::http::parse_rate(s) {
+                            self.err(format!("[daemon.http] rate: {why}"));
+                        }
+                    }
+                    None => self.err(format!(
+                        "[daemon.http] rate must be a string, not {}",
+                        value.type_str()
+                    )),
+                },
+                "jitter" => match value.as_str() {
+                    Some(s) => {
+                        if libbeachcomber::duration::parse(s).is_none() {
+                            self.err(format!("[daemon.http] jitter: {}", refuse_parse(s)));
+                        }
+                    }
+                    None => self.err(format!(
+                        "[daemon.http] jitter must be a string, not {}",
+                        value.type_str()
+                    )),
+                },
+                _ => self.err(format!("unknown key '{key}' in [daemon.http]")),
             }
         }
     }

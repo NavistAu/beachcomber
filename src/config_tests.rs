@@ -1432,6 +1432,63 @@ max_http_bytes = 20971520
     }
 }
 
+#[test]
+fn daemon_http_table_is_validated_and_loaded() {
+    let valid = "\
+[daemon.http]
+rate = \"2/s\"
+jitter = \"150ms\"
+";
+    assert_eq!(seeded_errors(valid), Vec::<String>::new());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let main = write(tmp.path(), "config.toml", valid);
+    let config = Config::load_from(&main);
+    assert!(config.errors().is_empty(), "{:?}", config.errors());
+    assert_eq!(
+        config.daemon().http_pacing(),
+        crate::boundaries::http::HttpPacing {
+            min_interval: Duration::from_millis(500),
+            max_jitter: Duration::from_millis(150),
+        }
+    );
+    let applied = config.applied();
+    assert_eq!(applied["daemon"]["http"]["rate"].as_str(), Some("2/s"));
+    assert_eq!(applied["daemon"]["http"]["jitter"].as_str(), Some("150ms"));
+
+    for (bad, want_substr) in [
+        ("[daemon]\nhttp = 3\n", "[daemon.http] must be a table"),
+        (
+            "[daemon.http]\nrate = 2\n",
+            "[daemon.http] rate must be a string, not integer",
+        ),
+        (
+            "[daemon.http]\nrate = \"0/s\"\n",
+            "[daemon.http] rate: invalid rate `0/s`",
+        ),
+        (
+            "[daemon.http]\njitter = 100\n",
+            "[daemon.http] jitter must be a string, not integer",
+        ),
+        (
+            "[daemon.http]\njitter = \"nope\"\n",
+            "[daemon.http] jitter: invalid duration `nope`",
+        ),
+        (
+            "[daemon.http]\nunknown = \"x\"\n",
+            "unknown key 'unknown' in [daemon.http]",
+        ),
+    ] {
+        let errs = seeded_errors(bad);
+        assert_eq!(errs.len(), 1, "for {bad:?}: {errs:?}");
+        assert!(
+            errs[0].contains(want_substr),
+            "expected {want_substr:?} in {:?}",
+            errs[0]
+        );
+    }
+}
+
 /// A mistyped setting is an error the user sees, not a silent default: at
 /// load, through the layers the `Config` was composed from.
 #[test]

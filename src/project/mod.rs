@@ -402,6 +402,20 @@ mod tests {
     }
 
     #[test]
+    fn daemon_http_in_a_project_file_is_ignored_with_a_warning() {
+        let mut warnings = Vec::new();
+        let table: toml::Table =
+            toml::from_str("[daemon.http]\nrate = '2/s'\njitter = '100ms'\n").unwrap();
+        let kept = allowed("f", table, true, &mut warnings);
+        assert!(kept["daemon"].get("http").is_none());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("[daemon] http is ignored"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
     fn a_project_source_stats_store_is_refused_with_a_warning() {
         let mut warnings = Vec::new();
         let table: toml::Table = toml::from_str(
