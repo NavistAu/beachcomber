@@ -20,10 +20,8 @@ stdout = "never-asked"
 sh = '"$RECIPE_TMP/np-test-app" 15 >/dev/null 2>&1 & echo $! > "$RECIPE_TMP/proc.pid"'
 
 [[step]]
-sh = "sleep 0.3"
-
-[[step]]
 comb = ["get", "music.line"]
+within = "5s"
 stdout = "\U000F075A Eiffel 65 — Blue"
 
 # Three more fields, and the player was asked once in all.
@@ -64,8 +62,9 @@ stdout = "2"
 
 # The player quits: the line goes with it, though the memo is still within its ttl.
 [[step]]
-sh = 'kill $(cat "$RECIPE_TMP/proc.pid"); sleep 0.3'
+sh = 'kill $(cat "$RECIPE_TMP/proc.pid")'
 
 [[step]]
 comb = ["--strict", "get", "music.line"]
+within = "5s"
 exit = 1

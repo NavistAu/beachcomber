@@ -27,5 +27,9 @@ stdout = "false"
 
 # The project file is nearer than the user's own config: a personal 09:00 cutoff changes nothing here.
 [[step]]
-sh = "mkdir -p \"$XDG_CONFIG_HOME/beachcomber/conf.d\" && printf 'schema.version = 2\\n[client.providers.deploy.template]\\ncutoff = \"09:00\"\\nmine = \"yes\"\\n' > \"$XDG_CONFIG_HOME/beachcomber/conf.d/me.toml\" && sleep 1 && COMB_CLOCK=1764802800 comb get deploy -f '{{ cutoff }} {{ mine }}'"
+sh = "mkdir -p \"$XDG_CONFIG_HOME/beachcomber/conf.d\" && printf 'schema.version = 2\\n[client.providers.deploy.template]\\ncutoff = \"09:00\"\\nmine = \"yes\"\\n' > \"$XDG_CONFIG_HOME/beachcomber/conf.d/me.toml\""
+
+[[step]]
+sh = "COMB_CLOCK=1764802800 comb get deploy -f '{{ cutoff }} {{ mine }}'"
+within = "10s"
 stdout = "15:00 yes"

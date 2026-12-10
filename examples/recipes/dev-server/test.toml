@@ -17,10 +17,8 @@ stdout = ""
 sh = '"$RECIPE_TMP/$DEV_PROC" 15 >/dev/null 2>&1 & echo $! > "$RECIPE_TMP/proc.pid"'
 
 [[step]]
-sh = "sleep 0.3"
-
-[[step]]
 comb = ["get", "dev.line"]
+within = "5s"
 contains = ["dv-test-app starting…"]
 lacks = ["▲"]
 

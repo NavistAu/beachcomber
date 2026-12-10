@@ -29,7 +29,11 @@ stdout = "14.42"
 
 # A new moon, 2025-12-20 01:43 UTC: a fresh daemon with its own clock.
 [[step]]
-sh = "comb kill >/dev/null; sleep 1; COMB_CLOCK=1766194980 comb get moon -f '{{ icon }} {{ name }}'"
+comb = ["kill"]
+
+[[step]]
+sh = "COMB_CLOCK=1766194980 comb get moon -f '{{ icon }} {{ name }}'"
+within = "10s"
 stdout = "🌑 new"
 
 [[step]]

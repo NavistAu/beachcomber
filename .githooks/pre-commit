@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Reject staged changes that add `sleep` calls to test files.
+# Fixed sleeps make tests slow on fast machines and flaky on loaded ones.
+# Wait on a condition instead:
+#   - Rust tests: tests/suite/common/poll.rs (`poll_until` / `poll_until_async`),
+#     channels/barriers, or `File::set_modified` for mtime checks.
+#   - Recipe tests: `within = "10s"` on the asserting step.
+#
+# Installed via: git config core.hooksPath .githooks
+
+set -euo pipefail
+
+python3 - <<'PY'
+import re
+import subprocess
+import sys
+
+ALLOWLIST = {
+    "tests/suite/common/poll.rs",
+    "tests/suite/no_sleep_in_tests.rs",
+}
+
+def is_test_file(path: str) -> bool:
+    if path in ALLOWLIST:
+        return False
+    if path.startswith("tests/") and path.endswith(".rs"):
+        return True
+    if "/tests/" in path and path.endswith(".rs"):
+        return True
+    if path.endswith("_tests.rs"):
+        return True
+    if path.startswith("examples/recipes/") and path.endswith("/test.toml"):
+        return True
+    return False
+
+def cfg_test_start(path: str, cache: dict) -> int | None:
+    if path in cache:
+        return cache[path]
+    try:
+        lines = subprocess.check_output(
+            ["git", "show", f":{path}"], text=True, errors="replace"
+        ).splitlines()
+    except subprocess.CalledProcessError:
+        cache[path] = None
+        return None
+    start = None
+    for idx, line in enumerate(lines):
+        if line.strip() != "#[cfg(test)]":
+            continue
+        for nxt in lines[idx + 1 : idx + 5]:
+            t = nxt.strip()
+            if t.startswith(("mod ", "pub mod ", "pub(crate) mod ")):
+                if t.endswith("{"):
+                    start = idx + 1  # 1-based
+                break
+    cache[path] = start
+    return start
+
+def is_src_rust(path: str) -> bool:
+    return (path.startswith("src/") or path.startswith("libbeachcomber/src/")) and path.endswith(".rs")
+
+# Rust sleep calls: `sleep(`, `sleep_until(` (not part of a larger identifier)
+RUST_SLEEP = re.compile(r"(?<![A-Za-z0-9_])sleep(?:_until)?\s*\(")
+# Shell sleep commands inside test strings or test.toml: `sleep 0.5`, `sleep 1`, etc.
+SHELL_SLEEP = re.compile(r"(?<![A-Za-z0-9_.-])sleep\s+\d")
+# Recipe step: `sleep = "1s"`
+TOML_SLEEP = re.compile(r"^\s*sleep\s*=")
+
+diff = subprocess.check_output(
+    ["git", "diff", "--cached", "--unified=0", "--no-color", "--diff-filter=AM"],
+    text=True,
+    errors="replace",
+)
+
+violations = []
+cfg_cache = {}
+current_file = None
+current_line = 0
+
+for raw in diff.splitlines():
+    if raw.startswith("+++ b/"):
+        current_file = raw[6:]
+        continue
+    if raw.startswith("@@ "):
+        m = re.search(r"\+(\d+)", raw)
+        current_line = int(m.group(1)) if m else 0
+        continue
+    if raw.startswith("+") and not raw.startswith("+++"):
+        line = raw[1:]
+        in_test = False
+        if current_file:
+            if is_test_file(current_file):
+                in_test = True
+            elif is_src_rust(current_file):
+                start = cfg_test_start(current_file, cfg_cache)
+                if start is not None and current_line >= start:
+                    in_test = True
+        if in_test:
+            stripped = line.lstrip()
+            if current_file.endswith(".toml"):
+                if not stripped.startswith("#") and (
+                    TOML_SLEEP.search(line) or SHELL_SLEEP.search(line)
+                ):
+                    violations.append((current_file, current_line, line.strip()))
+            else:
+                code = line.split("//", 1)[0]
+                if RUST_SLEEP.search(code) or SHELL_SLEEP.search(code):
+                    violations.append((current_file, current_line, line.strip()))
+        current_line += 1
+
+if violations:
+    print("pre-commit: blocked — added `sleep` in test file(s):", file=sys.stderr)
+    for path, lineno, text in violations:
+        print(f"  {path}:{lineno}: {text}", file=sys.stderr)
+    print(
+        "\nWait on a condition instead (`poll_until` / `within = \"...\"` / channels).",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+PY
