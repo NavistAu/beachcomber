@@ -44,7 +44,7 @@ Verify docs reflect the new version's features:
 - `README.md` — CLI reference, protocol ops, feature descriptions
 - `CLAUDE.md` — protocol ops list, architecture notes
 - `website/docs/internals/architecture.md` — design decisions
-- `docs/roadmap.md` — mark shipped items as `[x]`
+- `docs/roadmap.md` — ensure all shipped items are moved under `### Target: X.Y` and ticked `[x]` (**do not delete them yet** — they feed the release PR description in step 4 and are cleared only after the release is complete in step 7)
 - `website/docs/reference/cli-commands.md` — new subcommands
 - `website/docs/reference/protocol-reference.md` — new protocol ops
 
@@ -54,8 +54,9 @@ Commit steps 1–3 to `develop` and push it. Then open a PR from `develop` into 
 
 ```sh
 git push origin develop
-# Write a short, scannable summary of highlights + breaking/notable changes (linking to
-# CHANGELOG.md for full details) — avoid `--fill` (commit wall) or dumping raw changelog paragraphs:
+# Write a descriptive, end-user-facing summary using BOTH `CHANGELOG.md` and the ticked
+# `### Target: X.Y` items in `docs/roadmap.md` — outline the top-line changes and explicitly
+# call out any breaking changes (avoid `--fill` commit walls or raw changelog dumps):
 gh pr create --base main --head develop --title "Release vX.Y.Z" --body-file - <<'EOF'
 ## Release vX.Y.Z
 
@@ -115,6 +116,7 @@ After the release workflow completes, verify packages are live:
 
 ## 7. Post-Release
 
+- Clear the completed `[x]` items under `### Target: X.Y` in `docs/roadmap.md` and advance the heading for the next release (use `<major>.<minor>?.?`, e.g. `0.13?.?`, if the next version bump is not yet decided).
 - Verify website deployed (auto-triggers on push to `main`)
 - Check the release workflow run for any publish failures: `gh run view <id> --repo NavistAu/beachcomber`
 - If any publish job failed, it can usually be re-run individually from the GitHub Actions UI

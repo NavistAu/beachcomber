@@ -1,6 +1,21 @@
 # beachcomber Roadmap
 
-Open work only. What shipped is `CHANGELOG.md`; how things got fixed is git history.
+Open work and the current release target. What shipped in prior releases is in `CHANGELOG.md`; how things got fixed is git history.
+
+> **Workflow:** Move items selected for the upcoming release under `### Target: <version>` (use `<major>.<minor>?.?` when the next version number is not decided yet) and tick them `[x]` as they are completed. **Do not delete ticked items before the release is cut** — both `CHANGELOG.md` and the ticked target section are used to write the end-user-facing release PR description (top-line changes + breaking changes). Clear the ticked items and advance the heading only *after* the release is complete.
+
+---
+
+### Target: 0.13
+
+- [x] **Template randomness and rounding: `_.rand()`, `choice`, `floor`, `ceil`.** Randomness held still by the memo, and the two missing rounding filters.
+- [x] **Run statistics: the `:stats` facet, `[daemon.stats]`, `RUN` column, and protocol `2.2`.** Per-layer run timings in memory, `slow_ms` warnings, opt-in batched SQLite history (`stats` store), `RUN` column in `comb status`/`inspect`, and `render_ms` in `comb get -v`.
+- [x] **Recipes section (`website/docs/recipes/`, `examples/recipes/`).** 30 tested configurations with HTTP replay/record fixtures (`cargo xtask recipes`), CI website build check, and release-gating recipe run.
+- [x] **`tools` version sources beyond `mise`, language share, opt-in freshness, and unified shape.** Polyglot (`mise`, `asdf`, `proto`) and language-specific version files before `PATH`; `tools.languages` (git `ls-files` share/dominant/extras); opt-in daily `tools.freshness` (`latest`, `outdated`, `eol`/`eol_past`/`eol_soon` with configurable `eol_warn_days`, naive OSV.dev `cve`); unified `tools.all` / `tools.count` / `tools.languages` with identical `{full, major, minor, patch}` across `version`/`latest`/`outdated`.
+- [x] **`deps` provider (`defaults/deps.toml`, opt-in).** Project dependency outdated & CVE aggregator across `cargo`, `npm`, `python`, `go`, `ruby`, and `php`, exposing `deps.all`, `deps.count`, and `deps.prompt`.
+- [x] **Per-host rate limiting, jitter, and `strict=false` for `_.url()`.** Daemon defaults in `[daemon.http]` (`rate`, `jitter`) and per-call `rate=`, `jitter=`, `strict=` kwargs on `_.url()`.
+- [x] **Integrator guides: `comb` as a backend & progress bars / sparklines.** Two new pages under `website/docs/integrating/` covering app backend integration and `_.bar()` / `| persist('history')` / `_.history()` / `_.spark()`.
+- [x] **Consistent provider field shapes (`battery`, `python`).** Renamed `battery.estimated_remaining_secs` → `time_remaining_estimated_secs`, `python.local_venv_name` → `venv_local_name`, and structured `python.version` as `{full, major, minor, patch}`.
 
 ---
 
