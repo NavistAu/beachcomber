@@ -52,6 +52,9 @@ impl Cache {
                         out.push((
                             origin.clone(),
                             CacheRow {
+                                run_ms: None,
+                                p95_ms: None,
+                                slow: false,
                                 warn: None,
                                 shadowed: false,
                                 provider: provider.clone(),
@@ -103,6 +106,9 @@ impl Cache {
                             out.push((
                                 origin.clone(),
                                 CacheRow {
+                                    run_ms: None,
+                                    p95_ms: None,
+                                    slow: false,
                                     warn: None,
                                     shadowed: false,
                                     provider: provider.clone(),
@@ -140,6 +146,9 @@ impl Cache {
                     out.push((
                         origin.clone(),
                         CacheRow {
+                            run_ms: None,
+                            p95_ms: None,
+                            slow: false,
                             warn: None,
                             shadowed: false,
                             provider: provider.clone(),

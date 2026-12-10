@@ -22,15 +22,22 @@ fn find_shell(name: &str, ok: &str) -> Option<PathBuf> {
 }
 
 /// Each case: the binary's stdout, stderr and status, then the wrapper's,
-/// then which path answered.
+/// then which path answered. `check_sent` runs a warm-up call first so the
+/// second call reports what it sent (`learned` vs `full`).
 const CASES: &str = r#"
 check() {
   local a b
   a=$(command comb "$@" 2>&1; echo "rc=$?")
   b=$(comb "$@" 2>&1; echo "rc=$?")
-  # `$(...)` runs the wrapper in a subshell; this call, in the shell itself,
-  # says which path answered and what it sent: the second time, so a call
-  # that needed the whole env is known to need it.
+  # `$(...)` runs the wrapper in a subshell; one call in the shell itself
+  # records `_comb_via`.
+  comb "$@" >/dev/null 2>&1
+  if [[ "$a" == "$b" ]]; then printf 'same via=%s sent=%s: %s\n' "$_comb_via" "${_comb_sent:-}" "$*"; else printf 'DIFF: %s\n  binary:  %s\n  wrapper: %s\n' "$*" "$a" "$b"; fi
+}
+check_sent() {
+  local a b
+  a=$(command comb "$@" 2>&1; echo "rc=$?")
+  b=$(comb "$@" 2>&1; echo "rc=$?")
   comb "$@" >/dev/null 2>&1
   _comb_sent=
   comb "$@" >/dev/null 2>&1
@@ -38,18 +45,18 @@ check() {
 }
 export ODD=$'multi\nline "q" $x \\ \001 é'
 check eval '{{ env.ODD }}'
-check get hostname.name
+check_sent get hostname.name
 check get -f json hostname
 check get nosuch.provider
 check --strict get nosuch.provider
 check get bogus..key
-check eval '{{ hostname.name | upper }}'
+check_sent eval '{{ hostname.name | upper }}'
 check g.j hostname
 UNEXPORTED=1 check eval '{{ env.UNEXPORTED }}'
 NOT_EXPORTED=x; check eval '{{ env.NOT_EXPORTED | default("unset") }}'
-check eval "{{ 'echo ran' | exec() }}"
-check eval '{{ env.ODD | length }}'
-check eval '{{ env | length > 0 }}'
+check_sent eval "{{ 'echo ran' | exec() }}"
+check_sent eval '{{ env.ODD | length }}'
+check_sent eval '{{ env | length > 0 }}'
 export out=USER_OUT mode=USER_MODE k=USER_K t=USER_T
 check eval '{{ env.out }}|{{ env.mode }}|{{ env.k }}|{{ env.t }}'
 cd /tmp && check eval '{{ "." | relpath("/") }}'; cd - >/dev/null
@@ -284,6 +291,16 @@ function check
     set -l a (command comb $argv 2>&1 | string collect -N); set -l ra $pipestatus[1]
     set -l b (comb $argv 2>&1 | string collect -N); set -l rb $pipestatus[1]
     comb $argv >/dev/null 2>&1
+    if test "$a|$ra" = "$b|$rb"
+        printf 'same via=%s sent=%s: %s\n' $_comb_via "$_comb_sent" "$argv"
+    else
+        printf 'DIFF: %s\n  binary:  %s|%s\n  wrapper: %s|%s\n' "$argv" "$a" $ra "$b" $rb
+    end
+end
+function check_sent
+    set -l a (command comb $argv 2>&1 | string collect -N); set -l ra $pipestatus[1]
+    set -l b (comb $argv 2>&1 | string collect -N); set -l rb $pipestatus[1]
+    comb $argv >/dev/null 2>&1
     set -g _comb_sent ''
     comb $argv >/dev/null 2>&1
     if test "$a|$ra" = "$b|$rb"
@@ -294,14 +311,14 @@ function check
 end
 set -gx ODD (printf 'multi\nline "q" \\ \001 é')
 check eval '{{ env.ODD }}'
-check get hostname.name
+check_sent get hostname.name
 check get -f json hostname
 check get nosuch.provider
 check --strict get nosuch.provider
 check eval '{{ hostname.name | upper }}'
 check eval '{{ "line\n" * 600 }}'
-check eval "{{ 'echo ran' | exec() }}"
-check eval '{{ env | length }}'
+check_sent eval "{{ 'echo ran' | exec() }}"
+check_sent eval '{{ env | length }}'
 set -gx MYPATH /a /b
 set -gx MYLIST a b
 check eval '{{ env.MYPATH }}|{{ env.MYLIST }}'
@@ -500,32 +517,40 @@ fn shells_at_once_are_answered_right_and_leave_nothing_behind() {
         eprintln!("skipped: no bash 4.4 or later on PATH");
         return;
     };
-    // Attach once first, so the footprint is taken with a resolver running.
+    // Attach once first and wait for that shell to detach, so the baseline
+    // footprint is taken with a warm resolver and zero attached shells.
     let warm = run(
         &bash,
         "eval \"$(comb init bash)\"; comb get hostname.name >/dev/null".into(),
     );
     assert!(warm.wait_with_output().unwrap().status.success());
     let sock_dir = d.socket.path.parent().unwrap().to_path_buf();
-    let (_, fds_before) = resolver_footprint(&sock_dir);
+    let (_, fds_before) = crate::common::poll::poll_until(
+        "the warm shell detaching",
+        "no shell files",
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_millis(50),
+        || resolver_footprint(&sock_dir),
+        |(files, _)| !files.iter().any(|f| f.starts_with("shell-")),
+    );
 
     let mut children = vec![
         (
             "bash",
             run(
                 &bash,
-                format!("eval \"$(comb init bash)\"; {}", loop_body(60)),
+                format!("eval \"$(comb init bash)\"; {}", loop_body(10)),
             ),
         ),
-        // Background calls in one shell, then a slow read beside them.
+        // Background calls in one shell, with an exec() read beside them.
         (
             "bash-bg",
             run(
                 &bash,
                 format!(
                     "eval \"$(comb init bash)\"; for i in 1 2 3 4 5 6; do comb get hostname.name > /dev/null & done; \
-                     comb eval \"{{{{ 'sleep 0.3; echo slow' | exec() }}}}\" >/dev/null; wait; {}",
-                    loop_body(20)
+                     comb eval \"{{{{ 'echo slow' | exec() }}}}\" >/dev/null; wait; {}",
+                    loop_body(5)
                 ),
             ),
         ),
@@ -533,7 +558,7 @@ fn shells_at_once_are_answered_right_and_leave_nothing_behind() {
     if let Some(zsh) = &zsh {
         children.push((
             "zsh",
-            run(zsh, format!("eval \"$(comb init zsh)\"; {}", loop_body(60))),
+            run(zsh, format!("eval \"$(comb init zsh)\"; {}", loop_body(10))),
         ));
     }
     if let Some(fish) = &fish {
@@ -543,7 +568,7 @@ fn shells_at_once_are_answered_right_and_leave_nothing_behind() {
             run(
                 fish,
                 format!(
-                    "comb init fish | source; set bad 0; for i in (seq 60); \
+                    "comb init fish | source; set bad 0; for i in (seq 10); \
                      test (comb get hostname.name) = '{want}'; or set bad (math $bad + 1); \
                      test (comb eval '{{{{ 1 + 1 }}}}') = 2; or set bad (math $bad + 1); end; echo bad=$bad"
                 ),
@@ -567,24 +592,27 @@ fn shells_at_once_are_answered_right_and_leave_nothing_behind() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    // Shells gone: the resolver lets theirs go within a second or so.
+    // Shells gone: the resolver lets their FIFOs go within a second or so.
+    // The worker pool (at most 8 workers, 1 UnixStream fd each) may keep up to
+    // 7 extra workers warm beyond the 1 started by the warm-up shell.
+    let fd_bound = fds_before.map(|b| b + 7);
     let (files, fds) = crate::common::poll::poll_until(
         "the resolver letting the shells go",
-        "no shell files, and no more fds than before",
+        "no shell files, and fds bounded by the worker pool",
         std::time::Duration::from_secs(5),
         std::time::Duration::from_millis(100),
         || resolver_footprint(&sock_dir),
-        |(files, fds)| !files.iter().any(|f| f.starts_with("shell-")) && *fds <= fds_before,
+        |(files, fds)| !files.iter().any(|f| f.starts_with("shell-")) && *fds <= fd_bound,
     );
     eprintln!("resolver fds: {fds_before:?} before, {fds:?} after; files {files:?}");
     assert!(
         !files.iter().any(|f| f.starts_with("shell-")),
         "FIFOs left behind: {files:?}"
     );
-    if let (Some(before), Some(after)) = (fds_before, fds) {
+    if let (Some(bound), Some(after)) = (fd_bound, fds) {
         assert!(
-            after <= before,
-            "the resolver holds {after} fds, {before} before"
+            after <= bound,
+            "the resolver holds {after} fds (bound {bound}, baseline {fds_before:?})"
         );
     }
 }

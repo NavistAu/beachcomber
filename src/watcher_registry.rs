@@ -16,6 +16,12 @@ fn make_watch_key(provider: &str, path: Option<&str>) -> WatchKey {
     }
 }
 
+/// The key of a namespace's `:stats` watchers: apart from its value watchers,
+/// since every finished run notifies it, changed or not.
+fn stats_watch_key(provider: &str, path: Option<&str>) -> WatchKey {
+    format!("\u{1}{}", make_watch_key(provider, path))
+}
+
 pub struct WatcherRegistry {
     channels: DashMap<WatchKey, broadcast::Sender<()>>,
     /// One more at every notification: two reads at one count saw no change
@@ -74,7 +80,15 @@ impl WatcherRegistry {
     /// to be behind an `Arc` so the returned `Subscription` guard can hold a weak back-
     /// reference for drop-time cleanup.
     pub fn subscribe(self: &Arc<Self>, provider: &str, path: Option<&str>) -> Subscription {
-        let key = make_watch_key(provider, path);
+        self.subscribe_key(make_watch_key(provider, path))
+    }
+
+    /// Subscribe to the finished runs at `(provider, path)` ([`Self::notify_stats`]).
+    pub fn subscribe_stats(self: &Arc<Self>, provider: &str, path: Option<&str>) -> Subscription {
+        self.subscribe_key(stats_watch_key(provider, path))
+    }
+
+    fn subscribe_key(self: &Arc<Self>, key: WatchKey) -> Subscription {
         let entry = self.channels.entry(key.clone()).or_insert_with(|| {
             let (tx, _) = broadcast::channel(64);
             tx
@@ -94,9 +108,26 @@ impl WatcherRegistry {
     }
 
     pub fn notify(&self, provider: &str, path: Option<&str>) {
+        self.notify_key(make_watch_key(provider, path));
+    }
+
+    /// A run of `provider`'s Source at `path` finished: what its `:stats`
+    /// watches follow. One map lookup when nothing watches.
+    pub fn notify_stats(&self, provider: &str, path: Option<&str>) {
+        // Every run passes here: with nothing watching, it neither allocates
+        // nor moves the generation (which would void every watch's shared read).
+        if self.channels.is_empty() {
+            return;
+        }
+        let key = stats_watch_key(provider, path);
+        if self.channels.contains_key(&key) {
+            self.notify_key(key);
+        }
+    }
+
+    fn notify_key(&self, key: WatchKey) {
         // Before the send: a watch it wakes reads the new count.
         self.generation.fetch_add(1, Ordering::SeqCst);
-        let key = make_watch_key(provider, path);
         let had_err = self
             .channels
             .get(&key)

@@ -73,6 +73,8 @@ pub enum Layers {
     /// Everything except runtime `comb put` records (config seeds, sources, memos, persists).
     NoPut,
     Cache,
+    /// `:stats` — run timings, read-only; answers like `Cache` for what it sees.
+    Stats,
     /// `:comb:source:persist` / `:source:persist` — on-demand read of latest persisted Source record.
     SourcePersist,
     /// `:eval:memo:persist` / `:memo:persist` — on-demand read of latest persisted memo record.
@@ -86,7 +88,12 @@ impl Layers {
     pub fn includes_sources(self) -> bool {
         matches!(
             self,
-            Layers::All | Layers::Comb | Layers::Source | Layers::NoPut | Layers::Cache
+            Layers::All
+                | Layers::Comb
+                | Layers::Source
+                | Layers::NoPut
+                | Layers::Cache
+                | Layers::Stats
         )
     }
 
@@ -94,7 +101,12 @@ impl Layers {
     pub fn includes_configs(self) -> bool {
         matches!(
             self,
-            Layers::All | Layers::Comb | Layers::Config | Layers::NoPut | Layers::Cache
+            Layers::All
+                | Layers::Comb
+                | Layers::Config
+                | Layers::NoPut
+                | Layers::Cache
+                | Layers::Stats
         )
     }
 
@@ -102,7 +114,12 @@ impl Layers {
     pub fn includes_persists(self) -> bool {
         matches!(
             self,
-            Layers::All | Layers::Comb | Layers::Persist | Layers::NoPut | Layers::Cache
+            Layers::All
+                | Layers::Comb
+                | Layers::Persist
+                | Layers::NoPut
+                | Layers::Cache
+                | Layers::Stats
         )
     }
 
@@ -110,7 +127,7 @@ impl Layers {
     pub fn includes_puts(self) -> bool {
         matches!(
             self,
-            Layers::All | Layers::Comb | Layers::Put | Layers::Cache
+            Layers::All | Layers::Comb | Layers::Put | Layers::Cache | Layers::Stats
         )
     }
 

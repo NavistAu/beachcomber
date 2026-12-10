@@ -1,0 +1,56 @@
+---
+title: Deploy freeze
+description: The team's freeze calendar, as a Source in the repository. It is off until you trust it.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/deploy-freeze/comb.toml';
+import calendar from '!!raw-loader!@site/../examples/recipes/deploy-freeze/freeze.txt';
+import hook from '!!raw-loader!@site/../examples/recipes/deploy-freeze/pre-push';
+
+# Deploy freeze
+
+```
+Deploy freeze: Holiday freeze. Not pushing to main.
+```
+
+The sibling of [Don't deploy on Friday](./dont-deploy-on-friday.mdx): the rule is a calendar file, `freeze.txt`, and a
+Source in the repository's `.comb.toml` reads it. A Source runs a program, and a program from a file you cloned is not
+something to run unasked, so it stays off until you `comb trust` the file.
+
+## The config
+
+<CodeBlock language="toml" title="<repo>/.comb.toml">{config}</CodeBlock>
+
+<CodeBlock language="text" title="<repo>/freeze.txt">{calendar}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title=".git/hooks/pre-push">{hook}</CodeBlock>
+
+Before you trust the file, `comb get -v freeze` says why it has nothing to give:
+
+```
+FIELD   SOURCE  VALUE  PATH    AGE
+freeze  -       null   <repo>  -
+  ┆     [error] source(calendar) <repo>: data: exec() is off: <repo>/.comb.toml is not trusted
+  ┆     [warn] project: not trusted, its acting calls are off: comb trust <repo>/.comb.toml
+```
+
+The hook uses `comb --strict get`, so a missing value is an exit code, not an empty answer, and refuses with a pointer
+to the same command. Run `comb trust .comb.toml` on a terminal, read what it would do, and approve it.
+
+## How it works
+
+- The Source runs `awk` through [`_.exec()`](../custom-providers/from-a-command.md) with an argument list, no shell, to
+  find the window that holds today's date. That acting call is what [trust](../concepts/trust.md#an-untrusted-file-may-read-but-not-act)
+  guards; reading a file with `read` would not need it.
+- [`watch('freeze.txt')`](../concepts/keeping-a-source-current.md) runs the Source again when the calendar changes, so an
+  edit to the calendar lifts or lowers the freeze at once.
+- The date is taken in UTC, so the calendar's days are UTC days.
+
+## Shows
+
+- A Source in a project file: off until [`comb trust`](../concepts/trust.md#comb-trust), with the warning in `comb get -v`
+- [`watch()`](../concepts/keeping-a-source-current.md)
+- [`_.exec()`](../custom-providers/from-a-command.md)

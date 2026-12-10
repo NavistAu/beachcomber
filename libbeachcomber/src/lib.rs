@@ -202,6 +202,31 @@ fn incompatible(hello: &HelloInfo) -> Option<String> {
         .then(|| hello.protocol_version.clone())
 }
 
+/// `request` as a daemon whose `hello` reported `protocol` reads it: one
+/// before 2.2 (or unknown) refuses a memo's `render_ms`, an unknown field,
+/// so it goes without. Versions compare as numbers, so `2.10` is after `2.2`.
+fn for_daemon<'a>(request: &'a Request, protocol: Option<&str>) -> std::borrow::Cow<'a, Request> {
+    // Parsed only for a memo that carries `render_ms`, the one field it gates.
+    let takes_render_ms = || {
+        protocol.and_then(|v| {
+            let (major, minor) = v.split_once('.')?;
+            Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?) >= (2, 2))
+        }) == Some(true)
+    };
+    match request {
+        Request::Memo {
+            render_ms: Some(_), ..
+        } if !takes_render_ms() => {
+            let mut older = request.clone();
+            if let Request::Memo { render_ms, .. } = &mut older {
+                *render_ms = None;
+            }
+            std::borrow::Cow::Owned(older)
+        }
+        _ => std::borrow::Cow::Borrowed(request),
+    }
+}
+
 /// The refusal of a daemon that speaks `theirs`.
 fn refusal(theirs: &str) -> CombError {
     CombError::ProtocolMismatch {
@@ -532,6 +557,9 @@ pub struct Client {
     /// The daemon's protocol version, when that same `hello` showed it
     /// cannot be talked to ([`incompatible`]): every op is refused.
     refused: OnceLock<Option<String>>,
+    /// The `protocol_version` that same `hello` reported, which decides
+    /// what a request may carry ([`for_daemon`]).
+    protocol: OnceLock<Option<String>>,
 }
 
 impl Client {
@@ -543,6 +571,7 @@ impl Client {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             version_mismatch: OnceLock::new(),
             refused: OnceLock::new(),
+            protocol: OnceLock::new(),
         }
     }
 
@@ -554,6 +583,7 @@ impl Client {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             version_mismatch: OnceLock::new(),
             refused: OnceLock::new(),
+            protocol: OnceLock::new(),
         }
     }
 
@@ -585,7 +615,8 @@ impl Client {
             conn = self.open()?;
         }
         self.refuse()?;
-        let line = conn.exchange(request)?;
+        let protocol = self.protocol.get().and_then(Option::as_deref);
+        let line = conn.exchange(&for_daemon(request, protocol))?;
         envelope(&line, self.skew_ref())
     }
 
@@ -600,6 +631,7 @@ impl Client {
     fn note(&self, info: Option<&HelloInfo>) {
         let _ = self.version_mismatch.set(info.and_then(detect_skew));
         let _ = self.refused.set(info.and_then(incompatible));
+        let _ = self.protocol.set(info.map(|i| i.protocol_version.clone()));
     }
 
     /// The refusal of a daemon this client cannot talk to, once known.
@@ -1027,6 +1059,8 @@ pub struct Session {
     /// The daemon's protocol version, when the probe showed this client
     /// cannot talk to it: every op is refused.
     refused: Option<String>,
+    /// The `protocol_version` that probe reported ([`for_daemon`]).
+    protocol: Option<String>,
     /// The directory [`Session::set_context`] set, sent with every request
     /// that names no path.
     context: Option<String>,
@@ -1053,6 +1087,7 @@ impl Session {
             skew_checked: false,
             version_mismatch: None,
             refused: None,
+            protocol: None,
             context: None,
             log: None,
             physical: false,
@@ -1121,13 +1156,14 @@ impl Session {
             let info = self.conn.hello().ok();
             self.version_mismatch = info.as_ref().and_then(detect_skew);
             self.refused = info.as_ref().and_then(incompatible);
+            self.protocol = info.map(|i| i.protocol_version);
         }
         if let Some(theirs) = &self.refused {
             return Err(refusal(theirs));
         }
         let line = self
             .conn
-            .exchange(request)
+            .exchange(&for_daemon(request, self.protocol.as_deref()))
             .inspect_err(|_| self.broken = true)?;
         envelope(&line, self.version_mismatch.as_ref())
     }
@@ -1253,6 +1289,7 @@ impl Session {
             self.skew_checked = true;
             self.version_mismatch = detect_skew(&info);
             self.refused = incompatible(&info);
+            self.protocol = Some(info.protocol_version.clone());
         }
         Ok(info)
     }
@@ -1340,6 +1377,7 @@ fn memo_request(write: &resolve::MemoWrite) -> Result<Request, CombError> {
         max_age_ms,
         max_age_unlimited,
         dedupe,
+        render_ms: write.render_ms,
     })
 }
 
@@ -1405,7 +1443,7 @@ fn get_here(
         force: false,
         wait: Wait::Budget,
         allow_exec,
-        now: std::time::SystemTime::now(),
+        now: crate::engine::clock_now(),
     };
     resolve::resolve(key, &inputs, fetch)
 }
@@ -1521,6 +1559,60 @@ mod tests {
         // SAFETY: nextest runs each test in its own process.
         unsafe { std::env::set_var("BC_LAZY_ENV_PROBE", "later") };
         assert_eq!(read(), Some(serde_json::json!("later")));
+    }
+
+    /// The `memo` request a session sends, against a fake daemon whose
+    /// `hello` reports `protocol`: what went on the wire.
+    fn memo_sent_to(protocol: &str) -> serde_json::Value {
+        let (ours, daemon) = UnixStream::pair().expect("a pair");
+        let protocol = protocol.to_string();
+        let fake = std::thread::spawn(move || {
+            let mut reader = BufReader::new(daemon);
+            let mut hello = String::new();
+            reader.read_line(&mut hello).unwrap();
+            assert!(hello.contains(r#""op":"hello""#), "{hello}");
+            let answer = serde_json::json!({"ok": true, "data":
+                {"protocol_version": protocol, "daemon_version": VERSION}});
+            writeln!(reader.get_mut(), "{answer}").unwrap();
+            let mut memo = String::new();
+            reader.read_line(&mut memo).unwrap();
+            writeln!(reader.get_mut(), r#"{{"ok":true}}"#).unwrap();
+            serde_json::from_str::<serde_json::Value>(&memo).unwrap()
+        });
+        let mut session = Session::new(
+            Conn {
+                reader: BufReader::new(ours),
+                timeout: Duration::from_secs(5),
+            },
+            false,
+        );
+        let write = resolve::MemoWrite {
+            key: "p.f".into(),
+            path: None,
+            hash: 1,
+            data: Some(serde_json::json!("v")),
+            watch: Vec::new(),
+            ttl: None,
+            log: Vec::new(),
+            persist: None,
+            render_ms: Some(12),
+        };
+        resolve::Fetch::memo(&mut session, &write).unwrap();
+        fake.join().unwrap()
+    }
+
+    /// A daemon before `2.2` refuses a field it does not know, so the
+    /// client leaves `render_ms` off; `2.2` and later (compared as numbers,
+    /// so `2.10` is later) take it.
+    #[test]
+    fn an_old_daemon_hello_makes_the_client_omit_render_ms() {
+        let sent = memo_sent_to("2.1");
+        assert_eq!(sent["op"], serde_json::json!("memo"), "{sent}");
+        assert!(sent.get("render_ms").is_none(), "{sent}");
+        for newer in ["2.2", "2.10"] {
+            let sent = memo_sent_to(newer);
+            assert_eq!(sent["render_ms"], serde_json::json!(12), "{newer}: {sent}");
+        }
     }
 
     /// A `get` response line read as a client reads it.

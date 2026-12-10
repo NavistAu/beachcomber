@@ -662,10 +662,12 @@ fn redacted(address: &str) -> String {
     format!("{scheme}{host}{path}")
 }
 
-/// `_.url(address, method='GET', headers={}, body=none, timeout='10s')`: the
-/// response body as text. `method` is GET, POST, PUT or PATCH; `body` (a
+/// `_.url(address, method='GET', headers={}, body=none, timeout='10s', strict=true, rate=none, jitter=none)`:
+/// the response body as text. `method` is GET, POST, PUT or PATCH; `body` (a
 /// string) needs a method other than GET. A non-2xx status is an error naming
-/// it.
+/// it unless `strict=false`, in which case network errors, non-2xx responses
+/// and non-UTF-8 bodies return `undefined`. `rate` (`'2/s'`, `'30/m'`, `'500ms'`)
+/// and `jitter` (`'150ms'`) override the per-host pacing defaults from `[daemon.http]`.
 fn url(address: MjValue, kwargs: Kwargs) -> Result<MjValue, Error> {
     if let Some(refused) = ctx().untrusted_refusal("url") {
         return Err(op_error(refused));
@@ -725,19 +727,67 @@ fn url(address: MjValue, kwargs: Kwargs) -> Result<MjValue, Error> {
         return Err(op_error("url(): body= needs method POST, PUT or PATCH"));
     }
     let timeout = libbeachcomber::engine::timeout_kwarg(&kwargs, "url")?;
+    let strict = kwargs.get::<Option<bool>>("strict")?.unwrap_or(true);
+    let defaults = http::default_pacing();
+    let min_interval = match kwargs.get::<Option<MjValue>>("rate")? {
+        None => defaults.min_interval,
+        Some(v) if v.is_none() || v.is_undefined() => defaults.min_interval,
+        Some(v) => match v.as_str() {
+            Some(s) => {
+                http::parse_rate(s).map_err(|why| op_error(format!("url(): rate=: {why}")))?
+            }
+            None => {
+                return Err(op_error(format!(
+                    "url(): rate= must be a string (e.g. '2/s', '500ms'), got {v}"
+                )));
+            }
+        },
+    };
+    let max_jitter = match kwargs.get::<Option<MjValue>>("jitter")? {
+        None => defaults.max_jitter,
+        Some(v) if v.is_none() || v.is_undefined() => defaults.max_jitter,
+        Some(v) => match v.as_str() {
+            Some(s) => libbeachcomber::duration::parse(s).ok_or_else(|| {
+                op_error(format!(
+                    "url(): jitter=: {}",
+                    libbeachcomber::duration::refuse_parse(s)
+                ))
+            })?,
+            None => {
+                return Err(op_error(format!(
+                    "url(): jitter= must be a duration string (e.g. '150ms'), got {v}"
+                )));
+            }
+        },
+    };
+    let pacing = http::HttpPacing {
+        min_interval,
+        max_jitter,
+    };
     kwargs.assert_all_used()?;
 
-    let response = http::fetch(&method, address, &headers, body, timeout)
-        .map_err(|e| op_error(format!("url(): {shown}: {e}")))?;
+    let response = match http::fetch_paced(&method, address, &headers, body, timeout, Some(pacing))
+    {
+        Ok(r) => r,
+        Err(_) if !strict => return Ok(MjValue::UNDEFINED),
+        Err(e) => return Err(op_error(format!("url(): {shown}: {e}"))),
+    };
     if !(200..300).contains(&response.status) {
+        if !strict {
+            return Ok(MjValue::UNDEFINED);
+        }
         return Err(op_error(format!(
             "url(): {shown}: status {}",
             response.status
         )));
     }
-    String::from_utf8(response.body)
-        .map(MjValue::from)
-        .map_err(|_| op_error(format!("url(): {shown}: the body is not UTF-8 text")))
+    match String::from_utf8(response.body) {
+        Ok(s) => Ok(MjValue::from(s)),
+        Err(_) if !strict => Ok(MjValue::UNDEFINED),
+        Err(_) => Err(op_error(format!(
+            "url(): {shown}: the body is not UTF-8 text"
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -838,6 +888,27 @@ mod tests {
         let err = url_error(&format!("{{{{ _.url('{}/gone') }}}}", server.url()));
         assert!(err.contains("url():"), "{err}");
         assert!(err.contains("status 503"), "{err}");
+    }
+
+    #[test]
+    fn url_strict_false_returns_undefined_on_non_2xx_and_network_error() {
+        let mut server = mockito::Server::new();
+        let _m = server.mock("GET", "/gone").with_status(404).create();
+        let out = render(
+            no_plugins(),
+            &format!(
+                "{{{{ _.url('{}/gone', strict=false) is undefined }}}}",
+                server.url()
+            ),
+        )
+        .unwrap();
+        assert_eq!(out, "True");
+        let out = render(
+            no_plugins(),
+            "{{ _.url('http://127.0.0.1:1/nope', timeout='50ms', strict=false) is undefined }}",
+        )
+        .unwrap();
+        assert_eq!(out, "True");
     }
 
     #[test]
@@ -966,6 +1037,55 @@ mod tests {
             );
             assert!(!err.contains("s3cret"), "{address}: {err}");
         }
+    }
+
+    #[test]
+    fn url_rate_and_jitter_validation_and_parsing() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("GET", "/ok")
+            .with_status(200)
+            .with_body("paced")
+            .expect(2)
+            .create();
+
+        // Valid rate + jitter (0ms jitter so test does not wait).
+        let t1 = format!(
+            "{{{{ _.url('{}/ok', rate='2/s', jitter='0ms') }}}}",
+            server.url()
+        );
+        assert_eq!(render(no_plugins(), &t1).unwrap(), "paced");
+
+        // Plain duration rate + none jitter.
+        let t2 = format!(
+            "{{{{ _.url('{}/ok', rate='0s', jitter=none) }}}}",
+            server.url()
+        );
+        assert_eq!(render(no_plugins(), &t2).unwrap(), "paced");
+        mock.assert();
+
+        // Invalid rate strings and types.
+        let err = url_error("{{ _.url('http://127.0.0.1:1/x', rate='0/s') }}");
+        assert!(err.contains("url(): rate=: invalid rate `0/s`"), "{err}");
+
+        let err = url_error("{{ _.url('http://127.0.0.1:1/x', rate='bad') }}");
+        assert!(err.contains("url(): rate=: invalid rate `bad`"), "{err}");
+
+        let err = url_error("{{ _.url('http://127.0.0.1:1/x', rate=5) }}");
+        assert!(err.contains("url(): rate= must be a string"), "{err}");
+
+        // Invalid jitter strings and types.
+        let err = url_error("{{ _.url('http://127.0.0.1:1/x', jitter='nope') }}");
+        assert!(
+            err.contains("url(): jitter=: invalid duration `nope`"),
+            "{err}"
+        );
+
+        let err = url_error("{{ _.url('http://127.0.0.1:1/x', jitter=100) }}");
+        assert!(
+            err.contains("url(): jitter= must be a duration string"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -70,6 +70,20 @@ pub struct EngineCtx {
     pub persist: std::sync::Mutex<Option<crate::library::memo::PersistDirective>>,
 }
 
+/// The render clock: `_.now()`, `strftime`, `ago` and history bounds read it.
+/// Under `test-hooks`, `COMB_CLOCK` (seconds since the epoch) holds it still;
+/// cache ages, ttls and decay run on monotonic time and never read it.
+pub fn clock_now() -> std::time::SystemTime {
+    #[cfg(feature = "test-hooks")]
+    if let Some(secs) = std::env::var("COMB_CLOCK")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        return std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    }
+    std::time::SystemTime::now()
+}
+
 /// A render with nothing: no environment, no directory, no `exec`, the clock
 /// as it is now, no account of what it reads, no leaf to memoise, and no
 /// network.
@@ -80,7 +94,7 @@ impl Default for EngineCtx {
             partial: None,
             cwd: None,
             allow_exec: false,
-            now: std::time::SystemTime::now(),
+            now: clock_now(),
             touched: None,
             memo: None,
             origin: Default::default(),
@@ -814,5 +828,18 @@ mod tests {
                 "unexpected error: {err}"
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod clock_tests {
+    #[test]
+    fn clock_now_holds_still_at_comb_clock() {
+        temp_env::with_var("COMB_CLOCK", Some("1765190000"), || {
+            let at = super::clock_now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            assert_eq!(at.as_secs(), 1_765_190_000);
+        });
     }
 }

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for `du -sk node_modules` on a 1 GiB tree: the real one depends on the filesystem's block size.
+[ -d node_modules ] || { echo "du: node_modules: No such file or directory" >&2; exit 1; }
+echo "1048576	node_modules"

@@ -35,6 +35,7 @@ fn make_source_meta(name: &str, field_names: &[&str], invalidation: Schedule) ->
             },
             ..invalidation
         },
+        stats: Default::default(),
     }
 }
 

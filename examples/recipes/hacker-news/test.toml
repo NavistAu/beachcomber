@@ -1,0 +1,23 @@
+[env]
+COMB_CLOCK = "1798802160"
+
+# A cold read with --wait 0 answers at once with the spinner and starts the fetch.
+[[step]]
+comb = ["get", "--wait", "0", "hn.line"]
+stdout = "⠋ fetching"
+
+# Reads that wait nothing, until the story has arrived.
+[[step]]
+sh = '''for i in 1 2 3 4 5 6 7 8 9 10; do
+  out=$(comb get --wait 0 hn.line)
+  case $out in *fetching*) sleep 1 ;; *) break ;; esac
+done
+echo "$out"'''
+contains = [
+  "Allstate CEO: widespread tech outage was 'necessary' and done 'intentionally'",
+  "https://techcrunch.com/2026/12/07/allstate-ceo-says-widespread-tech-outage-was-necessary-and-done-intentionally/",
+]
+
+[[step]]
+comb = ["get", "hn.url"]
+stdout = "https://techcrunch.com/2026/12/07/allstate-ceo-says-widespread-tech-outage-was-necessary-and-done-intentionally/"

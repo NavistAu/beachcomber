@@ -71,6 +71,7 @@ fn requests() -> Vec<Request> {
             max_age_ms: Some(3_600_000),
             max_age_unlimited: true,
             dedupe: Some(true),
+            render_ms: Some(12),
         },
         Request::Introspect {
             subject: IntrospectSubject::Daemon,
@@ -172,6 +173,9 @@ fn shape() -> Value {
         log: vec![line()],
     };
     let row = CacheRow {
+        run_ms: Some(1),
+        p95_ms: Some(1),
+        slow: true,
         provider: "p".into(),
         path: Some("/p".into()),
         source: "source(s)".into(),
@@ -218,6 +222,7 @@ fn shape() -> Value {
             level: "PASS".into(),
             message: "m".into(),
         }],
+        stats_dropped: 1,
     };
     let history_entry = HistoryEntry {
         at: 1_700_000_000_000,
@@ -386,6 +391,7 @@ fn history_put_store_and_memo_persist_fields_round_trip() {
         max_age_ms: Some(86_400_000),
         max_age_unlimited: false,
         dedupe: Some(true),
+        render_ms: None,
     };
     let memo_json = serde_json::to_value(&memo_persisted).unwrap();
     assert_eq!(
@@ -424,6 +430,7 @@ fn history_put_store_and_memo_persist_fields_round_trip() {
             max_age_ms: None,
             max_age_unlimited: false,
             dedupe: None,
+            render_ms: None,
         }
     );
 

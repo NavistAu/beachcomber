@@ -131,7 +131,7 @@ unpersisted. A machine with no battery has no `battery` fields.
 | `status_raw` | Linux only: the kernel's own status word | `Discharging` |
 | `trend` | Client template: `charging`, `discharging`, or `holding` from the last 15m of `battery.percent` history; absent with `< 2` samples | `discharging` |
 | `rate_per_hour` | Client template: `% / hr` over the last 30m (`\| rate('1h')`); negative while discharging; absent with `< 2` samples | `-12.5` |
-| `estimated_remaining_secs` | Client template: prefers OS `time_remaining_secs`, otherwise estimates from `percent` and `rate_per_hour` | `7200` |
+| `time_remaining_estimated_secs` | Client template: prefers OS `time_remaining_secs`, otherwise estimates from `percent` and `rate_per_hour` | `7200` |
 
 ### network
 
@@ -275,21 +275,26 @@ The Python project around the directory: the nearest directory with a `pyproject
 ```shell-session
 $ comb g.j python
 {
-  "local_venv_name": ".venv",
   "venv": true,
+  "venv_local_name": ".venv",
   "venv_name": ".venv",
   "venv_version": "3.12.4",
-  "version": "3.12.4"
+  "version": {
+    "full": "3.12.4",
+    "major": 3,
+    "minor": 12,
+    "patch": 4
+  }
 }
 ```
 
 | Field | Meaning | Example |
 |---|---|---|
 | `venv` | Whether the project has a virtualenv | `true` |
-| `local_venv_name` | That virtualenv's directory name | `.venv` |
+| `venv_local_name` | That virtualenv's directory name | `.venv` |
 | `venv_version` | The Python version its `pyvenv.cfg` records | `3.12.4` |
-| `version` | Rendered: the version in effect, the first of `$PYENV_VERSION`, `$MISE_PYTHON_VERSION`, `mise.python`, `asdf.python`, `venv_version` | `3.12.4` |
-| `venv_name` | Rendered: `local_venv_name`, else the last part of `$VIRTUAL_ENV` | `.venv` |
+| `version` | Rendered `{full, major, minor, patch}`: the first of `$PYENV_VERSION`, `$MISE_PYTHON_VERSION`, `mise.python`, `asdf.python`, `venv_version` | `{"full": "3.12.4", "major": 3, "minor": 12, "patch": 4}` |
+| `venv_name` | Rendered: `venv_local_name`, else the last part of `$VIRTUAL_ENV` | `.venv` |
 
 `version` and `venv_name` are rendered in your shell, so they work outside a project too: with
 `VIRTUAL_ENV=/opt/envs/tools` set, `comb g python.venv_name` is `tools`.
@@ -331,16 +336,35 @@ walking up, holding a marker; its markers name its languages, and each language 
 | `pom.xml`, `build.gradle`, `build.gradle.kts` | java | java |
 
 A nested project is its own: in a repository's `website/` holding a `package.json`, `tools` is node's, not the
-repository's rust. A tool's version is mise's at the project, from the project's file or the global one; cargo, which
-mise installs with rust, is mise's rust. A tool mise does not list is the one on the daemon's `PATH`, by its version
-command (`npm --version`). A tool with no version found is left out. Reruns when a marker, `uv.lock` or a mise file
-changes, and every 10 minutes while read.
+repository's rust. Each tool's version is tried in order:
+
+1. **`mise`** (`mise ls --current --json`, when `mise` is on `PATH`)
+2. **`asdf`** (nearest `.tool-versions`, `~/.tool-versions`, or `~/.config/asdf/tool-versions`; maps `nodejs` → `node`, `golang` → `go`)
+3. **`proto`** (nearest `.prototools` or `~/.proto/.prototools`)
+4. **Language-specific version sources:** `rust-toolchain.toml` / `rust-toolchain` (`rustup`), `package.json` `volta` and `packageManager` (`corepack`), `.nvmrc` / `~/.nvm/alias/default` (`nvm`), `.node-version` (`fnm` / `nodenv`), `.python-version` / `~/.pyenv/version` (`pyenv` / `uv`), `.venv/pyvenv.cfg` (`venv`), `.ruby-version` / `~/.rbenv/version` (`rbenv` / `rvm` / `chruby`), `.go-version` / `~/.goenv/version` (`goenv`) and `go.mod` `toolchain`, `.sdkmanrc` (`sdkman`), `.java-version` / `~/.jenv/version` (`jenv`), and `.php-version` / `~/.phpenv/version` (`phpenv`). Global manager files (`~/.pyenv/version`, `~/.rbenv/version`, etc.) are only consulted when that manager is on `PATH`.
+5. **`PATH`** fallback: the binary's version command (`rustc --version`, `npm --version`, `go version`, `java -version`, etc.).
+
+`cargo`, which `mise` and `rustup` install with `rust`, inherits `rust`'s version when not listed separately. A tool with no version found is left out. Reruns when a marker, `uv.lock`, or a version file changes, and every 10 minutes while read.
 
 | Field | Value |
 |---|---|
-| `langs` | the languages, in the table's order |
-| `list` | each tool: `name`, `lang`, `parent` (the language's first tool, for the others), `version`, `minor` (major.minor), `major`, `via` (`mise` or `path`) |
-| `versions` | `{tool: version}` |
+| `all` | `{tool: {lang, via, parent?, version, latest?, outdated?, eol?, eol_past?, eol_soon?, cve?}}` — merges detected tools with freshness metadata when enabled; `version`, `latest`, and `outdated` all share `{full, major, minor, patch}` (`major`, `minor`, `patch` are ints). Absent when no tools are detected. |
+| `count` | `{total}` when freshness is disabled; `{total, outdated, eol, eol_soon, cve}` when freshness is enabled (`eol` counts `eol_past == true`, `eol_soon` counts `eol_soon == true`, `cve` sums `cve`). |
+| `languages.detected` | marker languages detected in the project, in the table's order |
+| `languages.dominant` | top language name from `languages.share` (`tools.sources.share`), or absent if no recognized source files |
+| `languages.extras` | secondary languages with `share >= 0.05`, descending by share (excluding `dominant`) |
+| `languages.share` | `{lang: fraction}` (`0.0..=1.0`, rounded to 3 decimals) by tracked file count in the nearest git repository (`tools.sources.share`, local-only; docs and config/lockfiles skipped) |
+
+`tools.sources.share` runs inside git repositories (watching `.git/index`, polled daily) with no network calls.
+
+`tools.sources.freshness` is **disabled by default** because it queries `endoflife.date` and `api.osv.dev` over HTTPS. Enable it in your config:
+
+```toml
+[daemon.providers.tools.sources.freshness]
+enabled = true
+```
+
+Per-tool API misses or non-2xx responses omit only the missing metadata (`cve`, `eol`, `latest`) without failing the rest of the Source. `eol_soon` defaults to warning within 180 days (~6 months) of a tool's EOL date; override the threshold with `var.eol_warn_days` under `[client.providers.tools]`.
 
 `tools.prompt` is the one to put in a prompt. It shows one of the styles under `tools.style`, the emoji style with
 major.minor versions by default. `comb get tools.style` shows every style at once:
@@ -370,13 +394,56 @@ var.colour = "{{ {'rust': '#ffb380', 'node': '#9fdf8a'} }}"
 ```
 
 Every style is one macro, `tools:macro.show`, for a style of your own:
-`{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'colour', 'minor', glyph, colour, emoji) or none }}`.
+`{% from 'tools:macro.show' import show %}{{ show(tools.all, 'colour', 'minor', glyph, colour, emoji) or none }}`.
 
 ```shell-session
 $ comb g tools.prompt
 🦀 1.95
 $ comb g tools.style.label.minor website
 node 24.22 npm 11.19
+```
+
+### deps
+
+*(Opt-in, disabled by default)* Project dependency outdated & CVE aggregator for the nearest directory holding a
+supported manifest. Ships disabled (`enabled = false`) in `defaults/deps.toml` because checking registries and
+advisory databases makes network requests and can be slow. Enable it in `config.toml`:
+
+```toml
+[daemon.providers.deps]
+enabled = true
+```
+
+Each detected ecosystem runs only the native CLIs that are present on the daemon's `PATH`; missing tools or
+malformed output are skipped without failing the rest of the Source. Reruns when a lockfile changes (`Cargo.lock`,
+`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `go.sum`, `Gemfile.lock`, `composer.lock`) and daily
+while read.
+
+| Ecosystem | Manifest(s) | Outdated tool | CVE / audit tool |
+|---|---|---|---|
+| `cargo` | `Cargo.toml` | `cargo-outdated` (`cargo outdated --root-deps-only --format json`) | `cargo-audit` (`cargo audit --json`) |
+| `npm` | `package.json` | `npm` (`npm outdated --json`) | `npm` (`npm audit --json`) |
+| `python` | `pyproject.toml`, `requirements.txt` | `pip` (`pip list --outdated --format=json`) | `pip-audit` (`pip-audit --format=json`) |
+| `go` | `go.mod` | `go` (`go list -u -m all`) | `govulncheck` (`govulncheck -json ./...`) |
+| `ruby` | `Gemfile` | `bundle` (`bundle outdated --parseable`) | `bundle-audit` (`bundle-audit check --format json`) |
+| `php` | `composer.json` | `composer` (`composer outdated --direct --format=json`) | `composer` (`composer audit --format=json`) |
+
+| Field | Value |
+|---|---|
+| `all` | `{ecosystem: {outdated?: {count, packages: [{name, current, latest}]}, cve?: count}}` — every detected ecosystem appears as a key (with `{}` if neither tool is on `PATH`) |
+| `count` | `{ecosystems, outdated, cve}` — totals across all detected/checked ecosystems (`count.ecosystems == all \| length`) |
+| `prompt` | compact prompt segment (e.g. `📦 3 outdated · 1 CVE`), omitting zero parts and absent when both `count.outdated` and `count.cve` are `0` |
+
+```shell-session
+$ comb g.j deps
+{
+  "all": {
+    "cargo": { "outdated": { "count": 1, "packages": [...] }, "cve": 0 },
+    "npm":   { "outdated": { "count": 2, "packages": [...] }, "cve": 1 }
+  },
+  "count": { "ecosystems": 2, "outdated": 3, "cve": 1 },
+  "prompt": "📦 3 outdated · 1 CVE"
+}
 ```
 
 ### asdf

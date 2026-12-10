@@ -1,0 +1,13 @@
+# ~/.config/beachcomber/conf.d/dev-server.toml
+schema.version = 2
+
+# No Source: these are client templates, run in your shell on every read. A port and a process
+# name are checked as they are now; nothing is cached.
+[client.providers.dev.template]
+# Something accepts connections on the port.
+listening = "{{ (env.DEV_PORT or 3000) | listening is defined }}"
+# A process whose command line matches, even if it is not listening yet. `full=true` matches the
+# whole command line, so the pattern is a regex searched in it, not a glob on the name.
+running = "{{ (env.DEV_PROC or 'vite') | pgrep(full=true, regex=true) is defined }}"
+# ▲ when it answers, a spinner while it starts, nothing when it is not there.
+line = "{{ '▲ localhost:' ~ (env.DEV_PORT or 3000) if dev.listening else (_.spinner('⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', '100ms') ~ ' ' ~ (env.DEV_PROC or 'vite') ~ ' starting…' if dev.running) }}"

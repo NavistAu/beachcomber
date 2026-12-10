@@ -1,0 +1,20 @@
+{
+  "method": "GET",
+  "url": "https://api.n2yo.com/rest/v1/satellite/visualpasses/25544/51.4769/-0.0005/0/10/300/&apiKey=TESTKEY",
+  "headers": [],
+  "request_body": null,
+  "status": 200,
+  "body": {
+    "info": {"satid": 25544, "satname": "SPACE STATION", "transactionscount": 1, "passescount": 2},
+    "passes": [
+      {"startAz": 322.5, "startAzCompass": "NW", "startEl": 12.4, "startUTC": 1765201520,
+       "maxAz": 24.1, "maxAzCompass": "NNE", "maxEl": 58.7, "maxUTC": 1765201700,
+       "endAz": 112.0, "endAzCompass": "ESE", "endEl": 10.1, "endUTC": 1765201880,
+       "mag": -3.1, "duration": 360},
+      {"startAz": 301.0, "startAzCompass": "WNW", "startEl": 10.2, "startUTC": 1765287900,
+       "maxAz": 20.0, "maxAzCompass": "NNE", "maxEl": 31.2, "maxUTC": 1765288060,
+       "endAz": 105.0, "endAzCompass": "ESE", "endEl": 10.0, "endUTC": 1765288220,
+       "mag": -2.4, "duration": 320}
+    ]
+  }
+}

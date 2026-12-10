@@ -1,0 +1,8 @@
+{
+  "method": "GET",
+  "url": "http://homeassistant.local:8123/api/states",
+  "headers": ["authorization", "content-type"],
+  "request_body": null,
+  "status": 401,
+  "body": "401: Unauthorized"
+}

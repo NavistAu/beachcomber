@@ -1,0 +1,10 @@
+#!/bin/sh
+# .git/hooks/pre-push: no pushes to main inside a freeze window.
+while read -r _ _ remote_ref _; do
+  [ "$remote_ref" = refs/heads/main ] || continue
+  frozen=$(comb --strict get freeze.frozen) || { echo "Can't read the freeze calendar: comb get -v freeze" >&2; exit 1; }
+  if [ "$frozen" = true ]; then
+    echo "Deploy freeze: $(comb get freeze.reason). Not pushing to main." >&2
+    exit 1
+  fi
+done

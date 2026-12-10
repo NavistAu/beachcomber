@@ -1,0 +1,12 @@
+#!/bin/sh
+# Prints what `ccusage daily --json` prints: today's cost and tokens come from $RECIPE_TMP/today ("cost tokens"),
+# so a test can have the day move on. Its last entry is dated today, like the real thing's.
+read cost tokens < "$RECIPE_TMP/today" 2>/dev/null || { cost=5.00; tokens=1200000; }
+today=$(date +%F)
+[ -e "$RECIPE_TMP/new-day" ] && today=2020-01-02   # the day has not started yet
+cat <<JSON
+{"daily":[
+  {"date":"2020-01-01","inputTokens":9000,"outputTokens":41000,"cacheCreationTokens":100000,"cacheReadTokens":750000,"totalTokens":900000,"totalCost":4.1,"modelsUsed":["claude-opus-4-5"]},
+  {"date":"$today","inputTokens":12000,"outputTokens":60000,"cacheCreationTokens":128000,"cacheReadTokens":1000000,"totalTokens":$tokens,"totalCost":$cost,"modelsUsed":["claude-opus-4-5"]}
+],"totals":{"totalTokens":2100000,"totalCost":9.1}}
+JSON

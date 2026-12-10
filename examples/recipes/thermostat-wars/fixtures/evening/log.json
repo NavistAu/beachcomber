@@ -1,0 +1,8 @@
+{
+  "method": "GET",
+  "url": "http://homeassistant.local:8123/api/logbook?entity=climate.office",
+  "headers": ["authorization"],
+  "request_body": null,
+  "status": 200,
+  "body": [{"when": "2025-12-08T08:02:11.000000+00:00", "name": "Office", "state": "heat", "entity_id": "climate.office", "context_user_id": "u-1111"}, {"when": "2025-12-08T10:41:50.000000+00:00", "name": "Office", "state": "heat", "entity_id": "climate.office", "context_user_id": "u-2222"}, {"when": "2025-12-08T15:20:03.000000+00:00", "name": "Office", "state": "heat", "entity_id": "climate.office", "context_user_id": "u-1111"}]
+}

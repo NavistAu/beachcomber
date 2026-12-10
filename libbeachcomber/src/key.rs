@@ -396,11 +396,13 @@ pub enum Facet {
     History,
     /// `<p>:cache` (or `<p>:<layer>:cache`): cache metadata/policy.
     Cache,
+    /// `<p>:stats` (or `<p>:comb:source:stats`, `<p>:eval:memo:stats`): run timings. Read-only.
+    Stats,
 }
 
 impl Facet {
     /// Every facet variant.
-    pub const ALL: [Facet; 19] = [
+    pub const ALL: [Facet; 20] = [
         Facet::Final,
         Facet::FinalPut,
         Facet::FinalPersist,
@@ -420,10 +422,11 @@ impl Facet {
         Facet::Macro,
         Facet::History,
         Facet::Cache,
+        Facet::Stats,
     ];
 
     /// What every refusal of a facet name says the facets are.
-    pub const LIST: &'static str = "a facet is final, eval, comb, template, macro, memo, memo:persist, put, persist, source, source:persist, history or cache (or a chained layer like comb:put:persist, final:put:persist, template:put:persist, eval:live)";
+    pub const LIST: &'static str = "a facet is final, eval, comb, template, macro, memo, memo:persist, put, persist, source, source:persist, history, cache or stats (or a chained layer like comb:put:persist, final:put:persist, template:put:persist, eval:live)";
 
     /// The short name a key writes after the provider colon.
     pub fn name(self) -> &'static str {
@@ -447,6 +450,7 @@ impl Facet {
             Facet::Macro => "macro",
             Facet::History => "history",
             Facet::Cache => "cache",
+            Facet::Stats => "stats",
         }
     }
 
@@ -486,7 +490,11 @@ impl Facet {
             "template:put:persist" | "template:persist" => Some(Facet::TemplatePersist),
             "template:config" => Some(Facet::TemplateConfig),
             "macro" => Some(Facet::Macro),
+            "stats" | "comb:source:stats" | "eval:memo:stats" => Some(Facet::Stats),
             "history"
+            | "stats:history"
+            | "comb:source:stats:history"
+            | "eval:memo:stats:history"
             | "final:put:persist:history"
             | "final:persist:history"
             | "comb:source:history"
@@ -545,6 +553,27 @@ pub fn split_history_layer(head: &str) -> Option<(&str, Option<Facet>)> {
         _ => return None,
     };
     Some((base, Some(layer)))
+}
+
+/// If `head` is one of the three `:stats` heads (`<p>:stats`,
+/// `<p>:comb:source:stats`, `<p>:eval:memo:stats`), optionally followed by
+/// `:history`, return `(base, layer, history)`: `layer` is `None` for the bare
+/// head, `Some(Source)` or `Some(Memo)` otherwise.
+pub fn split_stats_layer(head: &str) -> Option<(&str, Option<Facet>, bool)> {
+    let (base, rest) = head.split_once(':')?;
+    if base.is_empty() {
+        return None;
+    }
+    let (rest, history) = rest
+        .strip_suffix(":history")
+        .map_or((rest, false), |r| (r, true));
+    let layer = match rest {
+        "stats" => None,
+        "comb:source:stats" => Some(Facet::Source),
+        "eval:memo:stats" => Some(Facet::Memo),
+        _ => return None,
+    };
+    Some((base, layer, history))
 }
 
 /// If `head` ends with a `:cache` suffix, return `(base, target_layer)` where
@@ -799,6 +828,62 @@ mod tests {
             "", "a:b", "a.b", "a[b", "a]b", "a*b", "*", "/x", "~x", "<x>",
         ] {
             assert!(name_error(bad).is_some(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn stats_heads_are_exactly_three_plus_their_history() {
+        for ok in ["stats", "comb:source:stats", "eval:memo:stats"] {
+            assert_eq!(Facet::from_name(ok), Some(Facet::Stats), "{ok}");
+        }
+        for ok in [
+            "stats:history",
+            "comb:source:stats:history",
+            "eval:memo:stats:history",
+        ] {
+            assert_eq!(Facet::from_name(ok), Some(Facet::History), "{ok}");
+        }
+        for bad in [
+            "source:stats",
+            "memo:stats",
+            "persist:stats",
+            "comb:source:persist:stats",
+            "stats:cache",
+            "cache:stats",
+            "stats:stats",
+            "comb:stats",
+        ] {
+            assert_eq!(Facet::from_name(bad), None, "{bad}");
+        }
+        assert_eq!(Facet::Stats.name(), "stats");
+        assert_eq!(Facet::ALL.len(), 20);
+        assert!(Facet::LIST.contains("stats"));
+    }
+
+    #[test]
+    fn split_stats_layer_routes_the_stats_heads() {
+        assert_eq!(split_stats_layer("p:stats"), Some(("p", None, false)));
+        assert_eq!(
+            split_stats_layer("p:comb:source:stats"),
+            Some(("p", Some(Facet::Source), false))
+        );
+        assert_eq!(
+            split_stats_layer("p:eval:memo:stats:history"),
+            Some(("p", Some(Facet::Memo), true))
+        );
+        assert_eq!(
+            split_stats_layer("p:stats:history"),
+            Some(("p", None, true))
+        );
+        assert_eq!(split_stats_layer("p:cache"), None);
+        assert_eq!(split_stats_layer("p:comb:source:history"), None);
+        assert_eq!(split_stats_layer("p"), None);
+        for head in [
+            "p:stats:history",
+            "p:comb:source:stats:history",
+            "p:eval:memo:stats:history",
+        ] {
+            assert_eq!(split_history_layer(head), None, "{head}");
         }
     }
 

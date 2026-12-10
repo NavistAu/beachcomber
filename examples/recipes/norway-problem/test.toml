@@ -1,0 +1,13 @@
+[[step]]
+sh = "printf '[GB, NO, SE]\\n' > \"$HOME/countries.yml\""
+
+[[step]]
+comb = ["get", "norway.comb", "-f", "json"]
+contains = ["\"NO\""]
+
+[[step]]
+comb = ["get", "norway.report"]
+stdout = """comb    ["GB", "NO", "SE"]
+PyYAML  ['GB', False, 'SE']
+
+Norway is False to PyYAML."""

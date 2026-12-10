@@ -98,6 +98,8 @@ pub struct Node {
     chain: Vec<Row>,
     /// The lines that are the node's own, not one row's.
     log: Vec<LogLine>,
+    /// What rendering this leaf here took, whole milliseconds.
+    render_ms: Option<u32>,
     children: BTreeMap<String, Node>,
 }
 
@@ -247,12 +249,14 @@ fn define(node: &mut Node, provider: &str, defs: &Defs, seen: &mut BTreeMap<Stri
 /// The metadata of one key's read: what the read itself knew (`age_ms`, the
 /// oldest input it used, and its log lines), with what the daemon says of the
 /// records behind it.
+#[allow(clippy::too_many_arguments)] // one read's facts, passed as the caller holds them
 pub fn metadata(
     session: &mut Session,
     key: &str,
     path: Option<&str>,
     age_ms: Option<u128>,
     log: Vec<LogLine>,
+    renders: &[(String, u32)],
     count: u8,
     defs: Option<&Defs>,
 ) -> Node {
@@ -275,6 +279,14 @@ pub fn metadata(
         root.own.insert("age_ms".into(), (age as u64).into());
     }
     attach(&mut root, key, log, &home);
+    let base = address_of(key);
+    for (leaf, ms) in renders {
+        if let Some(node) =
+            relative(&base, &address_of(leaf)).and_then(|at| node_at(&mut root, &at))
+        {
+            node.render_ms = Some(*ms);
+        }
+    }
     root
 }
 
@@ -752,6 +764,7 @@ fn field_row(key: &str, node: &Node, value: Option<&Value>, drawing: &Drawing<'_
         value: value.cloned().unwrap_or(Value::Null),
         age_ms,
         kind: Some(RowKind::Rendered),
+        run_ms: node.render_ms,
         ..CacheRow::default()
     };
     let Some(record) = node.chain.iter().find(|r| r.answered).map(|r| &r.record) else {
@@ -798,6 +811,9 @@ fn field_row(key: &str, node: &Node, value: Option<&Value>, drawing: &Drawing<'_
                 row.polls_elapsed = status.polls_elapsed;
                 row.next_poll_in_secs = status.next_poll_in_secs;
                 row.failure = status.failure.clone();
+                row.run_ms = status.run_ms;
+                row.p95_ms = status.p95_ms;
+                row.slow = status.slow;
             }
             row
         }
@@ -1101,5 +1117,64 @@ mod tests {
              sensor.level  source(state)         > 87   ~     0.1s\n\
              `- shadowed   :comb:source:persist  85     ~       5s\n"
         );
+    }
+
+    #[test]
+    fn get_verbose_shows_a_duration_column() {
+        let home = Home::literal(Some("/w"));
+        let stack = json!([
+            {"label": "source(head)", "path": null, "value": "main", "age_ms": 100, "answered": true}
+        ]);
+        let mut node = build(None, Some(&stack), 3, &home);
+        node.own.insert("age_ms".into(), 100.into());
+        let status = CacheRow {
+            provider: "git".into(),
+            source: "source(head)".into(),
+            field: "branch".into(),
+            run_ms: Some(42),
+            ..CacheRow::default()
+        };
+        let text = human(
+            &[Read {
+                key: "git.branch",
+                node: &node,
+                value: Some(&json!("main")),
+            }],
+            &Drawing {
+                dir: None,
+                count: 3,
+                ascii: true,
+                color: false,
+                width: None,
+                status: &[status],
+            },
+        );
+        assert!(text.lines().next().unwrap().contains("RUN"), "{text}");
+        assert!(text.contains("42ms"), "{text}");
+    }
+
+    #[test]
+    fn a_plain_template_leaf_shows_its_render_time_at_v() {
+        let node = Node {
+            render_ms: Some(3),
+            ..Node::default()
+        };
+        let text = human(
+            &[Read {
+                key: "p.f",
+                node: &node,
+                value: Some(&json!("v")),
+            }],
+            &Drawing {
+                dir: None,
+                count: 1,
+                ascii: true,
+                color: false,
+                width: None,
+                status: &[],
+            },
+        );
+        assert!(text.lines().next().unwrap().contains("RUN"), "{text}");
+        assert!(text.contains("3ms"), "{text}");
     }
 }

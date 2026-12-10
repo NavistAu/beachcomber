@@ -1,0 +1,36 @@
+[[step]]
+sh = "mkdir -p src/deep node_modules && echo '{\"name\":\"shop\",\"version\":\"1.4.0\"}' > package.json"
+
+[[step]]
+comb = ["get", "nodemass.line"]
+cwd = "src/deep"
+stdout = "\ue71e shop 1.4.0  1.0G of node_modules, a black hole 3.2 am across"
+
+[[step]]
+comb = ["get", "nodemass.diameter_am"]
+cwd = "src/deep"
+contains = ["3.189"]
+
+[[step]]
+sh = "echo '{\"name\":\"shop\",\"version\":\"1.5.0\"}' > package.json"
+
+[[step]]
+comb = ["get", "nodemass.version"]
+within = "10s"
+cwd = "src/deep"
+stdout = "1.5.0"
+
+[[step]]
+comb = ["get", "nodemass.line"]
+cwd = ".."
+stdout = ""
+
+# No node_modules yet: du fails, and the answer is zero rather than an error.
+[[step]]
+sh = "rmdir node_modules && echo '{\"name\":\"shop\",\"version\":\"1.6.0\"}' > package.json"
+
+[[step]]
+comb = ["get", "nodemass.line"]
+within = "10s"
+cwd = "src/deep"
+contains = ["shop 1.6.0", "0B of node_modules"]

@@ -1,0 +1,47 @@
+---
+title: The Norway problem
+description: One YAML file of country codes, read by comb and by PyYAML, which disagree about Norway.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/norway-problem/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/norway-problem/usage.sh';
+
+# The Norway problem
+
+```
+comb    ["GB", "NO", "SE"]
+PyYAML  ['GB', False, 'SE']
+
+Norway is False to PyYAML.
+```
+
+The file is `[GB, NO, SE]`: Great Britain, Norway, Sweden. YAML 1.1 reads an unquoted `NO` as the boolean false, and
+PyYAML still follows 1.1, so Norway vanishes from its list. comb parses YAML 1.2, where `NO` stays text. The recipe reads
+the one file both ways, so you can see which of your tools has the problem.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/norway-problem.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="any shell">{usage}</CodeBlock>
+
+## How it works
+
+- `data` reads `~/countries.yml` with [`read`](../reference/template-library.md#files-and-parsing) and parses it
+  with [`fromyaml`](../reference/template-library.md#files-and-parsing), which is a YAML 1.2 parser: `NO` is the string
+  `"NO"`.
+- Beside it, [`_.exec()`](../reference/template-library.md#files-and-parsing) runs `python3` with PyYAML on the same
+  file and keeps what it prints. PyYAML's 1.1 resolver turns `NO` into `False`. (The test puts a `python3` that prints
+  PyYAML's real answer first on the `PATH`, so it needs no Python installed.)
+- `return` is [`watch()`](../concepts/keeping-a-source-current.md) on the file, so editing it updates both readings.
+- The `report` template is a client template: it joins the list with `tojson` and adds the last line only when the
+  Python side shows a `False`.
+
+## Shows
+
+- [`fromyaml`](../reference/template-library.md#files-and-parsing), one YAML 1.2 document as data
+- [`_.exec()`](../reference/template-library.md#files-and-parsing) beside it
+- [`watch()`](../concepts/keeping-a-source-current.md) on a file outside the project

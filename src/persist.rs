@@ -536,7 +536,7 @@ impl SqliteStoreCore {
 
     /// Run a write closure with automatic one-shot recovery ONLY on genuine
     /// SQLite corruption (`SQLITE_NOTADB` / `SQLITE_CORRUPT`).
-    fn with_write_conn<F>(&self, mut op: F)
+    fn with_write_conn<F>(&self, mut op: F) -> bool
     where
         F: FnMut(&mut rusqlite::Connection) -> Result<(), rusqlite::Error>,
     {
@@ -561,12 +561,13 @@ impl SqliteStoreCore {
             }
             Err(e) => Err(e),
         };
-        if let Err(e) = res {
+        if let Err(e) = &res {
             warn!(
                 "could not write persisted sqlite {}: {e}",
                 self.config.path.display()
             );
         }
+        res.is_ok()
     }
 
     fn load_overlays(&self) -> Vec<OverlayRow> {
@@ -721,6 +722,51 @@ impl SqliteStoreCore {
 
     fn write_record(&self, write: &RecordWrite, policy: Option<RetentionPolicy>, recorded_at: u64) {
         let policy = policy.unwrap_or_else(|| self.default_policy());
+        self.with_write_conn(|conn| {
+            let tx = conn.transaction()?;
+            if Self::insert_record(&tx, write, policy, recorded_at)? {
+                Self::enforce_max_rows(
+                    &tx,
+                    &write.layer,
+                    &write.key,
+                    write.path.as_deref().unwrap_or(""),
+                    &write.source_name,
+                    policy.max_rows,
+                )?;
+            }
+            tx.commit()
+        });
+    }
+
+    /// Write many records in one transaction, each as [`Self::write_record`]
+    /// would (dedupe, keep-latest pruning), pruning each series once at the
+    /// end under its last write's policy. Whether it committed.
+    fn write_batch(&self, writes: &[(RecordWrite, RetentionPolicy, u64)]) -> bool {
+        self.with_write_conn(|conn| {
+            let tx = conn.transaction()?;
+            let mut series = std::collections::HashMap::new();
+            for (write, policy, recorded_at) in writes {
+                if Self::insert_record(&tx, write, *policy, *recorded_at)? {
+                    let path = write.path.as_deref().unwrap_or("");
+                    let id = (&*write.layer, &*write.key, path, &*write.source_name);
+                    series.insert(id, policy.max_rows);
+                }
+            }
+            for ((layer, key, path, source_name), max_rows) in series {
+                Self::enforce_max_rows(&tx, layer, key, path, source_name, max_rows)?;
+            }
+            tx.commit()
+        })
+    }
+
+    /// Insert one record (and tombstone its `:persist` children), leaving
+    /// keep-latest pruning to the caller. False when `dedupe` skipped it.
+    fn insert_record(
+        tx: &rusqlite::Transaction<'_>,
+        write: &RecordWrite,
+        policy: RetentionPolicy,
+        recorded_at: u64,
+    ) -> Result<bool, rusqlite::Error> {
         let path_str = write.path.as_deref().unwrap_or("");
         let data_json = write
             .data
@@ -734,94 +780,78 @@ impl SqliteStoreCore {
         let recorded_i64 = i64::try_from(recorded_at).unwrap_or(i64::MAX);
         let retain_until = retain_until_ms(recorded_at, policy.max_age);
 
-        self.with_write_conn(|conn| {
-            let tx = conn.transaction()?;
-
-            // For `:persist`, writing a parent key tombstones any live child
-            // keys strictly below it at the same path — even if the parent's
-            // own value matches its previous row under `dedupe = true`.
-            if write.layer == "persist" {
-                Self::tombstone_persist_children(
-                    &tx,
-                    &write.key,
-                    path_str,
-                    recorded_i64,
-                    retain_until,
-                    write.schema,
-                    policy.max_rows,
-                )?;
-            }
-
-            if policy.dedupe {
-                struct LatestRow {
-                    data: Option<String>,
-                    meta: Option<String>,
-                    expires: Option<i64>,
-                    deleted: i64,
-                    schema: i64,
-                }
-                let latest: Option<LatestRow> = tx
-                    .query_row(
-                        "SELECT data, meta, expires, deleted, schema
-                         FROM records
-                         WHERE layer = ?1 AND key = ?2 AND path = ?3 AND source_name = ?4
-                         ORDER BY recorded_at DESC, id DESC
-                         LIMIT 1",
-                        rusqlite::params![write.layer, write.key, path_str, write.source_name],
-                        |row| {
-                            Ok(LatestRow {
-                                data: row.get(0)?,
-                                meta: row.get(1)?,
-                                expires: row.get(2)?,
-                                deleted: row.get(3)?,
-                                schema: row.get(4)?,
-                            })
-                        },
-                    )
-                    .ok();
-
-                if let Some(prev) = latest
-                    && prev.deleted == 0
-                    && parse_opt_json(prev.data) == write.data
-                    && parse_opt_json(prev.meta) == write.meta
-                    && prev.expires == expires_i64
-                    && prev.schema == write.schema
-                {
-                    tx.commit()?;
-                    return Ok(());
-                }
-            }
-
-            tx.execute(
-                "INSERT INTO records
-                    (key, path, layer, source_name, data, meta, recorded_at, expires, retain_until, deleted, schema)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
-                rusqlite::params![
-                    write.key,
-                    path_str,
-                    write.layer,
-                    write.source_name,
-                    data_json,
-                    meta_json,
-                    recorded_i64,
-                    expires_i64,
-                    retain_until,
-                    write.schema,
-                ],
-            )?;
-
-            Self::enforce_max_rows(
-                &tx,
-                &write.layer,
+        // For `:persist`, writing a parent key tombstones any live child
+        // keys strictly below it at the same path — even if the parent's
+        // own value matches its previous row under `dedupe = true`.
+        if write.layer == "persist" {
+            Self::tombstone_persist_children(
+                tx,
                 &write.key,
                 path_str,
-                &write.source_name,
+                recorded_i64,
+                retain_until,
+                write.schema,
                 policy.max_rows,
             )?;
+        }
 
-            tx.commit()?;
-            Ok(())
-        });
+        if policy.dedupe {
+            struct LatestRow {
+                data: Option<String>,
+                meta: Option<String>,
+                expires: Option<i64>,
+                deleted: i64,
+                schema: i64,
+            }
+            let latest: Option<LatestRow> = tx
+                .query_row(
+                    "SELECT data, meta, expires, deleted, schema
+                     FROM records
+                     WHERE layer = ?1 AND key = ?2 AND path = ?3 AND source_name = ?4
+                     ORDER BY recorded_at DESC, id DESC
+                     LIMIT 1",
+                    rusqlite::params![write.layer, write.key, path_str, write.source_name],
+                    |row| {
+                        Ok(LatestRow {
+                            data: row.get(0)?,
+                            meta: row.get(1)?,
+                            expires: row.get(2)?,
+                            deleted: row.get(3)?,
+                            schema: row.get(4)?,
+                        })
+                    },
+                )
+                .ok();
+
+            if let Some(prev) = latest
+                && prev.deleted == 0
+                && parse_opt_json(prev.data) == write.data
+                && parse_opt_json(prev.meta) == write.meta
+                && prev.expires == expires_i64
+                && prev.schema == write.schema
+            {
+                return Ok(false);
+            }
+        }
+
+        tx.execute(
+            "INSERT INTO records
+                (key, path, layer, source_name, data, meta, recorded_at, expires, retain_until, deleted, schema)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
+            rusqlite::params![
+                write.key,
+                path_str,
+                write.layer,
+                write.source_name,
+                data_json,
+                meta_json,
+                recorded_i64,
+                expires_i64,
+                retain_until,
+                write.schema,
+            ],
+        )?;
+        Ok(true)
     }
 
     fn tombstone_persist_children(
@@ -1214,10 +1244,110 @@ impl SqliteStoreCore {
     }
 }
 
+/// Queued stats samples the writer holds at most; past it the oldest drop.
+pub const STATS_QUEUE_CAPACITY: usize = 4096;
+/// Queued samples that wake the writer before its interval.
+const STATS_BATCH: usize = 256;
+const STATS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+struct StatsQueued {
+    samples: std::collections::VecDeque<crate::stats::StatsSample>,
+    stop: bool,
+}
+
+/// The `:stats` history queue and its writer thread, apart from the per-store
+/// [`BgWriter`]: a run only takes `queued`'s lock to push; SQLite happens on
+/// whoever drains.
+struct StatsQueue {
+    queued: Mutex<StatsQueued>,
+    wake: std::sync::Condvar,
+    /// The buffer a drain swaps in for the queue, so neither side allocates;
+    /// its lock also serialises drains.
+    spare: Mutex<std::collections::VecDeque<crate::stats::StatsSample>>,
+    dropped: std::sync::atomic::AtomicU64,
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Default for StatsQueue {
+    fn default() -> Self {
+        let buffer = || std::collections::VecDeque::with_capacity(STATS_QUEUE_CAPACITY);
+        Self {
+            queued: Mutex::new(StatsQueued {
+                samples: buffer(),
+                stop: false,
+            }),
+            wake: std::sync::Condvar::new(),
+            spare: Mutex::new(buffer()),
+            dropped: std::sync::atomic::AtomicU64::new(0),
+            writer: Mutex::new(None),
+        }
+    }
+}
+
+impl StatsQueue {
+    fn lock(&self) -> std::sync::MutexGuard<'_, StatsQueued> {
+        self.queued.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn count_dropped(&self, n: usize) {
+        self.dropped
+            .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Block until a batch is due (256 queued, 5 s after the first sample
+    /// queued, or stop); an empty queue waits with no timeout. False once
+    /// stopped with nothing left.
+    fn wait_for_batch(&self) -> bool {
+        let mut q = self.lock();
+        while !q.stop && q.samples.is_empty() {
+            q = self.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+        }
+        let deadline = std::time::Instant::now() + STATS_INTERVAL;
+        while !q.stop && q.samples.len() < STATS_BATCH {
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            q = self
+                .wake
+                .wait_timeout(q, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        !(q.stop && q.samples.is_empty())
+    }
+}
+
+/// One sample as the row its series keeps: `{run_ms, slow, failed}`, a memo's
+/// without `failed`.
+fn stats_record(sample: &crate::stats::StatsSample) -> RecordWrite {
+    let id = &sample.series.id;
+    let mut data = serde_json::json!({"run_ms": sample.run_ms, "slow": sample.slow});
+    if id.layer != "memo:stats" {
+        data["failed"] = sample.failed.into();
+    }
+    RecordWrite {
+        key: id.key.to_string(),
+        path: id.path.as_deref().map(str::to_string),
+        layer: id.layer.to_string(),
+        source_name: id.source_name.to_string(),
+        data: Some(data),
+        meta: None,
+        expires: None,
+        schema: 1,
+    }
+}
+
 /// Unified manager over one or more named SQLite persistence stores.
 pub struct PersistManager {
     stores: BTreeMap<String, SqliteStore>,
     default_store: String,
+    stats: Arc<StatsQueue>,
+}
+
+impl Drop for PersistManager {
+    fn drop(&mut self) {
+        self.stop_stats_writer();
+    }
 }
 
 impl PersistManager {
@@ -1239,6 +1369,7 @@ impl PersistManager {
         let mgr = Self {
             stores: store_map,
             default_store: default_store.to_string(),
+            stats: Arc::default(),
         };
         if let Some(json_path) = legacy_puts_json {
             mgr.migrate_legacy_puts_json(json_path);
@@ -1537,6 +1668,125 @@ impl PersistManager {
     /// Names of all configured stores.
     pub fn store_names(&self) -> Vec<&str> {
         self.stores.keys().map(String::as_str).collect()
+    }
+
+    /// Queue one finished run's sample for the stats writer. Takes only the
+    /// queue's lock; a full queue drops its oldest sample and counts it.
+    pub fn push_stats(&self, sample: crate::stats::StatsSample) {
+        let mut q = self.stats.lock();
+        let oldest = if q.samples.len() >= STATS_QUEUE_CAPACITY {
+            q.samples.pop_front()
+        } else {
+            None
+        };
+        q.samples.push_back(sample);
+        // The first sample starts the writer's interval; the 256th ends it.
+        let due = matches!(q.samples.len(), 1 | STATS_BATCH);
+        drop(q);
+        if oldest.is_some() {
+            self.stats.count_dropped(1);
+        }
+        if due {
+            self.stats.wake.notify_one();
+        }
+    }
+
+    /// Samples lost: pushed onto a full queue, naming no configured store, or
+    /// in a batch whose transaction failed.
+    pub fn stats_dropped(&self) -> u64 {
+        self.stats
+            .dropped
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Start the stats writer thread (once; again after a stop). It holds the
+    /// manager weakly, so dropping the last `Arc` stops it.
+    pub fn start_stats_writer(self: &Arc<Self>) {
+        let mut writer = self.stats.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if writer.is_some() {
+            return;
+        }
+        self.stats.lock().stop = false;
+        let queue = Arc::clone(&self.stats);
+        let mgr = Arc::downgrade(self);
+        *writer = std::thread::Builder::new()
+            .name("persist-stats".into())
+            .spawn(move || {
+                while queue.wait_for_batch() {
+                    let Some(mgr) = mgr.upgrade() else { return };
+                    mgr.drain_stats();
+                }
+            })
+            .map_err(|e| warn!("stats writer not started: {e}"))
+            .ok();
+    }
+
+    /// Stop the stats writer: signal it, join it, and write what is still
+    /// queued. Idempotent; also run on drop.
+    pub fn stop_stats_writer(&self) {
+        self.stats.lock().stop = true;
+        self.stats.wake.notify_one();
+        let handle = self
+            .stats
+            .writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        // The writer may itself hold the last `Arc`, and so run this drop.
+        if let Some(h) = handle
+            && h.thread().id() != std::thread::current().id()
+        {
+            let _ = h.join();
+        }
+        self.drain_stats();
+    }
+
+    /// Write what is queued now, synchronously.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub fn flush_stats(&self) {
+        self.drain_stats();
+    }
+
+    /// Swap the queue out and write it: one transaction per store, each
+    /// sample's retention overlaid on its store's.
+    fn drain_stats(&self) {
+        let mut batch = self.stats.spare.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::swap(&mut *batch, &mut self.stats.lock().samples);
+        if batch.is_empty() {
+            return;
+        }
+        let mut by_store: BTreeMap<&str, Vec<(RecordWrite, RetentionPolicy, u64)>> =
+            BTreeMap::new();
+        let mut unknown: BTreeMap<Arc<str>, usize> = BTreeMap::new();
+        // Drained before any write, so a write that panics cannot leave these
+        // samples behind for the next drain to write again.
+        for sample in batch.drain(..) {
+            let set = &sample.settings;
+            let Some(store) = self.stores.get(&*set.store) else {
+                *unknown.entry(set.store.clone()).or_default() += 1;
+                continue;
+            };
+            let def = store.default_policy();
+            let policy = RetentionPolicy {
+                max_rows: set.max_rows.unwrap_or(def.max_rows),
+                max_age: set.max_age.unwrap_or(def.max_age),
+                dedupe: set.dedupe.unwrap_or(def.dedupe),
+            };
+            by_store.entry(&store.config().name).or_default().push((
+                stats_record(&sample),
+                policy,
+                sample.at_ms,
+            ));
+        }
+        for (store, n) in unknown {
+            warn!("{n} stats samples for unknown persistence store `{store}` dropped");
+            self.stats.count_dropped(n);
+        }
+        for (name, writes) in by_store {
+            if !self.stores[name].core.write_batch(&writes) {
+                self.stats.count_dropped(writes.len());
+            }
+        }
     }
 
     /// Write a `deleted = 1` tombstone across every configured store for
@@ -2791,5 +3041,220 @@ mod tests {
 
         let fields = mgr.discover_source_fields(Some("history"), "alpha", "whole");
         assert_eq!(fields, vec!["cpu".to_string(), "mem".to_string()]);
+    }
+
+    fn stats_mgr(dir: &tempfile::TempDir) -> Arc<PersistManager> {
+        let stores = stores_map(vec![test_store_cfg(
+            "stats",
+            dir.path().join("stats.db"),
+            2000,
+            MaxAge::Unlimited,
+            false,
+        )]);
+        Arc::new(PersistManager::open(&stores, "stats", None))
+    }
+
+    fn source_series() -> Arc<crate::stats::Series> {
+        Arc::new(crate::stats::Series {
+            id: crate::stats::SeriesId {
+                layer: "stats",
+                key: "p.s".into(),
+                path: Some("/r".into()),
+                source_name: "s".into(),
+            },
+            stats: crate::stats::Stats::new(),
+        })
+    }
+
+    fn stats_sample(
+        series: &Arc<crate::stats::Series>,
+        settings: &Arc<crate::stats::StatsSettings>,
+        n: u32,
+    ) -> crate::stats::StatsSample {
+        crate::stats::StatsSample {
+            at_ms: 1_000 + u64::from(n),
+            series: Arc::clone(series),
+            run_ms: n,
+            slow: n % 2 == 1,
+            failed: n.is_multiple_of(3),
+            settings: Arc::clone(settings),
+        }
+    }
+
+    fn stats_rows(mgr: &PersistManager, layer: &str, key: &str) -> Vec<HistorySample> {
+        mgr.query_history(&HistoryQuery {
+            key: key.into(),
+            path: Some("/r".into()),
+            layer: Some(layer.into()),
+            source_name: None,
+            store: Some("stats".into()),
+            limit: 10_000,
+            since_ms: None,
+            until_ms: None,
+        })
+    }
+
+    #[test]
+    fn stats_samples_reach_their_store_in_one_batch() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mgr = stats_mgr(&dir);
+        let (series, settings) = (source_series(), Arc::default());
+        for n in 1..=3 {
+            mgr.push_stats(stats_sample(&series, &settings, n));
+        }
+        mgr.flush_stats();
+        let rows = stats_rows(&mgr, "stats", "p.s");
+        assert_eq!(
+            rows,
+            (1..=3u32)
+                .rev()
+                .map(|n| HistorySample {
+                    at: 1_000 + u64::from(n),
+                    value: serde_json::json!({"run_ms": n, "slow": n % 2 == 1, "failed": n.is_multiple_of(3)}),
+                })
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(mgr.stats_dropped(), 0);
+    }
+
+    #[test]
+    fn a_memo_sample_has_no_failed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mgr = stats_mgr(&dir);
+        let series = Arc::new(crate::stats::Series {
+            id: crate::stats::SeriesId {
+                layer: "memo:stats",
+                key: "p.f".into(),
+                path: Some("/r".into()),
+                source_name: "".into(),
+            },
+            stats: crate::stats::Stats::new(),
+        });
+        mgr.push_stats(stats_sample(&series, &Arc::default(), 7));
+        mgr.flush_stats();
+        let rows = stats_rows(&mgr, "memo:stats", "p.f");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].value,
+            serde_json::json!({"run_ms": 7, "slow": true})
+        );
+    }
+
+    #[test]
+    fn a_full_queue_drops_the_oldest_and_counts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mgr = stats_mgr(&dir);
+        let series = source_series();
+        let settings = Arc::new(crate::stats::StatsSettings {
+            max_rows: Some(10_000),
+            ..Default::default()
+        });
+        let total = u32::try_from(STATS_QUEUE_CAPACITY).unwrap() + 5;
+        for n in 1..=total {
+            mgr.push_stats(stats_sample(&series, &settings, n));
+        }
+        assert_eq!(mgr.stats_dropped(), 5);
+        mgr.flush_stats();
+        let rows = stats_rows(&mgr, "stats", "p.s");
+        assert_eq!(rows.len(), STATS_QUEUE_CAPACITY);
+        assert_eq!(rows[0].value["run_ms"], total);
+        assert_eq!(
+            rows[STATS_QUEUE_CAPACITY - 1].value["run_ms"],
+            6,
+            "1..=5 dropped"
+        );
+        assert_eq!(mgr.stats_dropped(), 5);
+    }
+
+    #[test]
+    fn stats_a_store_that_is_not_configured_counts_as_dropped() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mgr = stats_mgr(&dir);
+        let settings = Arc::new(crate::stats::StatsSettings {
+            store: "nope".into(),
+            ..Default::default()
+        });
+        mgr.push_stats(stats_sample(&source_series(), &settings, 1));
+        mgr.push_stats(stats_sample(&source_series(), &settings, 3));
+        mgr.push_stats(stats_sample(&source_series(), &Arc::default(), 2));
+        mgr.flush_stats();
+        assert_eq!(mgr.stats_dropped(), 2);
+        assert!(
+            mgr.stats.spare.lock().unwrap().is_empty(),
+            "the batch is spent"
+        );
+        assert_eq!(stats_rows(&mgr, "stats", "p.s").len(), 1);
+    }
+
+    #[test]
+    fn stop_drains_what_is_queued() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mgr = stats_mgr(&dir);
+        mgr.start_stats_writer();
+        let (series, settings) = (source_series(), Arc::default());
+        for n in 1..=10 {
+            mgr.push_stats(stats_sample(&series, &settings, n));
+        }
+        mgr.stop_stats_writer();
+        mgr.stop_stats_writer();
+        assert_eq!(stats_rows(&mgr, "stats", "p.s").len(), 10);
+        assert!(mgr.stats.writer.lock().unwrap().is_none(), "joined");
+    }
+
+    #[test]
+    fn stats_dropping_the_manager_drains_and_joins() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mgr = stats_mgr(&dir);
+        mgr.start_stats_writer();
+        let (series, settings) = (source_series(), Arc::default());
+        for n in 1..=4 {
+            mgr.push_stats(stats_sample(&series, &settings, n));
+        }
+        drop(mgr);
+        assert_eq!(stats_rows(&stats_mgr(&dir), "stats", "p.s").len(), 4);
+    }
+
+    #[test]
+    fn the_sample_retention_overrides_the_store_default() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mgr = stats_mgr(&dir);
+        let settings = Arc::new(crate::stats::StatsSettings {
+            max_rows: Some(2),
+            ..Default::default()
+        });
+        let series = source_series();
+        for n in 1..=5 {
+            mgr.push_stats(stats_sample(&series, &settings, n));
+        }
+        mgr.flush_stats();
+        let runs: Vec<_> = stats_rows(&mgr, "stats", "p.s")
+            .iter()
+            .map(|r| r.value["run_ms"].clone())
+            .collect();
+        assert_eq!(runs, vec![serde_json::json!(5), serde_json::json!(4)]);
+    }
+
+    #[test]
+    fn push_does_not_wait_for_a_held_writer() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mgr = stats_mgr(&dir);
+        mgr.start_stats_writer();
+        let held = mgr.stores["stats"].core.conn.lock().unwrap();
+        let pusher = {
+            let mgr = Arc::clone(&mgr);
+            std::thread::spawn(move || {
+                let (series, settings) = (source_series(), Arc::default());
+                let start = std::time::Instant::now();
+                for n in 1..=300 {
+                    mgr.push_stats(stats_sample(&series, &settings, n));
+                }
+                start.elapsed()
+            })
+        };
+        let took = pusher.join().unwrap();
+        drop(held);
+        assert!(took < std::time::Duration::from_millis(1000), "{took:?}");
+        mgr.stop_stats_writer();
+        assert_eq!(stats_rows(&mgr, "stats", "p.s").len(), 300);
     }
 }

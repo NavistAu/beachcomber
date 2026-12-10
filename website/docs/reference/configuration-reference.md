@@ -87,7 +87,8 @@ serving.
 | An edit to | Takes effect by |
 |---|---|
 | anything under `[daemon.providers]` or `[client.providers]` | reloading in place, within seconds; puts are untouched |
-| a bare `[daemon]` key, `[daemon.plugin]`, `[daemon.persist]`, or `[daemon.secrets]` | the daemon exiting; the next read starts one on the new settings. Ephemeral puts and the cache are lost; `:persist` entries reload from `[daemon.persist]` |
+| `[daemon.stats]` `slow_ms` and `history`, and a Source's `stats` `slow_ms` and `history` | reloading in place, as `[daemon.providers]` |
+| a bare `[daemon]` key, `[daemon.http]`, `[daemon.plugin]`, `[daemon.persist]`, `[daemon.secrets]`, or `[daemon.stats]` `store` and retention keys | the daemon exiting; the next read starts one on the new settings. Ephemeral puts and the cache are lost; `:persist` entries reload from `[daemon.persist]` |
 | the env file | `comb kill`; the next read starts a daemon that loads it |
 
 On an in-place reload, a Source whose `root`, `data` or `result` changed is evicted and runs on its next read; one whose
@@ -187,6 +188,25 @@ max_read_bytes = 8388608
 template_fuel = 1000000
 ```
 
+## `[daemon.http]`
+
+Default per-host pacing applied to outbound `_.url()` requests so Sources looping over multiple API calls do not burst an upstream service:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `rate` | rate string (`"2/s"`, `"30/m"`, `"60/h"`) or duration (`"250ms"`, `"1s"`) | unset (`0s`: no pacing) | Minimum interval between requests to the same `host[:port]`. Rates accept a positive finite number per `/s`, `/m`, or `/h` |
+| `jitter` | duration string (`"100ms"`, `"1s"`) | unset (`0s`: no jitter) | Maximum random jitter (`0..=jitter`) added to each scheduled per-host request slot |
+
+```toml
+[daemon.http]
+rate = "2/s"
+jitter = "100ms"
+```
+
+- Individual `_.url(..., rate=..., jitter=...)` calls override these defaults when set (passing `rate='0s'` or `jitter='0ms'` disables the corresponding default for that call).
+- Pacing is tracked per lowercased `host[:port]`, so requests to different hosts do not block each other.
+- Project files: a `.comb.toml` cannot set `[daemon.http]` (ignored with a warning).
+
 ## `[daemon.persist]` and `[daemon.persist.stores.<name>]`
 
 Persistence is backed exclusively by **bundled SQLite** (`rusqlite`, WAL mode, zero external runtime dependencies). On first startup, any legacy `~/.cache/beachcomber/puts.json` (or early-0.12 `persisted_puts` table) is automatically migrated into the `records` table of `persist.db`.
@@ -201,10 +221,12 @@ Top-level `[daemon.persist]` sets optional defaults inherited by `default` and c
 | `max_age` | duration (`ms`/`s`/`m`/`h`/`d`/`w`/`y`) or `"unlimited"` | unset (`default`/custom stores default to `"unlimited"`) | Optional age retention override for `default` and custom stores |
 | `dedupe` | bool | unset (`default`/custom stores default to `false`) | Optional deduplication override for `default` and custom stores |
 
-Named stores live under `[daemon.persist.stores.<name>]` and each accept `path`, `max_rows`, `max_age`, and `dedupe`. Two built-in stores are always defined unless overridden:
+Named stores live under `[daemon.persist.stores.<name>]` and each accept `path`, `max_rows`, `max_age`, and `dedupe`. Three built-in stores are always defined unless overridden:
 
 - **`default`** (`<cache_dir>/persist.db`, `max_rows = 1`, `max_age = "unlimited"`, `dedupe = false`): single-value KV store backing `comb persist` (unless `--store` is set) and warm-start `\| persist()`.
 - **`history`** (`<cache_dir>/history.db`, `max_rows = 1000`, `max_age = "7d"`, `dedupe = true`): rolling append store with its own independent defaults, used by shipped history-enabled Sources (such as `battery`) and available to any Source, memoised template, or `comb persist --store history`.
+
+- **`stats`** (`<cache_dir>/stats.db`, `max_rows = 2000`, `max_age = "7d"`, `dedupe = false`): the run times [`[daemon.stats]`](#daemonstats) keeps as history. It has its own file, so these writes do not contend with `history`; naming another store in `[daemon.stats] store` shares that store's database, by choice.
 
 Retention enforces both `max_rows` (when `> 0`) and `max_age` (when not `"unlimited"`), while **always preserving the single latest non-deleted row** per `(layer, key, path, source_name)` past `max_age` (unless expired by an explicit `--ttl`), so `:comb:source:persist` is never wiped for infrequently changing Sources.
 
@@ -224,6 +246,36 @@ dedupe = true
 ```
 
 Sources opt into persistence either per-field with `\| persist(store?, max_rows?, max_age?, dedupe?)` on `result.<field>`, or at the Source level via `persist = true | "<store>"` (or a `[daemon.providers.<p>.sources.<s>.persist]` table supporting `store`, `max_rows`, `max_age`, `dedupe`, `fields`, and `exclude`). Setting `persist = false` disables inherited persistence from `sources._`. Untrusted `.comb.toml` files cannot write to persist stores or call `_.sql("store:<name>", ...)`.
+
+## `[daemon.stats]`
+
+Run statistics: every Source run is timed into the [`:stats` facet](../concepts/facets.md#how-long-it-took-stats), a run longer than `slow_ms` logs one `WARN`, and, with `history` on, each run's time is kept as history.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `slow_ms` | duration string (`"500ms"`, `"1s"`) | `"1s"` | A run strictly longer than this counts as slow. A bare integer is refused; `"0s"` makes every run slow |
+| `history` | bool | `false` | Keep every run's time as history (`:comb:source:stats:history`). Off by default: the writer thread's SQLite work measurably slows a saturated run loop |
+| `store` | store name | `"stats"` | The [persist store](#daemonpersist-and-daemonpersiststoresname) the history is written to |
+| `max_rows`, `max_age`, `dedupe` | as a store's | the store's | Retention for stats samples, over the store's own |
+
+```toml
+[daemon.stats]
+slow_ms = "1s"
+history = true      # off by default
+store = "stats"
+max_age = "3d"
+
+[daemon.providers.heavy.sources.main.stats]
+slow_ms = "5s"      # this Source is known to be slow
+max_rows = 50000    # and is being watched, so keep more of it
+max_age = "30d"
+```
+
+- A Source overrides any key with a `stats` table of its own. Each key resolves on its own (unlike `persist`, whose nearest table wins whole): the Source's `stats`, over its provider's `sources._`, over `[daemon.providers._.sources._]`, over `[daemon.stats]`, over the store's defaults. A memo has no Source and uses `[daemon.stats]` alone.
+- `slow_ms` and `history` apply on a reload; `store` and the retention keys need a restart, as the stores they name do. A reload that changes `slow_ms` does not recount `slow`.
+- A slow run writes one `WARN` at the Source's origin, `Source 'p.s' took 6.1s (slow_ms 1s)`, through the repeating log: a Source that is always slow logs once and then counts (`(repeated 40 times)`).
+- Nothing on the run or read path touches SQLite. Samples queue in memory (up to 4096) and a writer thread flushes them every 5 s or 256 samples, in one transaction per store, and once more at shutdown. A full queue drops its oldest samples; drops and failed writes count in `stats_dropped` (`comb check daemon`).
+- Project files: a `.comb.toml` cannot set `[daemon.stats]` (ignored with a warning). A project Source's `stats` table takes `slow_ms` and `history` only (`store` and retention keys are refused with a warning), and its history is written only once the file is trusted.
 
 ## `[daemon.secrets]`
 
@@ -429,6 +481,7 @@ of `<p>`, and `[daemon.providers._.sources._]` to every Source of every provider
 | `result` | jinja line, or a table of them | yes | `data`, `_` | `result = "{{ data }}"` makes the whole value the provider's node; `result.<field> = "…"` declares fields one by one |
 | `return` | jinja line | no | `result`, `_` | The schedule: `result` piped through [decorators](#return-decorators) |
 | `enabled` | bool, or a table of `template` and `poll` | no (`true`) | `env`, `_` | `false` switches the Source off; `enabled.template` switches it by a polled check ([A Source's `enabled`](#a-sources-enabled)). On `_` only `enabled.poll` |
+| `stats` | table | no | | `slow_ms`, `history`, `store` and retention for this Source's run times, over [`[daemon.stats]`](#daemonstats) key by key |
 
 - Every line of a Source can call the engine's functions whatever its Sees column lists; that column is the names it
   reads. In a Source's lines `_.name` is the Source's name.

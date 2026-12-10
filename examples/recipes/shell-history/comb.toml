@@ -1,0 +1,21 @@
+# ~/.config/beachcomber/conf.d/shell-history.toml
+schema.version = 2
+
+# atuin's own database, opened read-only. Its timestamps are nanoseconds since the epoch; "today" starts at midnight UTC.
+[daemon.providers.shellstats.sources.totals]
+data = """{{ _.sql('sqlite://' ~ env.HOME ~ '/.local/share/atuin/history.db',
+  'SELECT count(*) AS n, coalesce(sum(exit <> 0), 0) AS failed FROM history WHERE timestamp >= ? AND deleted_at IS NULL',
+  [(_.now() - (_.now() % 86400)) * 1000000000]) }}"""
+result.count = "{{ data[0].n }}"
+result.failed = "{{ data[0].failed }}"
+return = "{{ result | poll('5m') }}"
+
+[daemon.providers.shellstats.sources.top]
+data = """{{ _.sql('sqlite://' ~ env.HOME ~ '/.local/share/atuin/history.db',
+  'SELECT command, count(*) AS n FROM history WHERE timestamp >= ? AND deleted_at IS NULL GROUP BY command ORDER BY n DESC, command LIMIT 1',
+  [(_.now() - (_.now() % 86400)) * 1000000000]) }}"""
+result.top = "{{ data[0].command }}"
+return = "{{ result | poll('5m') }}"
+
+[client.providers.shellstats]
+template.line = "⌨ {{ shellstats.count }} commands, {{ shellstats.top }} the favourite, {{ ((shellstats.failed * 100 / shellstats.count) | round | int) if shellstats.count else 0 }}% failed"

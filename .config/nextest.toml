@@ -79,5 +79,16 @@ path = "target/nextest/junit.xml"
 # that starts last runs on alone past the rest. These are the longest (each a
 # repository driven through many git commands).
 [[profile.default.overrides]]
-filter = 'test(/^shipped::git::/) + test(/^validity::/) + test(/^cli_ffi_equivalence::/) + test(/^provider_conformance::/)'
+filter = 'test(/^shipped::git::/) + test(/^validity::/) + test(/^cli_ffi_equivalence::/) + test(/^provider_conformance::/) + test(/^cli_shell_wrapper::/) + test(/^cli_get_verbose::/) + test(/^project_file::/)'
 priority = 100
+
+# ---------------------------------------------------------------------------
+# Recipes profile — `cargo xtask recipes`: the `recipes` binary, built with
+# `--features test-hooks`. Each recipe starts a daemon and walks its steps,
+# some sleeping through a real 1-2s ttl, so it gets more room than the suite.
+# ---------------------------------------------------------------------------
+[profile.recipes]
+default-filter = "binary(recipes)"
+global-timeout = "5m"
+fail-fast = false
+test-threads = "num-cpus"

@@ -44,6 +44,7 @@ Each item has a tier, and the tier says where it is available.
 | tier | reads | client | Source lines | provider lines, `return` decorators |
 |---|---|---|---|---|
 | pure | its arguments (and `_.os`, read once per process) | yes | yes | yes |
+| clock (`now`, `strftime`, `fromiso`, `ago`, `spinner`, `rand`, `choice`) | the render's clock, time zone or randomness | yes | yes, and in `enabled` checks | no |
 | io | files, the process table, sockets, the network's settings | yes | yes | no |
 | exec (`exec`, `execa`) | processes | when `exec` is allowed | yes | no |
 | memo | the template leaf being rendered | a template leaf; in `-f` and `comb eval` they pass their input through | no: a load error | no |
@@ -100,6 +101,41 @@ the clock of the run they render in, so a stored value is frozen until the next 
 
 `comb status`, `comb check` and every other place comb shows a duration use the same form, `duration` at its defaults:
 `2d3h`, `2h14m`, `1m18s`, `250ms`, `1s500ms`.
+
+### Numbers and chance
+
+An int is an integer value; `6.0` is a float. `rand` and `choice` read randomness, so they are clock items: on the
+client, in a Source's lines and in `enabled` checks, not on a provider's lines. `floor` and `ceil` are pure.
+
+| item | meaning |
+|---|---|
+| `_.rand()` | a float in `[0, 1)` |
+| `_.rand(lo, hi)` | both ints: an int in `[lo, hi]`, inclusive, so `_.rand(1, 6)` is a die. Either a float: a float in `[lo, hi)`. `lo == hi` is that value (`lo` for floats). The bounds are positional only. `lo` above `hi`, one bound alone, a bound that is not a number (`none` included), not finite, or an int beyond 64 bits is an error: `rand(): lo 5 is above hi 1`, `rand(): give no bounds or both`, `rand(): lo is not a number: "x"`, `rand(): lo is not finite`, `rand(): lo is out of range` |
+| `seq \| choice` | one member of a list (a lazy sequence is collected first), or one character of a string, each equally likely. Empty or absent is undefined; a map is an error, `choice(): not a list or a string` |
+| `n \| floor` | the greatest int `<= n`; an int passes through. A float that is NaN, infinite or outside 64 bits is an error, `floor(): out of range`; text is `floor(): not a number: "x"` |
+| `n \| ceil` | the least int `>= n`; otherwise as `floor` |
+
+**A draw that holds.** Under `cache()` a draw is stored as the leaf's memo, so `ttl()` says how long it holds and
+`comb refresh` draws again: a Magic 8-Ball.
+
+```toml
+[client.providers.eightball]
+template.reading = '''{{ ['It is certain', 'Outlook not so good', 'Ask again later', 'Signs point to yes']
+  | ttl('1h') | cache() | choice }}'''
+```
+
+- The memo hashes the list (the `cache()` input), so editing the answers draws afresh; the draw itself is the leaf's
+  value and is served for the hour.
+- `comb refresh eightball` drops the hash, so the next read draws again: a shake.
+- Terminals share the memo, so they agree. A memo is stored at the directory of the read that rendered it and serves
+  the directories below it, so terminals in unrelated directories each draw their own until one is stored above them.
+- Two cold reads at the same moment each draw; the later write becomes the memo, and the other terminal shows a draw
+  that is then replaced.
+- In `comb eval` and `-f`, `cache()` in the text passes through, so every render draws. Reading a field whose own
+  template caches still uses that leaf's memo.
+
+The draws are statistically fine for picking a status line. They are not cryptographic: never use them for a secret,
+a token or a password.
 
 ### Hashing and encoding
 
@@ -366,9 +402,13 @@ The series filters below accept either a list of numbers (`[87, 88, 90]`) or a l
 | `series \| delta` | `newest - oldest` across the series (absent when fewer than 2 numeric samples exist) |
 | `series \| rate(per='1h')` | linear slope `(newest - oldest) / elapsed_in_unit` over `{at, value}` samples (absent when `< 2` samples or `elapsed == 0`), ideal for `% / hr` battery drain and ETA |
 
-### Daemon-only functions (`_.secret`, `_.sql`)
+### Daemon-only functions (`_.url`, `_.secret`, `_.sql`)
 
 Available inside daemon Sources (and refused in untrusted `.comb.toml` files):
 
+- **`_.url(address, method='GET', headers={}, body=none, timeout='10s', strict=true, rate=none, jitter=none)`** — performs an HTTP(S) request (`GET`, `POST`, `PUT`, or `PATCH`; `body` requires a non-`GET` method) and returns the response body as UTF-8 text. Response size is capped by `[daemon.limits] max_http_bytes` (default `10 MiB`).
+  - `strict=false` — returns `undefined` instead of failing the render on network errors, non-2xx HTTP statuses, or non-UTF-8 bodies (invalid arguments such as bad URLs, methods, `rate=`, or `jitter=` still error).
+  - `rate` — optional per-host minimum request spacing, as a rate (`'2/s'`, `'30/m'`, `'60/h'`, `'0.5/s'`) or a duration (`'250ms'`, `'1s'`, `'0s'`). Falls back to `[daemon.http] rate` when omitted or `none`.
+  - `jitter` — optional maximum random jitter duration (`'100ms'`, `'150ms'`) added to each scheduled per-host slot (`0..=jitter`). Falls back to `[daemon.http] jitter` when omitted or `none`.
 - **`_.secret(name)`** — resolves a scoped secret from `[daemon.secrets]` for the calling `(provider, source)` (falling back to provider-wide `(provider, *)`). Returns a plain string for interpolation (e.g. `'Bearer ' ~ _.secret('token')` or passing a DSN to `_.sql`). Secrets are never stored in `:comb`/`:eval` caches, never exposed via `env.*` or `_.exec()` children, refused if they would leak into a Source's output, and scrubbed as `[REDACTED]` in error messages and logs.
 - **`_.sql(dsn, query, params=[], opts={})`** — runs a strictly read-only parameterized SQL query against `sqlite://`, `postgres://`, `mysql://` (including `mariadb://`), or **`"store:<name>"`** (a read-only alias resolving to the named `[daemon.persist.stores.<name>]` SQLite database) and returns a list of row objects keyed by column name. Uses `?` positional placeholders across all drivers (rewritten to `$1, $2, ...` for Postgres outside string literals and comments). `opts` accepts `timeout` (default `3s`, max `30s`) and `max_rows` (default `500`, max `5000`). Mutations (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`) are rejected by the database engine (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`, `BEGIN READ ONLY`, `START TRANSACTION READ ONLY`), and DSN credentials are redacted from errors.

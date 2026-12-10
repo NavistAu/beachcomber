@@ -194,6 +194,7 @@ pub fn run_get(
                         traced.oldest_input_ms,
                         traced.log,
                         traced.value.clone(),
+                        traced.renders,
                     ));
                 } else {
                     for line in &traced.log {
@@ -259,9 +260,17 @@ pub fn run_get(
         let defs = (verbose >= 2).then(|| super::verbose::Defs::of((daemon.config)()));
         let metas: Vec<Meta<'_>> = reads
             .into_iter()
-            .map(|(key, age, log, value)| {
-                let meta =
-                    super::verbose::metadata(session, key, path, age, log, verbose, defs.as_ref());
+            .map(|(key, age, log, value, renders)| {
+                let meta = super::verbose::metadata(
+                    session,
+                    key,
+                    path,
+                    age,
+                    log,
+                    &renders,
+                    verbose,
+                    defs.as_ref(),
+                );
                 (key, meta, value)
             })
             .collect();

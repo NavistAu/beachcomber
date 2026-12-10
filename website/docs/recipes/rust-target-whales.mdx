@@ -1,0 +1,50 @@
+---
+title: Rust target/, in blue whales
+description: How much your cargo target directory weighs, in blue whales, from any crate of the workspace.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/rust-target-whales/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/rust-target-whales/usage.sh';
+
+# Rust target/, in blue whales
+
+```
+0.3.1  3.2M t of target/, 21k blue whales 🐳
+```
+
+Count each byte as a kilogram and a blue whale as 150 tonnes. A modest `target/` of three gigabytes is then 21 thousand
+whales, which is about what it feels like to wait for `cargo clean`. The idea under it: the Source reruns when `target/`
+changes, so it recounts after a build and does nothing in between.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/rust-target-whales.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc">{usage}</CodeBlock>
+
+## How it works
+
+- `root` is [`_.lup('Cargo.lock')`](../reference/template-library.md#files-and-parsing). The lock file sits at the
+  workspace root, next to `target/`, so from inside any member crate the Source finds the root rather than the crate's
+  own `Cargo.toml`.
+- `data` reads the root `Cargo.toml` with [`fromtoml`](../reference/template-library.md#files-and-parsing) and picks
+  `package.version` out of it with `pluck`, then asks `du -sk target` for the size. A virtual workspace has no
+  `[package]`, so its version is empty.
+- `return` is `watch('target')`: a build touches `target/`, and the next read runs the Source again. There is no timer,
+  so a project nobody builds costs nothing. [`nearest`](../concepts/keeping-a-source-current.md) keeps a nested
+  workspace from borrowing its parent's numbers.
+- The `line` template turns tonnes and whales into `3.2M` and `21k` with
+  [`compact`](../reference/template-library.md#text-and-terminal).
+
+`CARGO_TARGET_DIR` is not honoured. The Source measures the `target/` beside `Cargo.lock`; if you build somewhere else,
+point `du` and `watch` at that path in the config.
+
+## Shows
+
+- [`_.lup()`](../reference/template-library.md#files-and-parsing) finding a workspace root
+- [`fromtoml`](../reference/template-library.md#files-and-parsing)
+- [`watch()`](../concepts/keeping-a-source-current.md) on a directory: a Source that runs after a build, not on a timer
+- [`compact`](../reference/template-library.md#text-and-terminal)

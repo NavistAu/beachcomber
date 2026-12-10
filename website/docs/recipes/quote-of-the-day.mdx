@@ -1,0 +1,41 @@
+---
+title: Quote of the day
+description: The smallest Source there is, a public API polled hourly. Start here.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/quote-of-the-day/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/quote-of-the-day/usage.sh';
+
+# Quote of the day
+
+```
+“Success is not the result of making money; making money is the result of success - and success is in direct proportion to our service.” — Earl Nightingale
+```
+
+A new terminal opens with a quote. It costs your shell nothing: the daemon fetched it once this hour, and every
+terminal reads the same copy. **Start here**: this is the smallest useful Source, and every other recipe builds on it.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/quote.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc">{usage}</CodeBlock>
+
+## How it works
+
+- `data` asks [`_.url()`](../custom-providers/from-an-http-api.md) for zenquotes.io's quote of the day, and
+  [`fromjson`](../reference/template-library.md#files-and-parsing) parses the answer, a list of one quote.
+- Each `result.<field>` line picks a field out of it; those become `quote.text` and `quote.author`.
+- `return` sets how the value is kept current: [`poll('1h')`](../concepts/keeping-a-source-current.md) runs it again
+  each hour while something reads it. A poll counts from when the Source started, not from midnight, so an hourly
+  poll picks up the new day's quote within the hour.
+
+## Shows
+
+- [`_.url()`](../custom-providers/from-an-http-api.md), a Source's request
+- [`fromjson`](../reference/template-library.md#files-and-parsing)
+- [`result.*` fields](../concepts/your-own-provider.md)
+- [`poll()`](../concepts/keeping-a-source-current.md)

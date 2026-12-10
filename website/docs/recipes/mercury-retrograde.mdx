@@ -1,0 +1,45 @@
+---
+title: Mercury Retrograde
+description: A pre-push hook that refuses to deploy while Mercury is in retrograde, with an override that expires.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/mercury-retrograde/comb.toml';
+import hook from '!!raw-loader!@site/../examples/recipes/mercury-retrograde/pre-push';
+
+# Mercury Retrograde
+
+```
+pre-push: Mercury is in retrograde. Push refused.
+          Override for ten minutes: comb put --global mercury.yolo true --ttl 10m
+```
+
+Your push is refused while Mercury is in retrograde. The astrology is not in question. The point is a hook that reads
+comb: it asks for one value, learns from the exit code whether there was an answer, and takes an override that lapses
+by itself, so nobody has to remember to turn it back off.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/mercury.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title=".git/hooks/pre-push">{hook}</CodeBlock>
+
+## How it works
+
+- The Source reads `mercuryretrogradeapi.com`, which answers `{"is_retrograde": false}`, and
+  [`poll('6h')`](../concepts/keeping-a-source-current.md) is plenty for a planet.
+- [`comb --strict get`](../reference/cli-commands.md) exits `1` when there is no value, where plain `get` prints
+  nothing and exits `0`. The hook treats that, and a daemon that cannot be reached (`2`), as "no word" and lets the push
+  through, because a hook that blocks you whenever the network is down gets deleted.
+- The override is a [`put`](../reference/cli-commands.md) with a ttl, `--global` so it holds in every repository: `mercury.yolo` is true for ten minutes. The put
+  lapses on its own. In case a lapsed one is still being served, the hook also reads `mercury:cache.yolo.age_ms` and the
+  ttl (`poll.interval`) from the [`:cache` facet](../concepts/facets.md) and treats an override older than its ttl as gone.
+
+## Shows
+
+- [A hook reading comb](../reference/cli-commands.md), with `--strict` exit codes
+- [`comb put --ttl`](../reference/cli-commands.md) as an override that lapses
+- [The `:cache` facet](../concepts/facets.md): `age_ms` and `poll.interval` on a put
+- [`failback()`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback)

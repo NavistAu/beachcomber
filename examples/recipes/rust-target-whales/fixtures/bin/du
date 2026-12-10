@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for `du -sk target`: 3 GiB, or whatever $RECIPE_TMP/kb says (a build changing the answer).
+[ -d target ] || { echo "du: target: No such file or directory" >&2; exit 1; }
+echo "$(cat "$RECIPE_TMP/kb" 2>/dev/null || echo 3145728)	target"

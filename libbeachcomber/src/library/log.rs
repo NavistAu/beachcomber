@@ -304,6 +304,14 @@ pub(super) fn add_fail(env: &mut Environment<'_>) {
     });
 }
 
+/// A WARN from `origin` outside any render, counted as a render's repeats
+/// are: what a daemon says of a Source's run.
+pub fn warn_at(origin: &str, msg: &str) {
+    let ctx = crate::engine::EngineCtx::default();
+    ctx.set_origin(Some(origin.to_string()));
+    crate::engine::with_ctx(Arc::new(ctx), || write(Level::Warn, msg));
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::{ctx_with, eval_in};

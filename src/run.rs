@@ -35,6 +35,7 @@ use libbeachcomber::protocol::{Level, LogLine};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tracing::{debug, warn};
 
 /// What a run's execution gave: the Source's result with the validity of its
@@ -681,6 +682,7 @@ impl Runs {
             done: false,
         };
         tokio::spawn(async move {
+            let started = std::time::Instant::now();
             let timeout = source.metadata().schedule.timeout;
             let entry = crate::query::Dir::keyed(settle.key.path.as_deref());
             let home = settle.registry.home().clone();
@@ -746,7 +748,7 @@ impl Runs {
                 Ok(Err(e)) => Err(Failure::plain(format!("panicked: {e}"))),
                 Err(_) => Err(Failure::plain(crate::scheduler::timed_out(timeout))),
             };
-            settle.finish(result);
+            settle.finish(result, started.elapsed());
         });
     }
 
@@ -760,7 +762,7 @@ impl Runs {
         registry: &Arc<ProviderRegistry>,
         cache: &Arc<Cache>,
         state: &Arc<State>,
-        result: Option<Ran>,
+        result: Option<(Ran, Duration)>,
     ) {
         let mut table = lock(&self.table);
         // The slot is this run's only while it is the one running there.
@@ -796,7 +798,7 @@ impl Runs {
                     .state,
             )),
             (None, None) => End::Done(Outcome::Dropped),
-            (None, Some(result)) => End::Done(record(registry, cache, key, result)),
+            (None, Some((result, took))) => End::Done(record(registry, cache, key, result, took)),
         };
         // What runs next: nothing once the daemon is stopping (the run's task
         // dropped unfinished; a finished one settles on the runtime), nothing
@@ -874,13 +876,13 @@ struct Settle {
 impl Settle {
     /// Settle with `result`. Marked done only once settled: should settling
     /// panic, the drop settles again with nothing, and the waiters are let go.
-    fn finish(mut self, result: Ran) {
+    fn finish(mut self, result: Ran, took: Duration) {
         self.runs.settle(
             &self.key,
             &self.registry,
             &self.cache,
             &self.state,
-            Some(result),
+            Some((result, took)),
         );
         self.done = true;
     }
@@ -898,8 +900,15 @@ impl Drop for Settle {
 /// Record how a run of `key` went, under `registry`: a success is stored and
 /// ends a streak of failures; a failure counts toward the instance's failback
 /// and writes nothing. A run whose Source a reload has retired since it began
-/// is [`Outcome::Dropped`]: neither its result nor its failure counts.
-fn record(registry: &ProviderRegistry, cache: &Cache, key: &Key, result: Ran) -> Outcome {
+/// is [`Outcome::Dropped`]: neither its result nor its failure counts. A
+/// stored or failed run counts its time `took` into the instance's stats.
+fn record(
+    registry: &ProviderRegistry,
+    cache: &Cache,
+    key: &Key,
+    result: Ran,
+    took: Duration,
+) -> Outcome {
     let (provider, source_name, root) = (&key.provider, key.source.name(), key.path.as_deref());
     let Some(source) = registry.source_at(provider, source_name, root) else {
         return Outcome::Dropped;
@@ -954,10 +963,47 @@ fn record(registry: &ProviderRegistry, cache: &Cache, key: &Key, result: Ran) ->
                 Outcome::Failed { message, fault }
             }
         })
+        .map(|outcome| {
+            let failed = matches!(outcome, Outcome::Failed { .. });
+            // Read from the Source that ran: a project's, not the base one.
+            let settings = &meta.stats;
+            if cache.record_run(provider, root, source_name, took, failed, settings) {
+                warn_slow(provider, source_name, took, settings.slow_ms);
+            }
+            cache.stats_ran(provider, root);
+            outcome
+        })
         .unwrap_or_else(|| {
             debug!("Source '{provider}.{source_name}' retired by a reload: its run is dropped");
             Outcome::Dropped
         })
+}
+
+fn slow_warning(provider: &str, source: &str, took: Duration, slow_ms: Duration) -> String {
+    format!(
+        "Source '{provider}.{source}' took {} (slow_ms {})",
+        tenths(took),
+        tenths(slow_ms)
+    )
+}
+
+/// Seconds to a tenth from 1 s to a minute (`6.1s`, `1s`), else as
+/// durations are rendered (`45ms`, `1m15s`).
+fn tenths(d: Duration) -> String {
+    match d.as_millis() / 100 {
+        n @ 10..600 if n % 10 == 0 => format!("{}s", n / 10),
+        n @ 10..600 => format!("{}.{}s", n / 10, n % 10),
+        _ => libbeachcomber::render::duration(d),
+    }
+}
+
+/// The slow run's WARN, at the Source's origin, through the repeat-counting
+/// log: a Source always as slow logs once and then counts.
+fn warn_slow(provider: &str, source: &str, took: Duration, slow_ms: Duration) {
+    libbeachcomber::library::log::warn_at(
+        &format!("source({source})"),
+        &slow_warning(provider, source, took, slow_ms),
+    );
 }
 
 #[cfg(test)]
@@ -1040,6 +1086,7 @@ mod tests {
                 timeout,
                 ..Schedule::poll(60, 2)
             },
+            stats: Default::default(),
         }
     }
 
@@ -1271,6 +1318,7 @@ mod tests {
             recorded: poll.schedule,
             persist: None,
             project: None,
+            stats: Default::default(),
         };
         let vars: Arc<HashMap<String, String>> = Arc::new(std::env::vars().collect());
         let plugins = Arc::new(crate::engine::PluginSet::new(vec![], Arc::new(loader)));
@@ -1507,6 +1555,236 @@ mod tests {
         assert_eq!(run.outcome().await, Outcome::Dropped);
         assert_eq!(late.outcome().await, Outcome::Stored);
         assert_eq!(f.stored(), Some(Value::Int(2)), "the run of its own stored");
+    }
+
+    fn stats_of(f: &Fixture) -> Option<serde_json::Value> {
+        f.cache
+            .source_stats("p", None, "s")
+            .map(|s| s.stats.value(Duration::from_secs(1), false))
+    }
+
+    fn with_stats(stats: crate::stats::StatsSettings) -> Fixture {
+        fixture_of(SourceMetadata {
+            stats: Arc::new(stats),
+            ..meta(3, Duration::from_secs(60))
+        })
+    }
+
+    /// A cold run of `f` held open for `d` once it has begun.
+    async fn run_for(f: &Fixture, d: Duration) -> Outcome {
+        let run = f.start(Want::Cold).unwrap();
+        f.until_runs(1).await;
+        // sleep-justified: the run's wall time is what is measured.
+        tokio::time::sleep(d).await;
+        f.gate.open();
+        run.outcome().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_records_its_time() {
+        let f = fixture(3, Duration::from_secs(60));
+        assert_eq!(stats_of(&f), None, "no run, no stats");
+        assert_eq!(
+            run_for(&f, Duration::from_millis(30)).await,
+            Outcome::Stored
+        );
+        let v = stats_of(&f).expect("a run has stats");
+        let run_ms = v["run_ms"].as_u64().unwrap();
+        assert!((30..=2000).contains(&run_ms), "{v}");
+        assert_eq!(
+            (&v["runs"], &v["failed"], &v["slow"]),
+            (&1.into(), &0.into(), &0.into())
+        );
+        let series = f.cache.source_stats("p", None, "s").unwrap();
+        assert_eq!(
+            series.id,
+            crate::stats::SeriesId {
+                layer: "stats",
+                key: "p.s".into(),
+                path: None,
+                source_name: "s".into(),
+            }
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_run_counts_and_a_source_that_only_fails_has_stats() {
+        let f = fixture(3, Duration::from_secs(60));
+        f.fail.store(true, Ordering::SeqCst);
+        f.gate.open();
+        assert!(matches!(
+            f.start(Want::Cold).unwrap().outcome().await,
+            Outcome::Failed { .. }
+        ));
+        assert_eq!(f.stored(), None, "no record");
+        let v = stats_of(&f).expect("a failed run has stats");
+        assert_eq!((&v["runs"], &v["failed"]), (&1.into(), &1.into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_past_its_timeout_counts_as_failed() {
+        let f = fixture(3, Duration::from_secs(1));
+        let run = f.start(Want::Cold).unwrap();
+        f.until_runs(1).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(matches!(run.outcome().await, Outcome::Failed { .. }));
+        assert_eq!(stats_of(&f).unwrap()["failed"], 1);
+        f.gate.open();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_past_slow_ms_counts_as_slow() {
+        let f = with_stats(crate::stats::StatsSettings {
+            slow_ms: Duration::from_millis(10),
+            ..Default::default()
+        });
+        assert_eq!(
+            run_for(&f, Duration::from_millis(30)).await,
+            Outcome::Stored
+        );
+        assert_eq!(stats_of(&f).unwrap()["slow"], 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_overtaken_run_records_nothing() {
+        let f = fixture(3, Duration::from_secs(60));
+        let run = f.start(Want::Cold).unwrap();
+        f.until_runs(1).await;
+        let after = f.reloaded();
+        f.registry
+            .runs()
+            .supersede(&f.key, Overtake::Gone, &after, &f.cache);
+        f.gate.open();
+        assert_eq!(run.outcome().await, Outcome::Dropped);
+        assert_eq!(stats_of(&f), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn eviction_drops_the_stats() {
+        let f = fixture(3, Duration::from_secs(60));
+        f.gate.open();
+        assert_eq!(
+            f.start(Want::Cold).unwrap().outcome().await,
+            Outcome::Stored
+        );
+        assert!(stats_of(&f).is_some());
+        f.cache.remove_source("p", None, "s");
+        assert_eq!(stats_of(&f), None);
+
+        // A Source with stats and no record is dropped everywhere all the same.
+        f.fail.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            f.start(Want::Cold).unwrap().outcome().await,
+            Outcome::Failed { .. }
+        ));
+        assert!(stats_of(&f).is_some());
+        f.cache.remove_source_everywhere("p", "s");
+        assert_eq!(stats_of(&f), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn history_on_queues_a_sample_and_off_queues_none() {
+        for (history, rows) in [(true, 1), (false, 0)] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let stores = std::collections::BTreeMap::from([(
+                "stats".to_string(),
+                crate::config::ResolvedStoreConfig {
+                    name: "stats".into(),
+                    path: dir.path().join("stats.db"),
+                    max_rows: 2000,
+                    max_age: crate::config::MaxAge::Unlimited,
+                    dedupe: false,
+                },
+            )]);
+            let mgr = Arc::new(crate::persist::PersistManager::open(&stores, "stats", None));
+            let f = with_stats(crate::stats::StatsSettings {
+                history,
+                ..Default::default()
+            });
+            f.cache
+                .set_put_store(crate::persist::PutStore::from_arc(Arc::clone(&mgr)).0);
+            f.gate.open();
+            assert_eq!(
+                f.start(Want::Cold).unwrap().outcome().await,
+                Outcome::Stored
+            );
+            mgr.flush_stats();
+            let got = mgr.query_history(&crate::persist::HistoryQuery {
+                key: "p.s".into(),
+                path: None,
+                layer: Some("stats".into()),
+                source_name: None,
+                store: Some("stats".into()),
+                limit: 100,
+                since_ms: None,
+                until_ms: None,
+            });
+            assert_eq!(got.len(), rows, "history = {history}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_slow_run_is_worded_in_tenths_of_a_second() {
+        let s = Duration::from_secs(1);
+        assert_eq!(
+            slow_warning("p", "s", Duration::from_millis(6120), s),
+            "Source 'p.s' took 6.1s (slow_ms 1s)"
+        );
+        assert_eq!(
+            slow_warning(
+                "p",
+                "s",
+                Duration::from_millis(45),
+                Duration::from_millis(10)
+            ),
+            "Source 'p.s' took 45ms (slow_ms 10ms)"
+        );
+    }
+
+    #[test]
+    fn a_repeated_slow_warning_logs_once_then_counts() {
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let sink = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || sink.clone())
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        let (slow, one) = (Duration::from_secs(2), Duration::from_secs(1));
+        tracing::subscriber::with_default(subscriber, || {
+            warn_slow("p", "slow_once", slow, one);
+            warn_slow("p", "slow_once", slow, one);
+            warn_slow("p", "slow_once", Duration::from_secs(3), one);
+        });
+        let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.contains("WARN") && l.contains("source(slow_once)")),
+            "{lines:?}"
+        );
+        assert!(
+            lines[0].contains(": Source 'p.slow_once' took 2s (slow_ms 1s) "),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].contains("took 2s (slow_ms 1s) (repeated 1 times) "),
+            "{lines:?}"
+        );
+        assert!(lines[2].contains("took 3s (slow_ms 1s) "), "{lines:?}");
     }
 
     /// Two runs whose threads would wait on each other: whichever asks second

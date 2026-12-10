@@ -1,0 +1,81 @@
+git = true
+
+[[step]]
+sh = "echo 3 > $RECIPE_TMP/matches"
+
+# The first read runs rg; the second, and a read from a subdirectory, are the memo.
+[[step]]
+comb = ["get", "debt.count"]
+stdout = "3"
+
+[[step]]
+sh = "echo 5 > $RECIPE_TMP/matches; mkdir -p src"
+
+[[step]]
+comb = ["get", "debt.count"]
+cwd = "src"
+stdout = "3"
+
+[[step]]
+sh = "wc -l < $RECIPE_TMP/rg.calls | tr -d ' '"
+stdout = "1"
+
+# A git add changes .git, and the memo with it.
+[[step]]
+sh = "touch a.txt && git add a.txt"
+
+[[step]]
+comb = ["get", "debt.count"]
+cwd = "src"
+stdout = "5"
+
+[[step]]
+sh = "wc -l < $RECIPE_TMP/rg.calls | tr -d ' '"
+stdout = "2"
+
+# The daily gate: the first reading is kept, a day's worth of later reads are it.
+[[step]]
+comb = ["get", "debt.daily"]
+stdout = "5"
+
+[[step]]
+sh = "echo 9 > $RECIPE_TMP/matches; touch b.txt && git add b.txt"
+
+[[step]]
+comb = ["get", "debt.count"]
+stdout = "9"
+
+[[step]]
+comb = ["get", "debt.daily"]
+stdout = "5"
+
+# `--force` stands in for the next day.
+[[step]]
+comb = ["get", "--force", "debt.daily"]
+stdout = "9"
+
+[[step]]
+comb = ["get", "debt.line"]
+within = "10s"
+stdout = "9 TODO ▁█"
+
+[[step]]
+sh = "wc -l < $RECIPE_TMP/rg.calls | tr -d ' '"
+stdout = "5"
+
+# After a restart (`--force` on the daily leaf forced the count under it as well, hence 5) the count answers from SQLite, and rg is not asked.
+[[step]]
+restart = true
+
+[[step]]
+sh = "comb get -v debt.count 2>&1"
+contains = ["debt.count", "memo", "▸ 9"]
+
+# The SQLite copy it came from, read on its own.
+[[step]]
+comb = ["get", "debt:eval:memo:persist.count"]
+stdout = "9"
+
+[[step]]
+sh = "wc -l < $RECIPE_TMP/rg.calls | tr -d ' '"
+stdout = "5"

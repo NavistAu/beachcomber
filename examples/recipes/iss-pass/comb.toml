@@ -1,0 +1,16 @@
+# ~/.config/beachcomber/conf.d/iss.toml
+schema.version = 2
+
+# The key lives in ~/.config/beachcomber/secrets (chmod 600), one line: COMB_SECRET_ISS_N2YO=<your key>
+[daemon.secrets]
+file = "~/.config/beachcomber/secrets"
+
+[daemon.providers.iss.sources.main]
+data = """{{ _.url('https://api.n2yo.com/rest/v1/satellite/visualpasses/25544/51.4769/-0.0005/0/10/300/&apiKey='
+  ~ _.secret('n2yo')) | fromjson }}"""
+# n2yo answers 200 with {"error": ...} for a bad key: stop retrying rather than hammer it.
+result.start = "{{ _.log.fatal(data.error) if data.error else data.passes[0].startUTC }}"
+result.compass = "{{ data.passes[0].startAzCompass }}"
+result.max_el = "{{ data.passes[0].maxEl }}"
+result.mag = "{{ data.passes[0].mag }}"
+return = "{{ result | poll('1h') }}"

@@ -1,0 +1,25 @@
+# ~/.config/beachcomber/conf.d/vibe-check.toml
+schema.version = 2
+
+# The decision tree lives in a macro library; the template imports it and feeds it five inputs. Weather is yours to
+# supply (`comb put --global weather.condition '"rain"'`, from a cron job or a Source); the rest are comb's own.
+[client.providers.vibe.macro]
+mood = '''
+{%- macro face(day, weather, battery, dirty, load) -%}
+  {%- if day == 'Monday' and weather == 'rain' and dirty and battery < 20 -%}💀
+  {%- elif battery < 10 -%}🪫
+  {%- elif load > 8 -%}🔥
+  {%- elif weather == 'rain' and dirty -%}😩
+  {%- elif weather == 'rain' -%}☔
+  {%- elif dirty -%}😬
+  {%- elif day in ['Saturday', 'Sunday'] -%}😎
+  {%- else -%}🙂
+  {%- endif -%}
+{%- endmacro -%}
+'''
+
+[client.providers.vibe.template]
+face = '''
+{%- from "vibe:macro.mood" import face -%}
+{{- face(_.now() | strftime('%A'), weather.condition, battery.percent, git.dirty, load.one) -}}
+'''

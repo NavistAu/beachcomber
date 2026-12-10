@@ -1,0 +1,30 @@
+# Every comb process starts its own seeded stream, so the seed picks the draw each step makes.
+[[step]]
+sh = "COMB_RAND_SEED=13 comb get --global eightball.reading"
+stdout = "Don't count on it"
+
+# Held: another terminal, another draw in its hand, the same answer.
+[[step]]
+sh = "COMB_RAND_SEED=3 comb get --global eightball.reading"
+stdout = "Don't count on it"
+
+# From a subdirectory of an unrelated repository: still the same answer.
+[[step]]
+sh = "mkdir -p elsewhere && cd elsewhere && COMB_RAND_SEED=5 comb get --global eightball.reading"
+stdout = "Don't count on it"
+
+[[step]]
+sh = "COMB_RAND_SEED=3 sh \"$RECIPE_DIR/pre-push\" 2>&1"
+exit = 1
+stdout = "The ball says: Don't count on it. Not pushing."
+
+# Shake it.
+[[step]]
+comb = ["refresh", "--global", "eightball"]
+
+[[step]]
+sh = "COMB_RAND_SEED=3 comb get --global eightball.reading"
+stdout = "Without a doubt"
+
+[[step]]
+sh = "COMB_RAND_SEED=13 sh \"$RECIPE_DIR/pre-push\" 2>&1"

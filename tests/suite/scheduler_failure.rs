@@ -26,6 +26,7 @@ fn failing_source_meta() -> SourceMetadata {
             },
             ..Schedule::poll(60, 2)
         },
+        stats: Default::default(),
     }
 }
 

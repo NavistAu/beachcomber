@@ -152,6 +152,14 @@ pub(crate) fn query_history_entries(
 ) -> Result<Vec<HistoryEntry>, String> {
     let (head, field) = libbeachcomber::key::split_key(key)?;
     libbeachcomber::key::check_head(head)?;
+    // A `:stats` head names a run-time series, not a value layer.
+    if let Some((base, layer, _)) = libbeachcomber::key::split_stats_layer(head) {
+        let at = Dir::requested(path, registry.home())?.into_address();
+        let window = (limit, since_ms, until_ms);
+        return Ok(stats_history(
+            mgr, registry, base, layer, &field, at, store, window,
+        ));
+    }
     let (base, facet_layer) = match libbeachcomber::key::split_history_layer(head) {
         Some((b, f)) => (b, facet_to_layer_name(f)),
         None => {
@@ -227,6 +235,100 @@ pub(crate) fn query_history_entries(
         .collect())
 }
 
+/// `key` with a bare `:stats` head (`p:stats.f`, `p:stats:history.f`) made
+/// the head of the layer that answers a read of `p.f` from `path` now
+/// ([`super::stats_facet::answering_stats_layer`]); `None` when nothing timed
+/// answers (a put, a config seed, a template with no memo). Any other key is
+/// returned as it is.
+pub(crate) fn explicit_stats_key(
+    cache: &crate::cache::Cache,
+    registry: &ProviderRegistry,
+    key: &str,
+    path: Option<&str>,
+) -> Result<Option<String>, String> {
+    let (head, field) = libbeachcomber::key::split_key(key)?;
+    let Some((base, None, history)) = libbeachcomber::key::split_stats_layer(head) else {
+        return Ok(Some(key.to_string()));
+    };
+    let requested = Dir::requested(path, registry.home())?;
+    let segments: Vec<String> = libbeachcomber::key::segments(&field)
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
+    let layer =
+        super::stats_facet::answering_stats_layer(cache, registry, base, &segments, &requested);
+    Ok(layer.map(|layer| {
+        let facet = match layer {
+            Facet::Memo => "eval:memo:stats",
+            _ => "comb:source:stats",
+        };
+        let suffix = if history { ":history" } else { "" };
+        libbeachcomber::key::join(&format!("{base}:{facet}{suffix}"), &field)
+    }))
+}
+
+/// The stored samples of the series a `:stats` head names for `field`:
+/// `:comb:source:stats` the run of the Source that owns it (every field of a
+/// Source shares one), `:eval:memo:stats` the memo's renders. Each is read from the store its settings name, unless
+/// `store` names one.
+#[allow(clippy::too_many_arguments)]
+fn stats_history(
+    mgr: &PersistManager,
+    registry: &ProviderRegistry,
+    base: &str,
+    layer: Option<Facet>,
+    field: &str,
+    path: Option<String>,
+    store: Option<&str>,
+    (limit, since_ms, until_ms): (usize, Option<u64>, Option<u64>),
+) -> Vec<HistoryEntry> {
+    let query = |layer: &str, key: String, source_name: &str, default_store: &str| {
+        mgr.query_history(&HistoryQuery {
+            key,
+            path: path.clone(),
+            layer: Some(layer.to_string()),
+            source_name: Some(source_name.to_string()),
+            store: Some(store.unwrap_or(default_store).to_string()),
+            limit,
+            since_ms,
+            until_ms,
+        })
+    };
+    let memo = || {
+        let key = libbeachcomber::key::join(base, field);
+        query("memo:stats", key, "", &registry.daemon_stats().store)
+    };
+    let source = || {
+        let segments = libbeachcomber::key::segments(field);
+        super::stats_facet::stats_owners(registry, base, &segments)
+            .into_iter()
+            .flatten()
+            .map(|owner| {
+                let store = registry
+                    .source_at(base, owner, path.as_deref())
+                    .map_or_else(
+                        || registry.daemon_stats().store.clone(),
+                        |s| s.metadata().stats.store.clone(),
+                    );
+                query("stats", format!("{base}.{owner}"), owner, &store)
+            })
+            .find(|samples| !samples.is_empty())
+            .unwrap_or_default()
+    };
+    // A bare head is made explicit first ([`explicit_stats_key`]).
+    let samples = match layer {
+        Some(Facet::Memo) => memo(),
+        _ => source(),
+    };
+    samples
+        .into_iter()
+        .map(|s| HistoryEntry {
+            at: s.at,
+            value: s.value,
+        })
+        .collect()
+}
+
 /// Handle `Request::History`.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_history(
@@ -250,8 +352,12 @@ pub(super) async fn handle_history(
         return Response::ok(Json::Array(Vec::new()), 0);
     };
 
+    let key = match explicit_stats_key(&ctx.cache, registry, key, path) {
+        Ok(Some(key)) => key,
+        Ok(None) => return Response::ok(Json::Array(Vec::new()), 0),
+        Err(e) => return Response::error(e),
+    };
     let registry = Arc::clone(registry);
-    let key = key.to_string();
     let path = path.map(str::to_string);
     let layer = layer.map(str::to_string);
     let store = store.map(str::to_string);
@@ -310,6 +416,37 @@ pub(super) async fn handle_history_facet(
         return Response::miss();
     };
     let head = libbeachcomber::key::head_of(raw_key);
+    if libbeachcomber::key::split_stats_layer(head).is_some() {
+        let limit = DEFAULT_HISTORY_LIMIT.min(ctx.config.daemon().max_history_rows());
+        let dir = plan.requested_path.address().map(str::to_string);
+        let key = match explicit_stats_key(&ctx.cache, registry, raw_key, dir.as_deref()) {
+            Ok(Some(key)) => key,
+            Ok(None) => return Response::miss(),
+            Err(e) => return Response::error(e),
+        };
+        let registry = Arc::clone(registry);
+        let found = tokio::task::spawn_blocking(move || {
+            query_history_entries(
+                &mgr,
+                &registry,
+                &key,
+                dir.as_deref(),
+                None,
+                None,
+                limit,
+                None,
+                None,
+            )
+        })
+        .await;
+        return match found {
+            Ok(Ok(entries)) if entries.is_empty() => Response::miss(),
+            Ok(Ok(entries)) => serde_json::to_value(&entries)
+                .map_or_else(|e| Response::error(e.to_string()), |v| Response::ok(v, 0)),
+            Ok(Err(e)) => Response::error(e),
+            Err(e) => Response::error(format!("history facet query failed: {e}")),
+        };
+    }
     let layer_str = libbeachcomber::key::split_history_layer(head)
         .and_then(|(_, f)| facet_to_layer_name(f))
         .map(str::to_string);

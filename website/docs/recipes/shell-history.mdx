@@ -1,0 +1,38 @@
+---
+title: Shell-history stats
+description: Today's commands, favourite and failure rate, from atuin's own database.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/shell-history/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/shell-history/usage.sh';
+
+# Shell-history stats
+
+```
+⌨ 6 commands, git status the favourite, 33% failed
+```
+
+atuin already keeps every command you have typed, with its exit code, in a SQLite file. comb can read someone else's database as it is: a query, a poll, and a line that tells you what kind of day it was. Nothing is installed in atuin, and nothing in it is written.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/shell-history.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc, or a right prompt">{usage}</CodeBlock>
+
+## How it works
+
+- [`_.sql('sqlite://...')`](../reference/template-library.md#daemon-only-functions-_secret-_sql) opens the file read-only, so atuin keeps writing its WAL while comb reads. The path is built from `env.HOME`, the daemon's home.
+- atuin stores timestamps in nanoseconds, so the lower bound for today is midnight UTC from `_.now()` times a billion. Deleted rows (`deleted_at`) are skipped.
+- Two Sources, `totals` and `top`, so each query has one job; the provider's fields are the union of their `result.*` lines.
+- The `line` template does the percentage on the client, from the stored `count` and `failed`.
+- The test builds a small `history` table with made-up commands in place of atuin's; the table and column names are atuin's.
+
+## Shows
+
+- [`_.sql('sqlite://...')`](../reference/template-library.md#daemon-only-functions-_secret-_sql) on a file another tool owns
+- [`poll()`](../concepts/keeping-a-source-current.md)
+- [`result.*` fields](../concepts/your-own-provider.md) from two Sources

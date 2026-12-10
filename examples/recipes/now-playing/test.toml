@@ -1,0 +1,70 @@
+[env]
+NP_APP = "np-test-app"
+
+# The player is closed: nothing runs, nothing shows.
+[[step]]
+sh = '''printf '#include <stdlib.h>\n#include <unistd.h>\nint main(int c,char**v){sleep(c>1?atoi(v[1]):30);return 0;}\n' > "$RECIPE_TMP/s.c"
+cc -o "$RECIPE_TMP/np-test-app" "$RECIPE_TMP/s.c"
+echo 'Blue|Eiffel 65|playing' > "$RECIPE_TMP/track"'''
+
+[[step]]
+comb = ["--strict", "get", "music.line"]
+exit = 1
+
+[[step]]
+sh = 'test ! -e "$RECIPE_TMP/np.calls" && echo never-asked'
+stdout = "never-asked"
+
+# The player opens.
+[[step]]
+sh = '"$RECIPE_TMP/np-test-app" 15 >/dev/null 2>&1 & echo $! > "$RECIPE_TMP/proc.pid"'
+
+[[step]]
+comb = ["get", "music.line"]
+within = "5s"
+stdout = "\U000F075A Eiffel 65 — Blue"
+
+# Three more fields, and the player was asked once in all.
+[[step]]
+comb = ["get", "music.artist"]
+stdout = "Eiffel 65"
+
+[[step]]
+comb = ["get", "music.title"]
+stdout = "Blue"
+
+[[step]]
+comb = ["get", "music.state"]
+stdout = "playing"
+
+[[step]]
+sh = "wc -l < \"$RECIPE_TMP/np.calls\" | tr -d ' '"
+stdout = "1"
+
+# The track changes: the line keeps the remembered answer until the 5 seconds are up.
+[[step]]
+sh = "echo 'Blue|Eiffel 65|paused' > \"$RECIPE_TMP/track\""
+
+[[step]]
+comb = ["get", "music.line"]
+stdout = "\U000F075A Eiffel 65 — Blue"
+
+[[step]]
+sleep = "5.5s"
+
+[[step]]
+comb = ["get", "music.line"]
+stdout = "\U000F075A Eiffel 65 — Blue (paused)"
+
+[[step]]
+sh = "wc -l < \"$RECIPE_TMP/np.calls\" | tr -d ' '"
+stdout = "2"
+
+# The player quits: the line goes with it, though the memo is still within its ttl.
+[[step]]
+sh = 'kill $(cat "$RECIPE_TMP/proc.pid")'
+
+[[step]]
+comb = ["--strict", "get", "music.line"]
+within = "5s"
+exit = 1

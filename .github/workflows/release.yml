@@ -48,6 +48,22 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
+  # The recipes (`examples/recipes/`), on recorded HTTP: a failing recipe
+  # blocks the release, not every push.
+  recipes:
+    name: Recipes
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - name: Run recipes
+        run: cargo xtask recipes
+
   build:
     name: Build ${{ matrix.target }}
     needs: gate
@@ -303,7 +319,7 @@ jobs:
 
   release:
     name: Create Release
-    needs: [gate, build, c-sdk-tarball, package-linux, test-packages, test-csdk-packages]
+    needs: [gate, recipes, build, c-sdk-tarball, package-linux, test-packages, test-csdk-packages]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -429,7 +445,7 @@ jobs:
       - name: Install JSON library
         run: luarocks install dkjson
       - name: Publish
-        run: ${{ github.workspace }}/ci/publish-once.sh https://luarocks.org/manifests/jhogendorn/libbeachcomber-${{ needs.gate.outputs.version }}-1.rockspec luarocks upload --skip-pack rockspec/libbeachcomber-0.12.1-1.rockspec --api-key=${{ secrets.LUAROCKS_API_KEY }}
+        run: ${{ github.workspace }}/ci/publish-once.sh https://luarocks.org/manifests/jhogendorn/libbeachcomber-${{ needs.gate.outputs.version }}-1.rockspec luarocks upload --skip-pack rockspec/libbeachcomber-0.13.0-1.rockspec --api-key=${{ secrets.LUAROCKS_API_KEY }}
 
   publish-go:
     name: Tag Go module

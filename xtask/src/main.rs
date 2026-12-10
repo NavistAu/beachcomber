@@ -275,19 +275,70 @@ fn run(args: &[String]) -> Result<(), String> {
             set_version(new, dry_run, no_verify)
         }
         Some("gen-header") => gen_header(check),
+        Some("recipes") => match (positional.get(1).map(String::as_str), positional.get(2)) {
+            (None, _) => recipes(None),
+            (Some("record"), Some(slug)) => recipes(Some(slug)),
+            _ => Err("recipes takes nothing, or record <slug>".into()),
+        },
         Some("gen-icons") => icons::gen_icons(&repo_root(), check),
         Some("update-icons") => match (positional.get(1), positional.get(2)) {
             (Some(tag), Some(commit)) => icons::update_icons(&repo_root(), tag, commit),
             _ => Err("update-icons requires <nerd-tag> <devicons-commit>".into()),
         },
         Some(other) => Err(format!(
-            "unknown task: {other}\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>"
+            "unknown task: {other}\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>"
         )),
         None => Err(
-            "no task given\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>"
+            "no task given\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>"
                 .into(),
         ),
     }
+}
+
+/// Runs the recipe tests (`examples/recipes/`, the `recipes` nextest profile),
+/// or with `record <slug>` runs that one recipe against the live services,
+/// writing its responses to `examples/recipes/<slug>/fixtures/http/`. A recipe
+/// whose `test.toml` says `private = true` is refused: its fixtures are
+/// hand-written, so no key or personal data reaches the repository.
+fn recipes(record: Option<&String>) -> Result<(), String> {
+    let root = repo_root();
+    // The C ABI library the SDK recipes (deploy-confidence's servo.py) load.
+    let built = std::process::Command::new("cargo")
+        .current_dir(&root)
+        .args(["build", "-p", "libbeachcomber-ffi"])
+        .status()
+        .map_err(|e| format!("cargo build: {e}"))?;
+    if !built.success() {
+        return Err(format!("cargo build -p libbeachcomber-ffi: {built}"));
+    }
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.current_dir(&root).args([
+        "nextest",
+        "run",
+        "--profile",
+        "recipes",
+        "--features",
+        "test-hooks",
+        "--test",
+        "recipes",
+    ]);
+    if let Some(slug) = record {
+        let spec = root.join("examples/recipes").join(slug).join("test.toml");
+        let text =
+            std::fs::read_to_string(&spec).map_err(|e| format!("{}: {e}", spec.display()))?;
+        if text.lines().any(|l| l.replace(' ', "") == "private=true") {
+            return Err(format!(
+                "{slug} is private: hand-write its fixtures, do not record them"
+            ));
+        }
+        cmd.args(["-E", &format!("test(/^{}::/)", slug.replace('-', "_"))])
+            .env("RECIPES_RECORD", "1");
+    }
+    let status = cmd.status().map_err(|e| format!("cargo nextest: {e}"))?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("cargo nextest: {status}"))
 }
 
 /// Regenerates `libbeachcomber-ffi/include/beachcomber.h` via the `cbindgen`

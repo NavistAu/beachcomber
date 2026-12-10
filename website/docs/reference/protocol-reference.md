@@ -97,6 +97,7 @@ Every facet has the provider's shape: `get git` returns that part of the tree, a
 - `<p>:source:persist` (`:comb:source:persist`) — the latest persisted Source record from SQLite (pulled on demand on cold miss, type-uniform with `:source`). Read-only.
 - `<p>:history` (or `<p>:<layer>:history`) — newest-first `[{"at": <unix_ms>, "value": <v>}, ...]` series pulled on demand from SQLite (default 50 entries). Read-only.
 - `<p>:cache` — the daemon's metadata about `<p>`, below.
+- `<p>:stats` — how long `<p>`'s runs took (`:comb:source:stats`) or its memos' renders (`:eval:memo:stats`), [below](#the-stats-facet). Read-only.
 
 `<p>:put` and `<p>:source` are read-only: a `put` to either is `<p>:put and <p>:source are read-only; write <p>.<node>`, and they never warm a Source or start a lifecycle. `null` means absent, never `""`: a Source or put that has no value for a field has no node for it.
 
@@ -118,6 +119,21 @@ Every facet has the provider's shape: `get git` returns that part of the tree, a
 - The only `:cache` key a `put` may write is `_.decay`, a positive integer. A derived key is `<key> is derived and cannot be written`; any other key is `<key> is written by the daemon`.
 - A `:cache` key cannot be refreshed, and a watch on it wakes on a data write to its namespace.
 
+### The `:stats` facet
+
+`<p>:stats.<field>` times the layer that answers a read of `<p>.<field>`, as bare `:cache` does; `<p>:comb:source:stats.<field>` the run of the Source that owns `<field>`, at the instance answering for the read's directory; `<p>:eval:memo:stats.<field>` the client renders of a memoised leaf. Like `:cache`, it mirrors `<p>.<path>`: a leaf answers with an object, an object node with the tree of its leaves' answers. It is accepted only in those three heads, as the last suffix before an optional `:history` (`<p>:comb:source:stats:history.<field>`, the stored samples in the `history` shape); anything else, `:persist:stats` included, is an unknown facet.
+
+```json
+{"run_ms": 41, "max_ms": 6120, "p50_ms": 38, "p95_ms": 2210,
+ "runs": 412, "slow": 3, "failed": 1, "window": 32, "slow_ms": 1000}
+```
+
+- `run_ms` is the last run's wall time, from its start to its result (a failure counts; a run superseded before it ended does not). `max_ms`, `p50_ms` and `p95_ms` are over the last `window` runs (up to 32), nearest-rank. All are whole milliseconds, saturating at `u32::MAX`; under 1 ms is `0`.
+- `runs`, `slow` and `failed` count since the daemon started or the instance came back from eviction. A run is slow when it took strictly longer than `slow_ms`; `slow` counts against the threshold in force when each run finished, and `slow_ms` is the one in force now. A memo's value has no `failed`: a failed render writes no memo.
+- Every field of one Source shares its stats. A Source that has only failed answers (with `failed` counted), though it has no record. A `put`, a `config` seed, a template with no `cache()` and a persisted seed have none: a miss.
+- A `watch` on a `:stats` key wakes when a run finishes, a failed run and one whose value did not change included. A `:stats` key cannot be written or refreshed.
+- `:stats:history` is empty when `history = false`. Its members are not projected across samples, so `.run_ms` is not addressable there.
+
 ## Operations
 
 ### `hello`
@@ -131,10 +147,10 @@ Version negotiation. Clients should send this as the first op on any new connect
 Response:
 
 ```json
-{"ok":true,"data":{"daemon_version":"0.12.1","protocol_version":"2.1"},"age_ms":0}
+{"ok":true,"data":{"daemon_version":"0.13.0","protocol_version":"2.2"},"age_ms":0}
 ```
 
-`protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.1` from comb 0.12 (additive over `2.0`: optional `physical`/`fresh` flags on `get`, optional `alts` array on memo records, chained facet keys including `<layer>:persist`/`:history`, `history` op, `Put.store`, and `Memo` persist fields). A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.1, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.
+`protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.1` from comb 0.12 (additive over `2.0`: optional `physical`/`fresh` flags on `get`, optional `alts` array on memo records, chained facet keys including `<layer>:persist`/`:history`, `history` op, `Put.store`, and `Memo` persist fields). It is `2.2` from comb 0.13 (additive over `2.1`: the `:stats` facet, `render_ms` on `memo`, run fields on `status` rows, `stats_dropped` on `introspect`'s `daemon`). A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.2, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.
 
 ### `get`
 
@@ -314,6 +330,7 @@ Store what a template leaf's `| cache()` computed. The client's resolver sends i
 - `max_rows` (optional, protocol `2.1`) — per-leaf row cap override (`0` = unlimited).
 - `max_age_ms` / `max_age_unlimited` (optional, protocol `2.1`) — per-leaf age retention override (`max_age_ms` in milliseconds, or `max_age_unlimited: true` for `"unlimited"`).
 - `dedupe` (optional, protocol `2.1`) — per-leaf deduplication override (default `true`).
+- `render_ms` (optional, protocol `2.2`) — the client's time from the start of the leaf's render (its dependencies bound) to its value, in whole milliseconds; it includes the daemon reads the render makes lazily (`comb[...]`, `_.history`). The daemon pushes it into the memo's stats (`<p>:eval:memo:stats`); a write without it, and a memo of absence, push nothing. Requests refuse unknown fields, so a client sends it only when `hello` reported `2.2` or later.
 
 ### `history`
 
@@ -371,6 +388,7 @@ Response:
 - `source` is always present, presented as a `:cache` answer's is: `source(<name>)` for a Source of the provider, `put`, `config(<file>)`, `computed(<line>)`, or `memo` for a `<p>:memo` row (one per memo that holds a value, aged by its memo).
 - `kind` is always present, an object tagged by its own `kind`: `{"kind": "lifecycle", "decay": N, "depth": D, "watches_files": bool}` for a lifecycle entry (`decay` 0 is Active), or `{"kind": "once"}`, `{"kind": "static"}`, `{"kind": "transient"}`.
 - Optional fields, omitted when they have no value: `age_ms`, `poll_interval_secs`, `poll_count`, `polls_elapsed`, `next_poll_in_secs`, and `failure` (`{consecutive_failures, suppressed_until_unix_ms, last_error}`, where `last_error` is the latest failure's whole message), omitted when there is none, and `warn`, the latest `warn` (or worse) line a Source's stored run raised (`_.log.warn`).
+- Run times (protocol `2.2`), for a row whose source is a Source of the provider and omitted otherwise: `run_ms` (the instance's last run), `p95_ms` (over its last 32 runs) and `slow` (`true` when the last run was slow, omitted when not). A Source that has only failed has them on its absent row.
 
 ### `watch`
 
@@ -404,17 +422,17 @@ Diagnostic queries into daemon internals. `subject` selects what to inspect: `da
 
 ```json
 {"ok":true,"data":{
-  "pid": 12345, "version": "0.12.1", "uptime_secs": 3600,
+  "pid": 12345, "version": "0.13.0", "uptime_secs": 3600,
   "socket_path": "/tmp/beachcomber-501/sock",
   "config_path": "/home/me/.config/beachcomber/config.toml",
-  "requests_total": 10293, "in_flight": 0, "active_watchers": 3, "cache_entries": 42,
+  "requests_total": 10293, "in_flight": 0, "stats_dropped": 0, "active_watchers": 3, "cache_entries": 42,
   "watch_backend": "native",
   "reaper": {"armed": true, "visibility": "system-wide", "sweeps": 12, "reaped": 0, "kill_denied": 0},
   "verdicts": [{"level": "PASS", "message": "daemon responsive"}]
 },"age_ms":0}
 ```
 
-`config_path` is omitted when no configuration file was loaded, and `reaper` on an embedded server that has none. `watch_backend` is `native`, `polling`, `disabled` or `unknown`; `reaper.visibility` is `system-wide` or `confined`. `in_flight` counts the runs of Source instances in flight, whoever started them. `active_watchers` counts open `watch` connections, not distinct keys or clients: a resolved `comb watch` opens one per dependency its key's resolution reads. A watch whose registration failed adds a `WARN` verdict.
+`config_path` is omitted when no configuration file was loaded, and `reaper` on an embedded server that has none. `watch_backend` is `native`, `polling`, `disabled` or `unknown`; `reaper.visibility` is `system-wide` or `confined`. `in_flight` counts the runs of Source instances in flight, whoever started them. `stats_dropped` (protocol `2.2`) counts run samples dropped before reaching the stats store, from a full queue or a failed batch write. `active_watchers` counts open `watch` connections, not distinct keys or clients: a resolved `comb watch` opens one per dependency its key's resolution reads. A watch whose registration failed adds a `WARN` verdict.
 
 **`watches`:** `data.watches` is every path watched for a Source, with where its registration stands:
 

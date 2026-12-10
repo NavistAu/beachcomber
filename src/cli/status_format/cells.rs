@@ -777,6 +777,9 @@ mod ttl_cell_tests {
 
     fn lifecycle_row(poll: u64, keep: u32, next: u64) -> CacheRow {
         CacheRow {
+            run_ms: None,
+            p95_ms: None,
+            slow: false,
             warn: None,
             shadowed: false,
             provider: "load".into(),

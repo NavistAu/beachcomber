@@ -1459,3 +1459,36 @@ val = "{{{{ '{path}' | read | trim | cache('1h') | persist('history') }}}}"
         raw.memo
     );
 }
+
+/// Samples queued by real runs reach the stats store at the daemon's stop:
+/// its 5 s batch never falls due here, so only the final drain writes them.
+#[test]
+fn source_run_stats_reach_the_stats_store_at_shutdown() {
+    let h = Home::new();
+    h.write_config(
+        r#"
+[daemon.stats]
+history = true
+
+[daemon.providers.timed.sources.state]
+data = "{{ 1 }}"
+result.n = "{{ data }}"
+"#,
+    );
+    {
+        let d = h.daemon();
+        assert_eq!(get(&d, "timed.n", None), Some(json!(1)));
+        assert_eq!(get_force(&d, "timed.n", None), Some(json!(1)));
+    }
+    let db = h.home.join(".cache/beachcomber/stats.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let (rows, failed): (i64, i64) = conn
+        .query_row(
+            "SELECT count(*), sum(json_extract(data, '$.failed')) FROM records \
+             WHERE layer = 'stats' AND key = 'timed.state' AND source_name = 'state'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rows, failed), (2, 0));
+}

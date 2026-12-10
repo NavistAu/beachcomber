@@ -321,7 +321,7 @@ fn every_shipped_template_compiles() {
             }
         }
     }
-    assert_eq!(checked, 90, "every shipped template and var is covered");
+    assert_eq!(checked, 97, "every shipped template and var is covered");
 }
 
 /// A shipped Source is documented where it is written: the line under its
@@ -1131,7 +1131,7 @@ fn battery_defaults_compute_trend_rate_and_eta_from_history() {
         Some(json!(-10))
     );
     assert_eq!(
-        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        resolve("battery.time_remaining_estimated_secs", &inputs, &mut fetch).unwrap(),
         Some(json!(18000))
     );
 
@@ -1140,7 +1140,7 @@ fn battery_defaults_compute_trend_rate_and_eta_from_history() {
         .values
         .insert("battery.time_remaining_secs".into(), json!(4200));
     assert_eq!(
-        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        resolve("battery.time_remaining_estimated_secs", &inputs, &mut fetch).unwrap(),
         Some(json!(4200))
     );
 
@@ -1170,7 +1170,7 @@ fn battery_defaults_compute_trend_rate_and_eta_from_history() {
         Some(json!(20))
     );
     assert_eq!(
-        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        resolve("battery.time_remaining_estimated_secs", &inputs, &mut fetch).unwrap(),
         Some(json!(3600))
     );
 
@@ -1194,7 +1194,7 @@ fn battery_defaults_compute_trend_rate_and_eta_from_history() {
         Some(json!("holding"))
     );
     assert_eq!(
-        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        resolve("battery.time_remaining_estimated_secs", &inputs, &mut fetch).unwrap(),
         None
     );
 
@@ -1212,7 +1212,7 @@ fn battery_defaults_compute_trend_rate_and_eta_from_history() {
         None
     );
     assert_eq!(
-        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        resolve("battery.time_remaining_estimated_secs", &inputs, &mut fetch).unwrap(),
         None
     );
 
@@ -1224,7 +1224,7 @@ fn battery_defaults_compute_trend_rate_and_eta_from_history() {
         None
     );
     assert_eq!(
-        resolve("battery.estimated_remaining_secs", &inputs, &mut fetch).unwrap(),
+        resolve("battery.time_remaining_estimated_secs", &inputs, &mut fetch).unwrap(),
         None
     );
 }

@@ -16,6 +16,10 @@ A daemon that caches shell environment state. macOS and Linux.
 - Release: on `develop`, `cargo xtask set-version X.Y.Z` (every version touchpoint) + CHANGELOG; merge the
   `develop` → `main` PR. `release.yml` on push to `main` tags `vX.Y.Z` and publishes to all registries (incl. Homebrew).
   Checklist: `docs/releasing.md`.
+- Roadmap workflow (`docs/roadmap.md`): move items selected for the upcoming release under `### Target: <version>`
+  (or `<major>.<minor>?.?` when undecided) and tick them `[x]` as completed. Never delete ticked target items before the
+  release is cut — use both `CHANGELOG.md` and the ticked target section to write the end-user-facing release PR body
+  (top-line changes + breaking changes), then clear the ticked items and advance the heading *after* the release completes.
 - CI (`.github/workflows/ci.yml`) runs on pushes/PRs to `develop` and `main`.
 
 ## Build and test
@@ -38,6 +42,9 @@ cargo fmt -- --check
   `FsWatcher::new`.
 - Unit tests are `#[cfg(test)]` modules in `src/`. Integration tests are one binary per crate,
   `tests/suite/main.rs`, with a module per file.
+- The exception: `tests/recipes/main.rs`, the recipes in `examples/recipes/` (one module each, steps in
+  `test.toml`, HTTP replayed from `fixtures/http/`). It builds only with `--features test-hooks`, so the default run
+  skips it; `cargo xtask recipes` runs it, `cargo xtask recipes record <slug>` re-records a public recipe.
 
 ## Architecture
 
@@ -53,7 +60,7 @@ Async tokio daemon on a Unix socket, one task per connection.
   (`defaults/<name>.toml` plus the user's), registered by `registry.rs`. Field values are `provider::Value`.
 - `src/plugin/` — compiled-in `sys`, `git`, and read-only `sql` (`sql-sqlite`/`sql-postgres`/`sql-mysql`) plugins; `src/boundaries/library.rs` loads `.so`/`.dylib` C-ABI plugins via `libloading`.
 - `src/secrets/` — scoped `[daemon.secrets]` backends (`env`, `file`, `shuhi`, `cmd`) for `_.secret()`.
-- `src/persist.rs` — `PersistManager` managing named bundled-SQLite (`rusqlite`, WAL mode) stores (`[daemon.persist.stores.*]`, default `default` + `history`; `records` table with `max_rows`/`max_age`/`dedupe`, keep-latest pruning, and auto-migration from legacy `puts.json`/`persisted_puts`).
+- `src/persist.rs` — `PersistManager` managing named bundled-SQLite (`rusqlite`, WAL mode) stores (`[daemon.persist.stores.*]`, default `default` + `history` + `stats`; `records` table with `max_rows`/`max_age`/`dedupe`, keep-latest pruning, and auto-migration from legacy `puts.json`/`persisted_puts`). Also the stats writer: a bounded in-memory queue of run samples drained in batches by its own thread (`start_stats_writer`, final drain at shutdown), never SQLite on the run path; run timing is in `src/run.rs`, series in `src/stats.rs`.
 - `src/cli/local_fast.rs` — client-local fast path evaluating pure-file Sources and pure client templates in-process without daemon IPC.
 - `src/daemon/` — process lifecycle, watchdog on the scheduler heartbeat.
 - Only actively queried keys poll at the base rate; idle keys decay with exponential backoff and are evicted.

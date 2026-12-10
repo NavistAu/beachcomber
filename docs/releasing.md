@@ -44,28 +44,37 @@ Verify docs reflect the new version's features:
 - `README.md` — CLI reference, protocol ops, feature descriptions
 - `CLAUDE.md` — protocol ops list, architecture notes
 - `website/docs/internals/architecture.md` — design decisions
-- `docs/roadmap.md` — mark shipped items as `[x]`
+- `docs/roadmap.md` — ensure all shipped items are moved under `### Target: X.Y` and ticked `[x]` (**do not delete them yet** — they feed the release PR description in step 4 and are cleared only after the release is complete in step 7)
 - `website/docs/reference/cli-commands.md` — new subcommands
 - `website/docs/reference/protocol-reference.md` — new protocol ops
 
 ## 4. Release PR (`develop` → `main`) — the release gate
 
-Commit steps 1–3 to `develop` and push it. Then open a PR from `develop` into `main`:
+Commit steps 1–3 to `develop` and push it. Then open a PR from `develop` into `main`.
+
+**Release PR body rules** (draw from both `CHANGELOG.md` and the ticked `### Target: X.Y` items in `docs/roadmap.md`):
+
+- **Breaking changes go first.** State clearly what changed and what the user needs to update in their config, prompts, or scripts.
+- **Write for an end user, not an implementer.** Explain *what* the feature does for someone using `comb` and *why* they'd care — avoid internal jargon (protocol revision numbers, internal batching/queue mechanics, engine tiers) unless a user directly configures it.
+- **Group by user-facing theme with `####` headings**, not a single dense wall of terse, parenthetical bullets.
+- **Stay concrete and scannable.** Name the command, config table, or provider field the user actually touches, and link to `CHANGELOG.md` for full technical details (never use `--fill` or dump raw changelog paragraphs).
 
 ```sh
 git push origin develop
-# Write a short, scannable summary of highlights + breaking/notable changes (linking to
-# CHANGELOG.md for full details) — avoid `--fill` (commit wall) or dumping raw changelog paragraphs:
 gh pr create --base main --head develop --title "Release vX.Y.Z" --body-file - <<'EOF'
 ## Release vX.Y.Z
 
-### Highlights
+### Breaking Changes (pre-1.0)
 - ...
 
-### Notable Changes
-- ...
+---
 
-Full details in [`CHANGELOG.md`](https://github.com/NavistAu/beachcomber/blob/develop/CHANGELOG.md).
+### What's New
+
+#### <User-facing theme>
+...
+
+Full technical details in [`CHANGELOG.md`](https://github.com/NavistAu/beachcomber/blob/develop/CHANGELOG.md).
 EOF
 ```
 
@@ -115,6 +124,7 @@ After the release workflow completes, verify packages are live:
 
 ## 7. Post-Release
 
+- Clear the completed `[x]` items under `### Target: X.Y` in `docs/roadmap.md` and advance the heading for the next release (use `<major>.<minor>?.?`, e.g. `0.13?.?`, if the next version bump is not yet decided).
 - Verify website deployed (auto-triggers on push to `main`)
 - Check the release workflow run for any publish failures: `gh run view <id> --repo NavistAu/beachcomber`
 - If any publish job failed, it can usually be re-run individually from the GitHub Actions UI

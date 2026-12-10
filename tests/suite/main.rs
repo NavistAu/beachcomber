@@ -3,12 +3,20 @@ mod common;
 /// The test process's own git — the git plugin runs in it, through
 /// `RealGitExecutor` — reads no host configuration, as the fixtures' git
 /// (`common::git::git_cmd`) does not: what a test sees must not depend on the
-/// developer's `~/.gitconfig` or the system's.
+/// developer's `~/.gitconfig` or the system's. No `GIT_*` variable of the
+/// caller's reaches it either: under `git rebase --exec` the caller's
+/// `GIT_DIR` and friends pointed the fixtures' git at the developer's own
+/// repository, which the tests then wrote to.
 #[ctor::ctor(unsafe)]
 fn isolate_git_config() {
     // SAFETY: a constructor runs before `main`, while the process has one
     // thread.
     unsafe {
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                std::env::remove_var(name);
+            }
+        }
         std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
     }
@@ -149,6 +157,7 @@ mod seed;
 mod server;
 mod shipped;
 mod shutdown;
+mod stats;
 mod status_shape;
 mod store;
 mod template_log;

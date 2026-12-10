@@ -153,7 +153,14 @@ impl Cache {
         // thrash a single slot.
         let preserved_alts = self.capture_alt_memos(provider, path, field, &new_hash);
 
-        self.drop_memos(provider, path, |address| overlaps(address, field));
+        let replaced = self.drop_memos(provider, path, |address| overlaps(address, field));
+        // A memo this one displaces takes its stats; this address keeps its own.
+        if replaced.iter().any(|a| a != field) {
+            let key = make_cache_key(provider, path);
+            for address in replaced.into_iter().filter(|a| a != field) {
+                self.memo_stats.remove(&(key.clone(), address));
+            }
+        }
         {
             let mut entry = self
                 .entries
@@ -207,6 +214,8 @@ impl Cache {
             let evicted = !self
                 .drop_memos(provider, path, |address| address == field)
                 .is_empty();
+            self.memo_stats
+                .remove(&(make_cache_key(provider, path), field.to_string()));
             if let dashmap::Entry::Occupied(mut listed) = listed
                 && !self
                     .entries
@@ -752,6 +761,45 @@ mod tests {
                 .data,
             Some(Value::Int(4))
         );
+    }
+
+    /// A memo's render stats go with it when it is evicted, and stay when
+    /// its value is replaced.
+    #[test]
+    fn evicting_a_memo_drops_its_render_stats() {
+        let cache = Cache::new();
+        let settings = Arc::new(crate::stats::StatsSettings::default());
+        let ms = std::time::Duration::from_millis(5);
+        cache.write_memo("k", None, "f", memo(H1, Some(Value::Int(1)), None));
+        cache.record_memo_render("k", None, "f", ms, &settings);
+        cache.write_memo("k", None, "f", memo(H2, Some(Value::Int(2)), None));
+        cache.record_memo_render("k", None, "f", ms, &settings);
+        let series = cache.memo_stats("k", None, "f").expect("timed");
+        assert_eq!(series.id.key.as_ref(), "k.f");
+        assert_eq!(series.id.layer, "memo:stats");
+        assert_eq!(series.stats.row().map(|r| r.run_ms), Some(5));
+        assert!(cache.evict_memo("k", None, "f"));
+        assert!(cache.memo_stats("k", None, "f").is_none());
+    }
+
+    /// A write over a parent or child memo drops the stats of the memos it
+    /// displaces, and keeps its own address's and an unrelated one's.
+    #[test]
+    fn a_write_drops_the_stats_of_the_memos_it_replaces() {
+        let cache = Cache::new();
+        let settings = Arc::new(crate::stats::StatsSettings::default());
+        let ms = std::time::Duration::from_millis(5);
+        for f in ["g.x", "g.y", "h"] {
+            cache.write_memo("k", None, f, memo(H1, Some(Value::Int(1)), None));
+            cache.record_memo_render("k", None, f, ms, &settings);
+        }
+        cache.write_memo("k", None, "g", memo(H1, Some(Value::Int(2)), None));
+        cache.record_memo_render("k", None, "g", ms, &settings);
+        cache.write_memo("k", None, "g", memo(H2, Some(Value::Int(3)), None));
+        assert!(cache.memo_stats("k", None, "g.x").is_none());
+        assert!(cache.memo_stats("k", None, "g.y").is_none());
+        assert!(cache.memo_stats("k", None, "g").is_some(), "its own stays");
+        assert!(cache.memo_stats("k", None, "h").is_some());
     }
 
     /// An evicted memo takes its value, its stamp and its keys and wakes the

@@ -287,7 +287,7 @@ impl OwnedInputs {
             force: self.force,
             wait: self.wait,
             allow_exec: self.allow_exec,
-            now: std::time::SystemTime::now(),
+            now: crate::engine::clock_now(),
         }
     }
 
@@ -301,7 +301,7 @@ impl OwnedInputs {
             force: false,
             wait: Wait::Budget,
             allow_exec: self.allow_exec,
-            now: std::time::SystemTime::now(),
+            now: crate::engine::clock_now(),
         }
     }
 
@@ -775,7 +775,7 @@ mod tests {
             force,
             wait,
             allow_exec: false,
-            now: std::time::SystemTime::now(),
+            now: crate::engine::clock_now(),
         })
     }
 

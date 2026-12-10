@@ -13,6 +13,9 @@ use beachcomber::cli::status_format::{RenderOpts, render_preset, render_sh_env, 
 fn sample_rows() -> Vec<CacheRow> {
     vec![
         CacheRow {
+            run_ms: None,
+            p95_ms: None,
+            slow: false,
             warn: None,
             shadowed: false,
             provider: "git".into(),
@@ -29,6 +32,9 @@ fn sample_rows() -> Vec<CacheRow> {
             failure: None,
         },
         CacheRow {
+            run_ms: None,
+            p95_ms: None,
+            slow: false,
             warn: None,
             shadowed: false,
             provider: "git".into(),
@@ -45,6 +51,9 @@ fn sample_rows() -> Vec<CacheRow> {
             failure: None,
         },
         CacheRow {
+            run_ms: None,
+            p95_ms: None,
+            slow: false,
             warn: None,
             shadowed: false,
             provider: "hostname".into(),
@@ -150,6 +159,9 @@ fn sh_preset_emits_sourceable_assignments() {
 #[test]
 fn a_wide_value_is_measured_in_columns() {
     let row = |provider: &str, field: &str, value: &str| CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: provider.into(),
@@ -210,6 +222,9 @@ fn human_preset_truncates_value_to_meet_total_cap() {
     // Use a wider total cap so the VALUE column still gets some chars before truncation.
     let mut rows = sample_rows();
     rows.push(CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -270,6 +285,9 @@ fn a_long_value_takes_the_whole_cap_the_other_columns_leave() {
 fn human_preset_colours_the_age_of_a_failing_row() {
     use beachcomber::cache::FailureSnapshot;
     let rows = vec![CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -315,6 +333,9 @@ fn human_preset_colours_the_age_of_a_failing_row() {
 #[test]
 fn json_preset_path_none_serializes_as_null() {
     let rows = vec![CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "hostname".into(),
@@ -342,6 +363,9 @@ fn json_preset_path_none_serializes_as_null() {
 #[test]
 fn csv_preset_quotes_values_with_commas() {
     let rows = vec![CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "test".into(),
@@ -379,6 +403,9 @@ fn custom_template_renders_per_row() {
 #[test]
 fn custom_template_supports_truncate_filter() {
     let rows = vec![CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -436,6 +463,9 @@ fn cache_row_kind_serde_round_trip() {
 #[test]
 fn custom_template_supports_age_human() {
     let rows = vec![CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -946,6 +976,9 @@ fn max_width_value_column_shrinks_not_others() {
 
     // One row: long value, short provider/path/field.
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -994,6 +1027,9 @@ fn max_width_total_row_width_does_not_exceed_cap() {
 
     // Row with a long value that would easily blow past a 80-col cap.
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "mise".into(),
@@ -1096,6 +1132,9 @@ fn cache_row_new_fields_serde_round_trip() {
     use serde_json::json;
 
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -1471,6 +1510,9 @@ fn human_preset_includes_ttl_column_and_drops_stale() {
     use beachcomber::cli::status_format::{FormatOptions, render_human};
 
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -1506,6 +1548,9 @@ fn sample_lifecycle_row() -> beachcomber::cache::CacheRow {
     use beachcomber::cache::{CacheRow, RowKind};
     use serde_json::json;
     CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -1621,6 +1666,9 @@ fn lc_row(provider: &str, decay: u8) -> beachcomber::cache::CacheRow {
     use beachcomber::cache::{CacheRow, RowKind};
     use serde_json::json;
     CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: provider.into(),
@@ -1646,6 +1694,9 @@ fn once_row(provider: &str) -> beachcomber::cache::CacheRow {
     use beachcomber::cache::{CacheRow, RowKind};
     use serde_json::json;
     CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: provider.into(),
@@ -1748,6 +1799,9 @@ fn human_renders_p_zero_k_zero_without_panic() {
     use beachcomber::cache::{CacheRow, RowKind};
     use serde_json::json;
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "edge".into(),
@@ -1788,6 +1842,9 @@ fn failure_state_renders_warn_and_red_row() {
     use serde_json::json;
 
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "flaky".into(),
@@ -1833,6 +1890,9 @@ fn render_preset_ascii_flag_swaps_glyphs() {
     use serde_json::json;
 
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -1898,6 +1958,9 @@ fn render_preset_color_respects_caller_decision_not_re_anding_with_tty() {
     use serde_json::json;
 
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -1949,6 +2012,9 @@ fn human_and_table_presets_write_paths_from_tilde() {
     use serde_json::json;
 
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -1999,6 +2065,9 @@ fn machine_presets_keep_real_path_under_home() {
     use serde_json::json;
 
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "git".into(),
@@ -2048,6 +2117,9 @@ fn human_preset_path_compaction_frees_width_for_value() {
     use serde_json::json;
 
     let row = CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "p".into(),
@@ -2110,6 +2182,9 @@ fn human_preset_path_compaction_frees_width_for_value() {
 /// constraint, so the rendered line is pushed to the cap.
 fn wide_value_row() -> CacheRow {
     CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "mise".into(),
@@ -2171,6 +2246,9 @@ fn human_rows_leave_the_right_margin_unpainted() {
     // the row simply overflowed). Budget-aware SOURCE truncation
     // (MAX_SOURCE_WIDTH.min(cap / 5)) leaves enough room that it does not.
     let config_row = beachcomber::cache::CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "myapp".into(),
@@ -2498,6 +2576,9 @@ fn width_split_gives_value_priority_over_path() {
 
 fn nested_row() -> CacheRow {
     CacheRow {
+        run_ms: None,
+        p95_ms: None,
+        slow: false,
         warn: None,
         shadowed: false,
         provider: "agent".into(),

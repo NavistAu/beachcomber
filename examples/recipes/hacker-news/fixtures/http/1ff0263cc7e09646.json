@@ -1,0 +1,17 @@
+{
+  "body": {
+    "by": "wglb",
+    "descendants": 90,
+    "id": 50803268,
+    "score": 187,
+    "time": 1796694188,
+    "title": "Allstate CEO: widespread tech outage was 'necessary' and done 'intentionally'",
+    "type": "story",
+    "url": "https://techcrunch.com/2026/12/07/allstate-ceo-says-widespread-tech-outage-was-necessary-and-done-intentionally/"
+  },
+  "headers": [],
+  "method": "GET",
+  "request_body": null,
+  "status": 200,
+  "url": "https://hacker-news.firebaseio.com/v0/item/50803268.json"
+}

@@ -17,6 +17,7 @@ fn named_meta() -> SourceMetadata {
             },
             ..Schedule::poll(60, 1)
         },
+        stats: Default::default(),
     }
 }
 
@@ -205,4 +206,67 @@ fn a_definition_is_the_body_and_not_the_schedule() {
         None,
         "no such Source has none"
     );
+}
+
+/// Each `stats` key resolves on its own along the chain: the Source's table,
+/// its provider's `sources._`, `[daemon.providers._.sources._]`,
+/// `[daemon.stats]`, the defaults.
+#[test]
+fn stats_keys_resolve_each_on_its_own() {
+    use crate::config::{Config, MaxAge};
+    use std::time::Duration;
+    let config = Config::from_toml(
+        r#"
+[daemon.stats]
+slow_ms = "2s"
+max_age = "3d"
+history = true
+
+[daemon.providers._.sources._.stats]
+history = false
+
+[daemon.providers.p.sources._.stats]
+max_rows = 10
+
+[daemon.providers.p.sources.s]
+data = "{{ 1 }}"
+result.f = "{{ data }}"
+stats.slow_ms = "5s"
+
+[daemon.providers.p.sources.t]
+data = "{{ 1 }}"
+result.g = "{{ data }}"
+"#,
+    );
+    let registry = ProviderRegistry::with_config(&config, &std::env::vars().collect()).unwrap();
+    let s = registry.source("p", "s").unwrap().metadata().stats.clone();
+    assert_eq!(s.slow_ms, Duration::from_secs(5));
+    assert!(!s.history);
+    assert_eq!(&*s.store, "stats");
+    assert_eq!(s.max_rows, Some(10));
+    assert_eq!(
+        s.max_age,
+        Some(MaxAge::Duration(Duration::from_secs(3 * 86_400)))
+    );
+    assert_eq!(s.dedupe, None);
+    let t = registry.source("p", "t").unwrap().metadata().stats.clone();
+    assert_eq!(t.slow_ms, Duration::from_secs(2));
+    assert_eq!(t.max_rows, Some(10));
+    let daemon = registry.daemon_stats();
+    assert_eq!(daemon.slow_ms, Duration::from_secs(2));
+    assert!(daemon.history, "a memo uses [daemon.stats] alone");
+    assert_eq!(daemon.max_rows, None);
+}
+
+#[test]
+fn stats_defaults_without_any_table() {
+    use crate::config::Config;
+    let config = Config::from_toml(
+        "[daemon.providers.p.sources.s]\ndata = \"{{ 1 }}\"\nresult.f = \"{{ data }}\"\n",
+    );
+    let registry = ProviderRegistry::with_config(&config, &std::env::vars().collect()).unwrap();
+    let want = crate::stats::StatsSettings::default();
+    assert_eq!(*registry.source("p", "s").unwrap().metadata().stats, want);
+    assert_eq!(*registry.daemon_stats(), want);
+    assert_eq!(*ProviderRegistry::new().daemon_stats(), want);
 }

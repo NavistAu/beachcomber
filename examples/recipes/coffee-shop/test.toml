@@ -1,0 +1,36 @@
+# The host's own network is never trusted in a test: each reading is overwritten. A client template's leaf
+# answers over a plain `put`, so the overwrite goes to the template layer (`net:template.<leaf>`).
+[[step]]
+comb = ["put", "net:template.gateway", '"192.168.1.1"']
+[[step]]
+comb = ["put", "net:template.dns", '"{{ [\"192.168.1.1\"] }}"']
+[[step]]
+comb = ["put", "net:template.vpn", '""']
+
+# At home: the gateway is the router, and the router is the resolver.
+[[step]]
+comb = ["get", "coffee.place"]
+stdout = "🏠"
+
+# A VPN comes up.
+[[step]]
+comb = ["put", "net:template.vpn", '"utun4"']
+[[step]]
+comb = ["get", "coffee.place"]
+stdout = "🔒🏠"
+
+# Out of the house, on a phone's hotspot, VPN still up.
+[[step]]
+comb = ["put", "net:template.gateway", '"172.20.10.1"']
+[[step]]
+comb = ["put", "net:template.dns", '"{{ [\"172.20.10.1\"] }}"']
+[[step]]
+comb = ["get", "coffee.place"]
+stdout = "🔒☕"
+
+# VPN off.
+[[step]]
+comb = ["put", "net:template.vpn", '""']
+[[step]]
+comb = ["get", "coffee.place"]
+stdout = "☕"

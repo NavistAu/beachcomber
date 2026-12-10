@@ -1,0 +1,52 @@
+---
+title: Deploy confidence gauge
+description: A 0 to 100 score for pushing right now, a hook that only comments, and a servo that points at it.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/deploy-confidence/comb.toml';
+import hook from '!!raw-loader!@site/../examples/recipes/deploy-confidence/pre-push';
+import servo from '!!raw-loader!@site/../examples/recipes/deploy-confidence/servo.py';
+
+# Deploy confidence gauge
+
+```
+pushing at 10% confidence. Ballsy.
+```
+
+One number from what comb already knows: a dirty tree, commits ahead of the remote, a commit from ten minutes ago, a
+busy machine, a nearly flat battery, a heatwave. It lands in a zone, **YOLO**, **Maybe** or **Safe**, and on a Friday the
+zone is **It's Friday Don't**. The hook never refuses. It only tells you the number as you push. The servo script points a
+needle at it.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/confidence.toml">{config}</CodeBlock>
+
+The weather is the `weather.temp` of [Local weather](./weather.mdx); install that recipe or put a number there yourself.
+
+## Using it
+
+<CodeBlock language="sh" title=".git/hooks/pre-push">{hook}</CodeBlock>
+
+<CodeBlock language="python" title="servo.py">{servo}</CodeBlock>
+
+Install the [Python SDK](../ecosystem/python-sdk.md), then run `python3 servo.py /dev/ttyUSB0` in a repository to write
+the angle (0 to 180 degrees, one line per change) to the serial port. `--dry-run` prints the angle instead, which is how
+it is tested. The servo itself is not: the test stops at the value the script would write.
+
+## How it works
+
+- `score` reads [`git.dirty`, `git.ahead` and `git.last_commit_age_secs`](../providers/built-in-providers.md), `load.one`,
+  `battery.percent` and `weather.temp` as a template reads any value, and subtracts a penalty for each.
+- [`ramp()`](../reference/template-library.md#text-and-terminal) turns the score into a zone: the first threshold above
+  it picks the value.
+- `servo.py` uses the SDK's [`watch`](../ecosystem/python-sdk.md), which streams the score each time it changes, so the
+  needle moves when the load does, with nothing polling.
+- To try it, overwrite an input with `comb put weather.temp 40`. A put hides what it covers, whatever the machine reads.
+
+## Shows
+
+- A template composed from several providers
+- [`ramp()`](../reference/template-library.md#text-and-terminal)
+- A push-based consumer through an [SDK's `watch`](../ecosystem/python-sdk.md)

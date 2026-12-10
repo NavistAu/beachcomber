@@ -108,6 +108,7 @@ async fn handle_introspect_daemon(ctx: &Ctx) -> Response {
         watch_backend: watch_backend.to_string(),
         reaper,
         verdicts,
+        stats_dropped: ctx.cache.persist_manager().map_or(0, |m| m.stats_dropped()),
     };
 
     Response::ok(

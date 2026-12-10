@@ -688,6 +688,36 @@ mod tests {
         memo_hash(inputs, &[]).unwrap()
     }
 
+    /// A hit serves the stored draw; a stale or dropped memo draws again.
+    #[test]
+    fn a_choice_under_cache_is_drawn_once_per_miss() {
+        let expr = "['a', 'b', 'c'] | ttl('1h') | cache() | choice";
+        let hash = hash_of(&[MjValue::from(vec!["a", "b", "c"])]);
+        let (out, leaf) = leaf_render(
+            client(&[], None),
+            Some(live(hash, Some(json!("z")))),
+            false,
+            expr,
+        );
+        assert_eq!(out.unwrap(), "hit Some(String(\"z\"))");
+        assert_eq!(leaf.cached, Some(Cached::Hit));
+        for memo in [
+            Memo {
+                stale: true,
+                ..live(hash, Some(json!("z")))
+            },
+            Memo {
+                hash: None,
+                ..live(hash, Some(json!("z")))
+            },
+        ] {
+            let (out, leaf) = leaf_render(client(&[], None), Some(memo), false, expr);
+            let out = out.unwrap();
+            assert!(["a", "b", "c"].contains(&out.as_str()), "{out}");
+            assert_eq!(leaf.cached, Some(Cached::Miss(hash)));
+        }
+    }
+
     #[test]
     fn watch_records_each_path_once_in_order() {
         let dir = tempfile::tempdir().unwrap();

@@ -32,6 +32,7 @@ mod asdf;
 mod aws;
 mod battery;
 mod containers;
+mod deps;
 mod direnv;
 mod gcloud;
 mod git;

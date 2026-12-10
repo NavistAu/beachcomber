@@ -148,6 +148,7 @@ fn path_source(name: &str, invalidation: Schedule) -> SourceMetadata {
             },
             ..invalidation
         },
+        stats: Default::default(),
     }
 }
 

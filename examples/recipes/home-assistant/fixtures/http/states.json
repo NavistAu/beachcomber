@@ -1,0 +1,14 @@
+{
+  "method": "GET",
+  "url": "http://homeassistant.local:8123/api/states",
+  "headers": ["authorization", "content-type"],
+  "request_body": null,
+  "status": 200,
+  "body": [
+    {"entity_id": "lock.front_door", "state": "locked", "attributes": {"friendly_name": "Front Door"}},
+    {"entity_id": "light.hallway", "state": "on", "attributes": {"friendly_name": "Hallway"}},
+    {"entity_id": "light.kitchen", "state": "off", "attributes": {"friendly_name": "Kitchen"}},
+    {"entity_id": "light.porch", "state": "on", "attributes": {"friendly_name": "Porch"}},
+    {"entity_id": "sensor.living_room_temperature", "state": "21.5", "attributes": {"unit_of_measurement": "°C"}}
+  ]
+}

@@ -61,6 +61,8 @@ const DISALLOWED_CALLS: &[&str] = &[
     "fail",
     "history",
     "persist",
+    "rand",
+    "choice",
 ];
 
 fn has_ident(src: &str, name: &str) -> bool {
@@ -468,7 +470,8 @@ mod tests {
 
     #[test]
     fn bench_client_local_git_branch() {
-        let config = crate::config::Config::load();
+        // The shipped defaults, not the user's config: an override there must not fail this.
+        let config = crate::config::Config::from_layers(crate::daemon::defaults::shipped_layers());
         let index = LocalIndex::build(&config);
         let entry = index
             .entries
@@ -580,5 +583,28 @@ ok = "{{ 'hello' }}"
             index.entries.contains_key(&("tpl".into(), "ok".into())),
             "pure client template should remain client-local eligible"
         );
+    }
+
+    #[test]
+    fn local_fast_excludes_rand_and_choice() {
+        let cfg = crate::config::Config::from_toml(
+            r#"
+[daemon.providers.dice.sources.s]
+data = "{{ _.rand(1, 6) }}"
+result.n = "{{ data }}"
+
+[client.providers.tpl.template]
+pick = "{{ ['a', 'b'] | choice }}"
+low = "{{ 3.7 | floor }}"
+"#,
+        );
+        let index = LocalIndex::build(&cfg);
+        let has = |p: &str, f: &str| index.entries.contains_key(&(p.into(), f.into()));
+        assert!(
+            !has("dice", "n"),
+            "a Source drawing rand stays on the daemon"
+        );
+        assert!(!has("tpl", "pick"), "choice stays on the daemon");
+        assert!(has("tpl", "low"), "floor is pure and stays local");
     }
 }

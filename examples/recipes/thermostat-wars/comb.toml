@@ -1,0 +1,24 @@
+# ~/.config/beachcomber/conf.d/thermostat-wars.toml
+schema.version = 2
+
+# ~/.config/beachcomber/secrets (chmod 600), one line each:
+#   COMB_SECRET_THERMOSTAT_HA_TOKEN=<a long-lived access token>
+[daemon.secrets]
+file = "~/.config/beachcomber/secrets"
+
+[daemon.providers.thermostat.sources.state]
+data = """{{ _.url('http://homeassistant.local:8123/api/states/climate.office',
+  headers={'Authorization': 'Bearer ' ~ _.secret('ha_token')}) | fromjson }}"""
+result.setpoint = "{{ data.attributes.temperature | persist('history', max_rows=500, max_age='2d') }}"
+return = "{{ result | poll('1m') | failback('10s', 3) }}"
+
+[daemon.providers.thermostat.sources.log]
+data = """{{ _.url('http://homeassistant.local:8123/api/logbook?entity=climate.office',
+  headers={'Authorization': 'Bearer ' ~ _.secret('ha_token')}) | fromjson }}"""
+# The logbook names users by id; this office knows two of them.
+result.moves = "{{ data | length }}"
+result.last_mover = "{{ {'u-1111': 'Dana', 'u-2222': 'Lee'}[(data | last).context_user_id] | default('someone') }}"
+return = "{{ result | poll('1m') | failback('10s', 3) }}"
+
+[client.providers.thermostat]
+template.line = """{{ thermostat.setpoint }}° {{ _.spark(_.history('thermostat.setpoint', since='24h') | values | reverse | list) }} {{ '%+.0f' | format(_.history('thermostat.setpoint', since='24h') | delta) }}° today, {{ thermostat.moves }} moves, last by {{ thermostat.last_mover }}"""

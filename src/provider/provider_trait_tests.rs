@@ -15,6 +15,7 @@ fn fake_source_metadata() -> SourceMetadata {
             },
             ..Schedule::poll(30, 2)
         },
+        stats: Default::default(),
     }
 }
 

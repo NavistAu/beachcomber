@@ -1,0 +1,8 @@
+# ~/.config/beachcomber/conf.d/quote.toml
+schema.version = 2
+
+[daemon.providers.quote.sources.main]
+data = "{{ _.url('https://zenquotes.io/api/today') | fromjson }}"
+result.text = "{{ data[0].q }}"
+result.author = "{{ data[0].a }}"
+return = "{{ result | poll('1h') }}"

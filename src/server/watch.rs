@@ -239,6 +239,8 @@ pub(super) struct WatchSetup {
     requested_path: Dir,
     /// A layer facet is a plain read: a watch on one warms nothing.
     layered: bool,
+    /// The `:stats` head of a `:stats` watch ([`super::stats_facet::stats_head`]).
+    stats: Option<Option<libbeachcomber::key::Facet>>,
     instances: Vec<Instance>,
     called: Vec<(String, Vec<Instance>)>,
     chain_watch: ChainWatch,
@@ -246,6 +248,16 @@ pub(super) struct WatchSetup {
 
 impl WatchSetup {
     fn read(&self, cache: &Cache, projects: &crate::project::Projects) -> Response {
+        if let Some(head) = self.stats {
+            return super::stats_facet::stats_facet_response(
+                cache,
+                &self.registry,
+                head,
+                &self.plan.target,
+                &self.requested_path,
+                &self.instances,
+            );
+        }
         read_watch_value(
             cache,
             &self.registry,
@@ -278,6 +290,8 @@ pub(super) async fn watch_setup(
 
     // A layer facet is a plain read: a watch on one warms nothing.
     let layered = plan.layers != crate::cache::Layers::All;
+    let stats =
+        (plan.layers == crate::cache::Layers::Stats).then(|| super::stats_facet::stats_head(key));
 
     // A watch follows the whole chain of every Source it reads: it cannot stop
     // at the first hit, because a later change can make a nearer instance miss.
@@ -310,46 +324,57 @@ pub(super) async fn watch_setup(
     // notifies `p` (the watcher registry's one key per namespace), so this one
     // chain also covers template edits and facet keys. One forwarder task per
     // link funnels the per-key broadcasts into a single channel.
-    let chain_watch = {
-        let changed = Arc::new(tokio::sync::Notify::new());
-        let mut tasks = Vec::new();
-        let mut links: Vec<(String, Dir)> = crate::query::read_chain(
-            &requested_path,
-            &crate::query::roots_of(&instances),
-            registry.home(),
-        )
-        .into_iter()
-        .map(|layer| (provider_name.clone(), layer))
-        .collect();
-        // A change to a Source the lines call changes what they give.
-        for (called_provider, instances) in &called {
-            links.extend(
-                crate::query::read_chain(
-                    &requested_path,
-                    &crate::query::roots_of(instances),
-                    registry.home(),
-                )
-                .into_iter()
-                .map(|layer| (called_provider.clone(), layer)),
-            );
-        }
-        for (namespace, layer) in links {
-            let mut sub = watchers.subscribe(namespace.as_str(), layer.address());
-            let changed = Arc::clone(&changed);
-            tasks.push(tokio::spawn(async move {
-                // A lagged subscriber has missed notifications, but one
-                // "something changed" is all the stream loop needs — which is
-                // also why a burst across several links collapses into one
-                // wakeup rather than one re-read per notification.
-                while let Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
-                    sub.recv().await
-                {
-                    changed.notify_one();
-                }
-            }));
-        }
-        ChainWatch { tasks, changed }
-    };
+    let chain_watch =
+        {
+            let changed = Arc::new(tokio::sync::Notify::new());
+            let mut tasks = Vec::new();
+            let mut links: Vec<(String, Dir)> = crate::query::read_chain(
+                &requested_path,
+                &crate::query::roots_of(&instances),
+                registry.home(),
+            )
+            .into_iter()
+            .map(|layer| (provider_name.clone(), layer))
+            .collect();
+            // A change to a Source the lines call changes what they give.
+            for (called_provider, instances) in &called {
+                links.extend(
+                    crate::query::read_chain(
+                        &requested_path,
+                        &crate::query::roots_of(instances),
+                        registry.home(),
+                    )
+                    .into_iter()
+                    .map(|layer| (called_provider.clone(), layer)),
+                );
+            }
+            let mut subs: Vec<_> = links
+                .iter()
+                .map(|(namespace, layer)| watchers.subscribe(namespace, layer.address()))
+                .collect();
+            // A `:stats` watch also hears every finished run on its chain, the
+            // runs whose value did not change included.
+            if stats.is_some() {
+                subs.extend(links.iter().map(|(namespace, layer)| {
+                    watchers.subscribe_stats(namespace, layer.address())
+                }));
+            }
+            for mut sub in subs {
+                let changed = Arc::clone(&changed);
+                tasks.push(tokio::spawn(async move {
+                    // A lagged subscriber has missed notifications, but one
+                    // "something changed" is all the stream loop needs — which is
+                    // also why a burst across several links collapses into one
+                    // wakeup rather than one re-read per notification.
+                    while let Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
+                        sub.recv().await
+                    {
+                        changed.notify_one();
+                    }
+                }));
+            }
+            ChainWatch { tasks, changed }
+        };
 
     Ok(WatchSetup {
         registry,
@@ -357,6 +382,7 @@ pub(super) async fn watch_setup(
         provider_name,
         requested_path,
         layered,
+        stats,
         instances,
         called,
         chain_watch,

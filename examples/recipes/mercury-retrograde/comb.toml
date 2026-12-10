@@ -1,0 +1,7 @@
+# ~/.config/beachcomber/conf.d/mercury.toml
+schema.version = 2
+
+[daemon.providers.mercury.sources.main]
+data = "{{ _.url('https://mercuryretrogradeapi.com') | fromjson }}"
+result.retrograde = "{{ data.is_retrograde }}"
+return = "{{ result | poll('6h') | failback('5m', 3) }}"

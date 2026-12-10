@@ -41,6 +41,7 @@ pub const SHIPPED: &[(&str, &str)] = &[
         "containers.toml",
         include_str!("../../defaults/containers.toml"),
     ),
+    ("deps.toml", include_str!("../../defaults/deps.toml")),
     ("direnv.toml", include_str!("../../defaults/direnv.toml")),
     ("dnf.toml", include_str!("../../defaults/dnf.toml")),
     ("docker.toml", include_str!("../../defaults/docker.toml")),

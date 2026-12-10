@@ -15,6 +15,7 @@ const sidebars: SidebarsConfig = {
     section('Built-in Providers', 'providers'),
     section('Guides', 'custom-providers'),
     section('Integrations', 'integrations'),
+    section('Recipes', 'recipes'),
     section('For Integrators', 'integrating'),
     section('Libraries and SDKs', 'ecosystem'),
     section('Reference', 'reference'),

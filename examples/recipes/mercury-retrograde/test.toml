@@ -1,0 +1,53 @@
+git = true
+
+[[step]]
+comb = ["get", "mercury.retrograde"]
+stdout = "false"
+
+# Not in retrograde: the hook lets the push through.
+[[step]]
+sh = "$RECIPE_DIR/pre-push 2>&1"
+
+# In retrograde: refused.
+[[step]]
+http = "retrograde"
+
+[[step]]
+comb = ["refresh", "mercury"]
+
+[[step]]
+comb = ["get", "mercury.retrograde"]
+stdout = "true"
+
+[[step]]
+sh = "$RECIPE_DIR/pre-push 2>&1"
+exit = 1
+contains = ["Mercury is in retrograde. Push refused.", "comb put --global mercury.yolo true --ttl 10m"]
+
+# The override lets it through...
+[[step]]
+comb = ["put", "--global", "mercury.yolo", "true", "--ttl", "2s"]
+
+[[step]]
+sh = "$RECIPE_DIR/pre-push 2>&1"
+contains = ["Your funeral."]
+
+# ...until its ttl passes.
+[[step]]
+sleep = "3s"
+
+[[step]]
+sh = "$RECIPE_DIR/pre-push 2>&1"
+exit = 1
+contains = ["Push refused."]
+
+# No reading at all (daemon cold, network off): the hook does not block.
+[[step]]
+http = ""
+
+[[step]]
+restart = true
+
+[[step]]
+sh = "$RECIPE_DIR/pre-push 2>&1"
+contains = ["no word on Mercury"]

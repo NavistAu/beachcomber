@@ -1,0 +1,27 @@
+private = true
+
+[env]
+COMB_CLOCK = "1765190000"
+
+[[step]]
+sh = "mkdir -p \"$HOME/.config/beachcomber\" && printf 'COMB_SECRET_ISS_N2YO=TESTKEY\\n' > \"$HOME/.config/beachcomber/secrets\" && chmod 600 \"$HOME/.config/beachcomber/secrets\""
+
+[[step]]
+comb = ["get", "iss", "-f", "look {{ compass }} {{ start | ago }}, up to {{ max_el }}°"]
+stdout = "look NW in 3h12m, up to 58.7°"
+
+[[step]]
+http = "badkey"
+
+[[step]]
+comb = ["get", "iss", "--force"]
+contains = ["start    1765201520"]
+
+[[step]]
+sh = "comb get -v iss.start 2>&1"
+contains = ["fatal", "Invalid API key"]
+lacks = ["TESTKEY"]
+
+[[step]]
+comb = ["status"]
+contains = ["stop"]

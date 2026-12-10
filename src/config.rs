@@ -249,12 +249,19 @@ pub struct DaemonConfig {
     /// template engine.
     #[serde(default)]
     pub limits: LimitsConfig,
+    /// `[daemon.http]`: default per-host rate limiting and jitter for `_.url()`.
+    #[serde(default)]
+    pub http: HttpConfig,
     /// `[daemon.persist]`: SQLite persistence stores and retention defaults.
     #[serde(default)]
     pub persist: PersistConfig,
     /// `[daemon.secrets]`: scoped secrets backends (`env`, `file`, `shuhi`, `cmd`).
     #[serde(default)]
     pub secrets: SecretsConfig,
+    /// `[daemon.stats]`: run statistics, every Source's and memo's
+    /// ([`DaemonConfig::stats_settings`]).
+    #[serde(default)]
+    pub stats: StatsConfig,
 }
 
 /// Configuration for `[daemon.secrets]`.
@@ -383,6 +390,59 @@ pub struct PersistConfig {
     pub stores: BTreeMap<String, PersistStoreConfig>,
 }
 
+/// `[daemon.stats]`, and a Source's `stats` table: each key set here
+/// overrides the same key of what it is laid over ([`StatsConfig::over`]).
+/// Absent retention keys fall through to the store's own.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct StatsConfig {
+    pub slow_ms: Option<String>,
+    pub history: Option<bool>,
+    pub store: Option<String>,
+    pub max_rows: Option<u64>,
+    pub max_age: Option<String>,
+    pub dedupe: Option<bool>,
+}
+
+impl StatsConfig {
+    /// `base` with each key this sets laid over it, key by key. `None` when a
+    /// value does not parse: the file check's error to report.
+    pub fn over(&self, base: &crate::stats::StatsSettings) -> Option<crate::stats::StatsSettings> {
+        let mut out = base.clone();
+        if let Some(s) = &self.slow_ms {
+            out.slow_ms = parse_duration(s)?;
+        }
+        if let Some(h) = self.history {
+            out.history = h;
+        }
+        if let Some(s) = &self.store {
+            out.store = s.trim().into();
+        }
+        if let Some(n) = self.max_rows {
+            out.max_rows = Some(n);
+        }
+        if let Some(s) = &self.max_age {
+            out.max_age = Some(parse_max_age(s).ok()?);
+        }
+        if let Some(d) = self.dedupe {
+            out.dedupe = Some(d);
+        }
+        Some(out)
+    }
+}
+
+/// `[daemon.http]`: default per-host rate limiting and jitter for `_.url()`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct HttpConfig {
+    /// Minimum interval between requests to the same host, as a rate
+    /// (`"2/s"`, `"30/m"`, `"60/h"`) or a duration (`"250ms"`, `"1s"`).
+    pub rate: Option<String>,
+    /// Maximum random jitter added to each per-host request slot
+    /// (a duration such as `"100ms"`).
+    pub jitter: Option<String>,
+}
+
 /// `[daemon.limits]`: configurable resource and safety caps.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct LimitsConfig {
@@ -438,8 +498,10 @@ impl Default for DaemonConfig {
             providers: empty_table(),
             plugin: empty_table(),
             limits: LimitsConfig::default(),
+            http: HttpConfig::default(),
             persist: PersistConfig::default(),
             secrets: SecretsConfig::default(),
+            stats: StatsConfig::default(),
         }
     }
 }
@@ -494,6 +556,25 @@ impl DaemonConfig {
             .max(1)
     }
 
+    pub fn http_pacing(&self) -> crate::boundaries::http::HttpPacing {
+        let min_interval = self
+            .http
+            .rate
+            .as_deref()
+            .and_then(|s| crate::boundaries::http::parse_rate(s).ok())
+            .unwrap_or(Duration::ZERO);
+        let max_jitter = self
+            .http
+            .jitter
+            .as_deref()
+            .and_then(parse_duration)
+            .unwrap_or(Duration::ZERO);
+        crate::boundaries::http::HttpPacing {
+            min_interval,
+            max_jitter,
+        }
+    }
+
     /// Apply configured safety limits to process-wide engine and HTTP boundaries.
     pub fn apply_limits(&self) {
         libbeachcomber::engine::set_limits(
@@ -502,6 +583,7 @@ impl DaemonConfig {
             self.template_fuel(),
         );
         crate::boundaries::http::set_max_http_bytes(self.max_http_bytes());
+        crate::boundaries::http::set_default_pacing(self.http_pacing());
     }
     /// Whole seconds, at least 1: a zero interval would panic the timer, so
     /// the accessor refuses it as well as the configuration check.
@@ -519,6 +601,14 @@ impl DaemonConfig {
             // Default: 3x the watchdog interval
             self.watchdog_interval_duration().map(|d| d * 3)
         }
+    }
+
+    /// `[daemon.stats]` over the defaults: what a memo's stats use, and what
+    /// every Source's `stats` table is laid over. A value that does not parse
+    /// is `Config::errors`'s to report (and excised); it reads as absent here.
+    pub fn stats_settings(&self) -> crate::stats::StatsSettings {
+        let base = crate::stats::StatsSettings::default();
+        self.stats.over(&base).unwrap_or(base)
     }
 
     /// `[daemon] budget`: how long a read waits for a Source before answering
@@ -913,6 +1003,12 @@ impl Config {
             last: None,
         };
         errors.extend(config.watchdog_errors());
+        errors.extend(
+            config
+                .stats_store_errors()
+                .into_iter()
+                .map(|e| config.locate(e)),
+        );
         if let Err(persist_errors) = config.resolved_persist_stores() {
             for e in persist_errors {
                 errors.push(config.locate(e));
@@ -1104,6 +1200,17 @@ impl Config {
             toml::Value::Integer(d.max_history_rows() as i64),
         );
         daemon.insert("limits".into(), toml::Value::Table(limits));
+        if d.http.rate.is_some() || d.http.jitter.is_some() {
+            let pacing = d.http_pacing();
+            let mut http = toml::Table::new();
+            if let Some(ref rate) = d.http.rate {
+                http.insert("rate".into(), text(rate.clone()));
+            }
+            if d.http.jitter.is_some() {
+                http.insert("jitter".into(), duration(pacing.max_jitter));
+            }
+            daemon.insert("http".into(), toml::Value::Table(http));
+        }
         let mut out = toml::Table::new();
         out.insert("daemon".into(), toml::Value::Table(daemon));
         toml::Value::Table(out)
@@ -1256,6 +1363,44 @@ impl Config {
         layers
             .iter()
             .flat_map(|(file, layer)| crate::shape::seeded::read(file, layer).errors)
+            .collect()
+    }
+
+    /// Each `store` of `[daemon.stats]` and of a Source's `stats` table that
+    /// names no configured store: its samples would be dropped at every drain.
+    fn stats_store_errors(&self) -> Vec<String> {
+        let known = |name: &str| {
+            ["default", "history", "stats"].contains(&name)
+                || self.daemon.persist.stores.contains_key(name)
+        };
+        let mut tables = vec![(
+            "[daemon.stats]".to_string(),
+            self.daemon.stats.store.clone(),
+        )];
+        if let Some(providers) = self.daemon.providers.as_table() {
+            for (p, provider) in providers {
+                let Some(sources) = provider.get("sources").and_then(|s| s.as_table()) else {
+                    continue;
+                };
+                for (s, source) in sources {
+                    let store = source
+                        .get("stats")
+                        .and_then(|t| t.get("store"))
+                        .and_then(|v| v.as_str());
+                    tables.push((
+                        format!("[daemon.providers.{p}.sources.{s}.stats]"),
+                        store.map(String::from),
+                    ));
+                }
+            }
+        }
+        tables
+            .into_iter()
+            .filter_map(|(table, store)| {
+                let name = store?.trim().to_string();
+                (!name.is_empty() && !known(&name))
+                    .then(|| format!("{table} store: unknown store `{name}`"))
+            })
             .collect()
     }
 
@@ -1676,8 +1821,8 @@ impl Config {
             .unwrap_or("default")
     }
 
-    /// Resolve all configured persistence stores, merging built-in `"default"`
-    /// and `"history"` stores with user-defined `[daemon.persist.stores.<name>]`
+    /// Resolve all configured persistence stores, merging built-in `"default"`,
+    /// `"history"` and `"stats"` stores with user-defined `[daemon.persist.stores.<name>]`
     /// tables and top-level `[daemon.persist]` defaults.
     pub fn resolved_persist_stores(
         &self,
@@ -1754,36 +1899,38 @@ impl Config {
             );
         }
 
-        // Built-in "history" store: max_rows = 1000, max_age = 7d, dedupe = true, history.db
-        {
-            let override_cfg = persist.stores.get("history");
-            let default_history_age = MaxAge::Duration(Duration::from_secs(7 * 86_400));
+        // Built-in "history" (history.db: 1000 rows, 7d, dedupe) and "stats"
+        // (stats.db: 2000 rows, 7d, no dedupe) stores.
+        for (name, max_rows, dedupe) in [("history", 1000, true), ("stats", 2000, false)] {
+            let override_cfg = persist.stores.get(name);
+            let default_age = MaxAge::Duration(Duration::from_secs(7 * 86_400));
+            let file = cache_dir.join(format!("{name}.db"));
             let path = match override_cfg.and_then(|s| s.path.as_deref()) {
                 Some(p) => match home_relative(p) {
                     Ok(expanded) => expanded,
                     Err(e) => {
-                        errors.push(format!("[daemon.persist.stores.history] path: {e}"));
-                        cache_dir.join("history.db")
+                        errors.push(format!("[daemon.persist.stores.{name}] path: {e}"));
+                        file
                     }
                 },
-                None => cache_dir.join("history.db"),
+                None => file,
             };
-            let max_rows = override_cfg.and_then(|s| s.max_rows).unwrap_or(1000);
+            let max_rows = override_cfg.and_then(|s| s.max_rows).unwrap_or(max_rows);
             let max_age = match override_cfg.and_then(|s| s.max_age.as_deref()) {
                 Some(s) => match parse_max_age(s) {
                     Ok(v) => v,
                     Err(e) => {
-                        errors.push(format!("[daemon.persist.stores.history] max_age: {e}"));
-                        default_history_age
+                        errors.push(format!("[daemon.persist.stores.{name}] max_age: {e}"));
+                        default_age
                     }
                 },
-                None => default_history_age,
+                None => default_age,
             };
-            let dedupe = override_cfg.and_then(|s| s.dedupe).unwrap_or(true);
+            let dedupe = override_cfg.and_then(|s| s.dedupe).unwrap_or(dedupe);
             stores.insert(
-                "history".to_string(),
+                name.to_string(),
                 ResolvedStoreConfig {
-                    name: "history".to_string(),
+                    name: name.to_string(),
                     path,
                     max_rows,
                     max_age,
@@ -1794,7 +1941,7 @@ impl Config {
 
         // User-defined named stores inherit top-level [daemon.persist] defaults.
         for (name, cfg) in &persist.stores {
-            if name == "default" || name == "history" {
+            if matches!(name.as_str(), "default" | "history" | "stats") {
                 continue;
             }
             let path = match cfg.path.as_deref() {
@@ -2322,5 +2469,87 @@ max_age = "not-a-duration"
         let custom_cfg = Config::from_toml("[daemon.limits]\nmax_history_rows = 2500\n");
         assert!(custom_cfg.errors().is_empty(), "{:?}", custom_cfg.errors());
         assert_eq!(custom_cfg.daemon().max_history_rows(), 2500);
+    }
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+
+    #[test]
+    fn the_stats_store_is_built_in() {
+        let stores = Config::from_toml("").resolved_persist_stores().unwrap();
+        let stats = &stores["stats"];
+        assert_eq!(stats.path, Config::persist_cache_dir().join("stats.db"));
+        assert_eq!(stats.max_rows, 2000);
+        assert_eq!(
+            stats.max_age,
+            MaxAge::Duration(Duration::from_secs(7 * 86_400))
+        );
+        assert!(!stats.dedupe);
+
+        let over = Config::from_toml(
+            "[daemon.persist.stores.stats]\nmax_rows = 5\nmax_age = \"1d\"\ndedupe = true\n",
+        );
+        assert!(over.errors().is_empty(), "{:?}", over.errors());
+        let stats = &over.resolved_persist_stores().unwrap()["stats"];
+        assert_eq!(stats.max_rows, 5);
+        assert_eq!(stats.max_age, MaxAge::Duration(Duration::from_secs(86_400)));
+        assert!(stats.dedupe);
+    }
+
+    /// A stats `store` naming no configured store is an error at load, and
+    /// only that key (or that Source) is taken out.
+    #[test]
+    fn an_unknown_stats_store_is_an_error() {
+        let cfg = Config::from_toml(
+            "[daemon.stats]
+store = 'stast'
+slow_ms = '2s'
+[daemon.persist.stores.mine]
+[daemon.providers.p.sources.s]
+data = '1'
+stats.store = 'nope'
+[daemon.providers.p.sources.ok]
+data = '1'
+stats.store = 'mine'
+",
+        );
+        let errors = cfg.errors();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.ends_with("[daemon.stats] store: unknown store `stast`")),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e
+                    .ends_with("[daemon.providers.p.sources.s.stats] store: unknown store `nope`")),
+            "{errors:?}"
+        );
+        let stats = cfg.daemon().stats_settings();
+        assert_eq!(stats.store.as_ref() as &str, "stats");
+        assert_eq!(stats.slow_ms, Duration::from_secs(2));
+    }
+
+    /// A `[daemon.stats]` key the file check refuses is taken out alone: the
+    /// rest of the table applies.
+    #[test]
+    fn a_bad_daemon_stats_key_is_excised() {
+        let cfg = Config::from_toml(
+            "[daemon.stats]
+slow_ms = 'soon'
+history = 'yes'
+max_rows = 3
+",
+        );
+        assert_eq!(cfg.errors().len(), 2, "{:?}", cfg.errors());
+        let stats = cfg.daemon().stats_settings();
+        assert_eq!(stats.slow_ms, Duration::from_secs(1));
+        assert!(!stats.history, "history is off by default");
+        assert_eq!(stats.max_rows, Some(3));
     }
 }

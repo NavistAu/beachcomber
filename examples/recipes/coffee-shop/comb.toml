@@ -1,0 +1,19 @@
+# ~/.config/beachcomber/conf.d/coffee-shop.toml
+schema.version = 2
+
+# What the machine's network looks like right now, read in your shell on each use (no Source, nothing cached).
+[client.providers.net.template]
+gateway = "{{ _.net.route.gateway }}"
+# The addresses of the resolvers in use.
+dns = "{{ _.net.dns | map(attribute='servers') | sum(start=[]) }}"
+# The first up VPN-looking interface that holds an IPv4 address (macOS keeps idle `utun`s up with only IPv6).
+vpn = '''{% set found = namespace(name=none) %}
+{% for name, i in (_.net.interfaces or {}) | items %}
+  {% if not found.name and i.up and ('.' in (i.addrs | join(' '))) and (name | regex_search('^(utun|wg|tun|tailscale)') is defined) %}{% set found.name = name %}{% endif %}
+{% endfor %}
+{{ found.name }}'''
+
+# Home is a gateway that is also the resolver: your router. Anywhere else is a coffee shop.
+[client.providers.coffee.template]
+home = "{{ net.gateway == '192.168.1.1' and '192.168.1.1' in net.dns }}"
+place = "{{ ('🔒' if net.vpn else '') ~ ('🏠' if coffee.home else '☕') }}"

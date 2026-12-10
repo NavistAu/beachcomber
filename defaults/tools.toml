@@ -1,3 +1,36 @@
+[daemon.providers.tools]
+# Combine `detect`, `share`, and (when enabled) `freshness` into a clean shape:
+# `detected` (map of tools), `freshness` (when enabled), and `languages` (`{detected, dominant, extras, share}`).
+result = '''{%- set d = sources.detect() -%}
+{%- set s = sources.share() -%}
+{%- set f = sources.freshness() -%}
+{%- set langs = namespace(map={}) -%}
+{%- if d is mapping and d.langs is defined -%}
+  {%- set langs.map = _.merge(langs.map, {'detected': d.langs}) -%}
+{%- endif -%}
+{%- if s is mapping -%}
+  {%- if s.dominant is defined and s.dominant is not none -%}
+    {%- set langs.map = _.merge(langs.map, {'dominant': s.dominant}) -%}
+  {%- endif -%}
+  {%- if s.extras is defined -%}
+    {%- set langs.map = _.merge(langs.map, {'extras': s.extras}) -%}
+  {%- endif -%}
+  {%- if s.share is defined -%}
+    {%- set langs.map = _.merge(langs.map, {'share': s.share}) -%}
+  {%- endif -%}
+{%- endif -%}
+{%- set out = namespace(map={}) -%}
+{%- if d is mapping and d.detected is defined -%}
+  {%- set out.map = _.merge(out.map, {'detected': d.detected}) -%}
+{%- endif -%}
+{%- if f is mapping and f.freshness is defined -%}
+  {%- set out.map = _.merge(out.map, {'freshness': f.freshness}) -%}
+{%- endif -%}
+{%- if langs.map | length > 0 -%}
+  {%- set out.map = _.merge(out.map, {'languages': langs.map}) -%}
+{%- endif -%}
+{{- out.map -}}'''
+
 [daemon.providers.tools.sources.detect]
 # A project: the nearest directory, walking up to /, holding one of the markers below. A directory with none above it has no tools.
 root = '''{%- set found = namespace(dir=none) -%}
@@ -6,7 +39,9 @@ root = '''{%- set found = namespace(dir=none) -%}
   {%- if dir and (found.dir is none or dir | length > found.dir | length) %}{% set found.dir = dir %}{% endif -%}
 {%- endfor -%}
 {{- found.dir -}}'''
-# The project's languages, by the markers in its directory, in the order below, and each language's tools: rust brings cargo, node npm, python uv where there is a uv.lock. A tool's version is mise's at the project (its own file's, else the global one); cargo, which mise installs with rust but does not list, is mise's rust; any other tool mise does not list is the one on PATH, by its version command. A tool with no version found is left out.
+# The project's languages, by the markers in its directory, in the order below, and each language's tools: rust brings cargo, node npm, python uv where there is a uv.lock.
+# Each tool's version is tried in order: mise (when on PATH) > asdf (.tool-versions) > proto (.prototools) > language-specific version files/managers (rust-toolchain.toml / rust-toolchain, package.json volta & packageManager, .nvmrc, .node-version, .python-version, pyvenv.cfg, .ruby-version, .go-version, go.mod toolchain, .sdkmanrc, .java-version, .php-version, and global manager files when that manager is on PATH) > the binary on PATH.
+# cargo, which mise and rustup install with rust, inherits rust's version when not listed separately. A tool with no version found is left out.
 data = '''{%- set languages = [
   ['rust', ['Cargo.toml'], ['rust', 'cargo']],
   ['node', ['package.json'], ['node', 'npm']],
@@ -16,89 +51,521 @@ data = '''{%- set languages = [
   ['php', ['composer.json'], ['php']],
   ['java', ['pom.xml', 'build.gradle', 'build.gradle.kts'], ['java']],
 ] -%}
-{%- set version_cmd = {'go': ['go', 'version']} -%}
+{%- set bin_of = {'rust': 'rustc'} -%}
+{%- set version_cmd = {'go': ['go', 'version'], 'java': ['java', '-version']} -%}
 {%- set part_of = {'cargo': 'rust'} -%}
 {%- set mise = (_.exec(['mise', 'ls', '--current', '--json']) | fromjson) if 'mise' | which else {} -%}
-{%- set out = namespace(langs=[], list=[], versions={}) -%}
+{#- asdf: nearest .tool-versions, else ~/.tool-versions, else ~/.config/asdf/tool-versions -#}
+{%- set asdf_text = (_.lup('.tool-versions', root=true) or '~/.tool-versions') | read -%}
+{%- set asdf_text = asdf_text if asdf_text is defined else ('~/.config/asdf/tool-versions' | read) -%}
+{%- set asdf_alias = {'nodejs': 'node', 'golang': 'go'} -%}
+{%- set asdf = namespace(v={}) -%}
+{%- for line in (asdf_text or '') | lines -%}
+  {%- set words = line | split | list -%}
+  {%- if words | length >= 2 and words[0] is not startingwith('#') -%}
+    {%- set k = asdf_alias[words[0]] or words[0] -%}
+    {%- set m = words[1] | regex_search('\d+(?:\.\d+)*') -%}
+    {%- if m %}{% set asdf.v = _.merge(asdf.v, {k: m[0]}) %}{% endif -%}
+  {%- endif -%}
+{%- endfor -%}
+{#- proto: nearest .prototools, else ~/.proto/.prototools -#}
+{%- set proto_text = (_.lup('.prototools', root=true) or '~/.proto/.prototools') | read -%}
+{%- set proto = namespace(v={}) -%}
+{%- for line in (proto_text or '') | lines -%}
+  {%- set m = line | regex_search('^\s*([A-Za-z0-9_-]+)\s*=\s*"([^"]+)"') -%}
+  {%- if m -%}
+    {%- set vm = m[2] | regex_search('^\s*[v^~]?(\d+(?:\.\d+)*)') -%}
+    {%- if vm %}{% set proto.v = _.merge(proto.v, {m[1]: vm[1]}) %}{% endif -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- set pkg_text = ('package.json' | read) if 'package.json' | stat else none -%}
+{%- set pkg = (pkg_text | fromjson) if (pkg_text is defined and pkg_text | trim) else {} -%}
+{%- set out = namespace(langs=[], detected={}) -%}
 {%- for lang, markers, tools in languages -%}
   {%- if markers | map('stat') | select | list -%}
     {%- set out.langs = out.langs + [lang] -%}
-    {%- for tool in tools if tool not in out.versions -%}
+    {%- for tool in tools if tool not in out.detected -%}
       {%- set found = namespace(version=none, via=none) -%}
+      {#- 1. mise -#}
       {%- if mise[tool] -%}
         {%- set found.version = (mise[tool] | first).version -%}{%- set found.via = 'mise' -%}
       {%- elif part_of[tool] and mise[part_of[tool]] -%}
         {%- set found.version = (mise[part_of[tool]] | first).version -%}{%- set found.via = 'mise' -%}
-      {%- elif tool | which -%}
-        {%- set run = _.execa(version_cmd[tool] or [tool, '--version'], ok=[0, 1, 2]) -%}
-        {%- set m = (run.stdout ~ ' ' ~ run.stderr) | regex_search('\d+\.\d+(?:\.\d+)?') -%}
-        {%- if m %}{% set found.version = m[0] %}{% set found.via = 'path' %}{% endif -%}
+      {#- 2. asdf (.tool-versions) -#}
+      {%- elif asdf.v[tool] -%}
+        {%- set found.version = asdf.v[tool] -%}{%- set found.via = 'asdf' -%}
+      {%- elif part_of[tool] and asdf.v[part_of[tool]] -%}
+        {%- set found.version = asdf.v[part_of[tool]] -%}{%- set found.via = 'asdf' -%}
+      {#- 3. proto (.prototools) -#}
+      {%- elif proto.v[tool] -%}
+        {%- set found.version = proto.v[tool] -%}{%- set found.via = 'proto' -%}
+      {%- elif part_of[tool] and proto.v[part_of[tool]] -%}
+        {%- set found.version = proto.v[part_of[tool]] -%}{%- set found.via = 'proto' -%}
+      {#- 4. Language-specific version sources -#}
+      {%- elif tool in ['rust', 'cargo'] -%}
+        {%- set rt = (_.lup('rust-toolchain.toml', root=true) | read) -%}
+        {%- if rt is defined -%}
+          {%- set m = rt | regex_search('(?m)^\s*channel\s*=\s*"(\d+\.\d+(?:\.\d+)?)"') -%}
+          {%- if m %}{% set found.version = m[1] %}{% set found.via = 'rustup' %}{% endif -%}
+        {%- endif -%}
+        {%- if found.version is none -%}
+          {%- set rtf = (_.lup('rust-toolchain', root=true) | read) -%}
+          {%- if rtf is defined -%}
+            {%- set m = rtf | trim | regex_search('^(\d+\.\d+(?:\.\d+)?)$') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'rustup' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- elif tool == 'node' -%}
+        {%- if pkg is mapping and pkg.volta is mapping and pkg.volta.node -%}
+          {%- set m = (pkg.volta.node ~ '') | regex_search('\d+(?:\.\d+)*') -%}
+          {%- if m %}{% set found.version = m[0] %}{% set found.via = 'volta' %}{% endif -%}
+        {%- endif -%}
+        {%- if found.version is none -%}
+          {%- set nvmrc = (_.lup('.nvmrc', root=true) | read) -%}
+          {%- if nvmrc is defined -%}
+            {%- set m = nvmrc | trim | regex_search('^v?(\d+(?:\.\d+)*)$') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'nvm' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- if found.version is none -%}
+          {%- set nv = (_.lup('.node-version', root=true) | read) -%}
+          {%- if nv is defined -%}
+            {%- set m = nv | trim | regex_search('^v?(\d+(?:\.\d+)*)$') -%}
+            {%- if m -%}
+              {%- set found.version = m[1] -%}
+              {%- set found.via = 'fnm' if 'fnm' | which else ('nodenv' if 'nodenv' | which else 'node-version') -%}
+            {%- endif -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- if found.version is none -%}
+          {%- set nvm_def = ('~/.nvm/alias/default' | read) -%}
+          {%- if nvm_def is defined -%}
+            {%- set m = nvm_def | trim | regex_search('^v?(\d+(?:\.\d+)*)$') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'nvm' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- elif tool == 'npm' -%}
+        {%- if pkg is mapping and pkg.volta is mapping and pkg.volta.npm -%}
+          {%- set m = (pkg.volta.npm ~ '') | regex_search('\d+(?:\.\d+)*') -%}
+          {%- if m %}{% set found.version = m[0] %}{% set found.via = 'volta' %}{% endif -%}
+        {%- endif -%}
+        {%- if found.version is none and pkg is mapping and pkg.packageManager -%}
+          {%- set m = (pkg.packageManager ~ '') | regex_search('^npm@(\d+(?:\.\d+)*)') -%}
+          {%- if m %}{% set found.version = m[1] %}{% set found.via = 'corepack' %}{% endif -%}
+        {%- endif -%}
+      {%- elif tool == 'python' -%}
+        {%- set pv = (_.lup('.python-version', root=true) | read) -%}
+        {%- if pv is defined -%}
+          {%- set m = pv | trim | regex_search('^(\d+(?:\.\d+)*)') -%}
+          {%- if m -%}
+            {%- set found.version = m[1] -%}
+            {%- set found.via = 'pyenv' if 'pyenv' | which else ('uv' if 'uv' | which else 'python-version') -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- if found.version is none -%}
+          {%- for vdir in ['.venv', 'venv', '.virtualenv', 'env'] if found.version is none -%}
+            {%- set cfg = (vdir ~ '/pyvenv.cfg') | read -%}
+            {%- if cfg is defined -%}
+              {%- set m = cfg | regex_search('(?m)^[[:blank:]]*version[[:blank:]]*=[[:blank:]]*(\d+(?:\.\d+)*)') -%}
+              {%- if m %}{% set found.version = m[1] %}{% set found.via = 'venv' %}{% endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+        {%- endif -%}
+        {%- if found.version is none and 'pyenv' | which -%}
+          {%- set pv_g = ('~/.pyenv/version' | read) -%}
+          {%- if pv_g is defined -%}
+            {%- set m = pv_g | trim | regex_search('^(\d+(?:\.\d+)*)') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'pyenv' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- elif tool == 'ruby' -%}
+        {%- set rv = (_.lup('.ruby-version', root=true) | read) -%}
+        {%- if rv is defined -%}
+          {%- set m = rv | trim | regex_search('^(?:ruby-)?(\d+(?:\.\d+)*)') -%}
+          {%- if m -%}
+            {%- set found.version = m[1] -%}
+            {%- set found.via = 'rbenv' if 'rbenv' | which else ('rvm' if 'rvm' | which else ('chruby' if 'chruby' | which else 'ruby-version')) -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- if found.version is none and 'rbenv' | which -%}
+          {%- set rv_g = ('~/.rbenv/version' | read) -%}
+          {%- if rv_g is defined -%}
+            {%- set m = rv_g | trim | regex_search('^(?:ruby-)?(\d+(?:\.\d+)*)') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'rbenv' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- elif tool == 'go' -%}
+        {%- set gv = (_.lup('.go-version', root=true) | read) -%}
+        {%- if gv is defined -%}
+          {%- set m = gv | trim | regex_search('^(?:go)?(\d+(?:\.\d+)*)') -%}
+          {%- if m %}{% set found.version = m[1] %}{% set found.via = 'goenv' %}{% endif -%}
+        {%- endif -%}
+        {%- if found.version is none -%}
+          {%- set gm = ('go.mod' | read) -%}
+          {%- if gm is defined -%}
+            {%- set m = gm | regex_search('(?m)^toolchain\s+go(\d+\.\d+(?:\.\d+)?)') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'go.mod' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- if found.version is none and 'goenv' | which -%}
+          {%- set gv_g = ('~/.goenv/version' | read) -%}
+          {%- if gv_g is defined -%}
+            {%- set m = gv_g | trim | regex_search('^(?:go)?(\d+(?:\.\d+)*)') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'goenv' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- elif tool == 'java' -%}
+        {%- set sdk = (_.lup('.sdkmanrc', root=true) | read) -%}
+        {%- if sdk is defined -%}
+          {%- set m = sdk | regex_search('(?m)^\s*java\s*=\s*(\d+(?:\.\d+)*)') -%}
+          {%- if m %}{% set found.version = m[1] %}{% set found.via = 'sdkman' %}{% endif -%}
+        {%- endif -%}
+        {%- if found.version is none -%}
+          {%- set jv = (_.lup('.java-version', root=true) | read) -%}
+          {%- if jv is defined -%}
+            {%- set m = jv | trim | regex_search('(\d+(?:\.\d+)*)') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'jenv' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- if found.version is none and 'jenv' | which -%}
+          {%- set jv_g = ('~/.jenv/version' | read) -%}
+          {%- if jv_g is defined -%}
+            {%- set m = jv_g | trim | regex_search('(\d+(?:\.\d+)*)') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'jenv' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- elif tool == 'php' -%}
+        {%- set phv = (_.lup('.php-version', root=true) | read) -%}
+        {%- if phv is defined -%}
+          {%- set m = phv | trim | regex_search('^(\d+(?:\.\d+)*)') -%}
+          {%- if m %}{% set found.version = m[1] %}{% set found.via = 'phpenv' %}{% endif -%}
+        {%- endif -%}
+        {%- if found.version is none and 'phpenv' | which -%}
+          {%- set phv_g = ('~/.phpenv/version' | read) -%}
+          {%- if phv_g is defined -%}
+            {%- set m = phv_g | trim | regex_search('^(\d+(?:\.\d+)*)') -%}
+            {%- if m %}{% set found.version = m[1] %}{% set found.via = 'phpenv' %}{% endif -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endif -%}
+      {#- 5. Fallback: binary on PATH -#}
+      {%- if found.version is none -%}
+        {%- set bin = bin_of[tool] or tool -%}
+        {%- if bin | which -%}
+          {%- set run = _.execa(version_cmd[tool] or [bin, '--version'], ok=[0, 1, 2]) -%}
+          {%- set m = (run.stdout ~ ' ' ~ run.stderr) | regex_search('\d+\.\d+(?:\.\d+)?') -%}
+          {%- if m %}{% set found.version = m[0] %}{% set found.via = 'path' %}{% endif -%}
+        {%- endif -%}
       {%- endif -%}
       {%- if found.version -%}
-        {%- set parts = found.version | regex_search('(\d+)(?:\.(\d+))?') -%}
-        {%- set out.list = out.list + [{
-          'name': tool,
+        {%- set parts = found.version | regex_search('(\d+)(?:\.(\d+))?(?:\.(\d+))?') -%}
+        {%- set maj = (parts[1] | int) if parts else 0 -%}
+        {%- set min = (parts[2] | int) if (parts and parts[2]) else 0 -%}
+        {%- set pat = (parts[3] | int) if (parts and parts[3]) else 0 -%}
+        {%- set item = {
           'lang': lang,
-          'parent': tools[0] if tool != tools[0] else none,
-          'version': found.version,
-          'minor': (parts[1] ~ ('.' ~ parts[2] if parts[2] else '')) if parts else found.version,
-          'major': parts[1] if parts else found.version,
           'via': found.via,
-        }] -%}
-        {%- set out.versions = _.merge(out.versions, {tool: found.version}) -%}
+          'version': {'full': found.version, 'major': maj, 'minor': min, 'patch': pat},
+        } -%}
+        {%- if tool != tools[0] -%}
+          {%- set item = _.merge(item, {'parent': tools[0]}) -%}
+        {%- endif -%}
+        {%- set out.detected = _.merge(out.detected, {tool: item}) -%}
       {%- endif -%}
     {%- endfor -%}
   {%- endif -%}
 {%- endfor -%}
-{{- {'langs': out.langs, 'list': out.list, 'versions': out.versions} -}}'''
-result.langs = "{{ data.langs }}"
-# Each tool: its name, its lang, its parent (the language's first tool, for the others: cargo's is rust), version in full and as minor (major.minor) and major, and via (mise or path).
-result.list = "{{ data.list }}"
-result.versions = "{{ data.versions }}"
-# Runs again when a marker, uv.lock or a mise file changes, and every 10 minutes while read, for a tool on PATH that changed under it. Only the nearest project answers.
+{{- {'detected': out.detected, 'languages': out.langs} -}}'''
+# Each detected tool keyed by name: its lang, via (mise, asdf, proto, rustup, volta, corepack, nvm, fnm, nodenv, node-version, pyenv, uv, python-version, venv, rbenv, rvm, chruby, ruby-version, goenv, go.mod, sdkman, jenv, phpenv, or path), optional parent (the language's first tool, e.g. cargo's is rust), and version ({full, major, minor, patch}).
+result.detected = "{{ data.detected }}"
+result.langs = "{{ data.languages }}"
+# Runs again when a marker, uv.lock or a version file changes, and every 10 minutes while read, for a tool on PATH that changed under it. Only the nearest project answers.
 return = '''{{ result
-  | watch('Cargo.toml', 'package.json', 'go.mod', 'pyproject.toml', 'requirements.txt', 'setup.py', 'Gemfile', 'composer.json', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'uv.lock', 'mise.toml', '.mise.toml', '$XDG_CONFIG_HOME/mise')
+  | watch('Cargo.toml', 'package.json', 'go.mod', 'pyproject.toml', 'requirements.txt', 'setup.py', 'Gemfile', 'composer.json', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'uv.lock', 'mise.toml', '.mise.toml', '$XDG_CONFIG_HOME/mise', '.tool-versions', '.prototools', 'rust-toolchain.toml', 'rust-toolchain', '.nvmrc', '.node-version', '.python-version', '.venv/pyvenv.cfg', '.ruby-version', '.go-version', '.sdkmanrc', '.java-version', '.php-version')
   | poll('10m')
   | failback('60s', 3)
   | nearest }}'''
 
+[daemon.providers.tools.sources.share]
+# Language share of the git repository by tracked file count (local-only, no network).
+# Runs only inside a git repository; docs (`.md`/`.mdx`) and config/lockfiles are skipped so they do not distort code share.
+root = "{{ _.lup('.git', root=true) | dirname }}"
+data = '''{%- set ext_map = {
+  'rs': 'rust',
+  'ts': 'typescript', 'tsx': 'typescript', 'mts': 'typescript', 'cts': 'typescript',
+  'js': 'javascript', 'jsx': 'javascript', 'mjs': 'javascript', 'cjs': 'javascript',
+  'go': 'go',
+  'py': 'python', 'pyi': 'python',
+  'rb': 'ruby',
+  'php': 'php',
+  'java': 'java',
+  'kt': 'kotlin', 'kts': 'kotlin',
+  'c': 'c', 'h': 'c',
+  'cpp': 'cpp', 'cc': 'cpp', 'cxx': 'cpp', 'hpp': 'cpp', 'hh': 'cpp', 'hxx': 'cpp',
+  'lua': 'lua',
+  'sh': 'shell', 'bash': 'shell', 'zsh': 'shell',
+  'nix': 'nix',
+  'sql': 'sql',
+  'swift': 'swift',
+  'cs': 'csharp',
+  'zig': 'zig',
+  'ex': 'elixir', 'exs': 'elixir',
+  'scala': 'scala',
+  'html': 'html', 'htm': 'html',
+  'css': 'css', 'scss': 'css', 'sass': 'css',
+} -%}
+{%- set counts = namespace(map={}, total=0) -%}
+{%- if 'git' | which -%}
+  {%- set run = _.execa(['git', 'ls-files'], ok=[0, 128]) -%}
+  {%- if run.exit_code == 0 -%}
+    {%- for file in run.stdout | lines -%}
+      {%- set e = file | ext -%}
+      {%- if e is defined -%}
+        {%- set lang = ext_map[e | lower] -%}
+        {%- if lang -%}
+          {%- set counts.map = _.merge(counts.map, {lang: (counts.map[lang] or 0) + 1}) -%}
+          {%- set counts.total = counts.total + 1 -%}
+        {%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+{%- endif -%}
+{%- set items = namespace(list=[]) -%}
+{%- if counts.total > 0 -%}
+  {%- for lang, n in counts.map | items -%}
+    {%- set frac = (n / counts.total) | round(3) -%}
+    {%- if frac > 0 -%}
+      {%- set items.list = items.list + [{'lang': lang, 'count': n, 'frac': frac}] -%}
+    {%- endif -%}
+  {%- endfor -%}
+{%- endif -%}
+{%- set ranked = items.list | sort(attribute='lang') | sort(attribute='count', reverse=true) -%}
+{%- set share = namespace(map={}, extras=[]) -%}
+{%- for item in ranked -%}
+  {%- set share.map = _.merge(share.map, {item.lang: item.frac}) -%}
+  {%- if loop.index0 > 0 and item.frac >= 0.05 -%}
+    {%- set share.extras = share.extras + [item.lang] -%}
+  {%- endif -%}
+{%- endfor -%}
+{{- {'share': share.map, 'dominant': (ranked[0].lang if ranked | length > 0 else none), 'extras': share.extras} -}}'''
+result.share = "{{ data.share }}"
+result.dominant = "{{ data.dominant }}"
+result.extras = "{{ data.extras }}"
+return = "{{ result | watch('.git/index') | poll('24h') | failback('10m', 3) | nearest }}"
+
+[daemon.providers.tools.sources.freshness]
+# Opt-in: version freshness, end-of-life status, and naive OSV.dev CVE counts for detected project tools.
+# Disabled by default because it makes network requests to `endoflife.date` and `api.osv.dev`.
+# To enable, add to your config.toml:
+#   [daemon.providers.tools.sources.freshness]
+#   enabled = true
+enabled = false
+root = '''{%- set found = namespace(dir=none) -%}
+{%- for marker in ['Cargo.toml', 'package.json', 'go.mod', 'pyproject.toml', 'requirements.txt', 'setup.py', 'Gemfile', 'composer.json', 'pom.xml', 'build.gradle', 'build.gradle.kts'] -%}
+  {%- set dir = _.lup(marker, root=true) | dirname -%}
+  {%- if dir and (found.dir is none or dir | length > found.dir | length) %}{% set found.dir = dir %}{% endif -%}
+{%- endfor -%}
+{{- found.dir -}}'''
+data = '''{%- set det = sources.detect() -%}
+{%- set tools_map = det.detected if (det is mapping and det.detected is mapping) else {} -%}
+{%- set out = namespace(map={}) -%}
+{%- if tools_map | length > 0 -%}
+  {%- set mise_out = {} -%}
+  {%- if 'mise' | which -%}
+    {%- set mrun = _.execa(['mise', 'outdated', '--json'], ok=[0, 1], timeout='15s') -%}
+    {%- set mparsed = (mrun.stdout | fromjson(strict=false)) if mrun.exit_code == 0 else none -%}
+    {%- if mparsed is mapping %}{% set mise_out = mparsed %}{% endif -%}
+  {%- endif -%}
+  {%- set eol_slug = {
+    'node': 'nodejs',
+    'rust': 'rust',
+    'go': 'go',
+    'python': 'python',
+    'ruby': 'ruby',
+    'php': 'php',
+    'java': 'eclipse-temurin',
+  } -%}
+  {%- set now_ts = _.now() -%}
+  {%- for tool, item in tools_map | items -%}
+    {%- set version = item.version.full if (item is mapping and item.version is mapping) else '' -%}
+    {%- set info = namespace(latest=none, eol=none, eol_past=none, cve=none) -%}
+    {%- if mise_out[tool] is mapping and mise_out[tool].latest -%}
+      {%- set info.latest = mise_out[tool].latest ~ '' -%}
+    {%- endif -%}
+    {%- set cur_m = (version ~ '') | regex_search('(\d+)(?:\.(\d+))?(?:\.(\d+))?') -%}
+    {%- set cur_maj = (cur_m[1] | int) if cur_m else none -%}
+    {%- set cur_min = (cur_m[2] | int) if (cur_m and cur_m[2]) else 0 -%}
+    {%- set cur_pat = (cur_m[3] | int) if (cur_m and cur_m[3]) else 0 -%}
+    {%- set slug = eol_slug[tool] -%}
+    {%- if slug -%}
+      {%- set eol_body = _.url('https://endoflife.date/api/' ~ slug ~ '.json', timeout='10s', strict=false, rate='2/s', jitter='100ms') -%}
+      {%- set cycles = (eol_body | fromjson(strict=false)) if eol_body is defined else none -%}
+      {%- if cycles is sequence and cycles | length > 0 -%}
+        {%- if info.latest is none and cycles[0] is mapping and cycles[0].latest -%}
+          {%- set info.latest = cycles[0].latest ~ '' -%}
+        {%- endif -%}
+        {%- if cur_maj is not none -%}
+          {%- set mm = (cur_maj ~ '.' ~ cur_min) -%}
+          {%- set mj = (cur_maj ~ '') -%}
+          {%- set matched = namespace(cycle=none) -%}
+          {%- for c in cycles if matched.cycle is none and c is mapping -%}
+            {%- if (c.cycle ~ '') == mm %}{% set matched.cycle = c %}{% endif -%}
+          {%- endfor -%}
+          {%- for c in cycles if matched.cycle is none and c is mapping -%}
+            {%- if (c.cycle ~ '') == mj %}{% set matched.cycle = c %}{% endif -%}
+          {%- endfor -%}
+          {%- if matched.cycle is mapping and matched.cycle.eol is defined -%}
+            {%- set info.eol = matched.cycle.eol -%}
+            {%- if matched.cycle.eol is boolean -%}
+              {%- set info.eol_past = matched.cycle.eol -%}
+            {%- elif matched.cycle.eol is string and (matched.cycle.eol | regex_search('^\d{4}-\d{2}-\d{2}$')) -%}
+              {%- set info.eol_past = (matched.cycle.eol | fromiso) <= now_ts -%}
+            {%- endif -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endif -%}
+    {%- endif -%}
+    {%- set osv_body = _.url('https://api.osv.dev/v1/query', method='POST', headers={'Content-Type': 'application/json'}, body=({'package': {'name': tool}, 'version': version} | tojson), timeout='10s', strict=false, rate='2/s', jitter='100ms') -%}
+    {%- set osv = (osv_body | fromjson(strict=false)) if osv_body is defined else none -%}
+    {%- if osv is mapping -%}
+      {%- if osv.vulns is defined and osv.vulns is sequence -%}
+        {%- set info.cve = osv.vulns | length -%}
+      {%- else -%}
+        {%- set info.cve = 0 -%}
+      {%- endif -%}
+    {%- endif -%}
+    {%- set entry = namespace(val={}) -%}
+    {%- if info.latest is not none -%}
+      {%- set lat_m = info.latest | regex_search('(\d+)(?:\.(\d+))?(?:\.(\d+))?') -%}
+      {%- if lat_m -%}
+        {%- set lat_maj = lat_m[1] | int -%}
+        {%- set lat_min = (lat_m[2] | int) if lat_m[2] else 0 -%}
+        {%- set lat_pat = (lat_m[3] | int) if lat_m[3] else 0 -%}
+        {%- set entry.val = _.merge(entry.val, {'latest': {'full': info.latest, 'major': lat_maj, 'minor': lat_min, 'patch': lat_pat}}) -%}
+        {%- if cur_maj is not none -%}
+          {%- set d_maj = 0 -%}
+          {%- set d_min = 0 -%}
+          {%- set d_pat = 0 -%}
+          {%- if lat_maj > cur_maj -%}
+            {%- set d_maj = lat_maj - cur_maj -%}
+          {%- elif lat_maj == cur_maj and lat_min > cur_min -%}
+            {%- set d_min = lat_min - cur_min -%}
+          {%- elif lat_maj == cur_maj and lat_min == cur_min and lat_pat > cur_pat -%}
+            {%- set d_pat = lat_pat - cur_pat -%}
+          {%- endif -%}
+          {%- set entry.val = _.merge(entry.val, {'outdated': {'full': d_maj ~ '.' ~ d_min ~ '.' ~ d_pat, 'major': d_maj, 'minor': d_min, 'patch': d_pat}}) -%}
+        {%- endif -%}
+      {%- endif -%}
+    {%- endif -%}
+    {%- if info.eol is not none -%}
+      {%- set entry.val = _.merge(entry.val, {'eol': info.eol}) -%}
+    {%- endif -%}
+    {%- if info.eol_past is not none -%}
+      {%- set entry.val = _.merge(entry.val, {'eol_past': info.eol_past}) -%}
+    {%- endif -%}
+    {%- if info.cve is not none -%}
+      {%- set entry.val = _.merge(entry.val, {'cve': info.cve}) -%}
+    {%- endif -%}
+    {%- set out.map = _.merge(out.map, {tool: entry.val}) -%}
+  {%- endfor -%}
+{%- endif -%}
+{{- out.map -}}'''
+result.freshness = "{{ data }}"
+return = "{{ result | poll('24h') | failback('1h', 3) | nearest }}"
+
 [client.providers.tools]
+# Number of days before a tool's EOL date at which `eol_soon` becomes true (default 180 days / ~6 months).
+var.eol_warn_days = "180"
 # Each tool's Nerd Fonts glyph, by name (`_.icon()`); a tool not here shows its name.
 var.glyph = "{{ {'rust': 'dev-rust', 'cargo': 'oct-package', 'node': 'dev-nodejs_small', 'npm': 'dev-npm', 'go': 'dev-go', 'python': 'dev-python', 'uv': 'md-package_variant_closed', 'ruby': 'dev-ruby', 'php': 'dev-php', 'java': 'dev-java'} }}"
 # Each tool's colour: GitHub's language colour (a brand's for npm and uv), lightened to 7:1 contrast on a #151515 background.
 var.colour = "{{ {'rust': '#dea584', 'cargo': '#dea584', 'node': '#7cb16e', 'npm': '#e18c8b', 'go': '#0db1da', 'python': '#82a8c7', 'uv': '#e47aed', 'ruby': '#c29a9b', 'php': '#9ba3c3', 'java': '#c89c5e'} }}"
 # Each tool's emoji, where one fits; the emoji forms show the others' glyph in colour.
 var.emoji = "{{ {'rust': '🦀', 'cargo': '📦', 'go': '🐹', 'python': '🐍', 'ruby': '💎', 'php': '🐘', 'java': '☕'} }}"
+# All detected project tools (JSON-encoded), merged with freshness metadata when `tools.sources.freshness` is enabled, plus `eol_soon`. Absent when no tools are detected.
+var.all_json = '''{%- set det = comb.tools.detected -%}
+{%- if det is mapping and det | length > 0 -%}
+  {%- set fresh = comb.tools.freshness if comb.tools.freshness is mapping else {} -%}
+  {%- set now_ts = _.now() -%}
+  {%- set warn_secs = (eol_warn_days | int) * 86400 -%}
+  {%- set out = namespace(map={}) -%}
+  {%- for name, item in det | items -%}
+    {%- set f = fresh[name] if fresh[name] is mapping else {} -%}
+    {%- set merged = _.merge(item, f) -%}
+    {%- if merged.eol is defined and merged.eol is not none -%}
+      {%- set soon = false -%}
+      {%- if not merged.eol_past and merged.eol is string and (merged.eol | regex_search('^\d{4}-\d{2}-\d{2}$')) -%}
+        {%- set soon = (merged.eol | fromiso) <= (now_ts + warn_secs) -%}
+      {%- endif -%}
+      {%- set merged = _.merge(merged, {'eol_soon': soon}) -%}
+    {%- endif -%}
+    {%- set out.map = _.merge(out.map, {name: merged}) -%}
+  {%- endfor -%}
+  {{- out.map | tojson -}}
+{%- endif -%}'''
+# Summary counts over `tools.all` (JSON-encoded): `{total}` when freshness is off; `{total, outdated, eol, eol_soon, cve}` when freshness is enabled.
+var.count_json = '''{%- if all_json -%}
+  {%- set all = all_json | fromjson -%}
+  {%- set c = namespace(total=0, outdated=0, eol=0, eol_soon=0, cve=0) -%}
+  {%- for name, item in all | items -%}
+    {%- set c.total = c.total + 1 -%}
+    {%- if item.outdated is mapping and (item.outdated.major > 0 or item.outdated.minor > 0 or item.outdated.patch > 0) -%}
+      {%- set c.outdated = c.outdated + 1 -%}
+    {%- endif -%}
+    {%- if item.eol_past -%}
+      {%- set c.eol = c.eol + 1 -%}
+    {%- endif -%}
+    {%- if item.eol_soon -%}
+      {%- set c.eol_soon = c.eol_soon + 1 -%}
+    {%- endif -%}
+    {%- if item.cve is number -%}
+      {%- set c.cve = c.cve + item.cve -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {%- if comb.tools.freshness is mapping -%}
+    {{- {'total': c.total, 'outdated': c.outdated, 'eol': c.eol, 'eol_soon': c.eol_soon, 'cve': c.cve} | tojson -}}
+  {%- else -%}
+    {{- {'total': c.total} | tojson -}}
+  {%- endif -%}
+{%- endif -%}'''
+# All detected project tools, merged with freshness metadata when `tools.sources.freshness` is enabled, plus `eol_soon`. Absent when no tools are detected.
+template.all = "{{ all_json | fromjson if all_json }}"
+# Summary counts over `tools.all`: `{total}` when freshness is off; `{total, outdated, eol, eol_soon, cve}` when freshness is enabled.
+template.count = "{{ count_json | fromjson if count_json }}"
 # The prompt segment: one of the styles below. Point it at another with a put, `comb put --global tools:template.prompt '"{{ tools.style.label.full }}"'`, or in your config.
 template.prompt = "{{ tools.style.emoji.minor }}"
 # The project's tools, each in a style (head) and a version part: glyph is its Nerd Fonts glyph, colour that glyph in its tool's colour, emoji its emoji (else the coloured glyph), label its name; full is the whole version, minor major.minor, major the major alone. A tool that comes with a language (cargo with rust) shows only where its version differs from the language's.
-template.style.glyph.full = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'glyph', 'version', glyph, colour, emoji) or none }}"
-template.style.glyph.minor = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'glyph', 'minor', glyph, colour, emoji) or none }}"
-template.style.glyph.major = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'glyph', 'major', glyph, colour, emoji) or none }}"
-template.style.colour.full = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'colour', 'version', glyph, colour, emoji) or none }}"
-template.style.colour.minor = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'colour', 'minor', glyph, colour, emoji) or none }}"
-template.style.colour.major = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'colour', 'major', glyph, colour, emoji) or none }}"
-template.style.emoji.full = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'emoji', 'version', glyph, colour, emoji) or none }}"
-template.style.emoji.minor = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'emoji', 'minor', glyph, colour, emoji) or none }}"
-template.style.emoji.major = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'emoji', 'major', glyph, colour, emoji) or none }}"
-template.style.label.full = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'label', 'version', glyph, colour, emoji) or none }}"
-template.style.label.minor = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'label', 'minor', glyph, colour, emoji) or none }}"
-template.style.label.major = "{% from 'tools:macro.show' import show %}{{ show(comb.tools.list, 'label', 'major', glyph, colour, emoji) or none }}"
+template.style.glyph.full = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'glyph', 'full', glyph, colour, emoji) or none }}"
+template.style.glyph.minor = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'glyph', 'minor', glyph, colour, emoji) or none }}"
+template.style.glyph.major = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'glyph', 'major', glyph, colour, emoji) or none }}"
+template.style.colour.full = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'colour', 'full', glyph, colour, emoji) or none }}"
+template.style.colour.minor = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'colour', 'minor', glyph, colour, emoji) or none }}"
+template.style.colour.major = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'colour', 'major', glyph, colour, emoji) or none }}"
+template.style.emoji.full = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'emoji', 'full', glyph, colour, emoji) or none }}"
+template.style.emoji.minor = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'emoji', 'minor', glyph, colour, emoji) or none }}"
+template.style.emoji.major = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'emoji', 'major', glyph, colour, emoji) or none }}"
+template.style.label.full = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'label', 'full', glyph, colour, emoji) or none }}"
+template.style.label.minor = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'label', 'minor', glyph, colour, emoji) or none }}"
+template.style.label.major = "{% from 'tools:macro.show' import show %}{{ show(tools.all, 'label', 'major', glyph, colour, emoji) or none }}"
 
 [client.providers.tools.macro]
-# show(list, head, part, glyph, colour, emoji): each tool as its head (glyph, colour, emoji or label) and its version part (version, minor or major), space-separated. A tool with a parent at the same version is left out.
-show = '''{%- macro show(list, head, part, glyph, colour, emoji) -%}
+# show(all, head, part, glyph, colour, emoji): each tool in `tools.all` as its head (glyph, colour, emoji or label) and its version part (full, minor or major), space-separated. A tool with a parent at the same version is left out.
+show = '''{%- macro show(all, head, part, glyph, colour, emoji) -%}
 {%- set shown = namespace(parts=[]) -%}
-{%- for t in list or [] -%}
-  {%- set parent = list | selectattr('name', 'equalto', t.parent) | first if t.parent -%}
-  {%- if not (parent and parent.version == t.version) -%}
-    {%- set g = _.icon(glyph[t.name]) if glyph[t.name] else t.name -%}
+{%- for name, t in (all or {}) | items -%}
+  {%- set parent = all[t.parent] if (t.parent and all[t.parent] is mapping) else none -%}
+  {%- if not (parent and parent.version.full == t.version.full) -%}
+    {%- set g = _.icon(glyph[name]) if glyph[name] else name -%}
     {%- set h = g -%}
-    {%- if head == 'label' -%}{%- set h = t.name -%}
-    {%- elif head == 'emoji' and emoji[t.name] -%}{%- set h = emoji[t.name] -%}
-    {%- elif head in ['colour', 'emoji'] and colour[t.name] -%}{%- set h = g | fg(colour[t.name]) -%}
+    {%- if head == 'label' -%}{%- set h = name -%}
+    {%- elif head == 'emoji' and emoji[name] -%}{%- set h = emoji[name] -%}
+    {%- elif head in ['colour', 'emoji'] and colour[name] -%}{%- set h = g | fg(colour[name]) -%}
     {%- endif -%}
-    {%- set shown.parts = shown.parts + [h ~ ' ' ~ t[part]] -%}
+    {%- set v = t.version.full -%}
+    {%- if part == 'minor' -%}{%- set v = t.version.major ~ '.' ~ t.version.minor -%}
+    {%- elif part == 'major' -%}{%- set v = t.version.major ~ '' -%}
+    {%- endif -%}
+    {%- set shown.parts = shown.parts + [h ~ ' ' ~ v] -%}
   {%- endif -%}
 {%- endfor -%}
 {{- shown.parts | join(' ') -}}

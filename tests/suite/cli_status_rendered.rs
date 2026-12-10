@@ -193,7 +193,7 @@ fn the_human_header_names_source_after_field() {
     let out = status(&d, &cwd, &["--color", "never", "--ascii", "--no-trunc"]);
     assert_eq!(
         squashed(&out).first().map(String::as_str),
-        Some("PROVIDER FIELD SOURCE VALUE PATH AGE POLL TTL"),
+        Some("PROVIDER FIELD SOURCE VALUE PATH AGE RUN POLL TTL"),
         "in:\n{out}"
     );
 }

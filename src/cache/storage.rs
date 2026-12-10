@@ -39,6 +39,67 @@ pub(super) fn is_prototype(tail: &str) -> bool {
     tail == "_" || tail.starts_with("_.")
 }
 
+/// A Source instance's `run_stats` key, by its parts, so a lookup borrows
+/// them rather than building a key (`(provider, root, source)` as
+/// `&dyn RunKeyParts` finds a `RunKey`).
+#[derive(Clone)]
+struct RunKey {
+    provider: Arc<str>,
+    root: Option<Arc<str>>,
+    source: Arc<str>,
+}
+
+trait RunKeyParts {
+    fn parts(&self) -> (&str, Option<&str>, &str);
+}
+
+impl RunKeyParts for RunKey {
+    fn parts(&self) -> (&str, Option<&str>, &str) {
+        (&self.provider, self.root.as_deref(), &self.source)
+    }
+}
+
+impl RunKeyParts for (&str, Option<&str>, &str) {
+    fn parts(&self) -> (&str, Option<&str>, &str) {
+        *self
+    }
+}
+
+impl std::hash::Hash for dyn RunKeyParts + '_ {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.parts().hash(h);
+    }
+}
+
+impl PartialEq for dyn RunKeyParts + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn RunKeyParts + '_ {}
+
+// Hash and Eq agree with the borrowed form's, as `Borrow` requires.
+impl std::hash::Hash for RunKey {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.parts().hash(h);
+    }
+}
+
+impl PartialEq for RunKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for RunKey {}
+
+impl<'a> std::borrow::Borrow<dyn RunKeyParts + 'a> for RunKey {
+    fn borrow(&self) -> &(dyn RunKeyParts + 'a) {
+        self
+    }
+}
+
 /// Build a compact cache key from a provider name and optional path.
 /// Uses a null byte as separator since it cannot appear in valid paths.
 pub(super) fn make_cache_key(provider: &str, path: Option<&str>) -> CacheKey {
@@ -407,6 +468,12 @@ pub struct Cache {
     /// (`<socket>.overlays/<provider>`) so client-local fast-path reads can
     /// verify no `:put`/`:persist` overlay exists without a socket round trip.
     overlay_dir: std::sync::OnceLock<std::path::PathBuf>,
+    /// Each Source instance's run timings, by entry and Source name: beside
+    /// the entry, not in it, so the clones a read makes never copy them.
+    run_stats: DashMap<RunKey, Arc<crate::stats::Series>>,
+    /// Each memo's render timings, by entry (`make_cache_key(provider, path)`)
+    /// and the memo's canonical leaf address.
+    pub(super) memo_stats: DashMap<(CacheKey, String), Arc<crate::stats::Series>>,
 }
 
 /// Overlay marker directory path derived from a daemon socket path (stored in
@@ -476,6 +543,8 @@ impl Cache {
             changed: DashMap::new(),
             comb_overlay_changed: DashMap::new(),
             overlay_dir: std::sync::OnceLock::new(),
+            run_stats: DashMap::new(),
+            memo_stats: DashMap::new(),
         }
     }
 
@@ -491,6 +560,8 @@ impl Cache {
             changed: DashMap::new(),
             comb_overlay_changed: DashMap::new(),
             overlay_dir: std::sync::OnceLock::new(),
+            run_stats: DashMap::new(),
+            memo_stats: DashMap::new(),
         }
     }
 
@@ -863,6 +934,8 @@ impl Cache {
 
         let key = make_cache_key(provider, path);
         self.changed.remove(&(key.clone(), source.to_string()));
+        self.run_stats
+            .remove(&(provider, path, source) as &dyn RunKeyParts);
         // Drop the source under the shard lock, recording whether anything
         // actually changed. The `get_mut` guard must be released before the
         // `remove_if` below or DashMap deadlocks on the same shard.
@@ -889,6 +962,141 @@ impl Cache {
         for path in self.source_paths(provider, source) {
             self.remove_source(provider, path.as_deref(), source);
         }
+        // An instance that has only failed has stats and no record.
+        self.run_stats
+            .retain(|k, _| !(&*k.source == source && &*k.provider == provider));
+    }
+
+    /// The run timings of `source` at `(provider, root)`, from its first
+    /// counted run until it is evicted.
+    pub fn source_stats(
+        &self,
+        provider: &str,
+        root: Option<&str>,
+        source: &str,
+    ) -> Option<Arc<crate::stats::Series>> {
+        self.run_stats
+            .get(&(provider, root, source) as &dyn RunKeyParts)
+            .map(|s| Arc::clone(&s))
+    }
+
+    /// Count one finished run of `source` at `(provider, root)` into its
+    /// stats, made at its first run, and queue its sample when `settings`
+    /// keep history and the daemon keeps a store. Returns whether it was slow.
+    pub fn record_run(
+        &self,
+        provider: &str,
+        root: Option<&str>,
+        source: &str,
+        took: std::time::Duration,
+        failed: bool,
+        settings: &Arc<crate::stats::StatsSettings>,
+    ) -> bool {
+        // A read lock and no allocation once the series exists; the entry
+        // (a shard write lock) only on the first run.
+        let found = self
+            .run_stats
+            .get(&(provider, root, source) as &dyn RunKeyParts)
+            .map(|s| Arc::clone(&s));
+        let series = found.unwrap_or_else(|| {
+            let key = RunKey {
+                provider: provider.into(),
+                root: root.map(Arc::from),
+                source: source.into(),
+            };
+            let id = crate::stats::SeriesId {
+                layer: "stats",
+                key: format!("{provider}.{source}").into(),
+                path: key.root.clone(),
+                source_name: Arc::clone(&key.source),
+            };
+            Arc::clone(&self.run_stats.entry(key).or_insert_with(|| {
+                Arc::new(crate::stats::Series {
+                    id,
+                    stats: crate::stats::Stats::new(),
+                })
+            }))
+        });
+        self.count(series, took, failed, settings)
+    }
+
+    /// Count one client render of the memo at `field` of `(provider, path)`
+    /// into its stats, made at its first timed write, and queue its sample
+    /// as [`Self::record_run`] does. Returns whether it was slow.
+    pub fn record_memo_render(
+        &self,
+        provider: &str,
+        path: Option<&str>,
+        field: &str,
+        took: std::time::Duration,
+        settings: &Arc<crate::stats::StatsSettings>,
+    ) -> bool {
+        let series = Arc::clone(
+            &self
+                .memo_stats
+                .entry((make_cache_key(provider, path), field.to_string()))
+                .or_insert_with(|| {
+                    Arc::new(crate::stats::Series {
+                        id: crate::stats::SeriesId {
+                            layer: "memo:stats",
+                            key: libbeachcomber::key::join(provider, field).into(),
+                            path: path.map(Arc::from),
+                            source_name: "".into(),
+                        },
+                        stats: crate::stats::Stats::new(),
+                    })
+                }),
+        );
+        self.count(series, took, false, settings)
+    }
+
+    /// Count one run into `series`, and queue its sample when `settings`
+    /// keep history and the daemon keeps a store.
+    fn count(
+        &self,
+        series: Arc<crate::stats::Series>,
+        took: std::time::Duration,
+        failed: bool,
+        settings: &Arc<crate::stats::StatsSettings>,
+    ) -> bool {
+        let slow = series.stats.record(took, failed, settings.slow_ms);
+        if settings.history
+            && let Some(store) = self.put_store.get()
+        {
+            store.manager().push_stats(crate::stats::StatsSample {
+                at_ms: crate::persist::now_ms(),
+                series,
+                run_ms: crate::stats::whole_ms(took),
+                slow,
+                failed,
+                settings: Arc::clone(settings),
+            });
+        }
+        slow
+    }
+
+    /// A run of a Source at `(provider, root)` was counted: wake the `:stats`
+    /// watches there, whether or not its value changed.
+    pub fn stats_ran(&self, provider: &str, root: Option<&str>) {
+        if let Some(watchers) = &self.watchers {
+            watchers.notify_stats(provider, root);
+        }
+    }
+
+    /// The render timings of the memo at `leaf` entered exactly at `entry`
+    /// (`None` the global entry): an ancestor's are another memo's.
+    pub fn memo_stats(
+        &self,
+        provider: &str,
+        entry: Option<&str>,
+        leaf: &str,
+    ) -> Option<Arc<crate::stats::Series>> {
+        if self.memo_stats.is_empty() {
+            return None;
+        }
+        self.memo_stats
+            .get(&(make_cache_key(provider, entry), leaf.to_string()))
+            .map(|s| Arc::clone(&s))
     }
 
     /// Every path `source` of `provider` has a record at.
@@ -1314,5 +1522,39 @@ mod tests {
             ),
             2
         );
+    }
+
+    /// A memo's stats are its own entry's: never an ancestor memo's.
+    #[test]
+    fn memo_stats_are_the_entrys_own() {
+        let cache = Cache::new();
+        let series = |path: Option<&str>| {
+            let s = Arc::new(crate::stats::Series {
+                id: crate::stats::SeriesId {
+                    layer: "memo:stats",
+                    key: "p.f".into(),
+                    path: path.map(Arc::from),
+                    source_name: "".into(),
+                },
+                stats: crate::stats::Stats::new(),
+            });
+            cache
+                .memo_stats
+                .insert((make_cache_key("p", path), "f".into()), Arc::clone(&s));
+            s
+        };
+        assert!(cache.memo_stats("p", Some("/a/b"), "f").is_none());
+        let global = series(None);
+        let a = series(Some("/a"));
+        let at = |path| cache.memo_stats("p", path, "f").map(|s| s.id.path.clone());
+        assert_eq!(at(Some("/a")), Some(a.id.path.clone()));
+        assert_eq!(at(None), Some(global.id.path.clone()));
+        assert_eq!(
+            at(Some("/a/b")),
+            None,
+            "the memo at /a/b has none of its own"
+        );
+        assert_eq!(at(Some("/x")), None);
+        assert!(cache.memo_stats("p", Some("/a"), "g").is_none());
     }
 }

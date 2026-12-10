@@ -1,0 +1,35 @@
+git = true
+[env]
+COMB_CLOCK = "1765190000"
+TZ = "UTC"
+
+[[step]]
+sh = "touch dirty.txt"
+
+[[step]]
+sh = "comb put --global weather.condition '\"rain\"' && comb put --global battery.percent 15 && comb put --global load.one 0.5"
+
+[[step]]
+comb = ["get", "vibe.face"]
+stdout = "💀"
+
+[[step]]
+sh = "comb put --global battery.percent 80"
+
+[[step]]
+comb = ["get", "vibe.face"]
+stdout = "😩"
+
+[[step]]
+comb = ["put", "vibe:template.face", "\"🥳\""]
+
+[[step]]
+comb = ["get", "vibe.face"]
+stdout = "🥳"
+
+[[step]]
+comb = ["rm", "vibe:template:put.face"]
+
+[[step]]
+comb = ["get", "vibe.face"]
+stdout = "😩"

@@ -63,6 +63,7 @@ impl Source for SentinelSource {
                 },
                 ..Schedule::poll(60, 2)
             },
+            stats: Default::default(),
         })
     }
 
@@ -98,6 +99,7 @@ impl Source for CountingSource {
                 },
                 ..Schedule::poll(60, 2)
             },
+            stats: Default::default(),
         })
     }
 

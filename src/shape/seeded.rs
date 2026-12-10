@@ -30,15 +30,16 @@
 //! `enabled` is a table, `template` (a check, [`crate::provider::gate`]) and
 //! `poll`; on `_` only `poll`.
 //! `[daemon.providers.<p>.sources.<s>]` is fenced here too (`root`, `data`,
-//! `result`, `return`, each a jinja line, and `enabled` as a provider's, only
-//! `enabled.poll` on a `_`); what a Source means is
+//! `result`, `return`, each a jinja line, `enabled` as a provider's, only
+//! `enabled.poll` on a `_`, and the `persist` and `stats` tables); what a
+//! Source means is
 //! [`crate::shape::build`]'s, from the composed tree.
 //!
 //! `[daemon.plugin] path` is checked here too, though nothing is seeded from it:
 //! a list of directory strings, each absolute or under `~`.
 //!
 //! So is the rest of the file's shape: the closed list of bare `[daemon]` keys
-//! with their types (`budget.execute` among them), and the two roots themselves.
+//! with their types (`budget.execute` among them, and `[daemon.stats]`), and the two roots themselves.
 //! A top-level table other than `client` and `daemon` is an error, naming where
 //! its contents went when it held something.
 //!
@@ -356,7 +357,9 @@ impl Reader {
         for (key, value) in table {
             match key.as_str() {
                 "providers" | "plugin" | "persist" | "secrets" => {}
+                "stats" => self.stats("[daemon] stats", "[daemon.stats] ", "[daemon.stats]", value),
                 "limits" => self.daemon_limits(value),
+                "http" => self.daemon_http(value),
                 "socket_path" | "env_file" => match value.as_str() {
                     Some("") => self.err(format!("[daemon] {key} must not be empty")),
                     Some(path) => {
@@ -444,6 +447,40 @@ impl Reader {
                     "[daemon.limits] {key} must be an integer, not {}",
                     value.type_str()
                 )),
+            }
+        }
+    }
+
+    /// `[daemon.http]`: default per-host rate limiting and jitter for `_.url()`.
+    fn daemon_http(&mut self, http: &toml::Value) {
+        let Some(table) = http.as_table() else {
+            return self.err("[daemon.http] must be a table".into());
+        };
+        for (key, value) in table {
+            match key.as_str() {
+                "rate" => match value.as_str() {
+                    Some(s) => {
+                        if let Err(why) = crate::boundaries::http::parse_rate(s) {
+                            self.err(format!("[daemon.http] rate: {why}"));
+                        }
+                    }
+                    None => self.err(format!(
+                        "[daemon.http] rate must be a string, not {}",
+                        value.type_str()
+                    )),
+                },
+                "jitter" => match value.as_str() {
+                    Some(s) => {
+                        if libbeachcomber::duration::parse(s).is_none() {
+                            self.err(format!("[daemon.http] jitter: {}", refuse_parse(s)));
+                        }
+                    }
+                    None => self.err(format!(
+                        "[daemon.http] jitter must be a string, not {}",
+                        value.type_str()
+                    )),
+                },
+                _ => self.err(format!("unknown key '{key}' in [daemon.http]")),
             }
         }
     }
@@ -634,8 +671,9 @@ impl Reader {
     }
 
     /// `[daemon.providers.<p>.sources.<s>]` holds `root`, `data`, `result`
-    /// (a line, or a table of field lines) and `return`; each a string; and
-    /// `enabled`, as a provider's ([`Self::enabled`]).
+    /// (a line, or a table of field lines) and `return`; each a string;
+    /// `enabled`, as a provider's ([`Self::enabled`]); `persist`
+    /// ([`Self::source_persist`]) and `stats` ([`Self::stats`]).
     fn source(&mut self, provider: &str, name: &str, value: &toml::Value) {
         let at = format!("[daemon.providers.{provider}.sources.{name}]");
         let Some(table) = value.as_table() else {
@@ -650,6 +688,16 @@ impl Reader {
             }
             if key == "persist" {
                 self.source_persist(&at, line);
+                continue;
+            }
+            if key == "stats" {
+                let table = format!("{}.stats]", &at[..at.len() - 1]);
+                self.stats(
+                    &format!("{at} stats"),
+                    &format!("{at} stats."),
+                    &table,
+                    line,
+                );
                 continue;
             }
             match (key.as_str(), line) {
@@ -749,6 +797,51 @@ impl Reader {
     }
 }
 
+impl Reader {
+    /// `[daemon.stats]`, or a Source's `stats` table (`whole` and `table`
+    /// name it; each error about a key is `{lead}{key}`): `slow_ms` (a duration), `history`
+    /// (a bool), `store` (a store name), and the retention keys `max_rows`,
+    /// `max_age` and `dedupe`, as `persist` takes them.
+    fn stats(&mut self, whole: &str, lead: &str, table: &str, value: &toml::Value) {
+        let Some(tbl) = value.as_table() else {
+            return self.err(format!("{whole} must be a table, not {}", value.type_str()));
+        };
+        for (k, v) in tbl {
+            let refused = match (k.as_str(), v) {
+                ("slow_ms", toml::Value::String(s))
+                    if crate::config::parse_duration(s).is_some() =>
+                {
+                    None
+                }
+                ("slow_ms", other) => Some(format!(": {}", refuse_parse(&duration_text(other)))),
+                ("history" | "dedupe", toml::Value::Boolean(_)) => None,
+                ("history" | "dedupe", other) => {
+                    Some(format!(" must be a boolean, not {}", other.type_str()))
+                }
+                ("store", toml::Value::String(s)) if !s.trim().is_empty() => None,
+                ("store", toml::Value::String(_)) => Some(" must not be empty".into()),
+                ("store", other) => Some(format!(" must be a string, not {}", other.type_str())),
+                ("max_rows", toml::Value::Integer(n)) if *n >= 0 => None,
+                ("max_rows", toml::Value::Integer(_)) => Some(" must be non-negative".into()),
+                ("max_rows", other) => {
+                    Some(format!(" must be an integer, not {}", other.type_str()))
+                }
+                ("max_age", toml::Value::String(s)) => crate::config::parse_max_age(s)
+                    .err()
+                    .map(|e| format!(": {e}")),
+                ("max_age", other) => Some(format!(" must be a string, not {}", other.type_str())),
+                _ => {
+                    self.err(format!("unknown key '{k}' in {table}"));
+                    continue;
+                }
+            };
+            if let Some(why) = refused {
+                self.err(format!("{lead}{k}{why}"));
+            }
+        }
+    }
+}
+
 /// Read one layer: the file it came from (for the label) and its parsed TOML.
 pub fn read(file: &Path, layer: &toml::Value) -> Seeded {
     read_labelled(Config::error_label(file), layer)
@@ -837,6 +930,51 @@ mod tests {
             read_text("[daemon.providers.p]\nmacro.x = 'x'\n").errors,
             ["config(/f.toml): unknown key 'macro' in [daemon.providers.p]"],
             "macros are the client's alone"
+        );
+    }
+
+    #[test]
+    fn an_unknown_stats_key_is_an_error() {
+        assert_eq!(
+            read_text("[daemon.stats]\nslow = '1s'\n").errors,
+            ["config(/f.toml): unknown key 'slow' in [daemon.stats]"]
+        );
+        assert_eq!(
+            read_text("[daemon.providers.p.sources.s.stats]\nfields = []\n").errors,
+            ["config(/f.toml): unknown key 'fields' in [daemon.providers.p.sources.s.stats]"]
+        );
+        assert_eq!(
+            read_text("[daemon]\nstats = true\n").errors,
+            ["config(/f.toml): [daemon] stats must be a table, not boolean"]
+        );
+        assert!(
+            read_text(
+                "[daemon.stats]\nslow_ms = '500ms'\nhistory = false\nstore = 'x'\nmax_rows = 9\n\
+                 max_age = 'unlimited'\ndedupe = true\n\
+                 [daemon.providers._.sources._.stats]\nslow_ms = '2s'\n"
+            )
+            .errors
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_mistyped_slow_ms_is_an_error() {
+        assert_eq!(
+            read_text("[daemon.stats]\nslow_ms = 'soon'\nhistory = 'yes'\n").errors,
+            [
+                "config(/f.toml): [daemon.stats] history must be a boolean, not string".to_string(),
+                format!(
+                    "config(/f.toml): [daemon.stats] slow_ms: {}",
+                    refuse_parse("soon")
+                ),
+            ]
+        );
+        assert_eq!(
+            read_text("[daemon.providers.p.sources.s.stats]\nslow_ms = 5\nmax_age = 'x'\n")
+                .errors
+                .len(),
+            2
         );
     }
 }

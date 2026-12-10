@@ -1,0 +1,63 @@
+---
+title: Local weather
+description: Today's temperature and a sparkline of the last day, kept through restarts and outages.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/weather/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/weather/usage.sh';
+
+# Local weather
+
+```
+21.3° ▁▅█ (avg 19.4°)
+```
+
+The current temperature, and a row of blocks for how it got there over the last day. Every terminal reads the daemon's
+copy; nothing waits on the network. Kill the daemon, pull the cable, and the number is still there, because the daemon
+kept it on disk and says so when you ask.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/weather.toml">{config}</CodeBlock>
+
+The coordinates are Sydney's. Change `latitude` and `longitude` in the URL for yours. `https://wttr.in/<place>?format=j1` works as the URL too, with no key (its reading is `current_condition[0].temp_C`).
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc">{usage}</CodeBlock>
+
+## How it works
+
+- `data` fetches [open-meteo](https://open-meteo.com/), which needs no key, with
+  [`_.url()`](../custom-providers/from-an-http-api.md), and `poll('15m')` runs it again every quarter hour.
+- [`failback('1m', 3)`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback) spaces out retries after
+  three failures in a row. The last good value stays served meanwhile.
+- [`persist('history', max_rows=200, max_age='2d')`](../reference/template-library.md#caching-a-template) on
+  `result.temp` writes each new reading to the `history` store, and keeps two days or 200 rows of them. The store
+  keeps the single latest reading even past `max_age`.
+- `weather.trend` asks [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) for the
+  last 24 hours. History comes back newest first, so `values | reverse` puts it in time order before
+  [`_.spark()`](../reference/template-library.md#text-and-terminal) draws it. `weather.mean` takes the same day's readings straight to `avg`.
+- After a restart nothing is in memory. With the network off the Source cannot run, so the read falls through to
+  [`:comb:source:persist`](../concepts/facets.md#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history),
+  the latest record on disk. `comb get -v weather.temp` prints the layer that answered, and the failures it hid:
+
+```
+FIELD         SOURCE                VALUE   PATH   AGE
+weather.temp  :comb:source:persist  ▸ 21.3  ~      0.1s
+  ┆           [warn] source(main) ~: not run: in failback backoff for 59s999ms more, after 3 failures in a row
+  ┆           [error] source(main) ~: data: url(): https://api.open-meteo.com/v1/forecast: …  (×3)
+```
+
+The `[error]` line says why the fetch failed (here the test's network is off).
+
+## Shows
+
+- [`_.url()`](../custom-providers/from-an-http-api.md), [`poll()`](../concepts/keeping-a-source-current.md)
+- [`failback()`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback)
+- [`persist()` on a Source field](../reference/template-library.md#caching-a-template) and its retention
+- [`_.history()`, `values`, `avg`](../reference/template-library.md#historical-queries-and-series-filters) and
+  [`_.spark()`](../reference/template-library.md#text-and-terminal)
+- [The `:comb:source:persist` cold-start fallback](../concepts/facets.md#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history)
+- [`comb get -v`](../reference/cli-commands.md)

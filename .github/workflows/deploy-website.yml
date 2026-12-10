@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'examples/recipes/**'
       - '.github/workflows/deploy-website.yml'
   workflow_dispatch:
 

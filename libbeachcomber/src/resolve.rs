@@ -219,6 +219,9 @@ pub struct MemoWrite {
     pub log: Vec<crate::protocol::LogLine>,
     /// Optional persistence directive recorded by `| persist(...)`.
     pub persist: Option<PersistDirective>,
+    /// The render's wall time, whole milliseconds, from after the leaf's
+    /// dependencies were bound to its rendered value.
+    pub render_ms: Option<u32>,
 }
 
 /// Store each memo a resolution's cached leaves rendered, after its value has
@@ -330,6 +333,10 @@ pub struct Traced {
     /// each node it fetched, then the ones its renders raised here. Empty
     /// unless asked for.
     pub log: Vec<crate::protocol::LogLine>,
+    /// Each leaf rendered here, by key, and its render time in whole
+    /// milliseconds ([`MemoWrite::render_ms`]'s timing; a leaf served from its
+    /// memo is not here). Empty unless a log level was asked for.
+    pub renders: Vec<(String, u32)>,
 }
 
 /// [`resolve`], traced, with its memos left for the caller to write back
@@ -367,6 +374,7 @@ pub fn resolve_logged_with(
 ) -> Result<Traced, ResolveError> {
     let mut r = Resolver::new(inputs, fetch);
     r.input = input;
+    r.timed = level.is_some();
     let (value, rendered) = match level {
         Some(level) => crate::library::log::capture(level, "template", true, || r.resolve(key)),
         None => (r.resolve(key), Vec::new()),
@@ -380,6 +388,7 @@ pub fn resolve_logged_with(
         memos: r.memos,
         memo_hit: r.memo_hit,
         log: r.log,
+        renders: r.renders,
     })
 }
 
@@ -513,6 +522,9 @@ struct Resolver<'a> {
     vars: HashMap<Coord, Result<Option<JsonValue>, String>>,
     /// The log lines the daemon sent with the nodes fetched so far.
     log: Vec<crate::protocol::LogLine>,
+    /// Whether to record [`Traced::renders`].
+    timed: bool,
+    renders: Vec<(String, u32)>,
 }
 
 impl<'a> Resolver<'a> {
@@ -538,6 +550,8 @@ impl<'a> Resolver<'a> {
             var_tables: HashMap::new(),
             vars: HashMap::new(),
             log: Vec::new(),
+            timed: false,
+            renders: Vec::new(),
         }
     }
 
@@ -958,6 +972,12 @@ impl<'a> Resolver<'a> {
                 Some(None)
             }
         });
+        // A leaf's render is timed only for `get -v` or a memo's `render_ms`
+        // (a leaf that may `cache()`).
+        let timed = leaf
+            && (self.timed
+                || src.contains("cache")
+                || libraries.iter().any(|l| l.contains("cache")));
         // `comb[...]` reads what the render asks for, so `comb` is a lazy
         // node rather than a prefetched value; `_.history(...)` queries the
         // daemon through the same scoped-thread bridge.
@@ -981,6 +1001,8 @@ impl<'a> Resolver<'a> {
         // What the render read and how long it took, where a read asks.
         let started = crate::library::log::wanted(crate::protocol::Level::Debug)
             .then(std::time::Instant::now);
+        // Everything it reads is bound: from here on is the render's own time.
+        let render_started = timed.then(std::time::Instant::now);
         let (rendered, lines) = if leaf {
             let min = if crate::library::log::wanted(crate::protocol::Level::Debug) {
                 crate::protocol::Level::Debug
@@ -1020,7 +1042,15 @@ impl<'a> Resolver<'a> {
             );
         }
         if let Some(Frame::Leaf(leaf)) = self.frames.pop() {
-            self.settle(leaf, &rendered, lines);
+            let took = render_started.map(|t| t.elapsed());
+            if let Some(took) = took
+                && self.timed
+                && leaf.cached != Some(Cached::Hit)
+            {
+                let ms = u32::try_from(took.as_millis()).unwrap_or(u32::MAX);
+                self.renders.push((leaf.key.clone(), ms));
+            }
+            self.settle(leaf, &rendered, lines, took);
         }
         rendered
     }
@@ -1033,6 +1063,7 @@ impl<'a> Resolver<'a> {
         leaf: Leaf,
         rendered: &Result<Option<JsonValue>, ResolveError>,
         lines: Vec<crate::protocol::LogLine>,
+        took: Option<std::time::Duration>,
     ) {
         self.last_hit = leaf.cached == Some(Cached::Hit);
         match (leaf.cached, rendered) {
@@ -1066,6 +1097,7 @@ impl<'a> Resolver<'a> {
                     .filter(|l| l.origin != crate::library::memo::ORIGIN)
                     .collect(),
                 persist: leaf.persist,
+                render_ms: took.map(|t| u32::try_from(t.as_millis()).unwrap_or(u32::MAX)),
             }),
             _ => {}
         }

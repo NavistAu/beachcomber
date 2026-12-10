@@ -1,0 +1,15 @@
+# ~/.config/beachcomber/conf.d/one-piece.toml
+schema.version = 2
+
+[daemon.providers.onepiece.sources.main]
+data = '''{{ _.url('https://graphql.anilist.co',
+    method='POST',
+    headers={'content-type': 'application/json'},
+    body={'query': 'query { Media(id: 21, type: ANIME) { nextAiringEpisode { episode airingAt } } }'} | tojson)
+  | fromjson }}'''
+result.episode = "{{ data.data.Media.nextAiringEpisode.episode }}"
+result.airs_at = "{{ data.data.Media.nextAiringEpisode.airingAt }}"
+return = "{{ result | poll('1h') }}"
+
+[client.providers.onepiece]
+template.next = "Episode {{ onepiece.episode }} airs {{ onepiece.airs_at | ago }}"

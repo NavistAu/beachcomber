@@ -1,0 +1,20 @@
+private = true
+
+[[step]]
+sh = "mkdir -p \"$HOME/.config/beachcomber\" && printf 'COMB_SECRET_HA_HA_TOKEN=FAKETOKEN\\n' > \"$HOME/.config/beachcomber/secrets\" && chmod 600 \"$HOME/.config/beachcomber/secrets\""
+
+[[step]]
+comb = ["get", "ha.line"]
+stdout = "🔒 2 lights on"
+
+[[step]]
+http = "revoked"
+
+[[step]]
+comb = ["get", "ha.line", "--force"]
+stdout = "🔒 2 lights on"
+
+[[step]]
+sh = "comb get -v ha.door 2>&1"
+contains = ["401"]
+lacks = ["FAKETOKEN"]

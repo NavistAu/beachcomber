@@ -20,7 +20,7 @@ use libbeachcomber::path::Home;
 use libbeachcomber::term;
 
 // Column indices for the human/table preset.
-const COLS: usize = 8;
+const COLS: usize = 9;
 // TTL is the last column (index 7); failure-state colouring skips only this
 // one (its own warn-glyph + red already come from format_ttl_cell). POLL
 // (index 6) is a plain column and gets red-wrapped like the others.
@@ -32,12 +32,14 @@ const TTL_COL_IDX: usize = 7;
 // splitting the key. Human/table presets only — the machine presets
 // (json/tsv/csv/sh) keep their own established column order.
 const HEADERS: [&str; COLS] = [
-    "PROVIDER", "FIELD", "SOURCE", "VALUE", "PATH", "AGE", "POLL", "TTL",
+    "PROVIDER", "FIELD", "SOURCE", "VALUE", "PATH", "AGE", "POLL", "TTL", "RUN",
 ];
 const H_FIELD: usize = 1;
 const H_SOURCE: usize = 2;
 const H_AGE: usize = 5;
 const H_POLL: usize = 6;
+// RUN is indexed last but drawn after AGE, as the shapes below order it.
+const H_RUN: usize = 8;
 
 /// Which of the columns a render draws, and how.
 pub struct Shape {
@@ -54,7 +56,7 @@ pub struct Shape {
 
 /// `comb status`: every column.
 pub const STATUS: Shape = Shape {
-    cols: &[0, 1, 2, 3, 4, 5, 6, 7],
+    cols: &[0, 1, 2, 3, 4, 5, 8, 6, 7],
     margin: MARGIN,
     read: false,
 };
@@ -72,9 +74,9 @@ pub const STATUS_REVIEW: Shape = Shape {
 pub fn read_shape(lifecycle: bool) -> Shape {
     Shape {
         cols: if lifecycle {
-            &[1, 2, 3, 4, 5, 6, 7]
+            &[1, 2, 3, 4, 5, 8, 6, 7]
         } else {
-            &[1, 2, 3, 4, 5]
+            &[1, 2, 3, 4, 5, 8]
         },
         margin: 0,
         read: true,
@@ -200,10 +202,18 @@ pub fn draw(
     };
     let mark_of = |index: usize| marks.get(index).copied().flatten();
 
+    // RUN is drawn only when some row has a run to show, so a table of rows
+    // without one (a daemon with no runs yet, a trust review) is as it was.
+    let cols: Vec<usize> = shape
+        .cols
+        .iter()
+        .copied()
+        .filter(|&c| c != H_RUN || rows.iter().any(|r| r.run_ms.is_some()))
+        .collect();
     let mut widths = measure(rows, &mark_of, &env);
-    widths.hide(shape.cols);
+    widths.hide(&cols);
     let caps = match trunc {
-        Some(total_cap) => fit(&mut widths, total_cap, shape),
+        Some(total_cap) => fit(&mut widths, total_cap, shape, cols.len()),
         None => Caps::default(),
     };
 
@@ -211,7 +221,7 @@ pub fn draw(
     for (index, row) in rows.iter().enumerate() {
         lines.push(data_line(row, mark_of(index), &env, &widths, &caps));
     }
-    layout(&lines, color_enabled, shape)
+    layout(&lines, color_enabled, shape, &cols)
 }
 
 /// What every row of one render shares.
@@ -268,6 +278,7 @@ struct Widths {
     age: usize,
     poll: usize,
     ttl: usize,
+    run: usize,
     age_raw: usize,
     poll_raw: usize,
     /// The widest layer row's FIELD (`└─ :template shadowed`): FIELD's floor,
@@ -288,6 +299,7 @@ impl Widths {
             &mut self.age,
             &mut self.poll,
             &mut self.ttl,
+            &mut self.run,
         ];
         for (i, width) in all.into_iter().enumerate() {
             if !cols.contains(&i) {
@@ -336,6 +348,7 @@ fn measure(rows: &[CacheRow], mark_of: &dyn Fn(usize) -> Option<ChildMark>, env:
         age: HEADERS[H_AGE].len(),
         poll: HEADERS[H_POLL].len(),
         ttl: HEADERS[TTL_COL_IDX].len(),
+        run: HEADERS[H_RUN].len(),
         age_raw: 0,
         poll_raw: 0,
         layer_field: 0,
@@ -360,6 +373,7 @@ fn measure(rows: &[CacheRow], mark_of: &dyn Fn(usize) -> Option<ChildMark>, env:
             w.age = w
                 .age
                 .max(format_age_with_polls(row.age_ms, None, env.ascii).cols());
+            w.run = w.run.max(run_text(row, Some(mark)).cols());
             continue;
         }
         let marker_width = taint_width + answer_marker(row, env).cols();
@@ -369,6 +383,7 @@ fn measure(rows: &[CacheRow], mark_of: &dyn Fn(usize) -> Option<ChildMark>, env:
         w.age = w.age.max(age_text(row, None, env).cols());
         w.ttl = w.ttl.max(ttl_cell_of(row, env).text.cols());
         w.poll = w.poll.max(poll_text_of(row, env).cols());
+        w.run = w.run.max(run_text(row, None).cols());
     }
     w.age_raw = w.age;
     w.poll_raw = w.poll;
@@ -415,10 +430,10 @@ struct Caps {
 /// ceiling keeps a deep name (75+ chars at --depth 0) from starving
 /// VALUE outright. VALUE then takes what remains above PATH's floor;
 /// PATH takes what both decline.
-fn fit(w: &mut Widths, total_cap: usize, shape: &Shape) -> Caps {
+fn fit(w: &mut Widths, total_cap: usize, shape: &Shape, drawn: usize) -> Caps {
     // Two spaces between each pair of columns drawn, and both margins.
-    let seps = 2 * shape.cols.len().saturating_sub(1) + 2 * shape.margin;
-    let fixed = |w: &Widths| w.provider + w.source + w.age + w.poll + w.ttl + seps;
+    let seps = 2 * drawn.saturating_sub(1) + 2 * shape.margin;
+    let fixed = |w: &Widths| w.provider + w.source + w.age + w.poll + w.ttl + w.run + seps;
     // A floor never widens a column past what it actually needs, hence the
     // `.min(w.*)` on each. FIELD's is wide enough for every layer label, cut
     // below that only when VALUE, PATH and SOURCE at their floors leave no room.
@@ -555,6 +570,7 @@ fn data_line(
         age_cell(row, mark, env, w.age),
         poll_cell(row, mark, env, w.poll),
         ttl_cell(row, mark, env),
+        run_cell(row, mark, env),
     ];
 
     // Failure-state colouring: red on all cells except TTL (which already
@@ -730,6 +746,35 @@ fn ttl_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env) -> Cell {
     }
 }
 
+/// The RUN text: the last run's time, and the p95 beside it when more than
+/// double. A layer row has no run of its own.
+fn run_text(row: &CacheRow, mark: Option<ChildMark>) -> String {
+    let (Some(run), None) = (row.run_ms, mark) else {
+        return String::new();
+    };
+    let ms = |n: u32| libbeachcomber::render::duration(std::time::Duration::from_millis(n.into()));
+    match row.p95_ms.filter(|p| u64::from(*p) > 2 * u64::from(run)) {
+        Some(p95) => format!("{} {}", ms(run), ms(p95)),
+        None => ms(run),
+    }
+}
+
+/// The RUN cell, in the warning style when the last run was slow.
+fn run_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env) -> Cell {
+    let text = run_text(row, mark);
+    let vis = text.cols();
+    let text = if env.color && row.slow && vis > 0 {
+        ansi::level(libbeachcomber::protocol::Level::Warn, &text, true)
+    } else {
+        text
+    };
+    Cell {
+        text,
+        vis,
+        span: false,
+    }
+}
+
 /// Seconds until next poll / next retry attempt, as a bare string.
 fn poll_text_of(row: &CacheRow, env: &Env) -> String {
     format_poll_cell(
@@ -758,7 +803,7 @@ fn poll_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env, width: usize) -
 
 /// Join lines (the header first) into the table: margin, two-space
 /// separators, columns padded to their widest visible cell.
-fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape) -> String {
+fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape, cols: &[usize]) -> String {
     let mut col_widths = [0usize; COLS];
     for line in lines {
         for (width, cell) in col_widths.iter_mut().zip(line) {
@@ -774,7 +819,7 @@ fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape) -> String {
     // double-spaced. Reserving without printing keeps the two columns of
     // breathing room and leaves the rows free of trailing whitespace.
     let left_margin = " ".repeat(shape.margin);
-    let last = shape.cols.last().copied().unwrap_or(0);
+    let last = cols.last().copied().unwrap_or(0);
     let stripe = ansi::stripe_bg();
     let mut out = String::new();
     for (idx, line) in lines.iter().enumerate() {
@@ -785,7 +830,7 @@ fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape) -> String {
         let striped = color && idx >= 1 && (idx - 1) % 2 == 1;
 
         let mut text = String::new();
-        for (n, &i) in shape.cols.iter().enumerate() {
+        for (n, &i) in cols.iter().enumerate() {
             let cell = &line[i];
             if n > 0 {
                 text.push_str("  ");
@@ -825,6 +870,9 @@ mod tests {
 
     fn failing_row(error: &str) -> CacheRow {
         CacheRow {
+            run_ms: None,
+            p95_ms: None,
+            slow: false,
             warn: None,
             shadowed: false,
             provider: "p".into(),
@@ -959,5 +1007,46 @@ mod tests {
         assert!(cut.contains("config("), "{narrow}");
         assert!(cut.contains("aws.toml)"), "{narrow}");
         assert!(cut.contains("..."), "{narrow}");
+    }
+
+    fn run_row(run: Option<u32>, p95: Option<u32>, slow: bool) -> CacheRow {
+        CacheRow {
+            run_ms: run,
+            p95_ms: p95,
+            slow,
+            failure: None,
+            value: "x".into(),
+            ..failing_row("")
+        }
+    }
+
+    fn run_cell(row: CacheRow, color: bool) -> String {
+        let out = render_table(&[row], &[], color, None, true);
+        let line = out.lines().nth(1).unwrap().to_string();
+        assert!(out.lines().next().unwrap().contains("RUN"), "{out}");
+        line
+    }
+
+    #[test]
+    fn status_shows_run_and_p95_when_more_than_double() {
+        let both = run_cell(run_row(Some(40), Some(2210), false), false);
+        assert!(both.contains("40ms 2s210ms"), "{both}");
+        let one = run_cell(run_row(Some(40), Some(70), false), false);
+        assert!(one.contains("40ms"), "{one}");
+        assert!(!one.contains("70ms"), "{one}");
+    }
+
+    #[test]
+    fn a_slow_row_uses_the_warning_style() {
+        let warn = ansi::level(libbeachcomber::protocol::Level::Warn, "6s", true);
+        assert!(run_cell(run_row(Some(6000), None, true), true).contains(&warn));
+        assert!(!run_cell(run_row(Some(6000), None, false), true).contains(&warn));
+    }
+
+    #[test]
+    fn inspect_shows_run() {
+        // `comb inspect` draws `comb status`'s table.
+        let out = render_table(&[run_row(Some(1500), None, false)], &[], false, None, true);
+        assert!(out.contains("RUN") && out.contains("1s500ms"), "{out}");
     }
 }

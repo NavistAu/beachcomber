@@ -1,0 +1,5 @@
+#!/bin/sh
+# The real git, counting each `git diff` the recipe runs (the test reads $RECIPE_TMP/diff.calls).
+[ "$1" = diff ] && echo "$@" >> "$RECIPE_TMP/diff.calls"
+for g in /usr/bin/git /usr/local/bin/git /opt/homebrew/bin/git; do [ -x "$g" ] && exec "$g" "$@"; done
+exit 127

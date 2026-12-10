@@ -1,0 +1,40 @@
+---
+title: ISS pass
+description: When the space station next passes over, from an API that needs a key, kept out of the config.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/iss-pass/comb.toml';
+import usage from '!!raw-loader!@site/../examples/recipes/iss-pass/usage.sh';
+
+# ISS pass
+
+```
+🛰  look NW in 3h12m, up to 58.7°
+```
+
+A status line that tells you when to go outside and look up. n2yo's `visualpasses` answers with the next passes of the station over a fixed spot (here Greenwich); the daemon asks once an hour, and the countdown is worked out each time you read it. The idea underneath: the API key is not in the config, and a wrong key stops the Source instead of hammering the service.
+
+## The config
+
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/iss.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title="~/.zshrc">{usage}</CodeBlock>
+
+## How it works
+
+- The key sits in a `0600` secrets file named by [`[daemon.secrets]`](../reference/configuration-reference.md#daemonsecrets). For the provider `iss`, the line `COMB_SECRET_ISS_N2YO=...` is the secret `n2yo` in `_.secret('n2yo')`. An environment variable of that name works too. The value is scoped to this provider, kept in memory only, and redacted from logs and errors, so the key in the request URL does not reach them.
+- [`_.url()`](../custom-providers/from-an-http-api.md) fetches the passes and [`fromjson`](../reference/template-library.md#files-and-parsing) parses them. Each `result.<field>` picks one from the first pass in the list.
+- `startUTC` is a Unix timestamp, so the client template's [`ago`](../reference/template-library.md#time-and-durations) takes it as it is: `in 3h12m` now, and a smaller number on every read, from a value that did not change.
+- n2yo answers a bad key with status 200 and `{"error": ...}`, which `_.url()` does not treat as a failure. [`_.log.fatal(data.error)`](../reference/template-library.md#logging-and-failing) turns it into one: the Source stops, `comb status` shows it stopped (`⚠ stop`), reads keep the last good pass, and `comb get -v` names the message. Nothing retries until you fix the key and run `comb refresh iss` (or `comb get --force iss`).
+- [`poll('1h')`](../concepts/keeping-a-source-current.md) only runs while something reads the key. A prompt that stops reading it lets the poll back off and the key be evicted, so the hourly request costs nothing while nobody looks.
+
+## Shows
+
+- [`_.secret()`](../reference/configuration-reference.md#daemonsecrets) from `[daemon.secrets]`
+- [`_.url()`](../custom-providers/from-an-http-api.md)
+- [`ago`](../reference/template-library.md#time-and-durations) on a stored timestamp
+- [`_.log.fatal()`](../reference/template-library.md#logging-and-failing)
+- [`poll()`](../concepts/keeping-a-source-current.md)

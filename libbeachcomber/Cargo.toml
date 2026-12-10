@@ -1,6 +1,6 @@
 [package]
 name = "libbeachcomber"
-version = "0.12.1"
+version = "0.13.0"
 edition = "2024"
 description = "Client library for querying the beachcomber (comb) shell state daemon"
 license = "MIT"
@@ -28,6 +28,9 @@ regex = { version = "1", default-features = false, features = ["std", "unicode-p
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 glob = "0.3.4"
 tracing = "0.1"
+
+[features]
+test-hooks = []
 
 [dev-dependencies]
 beachcomber = { path = "..", features = ["test-helpers"] }

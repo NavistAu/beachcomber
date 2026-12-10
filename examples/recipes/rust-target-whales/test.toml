@@ -1,0 +1,33 @@
+[[step]]
+sh = "mkdir -p crates/core target && touch Cargo.lock && printf '[package]\\nname = \"app\"\\nversion = \"0.3.1\"\\n' > Cargo.toml && printf '[package]\\nname = \"core\"\\nversion = \"9.9.9\"\\n' > crates/core/Cargo.toml"
+
+[[step]]
+comb = ["get", "whales.line"]
+cwd = "crates/core"
+stdout = "0.3.1  3.2M t of target/, 21k blue whales 🐳"
+
+[[step]]
+sh = "echo 6291456 > $RECIPE_TMP/kb"
+
+# A build writes into target/: the watch reruns the Source. Each try writes again, as a build
+# goes on writing, so a write the watch has not yet started to hear is not the only one.
+[[step]]
+sh = "touch ../../target/libapp.rlib && comb get whales.line"
+within = "10s"
+cwd = "crates/core"
+stdout = "0.3.1  6.4M t of target/, 43k blue whales 🐳"
+
+[[step]]
+comb = ["get", "whales.line"]
+cwd = ".."
+stdout = ""
+
+# No target/ yet (nothing built): du fails, and the line stays empty rather than erroring.
+[[step]]
+sh = "rmdir target 2>/dev/null || mv target target.gone; touch Cargo.lock"
+
+[[step]]
+comb = ["get", "whales.line"]
+within = "10s"
+cwd = "crates/core"
+stdout = ""

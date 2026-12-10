@@ -1,0 +1,59 @@
+git = true
+
+[env]
+COMB_CLOCK = "1765368000"   # Wednesday 2025-12-10 12:00 UTC
+
+# Every input is a put over what the machine really says: dirty (-25), two commits ahead (-10),
+# a commit from two and a half hours ago, calm load, a charged battery, mild weather.
+[[step]]
+sh = """
+comb put git.dirty true 2>/dev/null
+comb put git.ahead 2 2>/dev/null
+comb put git.last_commit_timestamp 1765359000 2>/dev/null
+comb put load.one 0.5 2>/dev/null
+comb put battery.percent 80 2>/dev/null
+comb put battery.charging false 2>/dev/null
+comb put weather.temp 20 2>/dev/null
+"""
+
+[[step]]
+comb = ["get", "confidence", "-f", "{{ score }} {{ zone }}"]
+stdout = "65 Maybe"
+
+[[step]]
+sh = "sh \"$RECIPE_DIR/pre-push\" 2>&1"
+stdout = "pushing at 65% confidence. Fingers crossed."
+
+# The servo script, to the value it would write: three scores, each from one input changing.
+# It needs the cdylib: cargo build -p libbeachcomber-ffi
+[[step]]
+sh = """
+case "$(uname)" in Darwin) ext=dylib ;; *) ext=so ;; esac
+export BEACHCOMBER_LIB="$RECIPE_DIR/../../../target/debug/libbeachcomber.$ext"
+export PYTHONPATH="$RECIPE_DIR/../../../sdks/python"
+[ -f "$BEACHCOMBER_LIB" ] || { echo "build $BEACHCOMBER_LIB first" >&2; exit 1; }
+python3 "$RECIPE_DIR/servo.py" --dry-run --stop-after 3 > "$RECIPE_TMP/servo.out" 2>"$RECIPE_TMP/servo.err" &
+pid=$!
+lines() { for i in $(seq 60); do [ "$(wc -l < "$RECIPE_TMP/servo.out")" -ge "$1" ] && return; sleep 0.1; done; }
+lines 1
+comb put load.one 6 2>/dev/null
+lines 2
+comb put battery.percent 10 2>/dev/null
+lines 3
+kill $pid 2>/dev/null
+wait $pid 2>/dev/null
+cat "$RECIPE_TMP/servo.err" >&2
+cat "$RECIPE_TMP/servo.out"
+"""
+stdout = "117\n90\n63"
+
+# A commit from a minute ago and a heatwave: the ball is out of confidence.
+[[step]]
+sh = "comb put git.last_commit_timestamp 1765367940 2>/dev/null; comb put weather.temp 40 2>/dev/null; sh \"$RECIPE_DIR/pre-push\" 2>&1"
+stdout = "pushing at 10% confidence. Ballsy."
+exit = 0
+
+# Friday overrules the number.
+[[step]]
+sh = "COMB_CLOCK=1765540800 comb get confidence -f '{{ score }}% {{ zone }}'"
+stdout = "25% It's Friday Don't"

@@ -362,6 +362,7 @@ fn source_meta(name: &str, field: &str) -> SourceMetadata {
             },
             ..Schedule::poll(60, 2)
         },
+        stats: Default::default(),
     }
 }
 

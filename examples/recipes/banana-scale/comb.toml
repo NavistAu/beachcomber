@@ -1,0 +1,19 @@
+# ~/.config/beachcomber/conf.d/banana-scale.toml
+schema.version = 2
+
+# Unpushed lines. Calling the shipped git provider's head and status Sources makes this one stale whenever they are:
+# the diff runs again when the branch or its ahead count changes, or when the status Source itself re-runs, so a prompt can read it at no cost.
+[daemon.providers.banana.sources.main]
+root = "{{ _.lup('.git', root=true) | dirname }}"
+data = '''{% set status = daemon.providers.git.sources.status() %}
+{{- {'key': [daemon.providers.git.sources.head().branch, status.ahead], 'stat': _.exec('git diff --shortstat @{u}..')}
+  if status.upstream }}'''
+result.lines = '''{%- set ins = data.stat | regex_search('(\\d+) insertion') -%}
+{%- set del = data.stat | regex_search('(\\d+) deletion') -%}
+{{- (ins[1] | int if ins else 0) + (del[1] | int if del else 0) -}}'''
+return = "{{ result | nearest }}"
+
+# 60 lines to an A4 page, 29.7 cm to a page, 17.78 cm (7 inches) to a banana, laid end to end.
+[client.providers.banana.template]
+count = "{{ ((banana.lines | default(0)) / 60 * 29.7 / 17.78) | floor }}"
+line = "{{ '🍌' * banana.count if banana.count > 0 }}"

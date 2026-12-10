@@ -1,0 +1,39 @@
+[env]
+AWS_PROFILE = "prod"
+CLOUDSDK_CORE_PROJECT = "acme-prod"
+KUBECONFIG = "/dev/null"
+
+[[step]]
+comb = ["get", "cloud.line"]
+stdout = "prod-eks · prod · acme-prod"
+
+# Screen sharing starts.
+[[step]]
+sh = '"$RECIPE_DIR/present-on.sh"'
+
+[[step]]
+comb = ["get", "cloud.line"]
+stdout = ""
+
+# Not in this directory only: anywhere.
+[[step]]
+comb = ["get", "cloud.line"]
+cwd = "/tmp"
+stdout = ""
+
+# Why it is blank: the :final layer, and under it inspect still shows what the providers say.
+[[step]]
+comb = ["get", "kubecontext:final.context"]
+stdout = ""
+
+[[step]]
+comb = ["inspect"]
+contains = ["kubecontext", "memo", "prod-eks"]
+
+# Screen sharing ends.
+[[step]]
+sh = '"$RECIPE_DIR/present-off.sh"'
+
+[[step]]
+comb = ["get", "cloud.line"]
+stdout = "prod-eks · prod · acme-prod"

@@ -1,0 +1,46 @@
+---
+title: Don't deploy on Friday
+description: A project file that holds the team's clock, and a pre-push hook that does not let you.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import config from '!!raw-loader!@site/../examples/recipes/dont-deploy-on-friday/comb.toml';
+import hook from '!!raw-loader!@site/../examples/recipes/dont-deploy-on-friday/pre-push';
+
+# Don't deploy on Friday
+
+```
+Not pushing to main after 15:00 Thursday (Australia/Sydney time). It is Friday somewhere.
+```
+
+The rule is the team's, so the repository carries it: a `.comb.toml` with the team's zone and Thursday's cutoff. The hook
+asks comb whether it is past the cutoff in that zone, whatever zone your laptop is in, and refuses a push to `main`
+until Monday.
+
+## The config
+
+<CodeBlock language="toml" title="<repo>/.comb.toml">{config}</CodeBlock>
+
+## Using it
+
+<CodeBlock language="sh" title=".git/hooks/pre-push">{hook}</CodeBlock>
+
+Git gives a `pre-push` hook one line per ref on stdin; the hook only looks at pushes to `refs/heads/main`.
+
+## How it works
+
+- The file is a [project file](../concepts/trust.md#a-projects-combtoml): it layers over your own config for this
+  directory and below, and the nearer value wins. A `cutoff` of your own in `~/.config/beachcomber/conf.d/` changes
+  nothing here.
+- `frozen` is pure template, so the project file needs no [trust](../concepts/trust.md#an-untrusted-file-may-read-but-not-act):
+  nothing in it runs a program or reaches the network.
+- [`strftime('%u', tz=deploy.zone)`](../reference/template-library.md#time-and-durations) is the weekday (Monday is 1) in the
+  team's zone, and `'%H:%M'` the time there; `HH:MM` text compares correctly as text.
+- Friday through Sunday is frozen, and Thursday from the cutoff.
+
+## Shows
+
+- A project file layering over the user's config ([project files and trust](../concepts/trust.md#a-projects-combtoml))
+- A pure template, so no trust
+- [`strftime(tz=)`](../reference/template-library.md#time-and-durations)
+- A hook reading comb

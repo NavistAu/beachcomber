@@ -1,0 +1,24 @@
+# ~/.config/beachcomber/conf.d/business-pulse.toml
+schema.version = 2
+
+# ~/.config/beachcomber/secrets (chmod 600), one line, the DSN of a read-only role:
+#   COMB_SECRET_PULSE_BIZ_DSN=postgres://pulse_ro:<password>@db.internal/app
+[daemon.secrets]
+file = "~/.config/beachcomber/secrets"
+
+[daemon.providers.pulse.sources.signups]
+data = """{{ _.sql(_.secret('biz_dsn'),
+  'SELECT count(*) AS n FROM signups WHERE created_at >= ?',
+  [_.now() - (_.now() % 86400)]) }}"""
+result.signups = "{{ data[0].n }}"
+return = "{{ result | poll('1m') | failback('30s', 3) }}"
+
+[daemon.providers.pulse.sources.orders]
+data = """{{ _.sql(_.secret('biz_dsn'),
+  'SELECT count(*) AS n FROM orders WHERE created_at >= ?',
+  [_.now() - (_.now() % 86400)]) }}"""
+result.orders = "{{ data[0].n }}"
+return = "{{ result | poll('1m') | failback('30s', 3) }}"
+
+[client.providers.pulse]
+template.line = "📈 {{ pulse.signups }} signups · {{ pulse.orders }} orders today"

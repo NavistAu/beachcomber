@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands in for Spotify: counts each call, answers from $RECIPE_TMP/track (title|artist|state).
+echo x >> "$RECIPE_TMP/np.calls"
+IFS='|' read -r title artist state < "$RECIPE_TMP/track"
+printf '%s\t%s\t%s\n' "$title" "$artist" "$state"

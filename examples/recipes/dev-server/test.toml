@@ -1,0 +1,41 @@
+[env]
+# The page's literals are 3000 and 'vite'; the test swaps in a port it picks and a name nothing else has.
+DEV_PROC = "dv-test-app"
+
+[[step]]
+sh = '''printf '#include <stdlib.h>\n#include <unistd.h>\nint main(int c,char**v){sleep(c>1?atoi(v[1]):30);return 0;}\n' > "$RECIPE_TMP/s.c"
+# Built under another name and renamed, so no linker process lingers with the name on its command line.
+cc -o "$RECIPE_TMP/built" "$RECIPE_TMP/s.c" && mv "$RECIPE_TMP/built" "$RECIPE_TMP/$DEV_PROC"'''
+
+# Nothing there.
+[[step]]
+comb = ["get", "dev.line"]
+stdout = ""
+
+# The process starts and is not listening yet: the spinner, held still by the clock.
+[[step]]
+sh = '"$RECIPE_TMP/$DEV_PROC" 15 >/dev/null 2>&1 & echo $! > "$RECIPE_TMP/proc.pid"'
+
+[[step]]
+comb = ["get", "dev.line"]
+within = "5s"
+contains = ["dv-test-app starting…"]
+lacks = ["▲"]
+
+# A listener on an ephemeral port, and the template pointed at it.
+[[step]]
+sh = '''perl -MIO::Socket::INET -e '$s = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1", LocalPort => 0, Proto => "tcp") or die; open F, ">", "$ENV{RECIPE_TMP}/port"; print F $s->sockport; close F; sleep 15' >/dev/null 2>&1 & echo $! > "$RECIPE_TMP/listener.pid"
+for i in 1 2 3 4 5 6 7 8 9 10; do test -s "$RECIPE_TMP/port" && break; sleep 0.2; done'''
+
+[[step]]
+sh = 'DEV_PORT=$(cat "$RECIPE_TMP/port") comb get dev.line | sed "s/:[0-9]*$/:PORT/"'
+stdout = "▲ localhost:PORT"
+
+# Listening wins over the spinner, and a port nothing holds is not up.
+[[step]]
+sh = 'DEV_PORT=1 comb get dev.listening'
+stdout = "false"
+
+# Leave nothing behind for the next run to find.
+[[step]]
+sh = 'kill $(cat "$RECIPE_TMP/proc.pid" "$RECIPE_TMP/listener.pid")'

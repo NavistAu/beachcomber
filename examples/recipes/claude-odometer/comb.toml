@@ -1,0 +1,23 @@
+# ~/.config/beachcomber/conf.d/claude-odometer.toml
+schema.version = 2
+
+# ccusage reads Claude Code's own logs. `daily` lists the days you used it, so today's entry is looked up by date: before
+# your first use of the day there is none, and the fields stay empty. Each cost and token count is kept in the history
+# store for eight days, with no row cap (`max_rows=0`), so that "the same hour last week" has something to say.
+[daemon.providers.odometer.sources.main]
+data = "{{ (_.exec('ccusage daily --json') | fromjson).daily | selectattr('date', 'eq', _.now() | strftime('%F')) | first }}"
+result.tokens = "{{ data.totalTokens | persist('history', max_age='8d', max_rows=0) }}"
+result.cost = "{{ data.totalCost | persist('history', max_age='8d', max_rows=0) }}"
+result.per_dollar = "{{ (data.totalTokens / data.totalCost) | int if data.totalCost }}"
+return = "{{ result | poll('5m') }}"
+
+[client.providers.odometer]
+# Dollars an hour over the last three hours of readings.
+var.burn = "{{ _.history('odometer.cost', since='3h') | rate(per='1h') }}"
+# The reading from the hour that began a week ago, newest first so `first` is the last of that hour.
+var.then = "{{ (_.history('odometer.cost', since='7d', until='6d23h') | first).value }}"
+
+[client.providers.odometer.template]
+line = '''{% if odometer.cost is number %}${{ '%.2f' | format(odometer.cost) }} today · {{ odometer.tokens | compact }} tokens · {{ odometer.per_dollar | compact }} tokens/$
+{%- if burn %} · ${{ '%.1f' | format(burn) }}/h{% endif %}
+{%- if then %} · ${{ '%.2f' | format(then) }} this hour last week{% endif %}{% endif %}'''

@@ -1,0 +1,9 @@
+#!/bin/sh
+# .git/hooks/pre-push: no pushes to main between Thursday's cutoff and Monday.
+while read -r _ _ remote_ref _; do
+  [ "$remote_ref" = refs/heads/main ] || continue
+  if [ "$(comb get deploy.frozen)" = true ]; then
+    echo "Not pushing to main after $(comb get deploy.cutoff) Thursday ($(comb get deploy.zone) time). It is Friday somewhere." >&2
+    exit 1
+  fi
+done

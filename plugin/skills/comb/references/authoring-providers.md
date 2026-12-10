@@ -85,6 +85,12 @@ For local SQLite databases, pair `_.sql('sqlite:///path/to/db.sqlite', ...)` wit
   ```
 - **Querying & aggregating history:** `_.history(key, limit=50, since=none, until=none, store=none, layer=none)` returns newest-first `[{at, value}, ...]`. Pipe into series filters `values` (feeds `_.spark()`), `avg`, `delta`, or `rate(per='1h')`.
 
+### Randomness and rounding (`_.rand()`, `choice`, `floor`, `ceil`)
+
+- `_.rand()` is a float in `[0, 1)`; `_.rand(lo, hi)` with two ints is an int in `[lo, hi]` inclusive (`_.rand(1, 6)` is a die), with a float bound a float in `[lo, hi)`. `seq | choice` picks one member of a list or one character of a string. Not cryptographic.
+- `rand` and `choice` are clock-tier: client templates, Source lines and `enabled` checks, never a provider's lines. For a draw that holds, memoise it: `['yes', 'no', 'maybe'] | ttl('1h') | cache() | choice` keeps one answer for the hour, shared across terminals; `comb refresh <p>` draws again.
+- `n | floor` / `n | ceil` round a float to an int (an int passes through); NaN, infinity or a value beyond 64 bits is an error.
+
 ### Scoped Secrets: `_.secret('<name>')`
 
 Never hardcode credentials in TOML or rely on `[daemon] env_file` for secrets. `_.secret(name)` resolves credentials scoped strictly to `(provider, source, name)` then `(provider, *, name)`:

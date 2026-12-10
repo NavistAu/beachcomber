@@ -171,6 +171,9 @@ fn render_groups(
             out.push((
                 start + i,
                 CacheRow {
+                    run_ms: None,
+                    p95_ms: None,
+                    slow: false,
                     warn: None,
                     shadowed: false,
                     provider: provider.clone(),
