@@ -2,14 +2,14 @@
 members = [".", "libbeachcomber", "libbeachcomber-ffi", "tests/fixtures/test_provider_lib", "xtask"]
 
 [workspace.package]
-version = "0.12.1"
+version = "0.13.0"
 
 [workspace.dependencies]
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "json", "macros", "multi_template", "serde", "urlencode"] }
 
 [package]
 name = "beachcomber"
-version = "0.12.1"
+version = "0.13.0"
 edition = "2024"
 description = "A centralized daemon that caches shell state (git, battery, hostname, etc.) so every consumer reads from one fast cache instead of independently forking shells"
 license = "MIT"
@@ -57,7 +57,7 @@ tokio-postgres-rustls = { version = "0.13", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 webpki-roots = { version = "0.26", optional = true }
 mysql_async = { version = "0.34", default-features = false, features = ["default-rustls"], optional = true }
-libbeachcomber = { path = "libbeachcomber", version = "0.12.1" }
+libbeachcomber = { path = "libbeachcomber", version = "0.13.0" }
 
 [features]
 default = ["sql-sqlite", "sql-postgres", "sql-mysql"]

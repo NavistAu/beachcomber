@@ -197,7 +197,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "beachcomber"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "aho-corasick",
  "assert_cmd",
@@ -1584,7 +1584,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libbeachcomber"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "base64 0.23.1",
  "beachcomber",
@@ -1613,7 +1613,7 @@ dependencies = [
 
 [[package]]
 name = "libbeachcomber-ffi"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "beachcomber",
  "libbeachcomber",

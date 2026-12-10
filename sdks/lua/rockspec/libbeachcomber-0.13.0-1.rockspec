@@ -1,9 +1,9 @@
 package = "libbeachcomber"
-version = "0.12.1-1"
+version = "0.13.0-1"
 
 source = {
   url = "git+https://github.com/NavistAu/beachcomber.git",
-  tag = "v0.12.1",
+  tag = "v0.13.0",
   dir = "sdks/lua",
 }
 
