@@ -4,18 +4,9 @@ sidebar_position: 9
 
 # C SDK
 
-A thin C binding for the beachcomber (`comb`) shell-state daemon, built
-directly on `libbeachcomber`'s C ABI (`bc_*`). Unlike the other SDKs, this
-one is not a dynamically-loaded binding — it links against the shared
-library at build time and resolves it through the platform linker and
-run-path, the same way any C program consumes a shared library.
+A thin C binding for the beachcomber (`comb`) shell-state daemon, built directly on `libbeachcomber`'s C ABI (`bc_*`). Unlike the other SDKs, this binding links against the shared library at build time and resolves it through the platform linker and run-path, just like any standard C library consumer.
 
-The SDK itself is just `beachcomber.h` — a cbindgen-generated header — plus
-build glue (a `Makefile` and a `libbeachcomber.pc.in` pkg-config template).
-There is no hand-written client code: every `bc_*` call is a direct entry
-point into `libbeachcomber-ffi`, the same C ABI every other SDK binds
-through `ctypes`/`fiddle`/FFI. No external dependencies beyond the shared
-library and the C standard library.
+The SDK consists of `beachcomber.h` (a `cbindgen`-generated header) and build glue (`Makefile` and a `libbeachcomber.pc.in` pkg-config template). There is no hand-written client code: every `bc_*` call is a direct entry point into `libbeachcomber-ffi`, the same C ABI that the other SDKs bind through FFI. It requires no external dependencies beyond the shared library and the C standard library.
 
 ## Installing
 
@@ -125,13 +116,15 @@ so a binding can tell the cases apart without string matching:
 |---|---|
 | `daemon_not_running` | Cannot connect to the socket |
 | `connection_failed` | Connection attempt failed |
-| `io_error` | Socket read/write failure |
-| `parse_error` | Malformed response from the daemon |
-| `server_error` | Daemon returned `ok: false` |
-| `timeout` | The call exceeded its timeout — any op, on a client or a session |
-| `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's: every op is refused, naming both versions. Restart the daemon (`comb kill`), or upgrade the library |
-| `busy` | The handle's connection is already in use by another caller |
-| `panic` | The call panicked internally; caught at the FFI boundary |
+| `io_error` | Socket read or write failure |
+| `parse_error` | Malformed request, response, or template |
+| `server_error` | Daemon returned `ok: false` or template rendering failed |
+| `timeout` | Call exceeded its timeout (applies to any client or session operation) |
+| `protocol_mismatch` | Daemon protocol major version differs from the library's; restart the daemon (`comb kill`) or upgrade the library |
+| `busy` | Handle's connection is already in use by another caller |
+| `panic` | Internal panic caught at the FFI boundary |
+
+When `protocol_mismatch` occurs, every operation is refused and the error message names both protocol versions.
 
 ## API reference
 
@@ -139,64 +132,82 @@ so a binding can tell the cases apart without string matching:
 
 | Function | Description |
 |---|---|
-| `const char *bc_version(void)` | Library build version. Static string — never pass to `bc_string_free`. |
+| `const char *bc_version(void)` | Return the library build version as a static string. Never pass this pointer to `bc_string_free`. |
 
 ### Client lifecycle
 
 | Function | Description |
 |---|---|
-| `BcClient *bc_client_new(const char *options_json)` | Create a client handle. `options_json` is nullable; its keys, each optional, are `socket_path`, `timeout_ms` (default 250, at least 1: how long one read or write may take), `connect_timeout_ms` (default 1500, 0 is one attempt: how long connecting keeps retrying), `autostart` (default on) and `exec` (`{"exec":true}` lets templates this client renders call `_.exec()`; off by default). Any other key is refused, as `parse_error` on the handle's first op. Never returns NULL. |
+| `BcClient *bc_client_new(const char *options_json)` | Create a client handle from an optional JSON options object. Never returns `NULL`. |
 | `void bc_client_free(BcClient *client)` | Free a client handle. Null-safe. |
+
+`options_json` may be `NULL` to use library defaults. When provided, it accepts the following optional keys:
+
+- `socket_path` — explicit path to the daemon socket.
+- `timeout_ms` — maximum duration for a single read or write in milliseconds (default `250`, minimum `1`).
+- `connect_timeout_ms` — how long to retry connecting to the socket in milliseconds (default `1500`; `0` makes a single attempt).
+- `autostart` — whether to start a daemon automatically when none answers the auto-discovered socket (default `true`).
+- `exec` — set to `true` (`{"exec":true}`) to allow templates rendered by this client to call `_.exec()` (default `false`).
+
+Any unrecognized key in `options_json` is rejected with a `parse_error` envelope on the handle's first operation.
 
 ### Operations
 
-`BcClient` operations reconnect per call.
+`BcClient` operations open a fresh connection for each call.
 
 | Function | Description |
 |---|---|
-| `char *bc_put(BcClient *c, const char *key, const char *json_data, const char *ttl, const char *path, bool persist)` | Write a value into the cache as static data. `json_data` must parse as JSON; the JSON value `"null"` removes the node. `ttl` and `path` are nullable. `persist`: keep the put across a daemon restart, best effort. |
-| `char *bc_io(BcClient *c, const char *put_key, const char *get_key, const char *json_input, const char *cwd, const char *env_json, const char *options_json)` | Put `json_input` (a JSON object) at `put_key`, then read `get_key` on the same connection with the input bound as `input` in templates (the C ABI equivalent of `comb io`). Any `{field}` placeholder in either key is substituted from top-level string or number fields; a missing field returns a `parse_error` envelope without storing anything, while non-object input skips the put and proceeds with the read. `cwd` applies to both the put and the read; `options_json` accepts `force`, `wait`, `ttl`, and `persist`. Returns the same envelope shape as `bc_get`. |
-| `char *bc_refresh(BcClient *c, const char *key, const char *path)` | Re-execute the Sources `key` demands, each at the instance that answers for `path`. `path` is nullable. A key naming no Source (a static namespace, a facet, an unknown name, a field no Source owns) errors: `nothing to refresh: <key> has no sources`. |
+| `char *bc_put(BcClient *c, const char *key, const char *json_data, const char *ttl, const char *path, bool persist)` | Write static JSON data into the cache, or pass `"null"` to remove the node. |
+| `char *bc_io(BcClient *c, const char *put_key, const char *get_key, const char *json_input, const char *cwd, const char *env_json, const char *options_json)` | Write `json_input` to `put_key` and read `get_key` on the same connection (`comb io`). |
+| `char *bc_refresh(BcClient *c, const char *key, const char *path)` | Re-execute the Sources that `key` depends on for `path`. |
 | `char *bc_status(BcClient *c)` | List all cache entries currently held by the daemon. |
-| `char *bc_introspect(BcClient *c, const char *subject, const char *options_json)` | Inspect a daemon subsystem. `options_json`'s only recognised key, `duration_secs`, is consulted by the `procs` subject only. |
-| `char *bc_hello(BcClient *c)` | Handshake — daemon and protocol version info. |
+| `char *bc_introspect(BcClient *c, const char *subject, const char *options_json)` | Inspect a daemon subsystem. |
+| `char *bc_hello(BcClient *c)` | Perform a handshake and return daemon and protocol version info. |
+
+Operation details:
+
+- **`bc_put`:** `json_data` must parse as valid JSON; passing `"null"` removes the node. `ttl` and `path` are nullable. Setting `persist` to `true` keeps the entry across a daemon restart on a best-effort basis.
+- **`bc_io`:** Writes `json_input` (a JSON object) to `put_key`, then reads `get_key` on the same connection with the input bound as `input` in templates. Any `{field}` placeholder in either key is substituted from top-level string or number fields of `json_input`. A missing placeholder field returns a `parse_error` envelope without storing anything. Non-object input skips the put step and proceeds directly to the read. `cwd` applies to both the put and the read, and `options_json` accepts `force`, `wait`, `ttl`, and `persist`. Returns the same envelope shape as `bc_get`.
+- **`bc_refresh`:** Re-executes every Source (a command or probe that populates cached provider fields) demanded by `key`, scoped to the instance answering for `path` (`NULL` targets the global entry). Passing a key that names no Source — such as a static namespace, a facet, an unknown name, or a field no Source owns — returns an error: `nothing to refresh: <key> has no sources`.
+- **`bc_introspect`:** The only recognized key in `options_json` is `duration_secs`, which is consulted only by the `procs` subject.
 
 ### Get / eval
 
-Both go through `libbeachcomber::resolve`, the same function behind
-`comb get` and `comb eval`: the daemon holds the templates
-(`<provider>:template`, seeded from configuration or `bc_put`) and the
-client renders them in-process with the `cwd` and `env_json` you pass.
+Both `bc_get` and `bc_eval` go through `libbeachcomber::resolve`, the same resolver used by `comb get` and `comb eval`. The daemon stores templates under `<provider>:template` (seeded from configuration or `bc_put`), and the client renders them in-process using the `cwd` and `env_json` you provide.
 
 | Function | Description |
 |---|---|
-| `char *bc_get(BcClient *c, const char *key, const char *cwd, const char *env_json, const char *options_json)` | The value `comb get` prints for this key, cwd and env. A plain field is its cached value, a templated one is rendered, and a bare provider name is the whole merged namespace; a miss is `data: null`. `cwd` is the directory every fetch the read makes addresses, read as `comb get --path` reads one (`~` is home, a relative path is against the process's working directory); NULL is the global entry. `env_json` is nullable (NULL renders with the calling process's environment, as `comb` does). `options_json` is nullable; its keys, each optional, are `force` (`true` re-executes every Source the read demands, as `comb get --force`) and `wait` (how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration such as `"0"` or `"50ms"`, or `"forever"`); any other key, or a `wait` that is neither, is a `parse_error`. The read may take `timeout_ms` plus the wait. |
-| `char *bc_eval(BcClient *c, const char *template_str, const char *cwd, const char *env_json)` | Render a template that is stored nowhere — the same value `comb eval` prints. `template_str` accepts a single `{{ expr }}` tag (keeps the expression's natural type), or literal text/several tags (a string, absent when its tags print only whitespace — a source with no tags at all is its literal text). `cwd` is as for `bc_get`, and every daemon ref the expression names is fetched scoped to it. |
+| `char *bc_get(BcClient *c, const char *key, const char *cwd, const char *env_json, const char *options_json)` | Resolve `key` for `cwd` and `env_json`, returning the value `comb get` prints or `data: null` on a miss. |
+| `char *bc_eval(BcClient *c, const char *template_str, const char *cwd, const char *env_json)` | Render an ad-hoc template string in-process, returning the value `comb eval` prints. |
 
-The unrendered halves are facets, read with `bc_get` like any key:
-`p:template.x` is the template as stored, `p:put.x` and `p:source.x` those
-layers' values. There is no raw read.
+Parameters and behavior for `bc_get`:
 
-`_.exec()` inside a template runs only on a client created with
-`bc_client_new("{\"exec\":true}")`; it is off by default, and a template
-that calls it then fails with `exec() is disabled in this context`. A
-template that does not compile, or cycles, is `kind: "parse_error"`; a
-runtime failure (a failed or disabled `_.exec()`) is `kind: "server_error"`.
+- **Return values:** A plain field returns its cached value, a templated field returns its rendered value, and a bare provider name returns the full merged namespace. A cache miss returns `data: null`.
+- **`cwd`:** Directory addressed by every fetch during resolution, parsed like `comb get --path` (`~` expands to the home directory, and relative paths resolve against the process working directory). Pass `NULL` for the global entry.
+- **`env_json`:** Nullable JSON object of environment variables for `env.*` references. Pass `NULL` to use the calling process's environment, matching `comb`.
+- **`options_json`:** Nullable JSON object accepting two optional keys:
+  - `force` — set to `true` to re-execute every Source the read demands before returning (equivalent to `comb get --force`).
+  - `wait` — how long to wait for a needed Source run before answering with stored data (equivalent to `comb get --wait`). Accepts a duration string such as `"0"` or `"50ms"`, or `"forever"`.
+  - Any unknown key or invalid `wait` value returns a `parse_error` envelope. The total call duration may take up to `timeout_ms` plus the requested wait time.
+
+Template rules and facets:
+
+- **`bc_eval`:** Accepts either a single `{{ expr }}` tag (preserving the expression's natural JSON type) or literal text and multiple tags (returning a string, or `data: null` when its tags print only whitespace; a template with no tags returns its literal text). `cwd` behaves as in `bc_get`, and every daemon reference in the expression is fetched scoped to it.
+- **Facets:** Unrendered layers of a provider's namespace are addressed as facets and read with `bc_get` like any other key: `p:template.x` returns the stored template, while `p:put.x` and `p:source.x` return those layers' values. There is no separate raw-read function.
+- **Template `_.exec()` and errors:** Calling `_.exec()` inside a template requires a client created with `bc_client_new("{\"exec\":true}")`; otherwise it fails with `exec() is disabled in this context`. A template that fails to compile or contains a cycle returns `kind: "parse_error"`, while a runtime failure (such as a failed or disabled `_.exec()`) returns `kind: "server_error"`.
 
 ### Sessions
 
-`BcSession` holds one persistent connection — use it when a `set_context`
-needs to be visible to later calls. The connection is guarded by an
-internal mutex: a concurrent caller gets `kind: "busy"` rather than blocking.
+`BcSession` holds a single persistent connection. Use a session when `bc_session_set_context` needs to apply across subsequent calls. The connection is guarded by an internal mutex, so a concurrent caller receives `kind: "busy"` instead of blocking.
 
 | Function | Description |
 |---|---|
-| `BcSession *bc_session_open(BcClient *client)` | Open a persistent session on `client`'s connection. Never returns NULL. |
+| `BcSession *bc_session_open(BcClient *client)` | Open a persistent session using `client`'s configuration. Never returns `NULL`. |
 | `void bc_session_close(BcSession *session)` | Close and free a session handle. Null-safe. |
-| `char *bc_session_get(BcSession *s, const char *key, const char *cwd, const char *env_json, const char *options_json)` | Same as `bc_get`, on the session's persistent connection; a NULL `cwd` is the session's directory when it has one. |
-| `char *bc_session_put(BcSession *s, const char *key, const char *json_data, const char *ttl, const char *path, bool persist)` | Same as `bc_put`, on the session's persistent connection. |
-| `char *bc_session_io(BcSession *s, const char *put_key, const char *get_key, const char *json_input, const char *cwd, const char *env_json, const char *options_json)` | Same as `bc_io`, on the session's persistent connection; a NULL `cwd` is the session's directory when it has one. |
-| `char *bc_session_set_context(BcSession *s, const char *path)` | Set a default path so subsequent queries on this session don't need an explicit `path`. |
+| `char *bc_session_get(BcSession *s, const char *key, const char *cwd, const char *env_json, const char *options_json)` | Same as `bc_get` on the session's persistent connection; a `NULL` `cwd` uses the session's context directory. |
+| `char *bc_session_put(BcSession *s, const char *key, const char *json_data, const char *ttl, const char *path, bool persist)` | Same as `bc_put` on the session's persistent connection. |
+| `char *bc_session_io(BcSession *s, const char *put_key, const char *get_key, const char *json_input, const char *cwd, const char *env_json, const char *options_json)` | Same as `bc_io` on the session's persistent connection; a `NULL` `cwd` uses the session's context directory. |
+| `char *bc_session_set_context(BcSession *s, const char *path)` | Set a default context directory so later queries on this session do not need an explicit `path`. |
 
 ```c
 BcSession *s = bc_session_open(c);
@@ -209,24 +220,22 @@ bc_session_close(s);
 
 ### Watch
 
-Opens a watch on the *value* of a key — what `bc_get(key, cwd, env_json, NULL)`
-answers — and emits it again whenever it changes: the fan-in underneath
-subscribes to every key the resolution reads, and a write to a namespace or
-any of its facets wakes its watchers, so a template edited under the watch
-fires it exactly as a changed cache record does. An event carries no `age_ms` — a
-value resolved from several cache records has no single age or staleness.
+A watch subscribes to the resolved value of a key — the same value returned by `bc_get(key, cwd, env_json, NULL)` — and emits an event whenever it changes. Under the hood, the watch fans in subscriptions to every key read during resolution. Because writes to a namespace or any of its facets wake watchers, editing a template triggers an event just like updating a cache record. Events do not carry an `age_ms` field, since a resolved value can combine multiple cache records with different ages.
 
-Blocking poll with five machine-readable outcomes (see [The JSON
-envelope](#the-json-envelope)). `bc_watch_cancel` is the one call in this
-SDK documented as safe to invoke from another thread while a
-`bc_watch_next` is in flight.
+Polling is blocking and returns one of five machine-readable outcomes (see [The JSON envelope](#the-json-envelope)). `bc_watch_cancel` is the only function in this SDK documented as safe to call from another thread while `bc_watch_next` is in flight.
 
 | Function | Description |
 |---|---|
-| `BcWatch *bc_watch_open(BcClient *client, const char *key, const char *cwd, const char *env_json)` | Open a watch on `key`, resolved at `cwd` with `env_json`'s environment — the same two inputs `bc_get` takes. `cwd` is as for `bc_get` (NULL watches the global entry); `env_json` is nullable (NULL renders with the calling process's environment, as `comb` does). Returns NULL only when the process is out of memory or file descriptors. |
-| `char *bc_watch_next(BcWatch *w, int32_t timeout_ms)` | Wait for the next event. `timeout_ms`: `-1` blocks indefinitely, `0` polls, `>0` waits that long. |
-| `void bc_watch_cancel(BcWatch *w)` | Cancel a pending or future `bc_watch_next` call: one in flight returns `cancelled` at once. Null-safe. Safe to call from another thread. |
+| `BcWatch *bc_watch_open(BcClient *client, const char *key, const char *cwd, const char *env_json)` | Open a watch on `key`, resolved with `cwd` and `env_json`. |
+| `char *bc_watch_next(BcWatch *w, int32_t timeout_ms)` | Wait for the next watch event up to `timeout_ms` milliseconds. |
+| `void bc_watch_cancel(BcWatch *w)` | Cancel a pending or future `bc_watch_next` call. Null-safe and thread-safe. |
 | `void bc_watch_free(BcWatch *w)` | Free a watch handle. Null-safe. |
+
+Watch details:
+
+- **`bc_watch_open`:** `cwd` and `env_json` follow the same rules as `bc_get` (`NULL` `cwd` watches the global entry; `NULL` `env_json` uses the calling process's environment). Returns `NULL` only if the process runs out of memory or file descriptors.
+- **`bc_watch_next`:** Pass `-1` to block indefinitely, `0` to poll immediately, or a positive integer to wait that many milliseconds.
+- **`bc_watch_cancel`:** Immediately wakes any in-flight `bc_watch_next` call with the `cancelled` outcome.
 
 ```c
 BcWatch *w = bc_watch_open(c, "git.branch", "/path/to/repo", NULL);
@@ -240,7 +249,7 @@ bc_watch_free(w);
 
 | Function | Description |
 |---|---|
-| `void bc_string_free(char *ptr)` | Free a string returned by any `bc_*` function that documents its result as caller-owned. Null-safe. Never call on `bc_version()`'s return value. |
+| `void bc_string_free(char *ptr)` | Free a caller-owned string returned by any `bc_*` function. Null-safe. Never call on `bc_version()`. |
 
 ## Key format
 

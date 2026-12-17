@@ -62,7 +62,12 @@ let client = Client::with_config(ClientConfig { exec: true, ..Default::default()
 
 #### `client.get(key, path)`
 
-The value `comb get` prints, through `libbeachcomber::resolve`: `Result<Option<serde_json::Value>, ResolveError>`, `Ok(None)` a miss. A template the daemon holds is rendered with this process's environment; `path` of `None` is the global entry. The unrendered stored value is a facet address: `git:cache.branch`, `aws:template.profile`, `p:put.x`, `p:source.x`. For text, pass the value to `render::render_value(key, value.as_ref(), Format::Text)`.
+Resolve `key` through `libbeachcomber::resolve` and return `Result<Option<serde_json::Value>, ResolveError>` (the value that `comb get` prints, or `Ok(None)` on a cache miss).
+
+- Any template stored in the daemon is rendered in-process using the current process's environment.
+- Passing `None` for `path` targets the global entry.
+- Unrendered layers of a provider's namespace are addressed as facets: `git:cache.branch`, `aws:template.profile`, `p:put.x`, and `p:source.x`.
+- To format the result as text, pass it to `render::render_value(key, value.as_ref(), Format::Text)`.
 
 ```rust
 client.get("git.branch", Some("/path/to/repo"))?;
@@ -70,7 +75,7 @@ client.get("hostname", None)?;  // no root: one instance, no path needed
 client.get("git", Some("/path/to/repo"))?;  // full provider object
 ```
 
-A caller's own `env`, `force` or `wait` call `resolve::resolve` directly (below).
+To pass a custom `env`, `force`, or `wait` setting, call `resolve::resolve` directly (see below).
 
 #### `client.refresh(key, path)`
 
@@ -86,23 +91,29 @@ Return daemon scheduler and cache status.
 
 #### `client.hello()`
 
-Handshake — returns a `HelloInfo` with daemon and protocol version strings.
+Perform a handshake and return a `HelloInfo` with daemon and protocol version strings.
 
 #### `client.put(key, data, ttl, path, persist)`
 
-Write a JSON value into the cache as static data. `ttl` and `path` are `Option<&str>`. Pass `serde_json::Value::Null` as `data` to remove the node. `persist: true` keeps the put across a daemon restart, best effort.
+Write a JSON value into the cache as static data. `ttl` and `path` are `Option<&str>`. Pass `serde_json::Value::Null` as `data` to remove the node. Setting `persist` to `true` keeps the entry across a daemon restart on a best-effort basis.
 
 #### `io::io(&mut session, text, put_key, get_key, put, &inputs)`
 
-Implements `comb io` for a single key: puts `text` (a JSON object) at `put_key`, then reads `get_key` on the session's connection with the input bound as `input` in templates. Any `{field}` placeholder in either key is substituted from the input's top-level string or number fields; a missing field returns `IoError::Prepare` without storing anything, while non-object input skips the put and proceeds with the read. `put` is `io::Put { ttl, persist, path }` and `inputs` is `resolve::Inputs`. Returns `Option<serde_json::Value>` (the same as `resolve::resolve`). This is the backing implementation for `bc_io` and every SDK's `io` method.
+Implements `comb io` for a single key, and serves as the backing implementation for `bc_io` and every SDK's `io` method. It writes `text` (a JSON object) to `put_key`, then reads `get_key` on the session's connection with the input bound as `input` in templates.
+
+- **Placeholders:** Any `{field}` placeholder in `put_key` or `get_key` is substituted from the input's top-level string or number fields. A missing field returns `IoError::Prepare` without storing anything.
+- **Non-object input:** If `text` is not a JSON object, the put step is skipped and the read proceeds immediately.
+- **Arguments and return value:** `put` is `io::Put { ttl, persist, path }` and `inputs` is `resolve::Inputs`. Returns `Option<serde_json::Value>`, matching `resolve::resolve`.
 
 #### `client.introspect(subject, duration_secs)`
 
-Inspect a daemon subsystem. `subject` is an `IntrospectSubject` enum variant: `Daemon`, `Providers`, `Config`, `Cache`, `Lifecycle`, `Watches`, `Timers`, `Demand`, `Procs`. `duration_secs` is `Option<u64>` (only used by `Procs`).
+Inspect a daemon subsystem. `subject` is an `IntrospectSubject` enum variant (`Daemon`, `Providers`, `Config`, `Cache`, `Lifecycle`, `Watches`, `Timers`, `Demand`, or `Procs`). `duration_secs` is `Option<u64>` and applies only to `Procs`.
 
 #### `client.watch(key, path)`
 
-Subscribe to raw daemon cache updates for a single key. Returns a `WatchStream`; call `next_event()` in a loop and drop the stream when done. The first event is always the current cached value, and each `WatchEvent` includes the cache entry's `age_ms`. (To watch a fully resolved value across templates and multiple keys — matching `comb watch` and the other SDKs, where events have no single `age_ms` — use `libbeachcomber::watch::ResolvedWatch`.)
+Subscribe to raw daemon cache updates for a single key. Returns a `WatchStream`; call `next_event()` in a loop and drop the stream when done. The first event always contains the current cached value, and each `WatchEvent` includes the cache entry's `age_ms`.
+
+To watch a fully resolved value across templates and multiple keys — matching `comb watch` and the other SDKs, where events have no single `age_ms` — use `libbeachcomber::watch::ResolvedWatch`.
 
 ```rust
 let mut stream = client.watch("git.branch", Some("/path/to/repo"))?;
@@ -113,7 +124,7 @@ while let Some(event) = stream.next_event()? {
 
 #### `client.session()`
 
-Open a persistent connection: no connect per query, about 36 µs a read of `git.branch` at a path (Apple M2 Max MacBook Pro; see [Performance](../internals/performance.md#round-5-the-warm-read)).
+Open a persistent connection to avoid per-query socket setup — about 36 µs per read of `git.branch` at a path on an Apple M2 Max MacBook Pro (see [Performance](../internals/performance.md#round-5-the-warm-read)).
 
 ```rust
 let mut session = client.session()?;
@@ -124,7 +135,16 @@ let dirty = session.get("git.dirty", None)?;
 
 ### `libbeachcomber::resolve`
 
-The one client-side resolver — the function `comb get`, `comb eval`, `bc_get`/`bc_eval` and every SDK's `get` and `eval` answer from. `Client::get` and `Session::get` are this function with the process's environment; the daemon holds templates as data (`<provider>:template`, seeded from configuration or `put`) and never evaluates one, so the client renders them with the caller's environment and directory. A plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace. `Ok(None)` is a miss; `Err(ResolveError::Config)` is a template that does not compile or cycles, `Runtime` a failed or disabled `_.exec()`, `Fetch` a daemon the library could not ask or a key it refused.
+The shared client-side resolver behind `comb get`, `comb eval`, `bc_get`/`bc_eval`, and every SDK's `get` and `eval`. `Client::get` and `Session::get` wrap this function using the current process's environment.
+
+The daemon stores templates as data under `<provider>:template` (seeded from configuration or `put`) and never evaluates them; the client renders them with the caller's environment and directory. A plain field returns its cached value, a templated field (`kubecontext.context`, `python.version`) returns its rendered value, and a bare provider name returns the full merged namespace.
+
+Return outcomes:
+
+- `Ok(None)` — cache miss.
+- `Err(ResolveError::Config)` — template failed to compile or contains a cycle.
+- `Err(ResolveError::Runtime)` — runtime template failure, such as a failed or disabled `_.exec()`.
+- `Err(ResolveError::Fetch)` — daemon could not be reached or refused the key.
 
 ```rust
 use libbeachcomber::{Client, Wait};
@@ -147,7 +167,11 @@ let value = resolve("python.version", &inputs, &mut &client)?;
 // Option<serde_json::Value> — the same value `comb get python.version` prints here
 ```
 
-`resolve::eval(template_str, &inputs, &mut fetch)` renders a template that is stored nowhere, the same way `comb eval` does. The library reads no ambient state: every input is in `Inputs`. The `Fetch` is a `&Client` (one connection per node) or a `Session` (one connection for the whole resolution). A failure classifies with `kind()` — `CombError`, `ResolveError` and `WatchError` alike — into the slugs the C ABI's `error.kind` carries; a read or write that exceeds the client's timeout is `CombError::Timeout` on every op, on a client and a session alike.
+Additional details:
+
+- **`resolve::eval(template_str, &inputs, &mut fetch)`:** Renders an ad-hoc template string the same way `comb eval` does. The library reads no ambient state; every input comes from `Inputs`.
+- **`Fetch` implementations:** Pass `&Client` to open one connection per node, or `&mut Session` to reuse one connection for the entire resolution.
+- **Error classification:** `CombError`, `ResolveError`, and `WatchError` all implement `kind()`, mapping failures to the same error slugs used by the C ABI's `error.kind`. Any read or write exceeding the client's timeout returns `CombError::Timeout` on both `Client` and `Session`.
 
 ## Socket discovery
 
