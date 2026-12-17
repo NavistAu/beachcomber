@@ -47,6 +47,86 @@ pub fn split_keys_and_path(
     (positionals, None)
 }
 
+/// Safety cap on total keys expanded from a single brace expression.
+const MAX_BRACE_EXPANSIONS: usize = 256;
+
+/// Expand brace-grouped key shorthands like `git.{branch,dirty,ahead}` or
+/// `git.{branch, dirty, ahead}` into individual keys.
+///
+/// Works for quoted arguments, `fish`, and non-shell callers (in zsh/bash,
+/// unquoted `git.{a,b}` is expanded by the shell before `comb` sees it).
+/// Unbalanced or empty braces are left untouched as literal keys.
+pub fn expand_brace_keys(keys: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(keys.len());
+    for key in keys {
+        expand_one_brace_key(&key, &mut out);
+    }
+    out
+}
+
+fn expand_one_brace_key(key: &str, out: &mut Vec<String>) {
+    let Some(open) = key.find('{') else {
+        out.push(key.to_string());
+        return;
+    };
+    // Find the matching `}` for the first `{`, respecting nesting.
+    let mut depth = 0usize;
+    let mut close = None;
+    let mut commas = Vec::new();
+    for (rel, ch) in key[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + rel);
+                    break;
+                }
+            }
+            ',' if depth == 1 => commas.push(open + rel),
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        out.push(key.to_string());
+        return;
+    };
+
+    let prefix = &key[..open];
+    let suffix = &key[close + 1..];
+    let mut parts = Vec::with_capacity(commas.len() + 1);
+    let mut start = open + 1;
+    for comma in commas {
+        let item = key[start..comma].trim();
+        if !item.is_empty() {
+            parts.push(item);
+        }
+        start = comma + 1;
+    }
+    let tail = key[start..close].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+
+    if parts.is_empty() {
+        out.push(key.to_string());
+        return;
+    }
+
+    let start_len = out.len();
+    for part in parts {
+        if out.len() - start_len >= MAX_BRACE_EXPANSIONS {
+            break;
+        }
+        let combined = format!("{prefix}{part}{suffix}");
+        if combined.contains('{') {
+            expand_one_brace_key(&combined, out);
+        } else {
+            out.push(combined);
+        }
+    }
+}
+
 /// `path` is what `main.rs` already settled: `None` for `--global`, otherwise
 /// `--path`, the trailing positional, or the current directory. `put_key` is
 /// `comb io`, with the put's ttl and persist: stdin is put there first, and bound as `input` in the render.
@@ -525,5 +605,52 @@ mod path_disambiguation_tests {
         let (ks, path) = split_keys_and_path(keys(&["git.branch", "~/myrepo"]), None);
         assert_eq!(ks, vec!["git.branch"]);
         assert_eq!(path.as_deref(), Some("~/myrepo"));
+    }
+
+    // --- expand_brace_keys ---
+
+    #[test]
+    fn brace_expansion_basic_and_whitespace() {
+        use super::expand_brace_keys;
+        assert_eq!(
+            expand_brace_keys(keys(&["git.{branch,dirty,ahead}"])),
+            vec!["git.branch", "git.dirty", "git.ahead"]
+        );
+        assert_eq!(
+            expand_brace_keys(keys(&["git.{branch, dirty, ahead}"])),
+            vec!["git.branch", "git.dirty", "git.ahead"]
+        );
+    }
+
+    #[test]
+    fn brace_expansion_facets_suffix_and_multiple_groups() {
+        use super::expand_brace_keys;
+        assert_eq!(
+            expand_brace_keys(keys(&["git:comb.{branch,dirty}"])),
+            vec!["git:comb.branch", "git:comb.dirty"]
+        );
+        assert_eq!(
+            expand_brace_keys(keys(&["a.{b,c}.{x,y}"])),
+            vec!["a.b.x", "a.b.y", "a.c.x", "a.c.y"]
+        );
+        assert_eq!(
+            expand_brace_keys(keys(&["git.{branch, dirty,}"])),
+            vec!["git.branch", "git.dirty"]
+        );
+    }
+
+    #[test]
+    fn brace_expansion_passthrough_for_plain_empty_or_unbalanced() {
+        use super::expand_brace_keys;
+        assert_eq!(expand_brace_keys(keys(&["git.branch"])), vec!["git.branch"]);
+        assert_eq!(expand_brace_keys(keys(&["git.{}"])), vec!["git.{}"]);
+        assert_eq!(
+            expand_brace_keys(keys(&["git.{branch"])),
+            vec!["git.{branch"]
+        );
+        assert_eq!(
+            expand_brace_keys(keys(&["git.branch}"])),
+            vec!["git.branch}"]
+        );
     }
 }

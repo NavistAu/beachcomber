@@ -1,6 +1,6 @@
 use beachcomber::cli::commands::check::{CheckCommands, run_check};
 use beachcomber::cli::commands::daemon::run_daemon;
-use beachcomber::cli::commands::get::{run_get, split_keys_and_path};
+use beachcomber::cli::commands::get::{expand_brace_keys, run_get, split_keys_and_path};
 use beachcomber::cli::commands::history::{HistoryArgs, run_history};
 use beachcomber::cli::commands::init::run_init;
 use beachcomber::cli::commands::kill::run_kill;
@@ -973,6 +973,7 @@ fn read(
         return Outcome::Error;
     }
     let (keys, resolved_path) = split_keys_and_path(keys, path);
+    let keys = expand_brace_keys(keys);
     // `--global` addresses $HOME, which the daemon keys as the pathless
     // global entry, so it is sent as "no path" — and it cannot be
     // combined with a path, whether that came from `--path` (clap
