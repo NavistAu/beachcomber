@@ -5,7 +5,7 @@ title: Opt-in providers
 
 # Opt-in providers
 
-## github (disabled by default)
+## github
 
 Repository star counts and composable daily/weekly/monthly pseudo-rollups for git repositories whose `.git/config`
 references a `github.com` remote. Ships disabled (`enabled = false`) in `defaults/github.toml` because it queries
