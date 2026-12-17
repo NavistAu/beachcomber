@@ -7,7 +7,7 @@ slug: /recipes
 # Recipes
 
 Small configurations that each do one fun thing, and show a part of comb while they do it. Every recipe's files live
-in [`examples/recipes/`](https://github.com/NavistAu/beachcomber/tree/develop/examples/recipes), and a test runs each
+in [`examples/recipes/`](https://github.com/NavistAu/beachcomber/tree/main/examples/recipes), and a test runs each
 one, so the text on these pages is the text that works.
 
 New to comb's Sources? Start with [Quote of the day](./quote-of-the-day.mdx).

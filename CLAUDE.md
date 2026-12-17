@@ -11,16 +11,16 @@ A daemon that caches shell environment state. macOS and Linux.
 
 ## Branches and releases
 
-- `develop` is the default branch and integration target. `main` is the release branch, advanced only by a
-  `develop` → `main` PR; branch protection requires green CI.
-- Release: on `develop`, `cargo xtask set-version X.Y.Z` (every version touchpoint) + CHANGELOG; merge the
-  `develop` → `main` PR. `release.yml` on push to `main` tags `vX.Y.Z` and publishes to all registries (incl. Homebrew).
+- `main` is the default branch and integration target (protected; requires green CI via PR).
+- Release: open a PR to `main` with `cargo xtask set-version X.Y.Z` (every version touchpoint) + `CHANGELOG.md`; once
+  merged on green CI, push a `release/vX.Y.Z` branch from `main` (`git push origin main:refs/heads/release/vX.Y.Z`).
+  `release.yml` on push to `release/*` tags `vX.Y.Z` and publishes to all registries (incl. Homebrew).
   Checklist: `docs/releasing.md`.
 - Roadmap workflow (`docs/roadmap.md`): move items selected for the upcoming release under `### Target: <version>`
   (or `<major>.<minor>?.?` when undecided) and tick them `[x]` as completed. Never delete ticked target items before the
   release is cut — use both `CHANGELOG.md` and the ticked target section to write the end-user-facing release PR body
   (top-line changes + breaking changes), then clear the ticked items and advance the heading *after* the release completes.
-- CI (`.github/workflows/ci.yml`) runs on pushes/PRs to `develop` and `main`.
+- CI (`.github/workflows/ci.yml`) runs on pushes/PRs to `main` and `release/*`.
 
 ## Build and test
 

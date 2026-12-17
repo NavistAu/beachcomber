@@ -2,9 +2,9 @@ name: Audit
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, 'release/*']
   pull_request:
-    branches: [main, develop]
+    branches: [main, 'release/*']
   schedule:
     # New advisories land against unchanged lockfiles.
     - cron: "0 6 * * 1"
