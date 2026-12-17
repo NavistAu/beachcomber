@@ -215,7 +215,6 @@ fn release_targets(old: &str) -> Vec<Target> {
         t("packaging/rpm-csdk/build.sh", 1),
         t("packaging/nix/flake.nix", 1),
         t(".github/workflows/release.yml", 1),
-        t("README.md", 9),
         t("website/docs/ecosystem/c-sdk.md", 4),
         t("website/docs/getting-started/installation.md", 8),
         t("website/docs/reference/protocol-reference.md", 2),
@@ -600,7 +599,6 @@ mod tests {
             "packaging/rpm-csdk/build.sh",
             "packaging/nix/flake.nix",
             ".github/workflows/release.yml",
-            "README.md",
             "website/docs/ecosystem/c-sdk.md",
             "website/docs/getting-started/installation.md",
             "website/docs/reference/protocol-reference.md",
@@ -608,7 +606,7 @@ mod tests {
         ] {
             assert!(paths.contains(&expected), "missing target: {expected}");
         }
-        assert_eq!(t.len(), 20, "manifest should be exactly 20 files");
+        assert_eq!(t.len(), 19, "manifest should be exactly 19 files");
     }
 
     #[test]
@@ -629,7 +627,6 @@ mod tests {
     fn release_targets_expected_counts_are_right() {
         let t = release_targets("0.6.1");
         let by_path = |p: &str| t.iter().find(|x| x.path == p).unwrap().expected;
-        assert_eq!(by_path("README.md"), 9);
         assert_eq!(by_path("Cargo.lock"), 3);
         assert_eq!(by_path("sdks/node/package-lock.json"), 2);
         assert_eq!(
@@ -639,6 +636,6 @@ mod tests {
         assert_eq!(by_path("Cargo.toml"), 3);
         // Total occurrences the tool will rewrite across the tree.
         let total: usize = t.iter().map(|x| x.expected).sum();
-        assert_eq!(total, 45);
+        assert_eq!(total, 36);
     }
 }

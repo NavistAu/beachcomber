@@ -5,7 +5,7 @@ description: Use when reading, configuring, debugging, or integrating beachcombe
 
 # beachcomber (`comb`)
 
-`comb` is a local context-caching daemon and template evaluator for developer environments (git state, tool versions, cloud profiles, custom Sources, and user-pushed state).
+`comb` is a local reactive state daemon, KV cache, and template evaluator — built for shells, TUIs, and apps (prompts, tmux, editors, dashboards, and local services).
 
 ## Core Mental Model
 
@@ -79,3 +79,4 @@ comb kill                           # gracefully stop the daemon (auto-starts on
 - [references/facets-and-resolution.md](references/facets-and-resolution.md) — Read when addressing specific facet layers (`:final`, `:eval`, `:comb`, `:template`, `:cache`, `:template._.macro.*`), debugging shadowing/cascade precedence, or configuring `[daemon.persist]`.
 - [references/authoring-providers.md](references/authoring-providers.md) — Read when writing or editing daemon Sources (`root`/`data`/`result`/`return`), `poll`/`watch`/`ttl`/`failback`/`nearest`, `_.exec`/`_.url`/`_.sql`/`_.secret`, client templates, or `.comb.toml` files.
 - [references/sdks.md](references/sdks.md) — Read when integrating `comb` from Python, Node.js/TypeScript, Go, Ruby, or Lua via `libbeachcomber`.
+- [references/integrations-and-providers.md](references/integrations-and-providers.md) — Read for the shipped provider index, shell/Starship/tmux/app integration snippets, and Unix socket NDJSON wire protocol summary.

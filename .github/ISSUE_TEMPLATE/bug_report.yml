@@ -1,0 +1,53 @@
+name: Bug report
+description: Report a bug in comb, a provider, or an SDK
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For security vulnerabilities, please follow [SECURITY.md](https://github.com/NavistAu/beachcomber/blob/main/SECURITY.md) instead of opening a public issue.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of what went wrong and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands or config to reproduce the issue.
+      placeholder: |
+        1. Run `comb get ...`
+        2. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: trace
+    attributes:
+      label: Diagnostic output (optional)
+      description: Output of `comb get -vv <key>`, `comb check config`, or `comb status` if relevant.
+      render: shell
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `comb --version` (and SDK version if applicable).
+      placeholder: "comb 0.13.0"
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, architecture, shell, and install method (Homebrew, Cargo, npm, pip, deb/rpm, etc.).
+      placeholder: "macOS 15 arm64, zsh 5.9, Homebrew"
+    validations:
+      required: true
