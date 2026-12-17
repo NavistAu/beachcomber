@@ -2,6 +2,9 @@
 sidebar_position: 4
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Powerlevel10k
 
 ## Introduction
@@ -12,8 +15,8 @@ beachcomber also provides cached data for things p10k does not cover natively, s
 
 There are two levels of integration:
 
-- **Complementary segments** — add beachcomber-backed segments alongside p10k's built-in ones
 - **Full git replacement** — replace gitstatus entirely with a beachcomber-backed segment
+- **Complementary segments** — add beachcomber-backed segments alongside p10k's built-in ones
 
 ## Prerequisites
 
@@ -32,12 +35,240 @@ The solution is an **overlay file** — a separate zsh script sourced immediatel
 Create `~/.config/zsh/beachcomber-p10k.zsh` (or any path you prefer) and source it in your `.zshrc` immediately after the p10k config:
 
 ```zsh
-# .zshrc
+# ~/.zshrc
 source ~/.p10k.zsh
 source ~/.config/zsh/beachcomber-p10k.zsh
 ```
 
 All beachcomber segment definitions and array patches go in the overlay file. The rest of this guide shows what to put in it.
+
+## Full git replacement
+
+This replaces p10k's gitstatus-backed `vcs` segment with a custom segment that reads git state from beachcomber. When `vcs` is removed from `POWERLEVEL9K_LEFT_PROMPT_ELEMENTS`, p10k never starts `gitstatusd` — eliminating one daemon per shell.
+
+### Why replace gitstatus?
+
+gitstatus is already fast. The motivation is architectural, not performance:
+
+- **One daemon instead of two.** gitstatus runs one C++ daemon per shell session. beachcomber runs one daemon shared across all shells, tmux panes, and other consumers. Fewer processes, less memory, shared cache.
+- **Consistent data.** The same git state that feeds your prompt also feeds your tmux status bar, neovim statusline, and any other beachcomber consumer. No divergence between tools.
+- **Broader coverage.** beachcomber's git provider includes fields that gitstatus does not expose, such as line-level diff stats (`lines_added`, `lines_removed`), stash counts, and the current tag.
+
+### Minimal replacement
+
+In p10k, any function named `prompt_<name>()` defines a custom segment named `<name>`. The name is up to you — here we'll call it `comb_git`, swap p10k's built-in `vcs` element for it, and read `git.branch`:
+
+<Tabs groupId="p10k-colour">
+<TabItem value="plain" label="Plain" default>
+
+```zsh
+# Swap vcs for our custom comb_git segment in the left prompt elements.
+POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(${POWERLEVEL9K_LEFT_PROMPT_ELEMENTS[@]/vcs/comb_git})
+
+function prompt_comb_git() {
+  local branch=$(comb g --strict git.branch) && p10k segment -t "$branch"
+}
+```
+
+</TabItem>
+<TabItem value="colour" label="With colours">
+
+```zsh
+# Swap vcs for our custom comb_git segment in the left prompt elements.
+POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(${POWERLEVEL9K_LEFT_PROMPT_ELEMENTS[@]/vcs/comb_git})
+
+function prompt_comb_git() {
+  local branch=$(comb g --strict git.branch) && p10k segment -f 76 -t "$branch"
+}
+```
+
+</TabItem>
+</Tabs>
+
+The element substitution `${POWERLEVEL9K_LEFT_PROMPT_ELEMENTS[@]/vcs/comb_git}` replaces `vcs` in whatever array `~/.p10k.zsh` defined, so `p10k configure` never breaks it. Asking only for `git.branch` leaves the other `git` Sources unhydrated.
+
+### Adding status indicators
+
+To add ahead/behind and working-tree counts, request just the fields you display in one round-trip using brace syntax (`'git.{...}'`) so unused `git` Sources (`refs`, `diff`, `branches`, `lineage`) stay unhydrated:
+
+<Tabs groupId="p10k-colour">
+<TabItem value="plain" label="Plain" default>
+
+```zsh
+function prompt_comb_git() {
+  local branch ahead behind staged unstaged untracked
+  eval "$(comb g.s 'git.{branch, ahead, behind, staged, unstaged, untracked}')"
+  [[ -n $branch ]] || return
+
+  local res="$branch"
+  (( behind ))    && res+=" ⇣$behind"
+  (( ahead ))     && res+=" ⇡$ahead"
+  (( staged ))    && res+=" +$staged"
+  (( unstaged ))  && res+=" !$unstaged"
+  (( untracked )) && res+=" ?$untracked"
+
+  p10k segment -f 76 -t "$res"
+}
+```
+
+</TabItem>
+<TabItem value="colour" label="With colours">
+
+```zsh
+function prompt_comb_git() {
+  local branch ahead behind staged unstaged untracked
+  eval "$(comb g.s 'git.{branch, ahead, behind, staged, unstaged, untracked}')"
+  [[ -n $branch ]] || return
+
+  local res="%76F$branch"
+  (( behind ))    && res+=" %76F⇣$behind"
+  (( ahead ))     && res+=" %76F⇡$ahead"
+  (( staged ))    && res+=" %178F+$staged"
+  (( unstaged ))  && res+=" %178F!$unstaged"
+  (( untracked )) && res+=" %39F?$untracked"
+
+  p10k segment -t "$res"
+}
+```
+
+</TabItem>
+</Tabs>
+
+### Moving the formatting into `conf.d/`
+
+Instead of parsing `-f sh` output in zsh, you can move that exact same formatting into a declarative template at `~/.config/beachcomber/conf.d/p10k.toml`:
+
+<Tabs groupId="p10k-colour">
+<TabItem value="plain" label="Plain" default>
+
+```toml
+# ~/.config/beachcomber/conf.d/p10k.toml
+[client.providers.p10k]
+template.git = '''{%- if git.branch -%}
+{{ git.branch }}
+{{- git.behind    | fmt(' ⇣{}') }}
+{{- git.ahead     | fmt(' ⇡{}') }}
+{{- git.staged    | fmt(' +{}') }}
+{{- git.unstaged  | fmt(' !{}') }}
+{{- git.untracked | fmt(' ?{}') }}
+{%- endif -%}'''
+```
+
+</TabItem>
+<TabItem value="colour" label="With colours">
+
+```toml
+# ~/.config/beachcomber/conf.d/p10k.toml
+[client.providers.p10k]
+template.git = '''{%- if git.branch -%}
+%76F{{ git.branch }}
+{{- git.behind    | fmt(' %76F⇣{}') }}
+{{- git.ahead     | fmt(' %76F⇡{}') }}
+{{- git.staged    | fmt(' %178F+{}') }}
+{{- git.unstaged  | fmt(' %178F!{}') }}
+{{- git.untracked | fmt(' %39F?{}') }}
+{%- endif -%}'''
+```
+
+</TabItem>
+</Tabs>
+
+Your zsh overlay drops back to three lines:
+
+```zsh
+function prompt_comb_git() {
+  local res=$(comb g --strict p10k.git) && p10k segment -t "$res"
+}
+```
+
+The template still only demands the fields it references. See [Change a shipped provider](../custom-providers/change-a-shipped-provider.md) and [Template namespaces](../custom-providers/template-namespaces.md).
+
+### Expanding to full p10k parity
+
+Once formatting lives in `p10k.toml`, adding tags, detached commits, upstream tracking, stashes, merge/rebase state, and branch truncation doesn't touch your zsh overlay at all — just expand the template:
+
+<Tabs groupId="p10k-colour">
+<TabItem value="plain" label="Plain" default>
+
+```toml
+# ~/.config/beachcomber/conf.d/p10k.toml
+[client.providers.p10k]
+template.git = '''{%- if git.branch or git.commit -%}
+{%- set ref = git.branch or (git.tag | fmt('#{}')) or (git.commit | fmt('@{}')) -%}
+{{ ref | truncate(32, middle=true) | replace('%', '%%') }}
+{{- git.upstream_branch | replace('%', '%%') | fmt(':{}') if git.upstream_branch != git.branch }}
+{{- git.behind     | fmt(' ⇣{}') }}
+{{- git.ahead      | fmt(' ⇡{}') }}
+{{- git.stash      | fmt(' *{}') }}
+{{- git.state      | fmt(' {}') if git.state != 'clean' }}
+{{- git.conflicted | fmt(' ~{}') }}
+{{- git.staged     | fmt(' +{}') }}
+{{- git.unstaged   | fmt(' !{}') }}
+{{- git.untracked  | fmt(' ?{}') }}
+{%- endif -%}'''
+```
+
+</TabItem>
+<TabItem value="colour" label="With colours">
+
+```toml
+# ~/.config/beachcomber/conf.d/p10k.toml
+[client.providers.p10k]
+template.git = '''{%- if git.branch or git.commit -%}
+{%- set ref = git.branch or (git.tag | fmt('#{}')) or (git.commit | fmt('@{}')) -%}
+%76F{{ ref | truncate(32, middle=true) | replace('%', '%%') }}
+{{- git.upstream_branch | replace('%', '%%') | fmt('%f:%76F{}') if git.upstream_branch != git.branch }}
+{{- git.behind     | fmt(' %76F⇣{}') }}
+{{- git.ahead      | fmt(' %76F⇡{}') }}
+{{- git.stash      | fmt(' %76F*{}') }}
+{{- git.state      | fmt(' %196F{}') if git.state != 'clean' }}
+{{- git.conflicted | fmt(' %196F~{}') }}
+{{- git.staged     | fmt(' %178F+{}') }}
+{{- git.unstaged   | fmt(' %178F!{}') }}
+{{- git.untracked  | fmt(' %39F?{}') }}
+{%- endif -%}'''
+```
+
+</TabItem>
+</Tabs>
+
+### Making it faster (`comb let`)
+
+The examples above spawn the `comb` binary on each prompt (~4.4 ms). To drop that to **~0.18 ms** with zero forks, source the daemon-managed init script before your overlay in `~/.zshrc`:
+
+```zsh
+# ~/.zshrc
+source "${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh" 2>/dev/null
+source ~/.p10k.zsh
+source ~/.config/zsh/beachcomber-p10k.zsh
+```
+
+Then swap `local res=$(comb g --strict p10k.git)` for `comb let`:
+
+```zsh
+function prompt_comb_git() {
+  local res
+  comb let res g --strict p10k.git && p10k segment -t "$res"
+}
+```
+
+See [Faster shell calls](./shell/fast-shell.md) and [Tuning for speed](../custom-providers/tuning-for-speed.md).
+
+### Verifying gitstatus is not running
+
+After opening a new shell with the overlay active, confirm gitstatus is stopped:
+
+```sh
+pgrep -P $$ gitstatusd
+```
+
+This should return nothing. If it returns a PID, the `vcs` segment is still in the elements array — check that the overlay is being sourced after `~/.p10k.zsh`.
+
+### First-prompt cache miss
+
+On the very first prompt after the daemon starts (or after switching to a new directory that has not been queried before), the git provider executes inline. The `comb` call blocks briefly while the provider runs and returns the result directly — the segment will have data on that first prompt, with a short delay while git runs. Subsequent prompts return the cached value with no delay.
+
+Once the provider has run for a given directory, the cache is kept warm by ongoing demand from prompt queries.
 
 ## Complementary segments
 
@@ -46,21 +277,18 @@ These segments add data that p10k does not provide natively. They work alongside
 ### Kubernetes context
 
 ```zsh
-# comb g returns plain text by default. g = get, no suffix needed.
-function prompt_bc_kube() {
-    local ctx=$(comb g kubecontext.context 2>/dev/null)
-    [[ -n "$ctx" ]] || return
-    p10k segment -f cyan -i '☸' -t "$ctx"
+function prompt_comb_kube() {
+  local ctx
+  comb let ctx g --strict kubecontext.context && p10k segment -f cyan -i '☸' -t "$ctx"
 }
 ```
 
 ### AWS profile
 
 ```zsh
-function prompt_bc_aws() {
-    local profile=$(comb g aws.profile 2>/dev/null)
-    [[ -n "$profile" ]] || return
-    p10k segment -f yellow -t "$profile"
+function prompt_comb_aws() {
+  local profile
+  comb let profile g --strict aws.profile && p10k segment -f yellow -t "$profile"
 }
 ```
 
@@ -69,17 +297,15 @@ The beachcomber AWS provider detects profiles from both `$AWS_PROFILE` (native C
 ### GCloud project
 
 ```zsh
-function prompt_bc_gcloud() {
-    local project=$(comb g gcloud.project 2>/dev/null)
-    [[ -n "$project" ]] || return
-    p10k segment -f blue -t "$project"
+function prompt_comb_gcloud() {
+  local project
+  comb let project g --strict gcloud.project && p10k segment -f blue -t "$project"
 }
 ```
 
 ### Project tools
 
-Shows the project's languages and their tool versions from the [`tools`](../providers/built-in-providers.md#tools)
-provider: rust and cargo in a Rust project, node and npm in a node package. Only appears inside a project.
+Shows the project's languages and their tool versions from the [`tools`](../providers/development-tools.md#tools) provider: rust and cargo in a Rust project, node and npm in a node package. Only appears inside a project.
 
 ```zsh
 typeset -g POWERLEVEL9K_COMB_TOOLS_FOREGROUND=147
@@ -87,17 +313,14 @@ typeset -g POWERLEVEL9K_COMB_TOOLS_FOREGROUND=147
 function prompt_comb_tools() {
   setopt localoptions extendedglob
   local line
-  line=$(comb g tools.prompt "${(%):-%/}" 2>/dev/null) || return
-  [[ -n $line ]] || return
+  comb let line g --strict tools.prompt || return
   # Colour codes take no columns: mark them %{ %} so p10k measures right.
   line=${line//(#b)($'\e'\[[0-9;]##m)/%\{${match[1]}%\}}
   p10k segment -f 147 -t "$line"
 }
 ```
 
-`tools.prompt` is the emoji style with major.minor versions; `comb put --global tools:template.prompt '"{{
-tools.style.label.full }}"'` changes it, on the next prompt (see [tools](../providers/built-in-providers.md#tools)). For the tools a
-project's own mise file overrides, read `comb g mise "$cwd" -f sh`.
+`tools.prompt` is the emoji style with major.minor versions; `comb put --global tools:template.prompt '"{{ tools.style.label.full }}"'` changes it on the next prompt (see [tools](../providers/development-tools.md#tools)). For the tools a project's own mise file overrides, read `comb g.s mise`.
 
 ### Adding complementary segments to the prompt
 
@@ -116,136 +339,8 @@ unset _comb_rpe _comb_e
 For simpler cases, append to the end:
 
 ```zsh
-POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS+=(bc_kube bc_aws bc_gcloud)
+POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS+=(comb_kube comb_aws comb_gcloud)
 ```
-
-## Full git replacement
-
-This replaces p10k's gitstatus-backed `vcs` segment with a custom `comb_git` segment that reads all git state from beachcomber. When `vcs` is removed from the elements array, p10k does not start the gitstatus daemon — eliminating one long-running process from your system.
-
-### Why replace gitstatus?
-
-gitstatus is already fast. The motivation is architectural, not performance:
-
-- **One daemon instead of two.** gitstatus runs one C++ daemon per shell session. beachcomber runs one daemon shared across all shells, tmux panes, and other consumers. Fewer processes, less memory, shared cache.
-- **Consistent data.** The same git state that feeds your prompt also feeds your tmux status bar, neovim statusline, and any other beachcomber consumer. No divergence between tools.
-- **Broader coverage.** beachcomber's git provider includes fields that gitstatus does not expose, such as line-level diff stats (`lines_added`, `lines_removed`), stash counts, and the current tag.
-
-### Current limitations
-
-beachcomber's git provider now exposes `commit_summary` (the first line of the HEAD commit message) and `push_ahead`/`push_behind` (commits ahead of or behind the push remote). The `comb_git` segment above can be extended to use these fields. WIP detection and push indicator rendering require wiring them into the segment function — see the field table in [Built-in Providers](../providers/built-in-providers.md) for the field names.
-
-### The comb_git segment
-
-Add this to your overlay file:
-
-```zsh
-# Swap vcs for comb_git in the left prompt elements.
-POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(${POWERLEVEL9K_LEFT_PROMPT_ELEMENTS[@]/vcs/comb_git})
-
-# Colours matching the default vcs segment config
-typeset -g POWERLEVEL9K_COMB_GIT_CLEAN_FOREGROUND=76
-typeset -g POWERLEVEL9K_COMB_GIT_MODIFIED_FOREGROUND=178
-typeset -g POWERLEVEL9K_COMB_GIT_UNTRACKED_FOREGROUND=76
-typeset -g POWERLEVEL9K_COMB_GIT_VISUAL_IDENTIFIER_EXPANSION=
-typeset -g POWERLEVEL9K_COMB_GIT_LOADING_VISUAL_IDENTIFIER_COLOR=244
-
-function prompt_comb_git() {
-  local cwd=${(%):-%/}
-  local output
-  output=$(comb g.s git "$cwd" 2>/dev/null) || return
-  [[ -z "$output" ]] && return
-
-  # Parse the key='value' lines of -f sh into an associative array
-  local -A g
-  local line
-  for line in ${(f)output}; do
-    local key=${line%%=*}
-    local val=${(Q)${line#*=}}
-    g[$key]=$val
-  done
-
-  [[ -z ${g[branch]} ]] && [[ -z ${g[commit]} ]] && return
-
-  # Determine state for foreground colour
-  local state=CLEAN
-  if (( ${g[unstaged]:-0} || ${g[conflicted]:-0} || ${g[staged]:-0} )); then
-    state=MODIFIED
-  elif (( ${g[untracked]:-0} )); then
-    state=UNTRACKED
-  fi
-
-  # Build display string matching p10k's default git formatting
-  local meta='%f'
-  local clean='%76F'
-  local modified='%178F'
-  local untracked='%39F'
-  local conflicted='%196F'
-
-  local res
-
-  # Branch name (truncate if > 32 chars)
-  if [[ -n ${g[branch]} ]]; then
-    local branch=${g[branch]}
-    (( $#branch > 32 )) && branch="${branch[1,12]}…${branch[-12,-1]}"
-    res+="${clean}${branch//\%/%%}"
-  elif [[ -n ${g[tag]} && ${g[tag]} != "null" ]]; then
-    local tag=${g[tag]}
-    (( $#tag > 32 )) && tag="${tag[1,12]}…${tag[-12,-1]}"
-    res+="${meta}#${clean}${tag//\%/%%}"
-  elif [[ -n ${g[commit]} ]]; then
-    res+="${meta}@${clean}${g[commit][1,8]}"
-  fi
-
-  # Upstream tracking branch (only if different from local)
-  if [[ -n ${g[upstream]} && ${g[upstream]} != "null" ]]; then
-    local remote_branch=${g[upstream]#*/}
-    if [[ -n ${remote_branch} && ${remote_branch} != ${g[branch]} ]]; then
-      res+="${meta}:${clean}${remote_branch//\%/%%}"
-    fi
-  fi
-
-  # Ahead/behind
-  if (( ${g[ahead]:-0} || ${g[behind]:-0} )); then
-    (( ${g[behind]:-0} )) && res+=" ${clean}⇣${g[behind]}"
-    (( ${g[ahead]:-0} && !${g[behind]:-0} )) && res+=" "
-    (( ${g[ahead]:-0} )) && res+="${clean}⇡${g[ahead]}"
-  fi
-
-  # Stashes
-  (( ${g[stash]:-0} )) && res+=" ${clean}*${g[stash]}"
-  # Merge/rebase state
-  [[ ${g[state]} != "clean" && -n ${g[state]} ]] && res+=" ${conflicted}${g[state]}"
-  # Conflicted
-  (( ${g[conflicted]:-0} )) && res+=" ${conflicted}~${g[conflicted]}"
-  # Staged
-  (( ${g[staged]:-0} )) && res+=" ${modified}+${g[staged]}"
-  # Unstaged
-  (( ${g[unstaged]:-0} )) && res+=" ${modified}!${g[unstaged]}"
-  # Untracked
-  (( ${g[untracked]:-0} )) && res+=" ${untracked}?${g[untracked]}"
-
-  p10k segment -s $state -t "$res"
-}
-```
-
-The element substitution `${POWERLEVEL9K_LEFT_PROMPT_ELEMENTS[@]/vcs/comb_git}` replaces `vcs` with `comb_git` in whatever array `~/.p10k.zsh` defined. If `p10k configure` regenerates the file with `vcs` back in the array, the overlay swaps it out again on next shell startup.
-
-### Verifying gitstatus is not running
-
-After opening a new shell with the overlay active, confirm gitstatus is stopped:
-
-```sh
-pgrep -P $$ gitstatusd
-```
-
-This should return nothing. If it returns a PID, the `vcs` segment is still in the elements array — check that the overlay is being sourced after `~/.p10k.zsh`.
-
-### First-prompt cache miss
-
-On the very first prompt after the daemon starts (or after switching to a new directory that has not been queried before), the git provider executes inline. The `comb g` call blocks briefly while the provider runs and returns the result directly — the segment will have data on that first prompt, with a short delay while git runs. Subsequent prompts return the cached value with no delay.
-
-Once the provider has run for a given directory, the cache is kept warm by ongoing demand from prompt queries.
 
 ## Customizing colours
 

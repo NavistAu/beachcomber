@@ -101,11 +101,11 @@ comb s
 ### 3. Wire into your shell (~0.2 ms reads, no fork)
 
 ```sh
-# Add to ~/.zshrc (or bash / fish)
-eval "$(comb init zsh)"
+# Add to ~/.zshrc (or init.bash / init.fish)
+source "${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh" 2>/dev/null
 
 # Fast zero-fork read into a shell variable
-comb_into branch git.branch .
+comb let branch g git.branch .
 ```
 
 See the integration guides for [Shell](https://beachcomber.sh/docs/integrations/shell), [Starship](https://beachcomber.sh/docs/integrations/starship), [tmux](https://beachcomber.sh/docs/integrations/tmux), [Neovim](https://beachcomber.sh/docs/integrations/neovim), and [Recipes](https://beachcomber.sh/docs/recipes).
