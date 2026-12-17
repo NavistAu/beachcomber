@@ -82,6 +82,7 @@ return = "{{ result | watch('.git/HEAD', '.git/refs', '.git/packed-refs') | fail
 # `git status` says all of it.
 data = "{{ _.plugin('git', 'status', _.lup('.git', root=true) | dirname) if _.lup('.git', root=true) }}"
 result.upstream = "{{ data.upstream }}"
+result.upstream_branch = "{{ data.upstream_branch }}"
 result.ahead = "{{ data.ahead }}"
 result.behind = "{{ data.behind }}"
 result.staged = "{{ data.staged }}"

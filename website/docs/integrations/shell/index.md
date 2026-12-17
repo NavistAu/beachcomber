@@ -2,14 +2,16 @@
 sidebar_position: 1
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Shell
 
 Shell prompts run on every keypress that produces a new prompt line. If your prompt calls `git status`, `kubectl config current-context`, or similar tools, you are forking a process — often several — dozens of times per minute. On a busy workstation with many terminal windows open, this adds up quickly and causes visible prompt lag.
 
 Beachcomber solves this by keeping those values in a shared cache updated by a background daemon. Your prompt calls `comb g`, which reads from that cache over a Unix socket, so no tool runs on the call. The underlying tool (git, kubectl, etc.) runs on a timer in the background, not on your prompt's critical path.
 
-Each `comb g` still starts a process, about 5 ms. To skip that, add `eval "$(comb init zsh)"` (or `bash`, or
-`comb init fish | source`) to your rc file, or run `comb init --install`: see [Faster shell calls](./fast-shell.md).
+Each `comb g` still starts a process, about 5 ms. To skip that, source the daemon-managed cached init script (`$XDG_CACHE_HOME/beachcomber/init.<shell>`) and use `comb let` for zero-fork reads: see [Faster shell calls](./fast-shell.md) and [Tuning for speed](../../custom-providers/tuning-for-speed.md).
 
 ## Prerequisites
 
@@ -17,22 +19,21 @@ Before adding shell integration, make sure `comb` is installed and on your `PATH
 
 The daemon is socket-activated — it starts automatically the first time your prompt runs `comb g`, and it stays resident unless `[daemon] idle_shutdown` is set (then it exits after that long with no demand). You do not need to launch it manually. At any point, run `comb s` to confirm the daemon is reachable and see cache statistics.
 
-## zsh
+## Prompt setup
 
-### Where to put it
+<Tabs groupId="shell">
+<TabItem value="zsh" label="zsh" default>
 
-Add the `precmd` function to your `~/.zshrc`. The `precmd` hook runs after each command completes, just before zsh draws the next prompt — making it the right place to refresh prompt variables.
-
-### Setup
+Add the `precmd` function to your `~/.zshrc`. The `precmd` hook runs after each command completes, just before zsh draws the next prompt.
 
 ```zsh
 # ~/.zshrc
-# One variadic `comb g.s` call fetches all fields in a single socket round trip.
+# One `comb g.s` call fetches all fields in a single socket round trip.
 # `.s` (`-f sh`) prints shell-quoted `name='value'` lines keyed by each field's
 # last segment, with blank lines for misses.
 precmd() {
     local branch="" dirty="" untracked=""
-    eval "$(comb g.s git.branch git.dirty git.untracked . 2>/dev/null)"
+    eval "$(comb g.s 'git.{branch, dirty, untracked}' . 2>/dev/null)"
 
     local git_part=""
     if [[ -n "$branch" ]]; then
@@ -46,33 +47,28 @@ precmd() {
 }
 ```
 
-Passing multiple keys to `comb g.s git.branch git.dirty git.untracked .` reads all three fields in one process and one socket request instead of spawning `comb` three times. The trailing `.` names the current directory (also the default when omitted). Rooted providers like `git` answer from the nearest repository root above that directory.
+Brace syntax `'git.{branch, dirty, untracked}'` expands to three keys in one process and one socket request. The trailing `.` names the current directory (also the default when omitted). Rooted providers like `git` answer from the nearest repository root above that directory.
 
-### How to reload
+Reload with:
 
 ```zsh
 source ~/.zshrc
 ```
 
-### Expected result
+In a git repository your prompt shows the current branch name, `*` when dirty, and `?` when there are untracked files. Outside a repository the git portion is omitted.
 
-Open a new terminal in a git repository. Your prompt should show the current branch name. Move into a directory with uncommitted changes and the `*` indicator should appear. In a directory outside any repository the git portion of the prompt will be absent.
-
-## bash
-
-### Where to put it
+</TabItem>
+<TabItem value="bash" label="bash">
 
 Add the function and `PROMPT_COMMAND` assignment to your `~/.bashrc`. bash evaluates `PROMPT_COMMAND` before drawing each prompt, equivalent to zsh's `precmd`.
 
-### Setup
-
 ```bash
 # ~/.bashrc
-# One variadic `comb g.s` call fetches git + kubernetes fields together.
+# One `comb g.s` call fetches git + kubernetes fields together.
 # `.s` (`-f sh`) prints shell-quoted `name='value'` lines keyed by each field's last segment.
-__beachcomber_prompt() {
+comb_prompt() {
     local branch="" dirty="" context=""
-    eval "$(comb g.s git.branch git.dirty kubecontext.context . 2>/dev/null)"
+    eval "$(comb g.s 'git.{branch, dirty}' kubecontext.context . 2>/dev/null)"
 
     local git_part=""
     if [[ -n "$branch" ]]; then
@@ -87,34 +83,29 @@ __beachcomber_prompt() {
     PS1="${kube_part}${git_part}\w \$ "
 }
 
-PROMPT_COMMAND=__beachcomber_prompt
+PROMPT_COMMAND=comb_prompt
 ```
 
-The bash example queries both `git` and `kubecontext` in a single variadic `comb g.s` call, which returns only the requested fields as shell-quoted `name='value'` lines (blank on a miss). Declaring `local branch="" dirty="" context=""` first keeps them scoped to the function without spawning `sed` or a second `comb` process. Global providers like `kubecontext` ignore the trailing `.` directory path automatically.
+Declaring `local branch="" dirty="" context=""` keeps them scoped to the function without spawning `sed` or a second `comb` process. Global providers like `kubecontext` ignore the trailing `.` directory path automatically.
 
-### How to reload
+Reload with:
 
 ```bash
 source ~/.bashrc
 ```
 
-### Expected result
+In a git repository the prompt shows `(branch) ~/path/to/repo $`, with `[context-name]` before it if a kubeconfig context is active.
 
-Open a new terminal. In a git repository the prompt shows `(branch) ~/path/to/repo $`. If your kubeconfig has a current context set, it appears as `[context-name]` before the git section. Outside a repository the git section is omitted entirely.
-
-## fish
-
-### Where to put it
+</TabItem>
+<TabItem value="fish" label="fish">
 
 Create or replace `~/.config/fish/functions/fish_prompt.fish`. fish auto-loads this file and calls `fish_prompt` before each prompt. If you already have a custom prompt, merge the beachcomber calls into your existing function.
-
-### Setup
 
 ```fish
 # ~/.config/fish/functions/fish_prompt.fish
 function fish_prompt
-    # One variadic `comb g` call returns one line per key (empty line on miss).
-    set -l vals (comb g git.branch git.dirty battery.percent . 2>/dev/null)
+    # One `comb g` call returns one line per key (empty line on miss).
+    set -l vals (comb g 'git.{branch, dirty}' battery.percent . 2>/dev/null)
     set -l branch "$vals[1]"
     set -l dirty "$vals[2]"
     set -l battery "$vals[3]"
@@ -134,19 +125,18 @@ function fish_prompt
 end
 ```
 
-A single variadic `comb g git.branch git.dirty battery.percent .` call returns one line per key (preserving empty lines for misses), so fish indexes `$vals[1..3]` in one process and one socket round trip. Global providers like `battery` ignore the trailing `.` path automatically.
+A single `comb g 'git.{branch, dirty}' battery.percent .` call returns one line per key (preserving empty lines for misses), so fish indexes `$vals[1..3]` in one process and one socket round trip. Global providers like `battery` ignore the trailing `.` path automatically.
 
-### How to reload
+Reload with:
 
 ```fish
 source ~/.config/fish/functions/fish_prompt.fish
 ```
 
-Or open a new terminal. fish reloads function files automatically at startup.
+Your prompt shows the current directory in blue, the git branch if present, `*` when dirty, and the battery percentage if the `battery` provider is enabled.
 
-### Expected result
-
-Your prompt shows the current directory in blue, the git branch if present, a `*` if the working tree is dirty, and the battery percentage if the `battery` provider is enabled in your config.
+</TabItem>
+</Tabs>
 
 ## Testing your integration
 
@@ -177,7 +167,7 @@ Each `comb g` call is one process that reads a cached value over a Unix socket. 
 | The same after `comb init zsh`, measured | ~0.19 ms (bash 0.25, fish 0.5) |
 | `kubectl config current-context` | 50–150 ms |
 
-The measured rows come from an Apple M2 Max MacBook Pro (12 cores, 32 GB, arm64), timed with `hyperfine` in one harness ([how](../internals/performance.md#a-read-from-a-shell-without-a-process)). The cost of `comb g` stays fixed while the tool it replaces gets slower with the repository or the tool. A prompt that reads several values pays for one start per `comb g`, unless `comb init` has given it the function. A shell or editor integration that keeps a session open through an SDK pays about 36 µs a read and no process at all.
+The measured rows come from an Apple M2 Max MacBook Pro (12 cores, 32 GB, arm64), timed with `hyperfine` in one harness ([how](../../internals/performance.md#a-read-from-a-shell-without-a-process)). The cost of `comb g` stays fixed while the tool it replaces gets slower with the repository or the tool. A prompt that reads several values pays for one start per `comb g`, unless `comb init` has given it the function. A shell or editor integration that keeps a session open through an SDK pays about 36 µs a read and no process at all.
 
 The daemon handles the expensive work on its own schedule, independent of your prompt.
 
@@ -185,7 +175,7 @@ The daemon handles the expensive work on its own schedule, independent of your p
 
 The repository ships two curl-able integration scripts in `scripts/`:
 
-- **`scripts/polyfill.sh`** — Defines a `comb()` shell function that stands in for the real binary. If comb is installed, the script does nothing. If comb is not installed, it handles `comb g <key>` calls by falling back to native tools (git, hostname, uptime, etc.) for known keys. This lets integrations write `comb g git.branch .` and have it work everywhere — with or without beachcomber. See the [Polyfill](../integrating/polyfill.md) guide for the full key list.
+- **`scripts/polyfill.sh`** — Defines a `comb()` shell function that stands in for the real binary. If comb is installed, the script does nothing. If comb is not installed, it handles `comb g <key>` calls by falling back to native tools (git, hostname, uptime, etc.) for known keys. This lets integrations write `comb g git.branch .` and have it work everywhere — with or without beachcomber. See the [Polyfill](../../integrating/polyfill.md) guide for the full key list.
 
 - **`scripts/chpwd.sh`** — A directory-change hook that pokes rooted providers (`git`, `mise`, `terraform`, `python`, `direnv`, `asdf`) in the background whenever the working directory changes. Warms the cache before your first prompt renders in a new directory. Supports zsh (`chpwd`), bash (`PROMPT_COMMAND`), and fish (separate config file). No-op if comb is not installed.
 
@@ -202,6 +192,6 @@ source ~/.local/share/beachcomber/polyfill.sh
 ## Troubleshooting
 
 - **Prompt shows no dynamic data:** the `2>/dev/null` in the examples silences errors, so if the daemon is not running you get an empty prompt with no error message. Remove `2>/dev/null` temporarily to see what `comb g` reports.
-- **Wrong branch after switching:** the cache updates on its next poll cycle. Run `comb g --force git .` to force an immediate recomputation.
+- **Wrong branch after switching:** the cache updates on its next poll cycle. Run `comb g -FF git .` (`--force`) to force an immediate recomputation.
 
-See the [Troubleshooting](../getting-started/troubleshooting.md) guide for general diagnostics.
+See the [Troubleshooting](../../getting-started/troubleshooting.md) guide for general diagnostics.

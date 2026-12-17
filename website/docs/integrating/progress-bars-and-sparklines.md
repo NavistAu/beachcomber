@@ -142,7 +142,7 @@ Inside templates, `_.history(key, limit=50, since=none, until=none, store=none, 
 {%- set samples = _.history('battery.percent', limit=100, since='6h') -%}
 ```
 
-From the CLI, inspect the same data with [`comb history`](../reference/cli-commands.md#comb-history-key-path---limit-n---since-duration---until-duration---store-name---layer-layer--p-path---global--f-format):
+From the CLI, inspect the same data with [`comb history`](../reference/cli-commands.md#comb-history):
 
 ```sh
 comb history battery.percent --since 6h --limit 100

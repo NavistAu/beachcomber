@@ -73,6 +73,7 @@ called `watch` and `ttl`, which say when the Source runs again; they are other i
 | `obj \| omit(key, ...)` | the object without the named keys; errors as `pick` |
 | `n \| clamp(lo, hi)` | `n` held to `lo..=hi`; a `none` bound is open (`(w - 6) \| clamp(0, none)`); a bound or subject that is not a number, or `lo` above `hi`, is an error |
 | `v \| truthy` | bool-like text or number as a bool: a bool is itself; `true`, `1`, `yes`, `on` (trimmed, any case) are true, and `false`, `0`, `no`, `off`, `''` false; a number is true unless zero. Any other text is an error naming the value and these forms. An absent subject is undefined |
+| `v \| fmt(template)` | format a truthy value into `template`, replacing `{}` with `v` (or returning `template` as-is when it has no `{}`, e.g. `git.dirty \| fmt('*')`). Absent or falsy (`0`, `""`, `false`, empty list/map) is undefined and renders nothing |
 
 ### Time and durations
 
@@ -196,7 +197,7 @@ on anything.
 |---|---|
 | `s \| width` | display width in terminal columns: `'💭 x' \| width` is `4` |
 | `s \| pad(n, align='left')` | padded with spaces to `n` columns; `align` is `left`, `right` or `center` (`center` puts the floor of half the gap on the left); wider text, or a negative `n`, is returned unchanged |
-| `s \| truncate(n, end='…')` | cut to `n` columns with `end` counted inside `n`: `'abcdef' \| truncate(4)` is `abc…`; an `end` wider than `n` is dropped, and a wide character that would straddle the cut is dropped whole |
+| `s \| truncate(n, end='…', middle=false)` | cut to `n` columns with `end` counted inside `n`: `'abcdef' \| truncate(4)` is `abc…`, and `middle=true` keeps both ends (`'feature/long-name' \| truncate(12, middle=true)` → `featur…-name`); an `end` wider than `n` is dropped, and a wide character that would straddle the cut is dropped whole |
 | `s \| fg(colour)`, `s \| bg(colour)` | the text in a foreground or background colour (below) |
 | `s \| bold`, `dim`, `italic`, `underline`, `invert` | SGR attributes 1, 2, 3, 4 and 7 |
 | `_.hyperlink(url, text)` | `text` as an OSC 8 terminal link to `url`; absent `text` is undefined, an absent `url` leaves the text unlinked, and a `url` that is not a string or holds a control character is an error |

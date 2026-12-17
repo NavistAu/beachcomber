@@ -146,7 +146,7 @@ $ comb s --filter value=main
 ```
 
 `-a` shows every row, including facets and absent values; `--tree` shows the layers behind each value; `-f json` or
-`-f tsv` give machine-readable rows. See [`comb s`](../reference/cli-commands.md#comb-s-status).
+`-f tsv` give machine-readable rows. See [`comb s`](../reference/cli-commands.md#comb-status-s).
 
 ## Follow a value: `comb watch`
 
@@ -227,7 +227,7 @@ $ comb g build.eta
 4m
 ```
 
-See [`comb p`](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global), [`comb persist`](../reference/cli-commands.md#comb-persist-key-json-data-path---ttl-duration--p-path---global), and [`comb rm`](../reference/cli-commands.md#comb-rm-key-path--p-path---global).
+See [`comb p`](../reference/cli-commands.md#comb-put-p), [`comb persist`](../reference/cli-commands.md#comb-persist), and [`comb rm`](../reference/cli-commands.md#comb-rm).
 
 ## Get a fresh value: `refresh`, `--force`, `--wait`
 
@@ -281,7 +281,7 @@ $ comb c config --origins daemon.providers.git.sources.diff.return
 ```
 
 It exits `0` when healthy, `1` on a warning and `2` on a failure. The other subjects (`providers`, `cache`, `watches`,
-`timers`, …) are listed under [`comb c`](../reference/cli-commands.md#comb-c-check-subcommand).
+`timers`, …) are listed under [`comb c`](../reference/cli-commands.md#comb-check-c).
 
 ## Stop the daemon: `comb kill`
 

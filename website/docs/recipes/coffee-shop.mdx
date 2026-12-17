@@ -35,7 +35,7 @@ Change `192.168.1.1` to your own router's address (`comb eval '{{ _.net.route.ga
   `route.gateway` is the IPv4 default route's gateway, `dns` the list of resolvers (each `{servers, domains}`) and
   `interfaces` a map of every interface to `{up, addrs}`. Nothing is cached; the prompt asks the machine each time.
 - `net` is a provider of three small leaves over those readings, and `coffee` is a second one that decides. Keeping
-  the raw readings in their own leaves is what lets you [put](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global)
+  the raw readings in their own leaves is what lets you [put](../reference/cli-commands.md#comb-put-p)
   a value over one and see the rest follow: `comb put net:template.gateway '"172.20.10.1"'`.
 - A VPN is an up interface called `utun*`, `wg*`, `tun*` or `tailscale*` that holds an IPv4 address. macOS keeps idle
   `utun` interfaces up with only IPv6 on them, so the address is the part that says it is in use.
@@ -46,4 +46,4 @@ Change `192.168.1.1` to your own router's address (`comb eval '{{ _.net.route.ga
 
 - [`_.net`](../reference/template-library.md#checks): `route`, `dns`, `interfaces`
 - [client templates with no Source](../reference/configuration-reference.md#template-leaves), reading each other
-- [`comb put`](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global) on the `:template` layer
+- [`comb put`](../reference/cli-commands.md#comb-put-p) on the `:template` layer

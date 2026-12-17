@@ -35,6 +35,7 @@ build = {
     ["libbeachcomber.ffi_backend"]         = "beachcomber/ffi_backend.lua",
     ["libbeachcomber.subprocess_backend"]  = "beachcomber/subprocess_backend.lua",
     ["libbeachcomber.json"]                = "beachcomber/json.lua",
+    ["libbeachcomber.status"]              = "beachcomber/status.lua",
     ["libbeachcomber.watch_stream"]        = "beachcomber/watch_stream.lua",
   },
 }

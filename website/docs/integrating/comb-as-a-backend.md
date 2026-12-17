@@ -42,7 +42,7 @@ comb e '{{ git.branch }} {{ battery.percent }}%' .
 comb g --wait 0 dashboard.line .
 ```
 
-If your host launches a fresh process per refresh and pipes JSON on stdin (for example, an editor or agent statusline), use [`comb io`](../reference/cli-commands.md#comb-io-put-key-get-key--p-path---global--f-format---force---wait-duration---ttl-duration---persist) to push the payload and read the rendered output on one connection:
+If your host launches a fresh process per refresh and pipes JSON on stdin (for example, an editor or agent statusline), use [`comb io`](../reference/cli-commands.md#comb-io) to push the payload and read the rendered output on one connection:
 
 ```sh
 # Push stdin JSON to a session key (with a 15s TTL) and render a template back
@@ -104,7 +104,7 @@ Apps can publish their own state into beachcomber so other tools — prompts, tm
 
 ### Ephemeral state with `comb put`
 
-Use [`comb put`](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global) for live runtime state that should vanish when the daemon restarts or when a TTL elapses:
+Use [`comb put`](../reference/cli-commands.md#comb-put-p) for live runtime state that should vanish when the daemon restarts or when a TTL elapses:
 
 ```sh
 # Scoped to the current directory
@@ -121,7 +121,7 @@ With `--ttl`, an entry is live for the duration, stale (still served) for the sa
 
 ### Durable state and history with `comb persist`
 
-Use [`comb persist`](../reference/cli-commands.md#comb-persist-key-json-data-path---store-name---ttl-duration--p-path---global) when state must survive daemon restarts or accumulate samples in SQLite:
+Use [`comb persist`](../reference/cli-commands.md#comb-persist) when state must survive daemon restarts or accumulate samples in SQLite:
 
 ```sh
 # Survives daemon restarts (writes to the default store)

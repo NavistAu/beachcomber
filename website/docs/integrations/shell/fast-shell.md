@@ -3,6 +3,9 @@ sidebar_position: 1.5
 title: Faster shell calls
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Faster shell calls
 
 Every `comb get` from a prompt starts a process, and starting one costs most of a call: about 4.4 ms, where the
@@ -12,31 +15,49 @@ stderr and exit status are the binary's, byte for byte.
 
 ## Set it up
 
-```sh
-comb init --install
+The daemon writes and refreshes `$XDG_CACHE_HOME/beachcomber/init.{zsh,bash,fish}` automatically whenever it starts or upgrades. Add one line to your rc file — zero forks on shell startup, and a silent no-op on machines without `comb`:
+
+<Tabs groupId="shell">
+<TabItem value="zsh" label="zsh" default>
+
+```zsh
+# ~/.zshrc (or $ZDOTDIR/.zshrc)
+source "${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh" 2>/dev/null
 ```
 
-adds the line for the shell `$SHELL` names to its rc file, once. Name another shell to install for it:
-`comb init --install fish`. Or add the line yourself:
+</TabItem>
+<TabItem value="bash" label="bash 4.4+">
 
-| Shell | File | Line |
-|---|---|---|
-| zsh | `~/.zshrc` (`$ZDOTDIR` if set) | `eval "$(comb init zsh)"` |
-| bash 4.4 or later | `~/.bashrc` (`~/.bash_profile` on macOS) | `eval "$(comb init bash)"` |
-| fish | `~/.config/fish/config.fish` | `comb init fish \| source` |
+```bash
+# ~/.bashrc (or ~/.bash_profile on macOS)
+source "${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.bash" 2>/dev/null
+```
 
-Open a new shell. Nothing else changes: `comb get`, `comb eval` and every other command take the same arguments.
+</TabItem>
+<TabItem value="fish" label="fish">
+
+```fish
+# ~/.config/fish/config.fish
+source (set -q XDG_CACHE_HOME; and echo $XDG_CACHE_HOME; or echo ~/.cache)/beachcomber/init.fish 2>/dev/null
+```
+
+</TabItem>
+</Tabs>
+
+Run `comb s` once if the daemon has not started yet so the cached file is written, then open a new shell. Nothing else changes: `comb get`, `comb eval` and every other command take the same arguments.
+
+*(Alternatively, `eval "$(comb init zsh)"` / `eval "$(comb init bash)"` / `comb init fish | source` prints the same script on the fly, at the cost of one ~4 ms fork per new shell. Zsh users with a plugin manager such as Znap, Oh My Zsh, Zinit, Antidote, or Sheldon can also load `NavistAu/beachcomber` directly — see [Oh My Zsh → Plugin](../oh-my-zsh.md#option-2-plugin-oh-my-zsh-znap-zinit-antidote-sheldon).)*
 
 ## Capture without a subshell
 
 `x=$(comb get git.branch)` forks a subshell, which in bash and zsh costs about as much as the call. In bash and zsh,
 
 ```sh
-comb_into x get git.branch
+comb let x get git.branch
 ```
 
 assigns what `x=$(comb get git.branch)` would (trailing newlines dropped, the caller's `local x` if it has one), and
-prints stderr and returns the status the same way, with no fork. fish needs no such thing: `set x (comb get …)` runs
+prints stderr and returns the status the same way, with no fork. (`comb_into x get git.branch` is kept as an alias.) fish needs no such thing: `set x (comb get …)` runs
 the function in the shell itself.
 
 ## When the binary answers

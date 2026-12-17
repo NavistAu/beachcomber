@@ -31,17 +31,17 @@ people. Everything is still there; nothing shows. A second command brings it bac
 ## How it works
 
 - The `kubecontext`, `aws` and `gcloud` providers ship with comb; `cloud.line` only reads them.
-- [`comb put`](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global) on a
+- [`comb put`](../reference/cli-commands.md#comb-put-p) on a
   `:final` address (`aws:final.profile`) writes above every other layer of that value: the template, a memo, a Source
   and any ordinary put. `--global` makes it apply in every directory.
-- [`comb rm`](../reference/cli-commands.md#comb-rm-key-path---store-name--p-path---global) on the same address takes it away, and the
+- [`comb rm`](../reference/cli-commands.md#comb-rm) on the same address takes it away, and the
   value is whatever its provider says, at once.
 - To see what is hiding, `comb get aws:final.profile` reads the override on its own, and
-  [`comb inspect`](../reference/cli-commands.md#comb-inspect-path) draws the value blank with the real one still listed
+  [`comb inspect`](../reference/cli-commands.md#comb-inspect) draws the value blank with the real one still listed
   beneath it, as a row of its own. Use it before the talk, not during.
 
 ## Shows
 
 - the [`:final` layer](../concepts/facets.md#the-facet-resolution-cascade) as an override above every layer
-- [`comb put`](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global) and [`comb rm`](../reference/cli-commands.md#comb-rm-key-path---store-name--p-path---global)
-- [`comb inspect`](../reference/cli-commands.md#comb-inspect-path), which shows what is hiding (`comb get -v` does not: it shows the blank value and the layer that rendered it)
+- [`comb put`](../reference/cli-commands.md#comb-put-p) and [`comb rm`](../reference/cli-commands.md#comb-rm)
+- [`comb inspect`](../reference/cli-commands.md#comb-inspect), which shows what is hiding (`comb get -v` does not: it shows the blank value and the layer that rendered it)

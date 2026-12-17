@@ -2,15 +2,18 @@
 sidebar_position: 11
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Shell Helpers
 
 beachcomber ships a cache-warming hook that fires on directory changes. It is not a fallback script — it requires `comb` and is designed to eliminate the one-time cache miss when you `cd` into a new directory.
 
-> If you are looking for the opposite — a shim that makes integrations work _without_ `comb` installed — see the [Polyfill](../integrating/polyfill.md).
+> If you are looking for the opposite — a shim that makes integrations work _without_ `comb` installed — see the [Polyfill](../../integrating/polyfill.md).
 
 ## chpwd hook
 
-`scripts/chpwd.sh` is a directory-change hook that refreshes beachcomber whenever you `cd` into a new directory. It triggers background refreshes for `git`, `mise`, `terraform`, `python`, `direnv`, and `asdf` — so by the time you run your first command in a new directory, the cache is already warm. Without this hook, the first query after a `cd` pays the cold-cache synchronous execution cost (see [Troubleshooting → first query is slow](../getting-started/troubleshooting.md)).
+`scripts/chpwd.sh` is a directory-change hook that refreshes beachcomber whenever you `cd` into a new directory. It triggers background refreshes for `git`, `mise`, `terraform`, `python`, `direnv`, and `asdf` — so by the time you run your first command in a new directory, the cache is already warm. Without this hook, the first query after a `cd` pays the cold-cache synchronous execution cost (see [Troubleshooting → first query is slow](../../getting-started/troubleshooting.md)).
 
 ### Install
 
@@ -21,28 +24,31 @@ curl -fsSL https://beachcomber.sh/scripts/chpwd.sh -o ~/.config/beachcomber/chpw
 
 ### Shell setup
 
-| Shell | Method |
-|-------|--------|
-| zsh | `add-zsh-hook chpwd` |
-| bash | `PROMPT_COMMAND` |
-| fish | `conf.d/` file that sources the downloaded script |
+<Tabs groupId="shell">
+<TabItem value="zsh" label="zsh" default>
 
-**zsh** — add to `~/.zshrc`:
+Add to `~/.zshrc`:
 
-```sh
+```zsh
 source ~/.config/beachcomber/chpwd.sh
 autoload -Uz add-zsh-hook
 add-zsh-hook chpwd _beachcomber_chpwd
 ```
 
-**bash** — add to `~/.bashrc`:
+</TabItem>
+<TabItem value="bash" label="bash">
 
-```sh
+Add to `~/.bashrc`:
+
+```bash
 source ~/.config/beachcomber/chpwd.sh
 PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }_beachcomber_chpwd"
 ```
 
-**fish** — create `~/.config/fish/conf.d/beachcomber.fish` that sources the downloaded file and wires it up:
+</TabItem>
+<TabItem value="fish" label="fish">
+
+Create `~/.config/fish/conf.d/beachcomber.fish`:
 
 ```fish
 source ~/.config/beachcomber/chpwd.sh
@@ -50,6 +56,9 @@ function _beachcomber_chpwd_hook --on-variable PWD
     _beachcomber_chpwd
 end
 ```
+
+</TabItem>
+</Tabs>
 
 ### Behaviour
 

@@ -2,6 +2,9 @@
 sidebar_position: 6
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Oh My Posh
 
 ## Introduction
@@ -55,17 +58,8 @@ alignment = "left"
     foreground = "blue"
         [blocks.segments.properties]
         shell = "bash"
-        command = "comb g git.branch . 2>/dev/null"
+        command = "comb e '{{ git.branch }}{{ git.dirty | fmt(\"*\") }}' 2>/dev/null"
     template = "{{ if .Output }} {{ .Output }}{{ end }}"
-
-    [[blocks.segments]]
-    type = "command"
-    style = "plain"
-    foreground = "red"
-        [blocks.segments.properties]
-        shell = "bash"
-        command = "test \"$(comb g git.dirty . 2>/dev/null)\" = \"true\" && echo \"*\""
-    template = "{{ .Output }}"
 
     [[blocks.segments]]
     type = "text"
@@ -109,16 +103,32 @@ alignment = "right"
 
 Add the appropriate line to your shell's startup file:
 
-```sh
-# bash (~/.bashrc)
-eval "$(oh-my-posh init bash --config ~/.config/oh-my-posh/beachcomber.toml)"
+<Tabs groupId="shell">
+<TabItem value="zsh" label="zsh" default>
 
-# zsh (~/.zshrc)
+```zsh
+# ~/.zshrc
 eval "$(oh-my-posh init zsh --config ~/.config/oh-my-posh/beachcomber.toml)"
+```
 
-# fish (~/.config/fish/config.fish)
+</TabItem>
+<TabItem value="bash" label="bash">
+
+```bash
+# ~/.bashrc
+eval "$(oh-my-posh init bash --config ~/.config/oh-my-posh/beachcomber.toml)"
+```
+
+</TabItem>
+<TabItem value="fish" label="fish">
+
+```fish
+# ~/.config/fish/config.fish
 oh-my-posh init fish --config ~/.config/oh-my-posh/beachcomber.toml | source
 ```
+
+</TabItem>
+</Tabs>
 
 ## Troubleshooting
 
