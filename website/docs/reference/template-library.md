@@ -172,11 +172,6 @@ Applies SGR attributes 1, 2, 3, 4, and 7.
 Wraps `text` in an OSC 8 terminal hyperlink to `url`. Absent `text` returns `undefined`; absent `url` returns `text` unlinked; non-string `url` or control characters in `url` error.
 
   </Item>
-  <Item sig="_.spark(values, lo=none, hi=none)" client source provider>
-
-Renders a sparkline of block glyphs (`▁▂▃▄▅▆▇█`), one per number, scaled from `lo` to `hi` (defaulting to the data's min/max): `_.spark([1, 5, 3, 8])` → `'▁▅▃█'`. Out-of-range values clamp, `none` renders as a space, and equal bounds draw the middle glyph.
-
-  </Item>
   <Item sig="_.icon(name)" client source provider>
 
 Returns a single Nerd Fonts glyph by name without the `nf-` prefix: `_.icon('dev-git')`, `_.icon('fa-github')`, `_.icon('md-folder')`. Unknown names error with the bundled Nerd Fonts version.
@@ -195,6 +190,10 @@ Returns an uncoloured Nerd Fonts glyph for `path` (via nvim-web-devicons tables)
 - **Colours:** Named colours (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, plus `bright_*`), 256-colour indices (`0`–`255`), or 24-bit hex (`#rrggbb`). Bare `rrggbb`, `#rgb`, and `rgb()` error; `none` applies no colour.
 - **Colour depth:** `COLORTERM=truecolor|24bit` → 24-bit; `TERM` containing `256color` → 256-colour; otherwise 16-colour (deeper colours map to nearest supported).
 - **`NO_COLOR`:** When `NO_COLOR` is non-empty in the render environment, no styling item emits escape sequences (`_.hyperlink` and `_.bar` included).
+
+---
+
+## Widgets
 
 ### Progress bars (`_.bar`) \{#bars\}
 
@@ -225,6 +224,16 @@ Renders a styled row exactly `width` terminal columns wide, composed of **labels
        {'value': 0.16, 'colour': th.green, 'text': ' 4h12m'},
        empty=th.bar_empty, fill_fg=th.bar_dark_fg, text_fg=th.bar_label_fg, label_fg=th.bar_label_fg, bold=true) }}
 ```
+
+### Sparklines (`_.spark`)
+
+<ItemTable>
+  <Item sig="_.spark(values, lo=none, hi=none)" client source provider>
+
+Renders a sparkline of block glyphs (`▁▂▃▄▅▆▇█`), one per number, scaled from `lo` to `hi` (defaulting to the data's min/max): `_.spark([1, 5, 3, 8])` → `'▁▅▃█'`. Out-of-range values clamp, `none` renders as a space, and equal bounds draw the middle glyph.
+
+  </Item>
+</ItemTable>
 
 ---
 
