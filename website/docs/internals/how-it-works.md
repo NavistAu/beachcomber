@@ -6,13 +6,13 @@ sidebar_position: 4
 
 beachcomber is a single async daemon that:
 
-1. Serves queries from consumers (prompts, status bars, editors) via a Unix socket
-2. Watches filesystem directories using native FSEvents (macOS) or inotify (Linux)
-3. Executes providers when files change or poll timers fire — not on every query
-4. Caches results in a shared in-memory map (157ns reads)
-5. Returns cached data instantly to any number of concurrent readers
+1. Serves queries from consumers (prompts, status bars, editors) over a Unix socket.
+2. Watches filesystem directories using native FSEvents (macOS) or inotify (Linux).
+3. Executes providers when files change or poll timers fire, rather than on every query.
+4. Caches results in a shared in-memory map (157 ns reads).
+5. Returns cached data immediately to any number of concurrent readers.
 
-The daemon is socket-activated: it starts automatically when any client connects, and stays resident unless `[daemon] idle_shutdown` is set; when it is, the daemon exits after that long with no demand. Records the daemon seeds from config do not keep it up; data a client `put` does.
+The daemon is socket-activated: it starts automatically when a client connects and stays resident by default. If `[daemon] idle_shutdown` is set, the daemon exits after that duration with no demand. Records seeded from configuration do not keep the daemon alive, whereas data written by a client with `comb put` does.
 
 ```mermaid
 graph TB
@@ -29,10 +29,16 @@ graph TB
     USS --> Editors["neovim · lualine<br/>scripts · CI/automation"]
 ```
 
-**Providers are never re-executed on every query.** A git status is computed once when `.git` changes, then served from cache to every reader — whether that's one prompt or a hundred tmux panes. The filesystem watcher is registered once for all concurrent readers.
+**Providers are never re-executed on every query.** A git status is computed once when `.git` changes, then served from cache to every reader — whether that is one prompt or a hundred tmux panes. The filesystem watcher is registered once for all concurrent readers.
 
-**The directory you stand in is the default.** `comb g git.branch` without an explicit path addresses the current working directory, and an SDK session can set its directory once and send it with every request, making prompt integration natural.
+**The current directory is the default.** Running `comb get git.branch` without an explicit path queries your current working directory. An SDK session can also set its directory once and reuse it on every request, keeping prompt integration simple.
 
-**Provider/Source/Field model:** each provider (e.g., `git`) declares one or more sources (e.g., `refs`, `diff`, `status`), each with its own schedule and lifecycle. A field belongs to exactly one source. Lifecycle state is tracked per source instance at `(provider, path, source)`, so sibling sources decay independently.
+**Provider/Source/Field model.** Each provider (for example, `git`) declares one or more **Sources** (for example, `refs`, `diff`, `status`), each with its own refresh schedule and lifecycle. Every field belongs to exactly one Source. Lifecycle state is tracked per Source instance at `(provider, path, source)`, so sibling Sources decay independently.
 
-**Demand-driven lifecycle:** the daemon watches nothing until queried. Each `get` request signals demand on the source that owns the queried field, keeping that source warm automatically so resource usage scales with actual query patterns. When queries stop, source instances transition through an exponential-backoff decay sequence — Active → Decay (four steps by default) → Evicted — with each stage doubling the interval. A new query at any decay stage reinstates the source to Active immediately and re-registers its watches. A source watches its files only while it is Active, so an idle daemon holds no kernel watches; warm reads serve directly from memory by default, while `--fresh` synchronously checks a record's input files by `stat` before answering. There is no fixed grace period: a source stays Active for its poll interval times its poll count after the last read (a watch-only source uses the default 60 s × 12), and the number of decay steps is configurable data (`comb get git:cache.branch` shows it; `comb put '*:cache._.decay' 3` changes it).
+**Demand-driven lifecycle.** The daemon watches nothing until a client queries it:
+
+- **Demand tracking:** Every `get` request signals demand on the Source that owns the queried field, keeping it warm automatically so resource usage scales with actual queries.
+- **Active window:** There is no fixed grace period. Each Source stays `Active` for its poll interval multiplied by its poll count after the last read (a watch-only Source uses the default `60s × 12`, or 12 minutes).
+- **Exponential decay and eviction:** When queries stop, the Source instance steps through an exponential-backoff decay sequence (`Active` → `Decay` over four steps by default → `Evicted`), doubling the interval at each stage. A query during any decay stage immediately reinstates the instance to `Active` and re-registers its watches.
+- **Zero idle watches and `--fresh` checks:** A Source watches its files only while `Active`, so an idle daemon holds no kernel watches. Warm reads serve directly from memory by default, while `--fresh` (`-F`) synchronously checks the record's input files with `stat` before answering.
+- **Configurable decay depth:** The number of decay steps is stored as cache data. Inspect it with `comb get git:cache.branch` or change it with `comb put '*:cache._.decay' 3`.
