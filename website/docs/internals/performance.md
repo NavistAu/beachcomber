@@ -768,7 +768,7 @@ start (`comb --version`, 3.4 ms) is most of it, and loading and composing the co
 
 **Change:** a compiled config, reused while its files are unchanged, and `comb init <shell>`: a shell function that
 hands `get` and `eval` to one resolver per user, which answers with the binary's own code and output
-([Faster shell calls](../integrations/fast-shell.md)).
+([Faster shell calls](../integrations/shell/fast-shell.md)).
 
 `comb get git.branch` in this repository, the median per call of 20 runs of 500 calls in one shell, less an empty run of
 the same shell; 3 warm-up runs; `hyperfine -N`, load 4.5 to 6; the Apple M2 Max MacBook Pro of Round 5. Before is

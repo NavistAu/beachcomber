@@ -87,9 +87,9 @@ the statusline wrapper, then a heartbeat at a 1-second ttl that a watch hears ar
 ## Shows
 
 - comb as an application's state engine: independent writers and readers sharing one tree
-- [`comb io`](../reference/cli-commands.md#comb-io-put-key-get-key--p-path---global--f-format---force---wait-duration---ttl-duration---persist) with `{session_id}` placeholders and a renewed
+- [`comb io`](../reference/cli-commands.md#comb-io) with `{session_id}` placeholders and a renewed
   [`--ttl`](../custom-providers/data-you-push.md#values-that-expire)
 - Sources that [`watch()`](../concepts/keeping-a-source-current.md) another program's files, and a
   [Source call](../concepts/your-own-provider.md)
 - Client templates choosing the caller's session from `input` or the environment
-- [`comb watch`](../reference/cli-commands.md#comb-w-watch-key-path--p-path---global--f-format) consumers
+- [`comb watch`](../reference/cli-commands.md#comb-watch-w) consumers

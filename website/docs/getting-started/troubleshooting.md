@@ -85,7 +85,7 @@ Check your `~/.config/beachcomber/config.toml` if a provider you expect is missi
 
 On the first query for a provider, the daemon may not have a cached value yet and executes the provider inline. Subsequent queries return the cached value immediately.
 
-To eliminate this delay after a `cd`, install the [chpwd hook](../integrations/shell-helpers.md) — it pokes relevant providers in the background whenever you change directory, so the cache is warm by the time your prompt renders.
+To eliminate this delay after a `cd`, install the [chpwd hook](../integrations/shell/shell-helpers.md) — it pokes relevant providers in the background whenever you change directory, so the cache is warm by the time your prompt renders.
 
 ## Socket discovery
 

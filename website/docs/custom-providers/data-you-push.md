@@ -53,7 +53,7 @@ comb io 'claude_statusline.{session_id}' claude.statusline
 The blob is put at `claude_statusline.<its session_id>`, global, and then `claude.statusline` is read: an ordinary client
 template, which reads what was put as `comb.claude_statusline` and the blob itself as `input`
 (`{{ input.session_id }}`). `comb get claude.statusline --stdin 'claude_statusline.{session_id}'` is the same call. See
-[`comb io`](../reference/cli-commands.md#comb-io-put-key-get-key).
+[`comb io`](../reference/cli-commands.md#comb-io).
 
 ## Where a value applies
 

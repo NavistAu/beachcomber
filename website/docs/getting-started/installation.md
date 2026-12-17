@@ -10,6 +10,19 @@ sidebar_position: 1
 brew install navistau/tap/beachcomber
 ```
 
+## mise
+
+```sh
+mise use -g github:NavistAu/beachcomber
+```
+
+Or in `mise.toml`:
+
+```toml
+[tools]
+"github:NavistAu/beachcomber" = "latest"
+```
+
 ## npm
 
 ```sh
