@@ -5,34 +5,29 @@ title: Configuration Reference
 
 # Configuration Reference
 
-Every configuration key, table by table. comb needs no configuration to run. [Configuration](../concepts/configuration.md)
-explains how the pieces fit; [Custom Providers](../custom-providers/overview.md) shows how to use them.
+Complete reference for Beachcomber's TOML configuration files. Beachcomber works out of the box with no configuration; see [Configuration](../concepts/configuration.md) for a conceptual overview and [Custom Providers](../custom-providers/overview.md) for practical examples.
 
-Every duration below takes the one grammar in [CLI Commands: Durations](./cli-commands.md#durations) (`250ms`, `30s`,
-`1m30s`, a bare number of seconds; in TOML an integer is seconds too). Every error names its file and table, in the form
-`config(<file>): …`.
+**Conventions:**
+- **Durations** use the grammar in [CLI Commands: Durations](./cli-commands.md#durations) (`"250ms"`, `"30s"`, `"1m30s"`, or an integer number of seconds).
+- **Paths** must be non-empty. A leading `~/` expands to `$HOME`; `~user` is rejected.
+- **Strict schemas:** unknown keys or tables are reported as errors formatted as `config(<file>): ...`.
 
 ## Files and composition
 
-| File | Written by | Layer |
+| File | Managed by | Layer precedence |
 |---|---|---|
-| `~/.config/beachcomber/defaults/*.toml` | the daemon: the shipped providers, headed `# Managed by comb <version>` | lowest, in lexical order |
-| `~/.config/beachcomber/config.toml` | you; optional | over `defaults/` |
-| `~/.config/beachcomber/conf.d/*.toml` | you | over `config.toml`, in lexical order |
-| `~/.config/beachcomber/env` | you | not TOML: the [env file](#daemon) |
-| `.comb.toml` in a directory, and what it includes | a project | over all of the above, for its directory and below: [project files](#project-files-combtoml) |
+| `~/.config/beachcomber/defaults/*.toml` | Daemon (shipped providers, headed `# Managed by comb <version>`) | Lowest (lexical order) |
+| `~/.config/beachcomber/config.toml` | You (optional) | Overrides `defaults/` |
+| `~/.config/beachcomber/conf.d/*.toml` | You (optional) | Overrides `config.toml` (lexical order) |
+| `~/.config/beachcomber/env` | You (optional) | Plain `KEY=VALUE` [env file](#daemon) (not TOML) |
+| `.comb.toml` (and its `include` files) | Project directory | Overrides all of the above for its directory and subdirectories ([Project files](#project-files-combtoml)) |
 
-`~/.config/beachcomber` is `$XDG_CONFIG_HOME/beachcomber`; `$XDG_CONFIG_DIRS` is not read.
+`~/.config/beachcomber` resolves to `$XDG_CONFIG_HOME/beachcomber` (`$XDG_CONFIG_DIRS` is not read).
 
-- Each file is deep-merged onto the ones before it: tables merge key by key, and a scalar or array from a later file
-  replaces the earlier one whole.
-- A file that is not valid TOML is an error, never skipped silently: the daemon runs without that file
-  ([Errors](#errors)) and `comb check config` fails.
-- The daemon rewrites a `defaults/` file when its version changes; set the key in your own file rather than editing it.
-  A file in `defaults/` that comb did not write is a warning in `comb check config`. A `defaults/` directory the daemon
-  cannot write is a refusal to start.
-- `comb check config --origins [KEY]` shows each key in force, the file that set it, and each file it overrode
-  (`shadowed`).
+- **Deep merge:** each file merges onto earlier files key by key. Scalars and arrays from a later file replace earlier values completely.
+- **Invalid TOML is never silently skipped:** the daemon logs an error, skips that file ([Errors](#errors)), and `comb check config` exits non-zero.
+- **Do not edit `defaults/`:** the daemon overwrites `defaults/` whenever its version changes. Override values in `config.toml` or `conf.d/` instead. Unmanaged files in `defaults/` produce a warning in `comb check config`; an unwritable `defaults/` directory prevents the daemon from starting.
+- **Inspecting precedence:** run `comb check config --origins [KEY]` to see which file sets each key and which files it shadowed.
 
 ```
 ~/.config/beachcomber/
@@ -47,36 +42,25 @@ Every duration below takes the one grammar in [CLI Commands: Durations](./cli-co
 
 ### Errors
 
-A configuration error costs what it breaks. Each error names a unit, and the daemon starts, or reloads, without that
-unit and with the rest:
+Configuration errors are isolated to the smallest broken unit. The daemon starts or reloads without the broken unit while keeping everything else running:
 
-| An error in | Takes out |
+| Error location | Isolated unit |
 |---|---|
-| a file that cannot be read, is not TOML, or cannot be migrated | that file |
-| a Source, `[daemon.providers.<p>.sources.<s>]`, anything in it | that Source (its `_` prototype is a Source too: the Sources that inherit from it lose what it gave them) |
-| a client template leaf, `[client.providers.<p>] template.<leaf>` | that leaf; its siblings are seeded |
-| a macro library, a var, a provider's `template`, `result` or `return` line, its `enabled` or `cache` | that one |
-| a bare `[daemon]` key | that key: its default applies (`watchdog_interval` and `watchdog_threshold` go together: the watchdog is off) |
-| any other key or table an error names | that key or table, in the file the error names |
-| a file, naming nothing smaller in it | that file (on a reload, the file keeps its last content) |
+| Unreadable file, invalid TOML, or failed migration | That file |
+| Any error in `[daemon.providers.<p>.sources.<s>]` | That Source (if `sources._` fails, Sources inheriting from it lose those defaults) |
+| A client template leaf (`[client.providers.<p>] template.<leaf>`) | That leaf (sibling leaves still load) |
+| A macro library, `var`, provider `template`/`result`/`return` line, `enabled`, or `cache` | That single item |
+| A top-level `[daemon]` key | That key (falls back to its default; `watchdog_interval` and `watchdog_threshold` disable the watchdog together) |
+| Any other named key or table | That key or table in the offending file |
+| File-level error with no smaller unit | That file (during a reload, the file's previous valid content is retained) |
 
-What reads an excised unit is not excised with it: a template reading `comb.<p>` of an excised Source reads it absent, a
-`sources.<s>()` call of one fails where it is made, and an import of an excised library fails at render, as each would
-for something never configured.
+Consumers of an excised unit are not excised with it: a template reading `comb.<p>` sees an absent value, a `sources.<s>()` call fails at render time, and importing an excised macro library fails at render time.
 
-- The daemon logs each error with what it cost, `… (excised: the template scanline.cache_hit)`.
-- `comb check config` fails (exit 2), naming every error and what it costs.
-- `comb get -v` of a key an error took out says so beside the read (`[error] config: … (excised: …)`), and of one a
-  reload kept, that its file no longer says it (`[warn] config: … (kept: …)`); a plain `get` is the miss it would be
-  anyway.
-- `comb status` warns when the running configuration has errors, and how many units it runs without.
-- A `put` of a template or library is checked as configuration is and refused: a put is one command, answered.
-- Two errors stop the daemon starting: one that names no file, which cannot be excised, and a `[daemon] socket_path`
-  it cannot use. Clients read the socket from the files
-  themselves, so a daemon on the default socket in its place would serve where they do not look, or take another
-  daemon's socket.
+- **Diagnostics:** the daemon logs each error with what was excised (`... (excised: the template prompt.git)`). `comb status` shows a warning count, `comb get -v` annotates affected reads (`[error] config: ...`), and `comb check config` exits `2` listing every `FAIL` and `WARN`.
+- **Puts:** `comb put` validates templates and macro libraries using the same rules and rejects invalid input immediately.
+- **Fatal startup errors:** only two errors prevent startup — an error with no associated file (cannot be excised) and an unusable `[daemon] socket_path` (since clients read `socket_path` from config, falling back to a different socket would leave clients and daemon disconnected).
 
-The daemon at startup, a reload, and `comb check config` check the same rules and report every mistake at once, each naming its file and table (`WARN` items load normally; `FAIL` items excise or keep their unit as above):
+Example `comb check config` output (`WARN` items still load; `FAIL` items excise or retain their previous unit):
 
 ```
   [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): [daemon.providers.p.sources.s] return: failback(): takes the interval first, as a string like '1s', then the count: failback('1s', 3)
@@ -89,26 +73,24 @@ The daemon at startup, a reload, and `comb check config` check the same rules an
 
 ### Reloading
 
-The daemon watches every file above except `env`. An edit takes effect at once, less what its errors name: a unit that
-breaks keeps the definition it had (from the same file, at the same place), a file that stops parsing keeps the content
-it had, and a unit with none to keep (new, or already broken) is excised. A fixed unit comes back on the edit that fixes
-it. An edit to a `socket_path` the daemon could not use is ignored, logged, and the previous configuration keeps
-serving.
+The daemon watches all TOML config files (everything except `env`) and applies edits automatically:
 
-| An edit to | Takes effect by |
+- If an edit breaks an existing unit or file, the previous valid definition stays active until you fix it.
+- If a new unit is broken, it is excised until fixed.
+- An invalid `socket_path` edit is logged and ignored while the existing daemon keeps serving.
+
+| Edited section | How it takes effect |
 |---|---|
-| anything under `[daemon.providers]` or `[client.providers]` | reloading in place, within seconds; puts are untouched |
-| `[daemon.stats]` `slow_ms` and `history`, and a Source's `stats` `slow_ms` and `history` | reloading in place, as `[daemon.providers]` |
-| a bare `[daemon]` key, `[daemon.http]`, `[daemon.plugin]`, `[daemon.persist]`, `[daemon.secrets]`, or `[daemon.stats]` `store` and retention keys | the daemon exiting; the next read starts one on the new settings. Ephemeral puts and the cache are lost; `:persist` entries reload from `[daemon.persist]` |
-| the env file | `comb kill`; the next read starts a daemon that loads it |
+| `[daemon.providers.*]` or `[client.providers.*]` | Hot-reloaded in place within seconds; existing `put` values stay intact |
+| `[daemon.stats]` `slow_ms`/`history` (or Source `stats`) | Hot-reloaded in place |
+| Top-level `[daemon]` keys, `[daemon.http]`, `[daemon.plugin]`, `[daemon.persist]`, `[daemon.secrets]`, or `[daemon.stats]` `store`/retention | Daemon exits cleanly; the next read socket-activates a new daemon with the updated settings (ephemeral puts and RAM cache reset; `:persist` entries reload from SQLite) |
+| `env` file | Run `comb kill`; the next read starts a new daemon that loads the updated `env` file |
 
-On an in-place reload, a Source whose `root`, `data` or `result` changed is evicted and runs on its next read; one whose
-schedule changed keeps its records and takes the new schedule; every other Source is untouched. Plugin libraries stay
-loaded.
+During a hot reload, any Source whose `root`, `data`, or `result` changed is evicted and re-runs on the next read; a Source whose schedule changed keeps its cached values and adopts the new schedule; untouched Sources and loaded plugin libraries stay as-is.
 
 ### Schema and migration
 
-A file says which config format it is written in with a `schema` table, as dotted keys before its first table header:
+Each TOML file can declare its config schema version using dotted keys before the first table header:
 
 ```toml
 schema.version = 2
@@ -119,57 +101,43 @@ schema.migrate = false
 
 | Key | Default | Meaning |
 |---|---|---|
-| `schema.version` | `1` | the config format the file is written in: an integer counting format changes, not comb's version |
-| `schema.migrate` | `true` | whether comb migrates the file when it is behind. Set in `config.toml`, the default for every `conf.d/` file; a file's own wins |
+| `schema.version` | `1` | Config format version (integer tracking syntax migrations, independent of Beachcomber's release version) |
+| `schema.migrate` | `true` | Automatically migrate outdated files in place. Setting this in `config.toml` sets the default for `conf.d/` files; a file's own setting overrides it |
 
-`schema` is about its file: it does not compose and is not a root.
+`schema` applies only to its own file and does not merge across files.
 
-- When the daemon loads a file whose `schema.version` is behind its own and migration is on for it,
-  it migrates it: under a lock in `$XDG_STATE_HOME/beachcomber/`, rewritten in place with comments and formatting kept,
-  `schema.version` stamped, the original kept as `<file>.bak`, and a line in the daemon log. A symlink is written
-  through to its target. A client (`comb get`, `put`, `status`, ...) never writes config: it reads a file behind as if it
-  were migrated, and leaves it for the daemon (which migrates on start and when it reloads a changed file) or
-  `comb migrate`.
-- A file behind with migration off, or that cannot be written, is left as it is and is a load error naming its schema,
-  comb's and `comb migrate`.
-- A file found behind again after comb migrated it (a dotfiles manager restored it) is migrated again with a warning:
-  update its source.
-- A `schema.version` newer than comb's is a load error: the file was written for a newer comb.
-- `comb migrate [FILE…] [--dry-run]` migrates by hand and prints a diff of each file.
-- `defaults/` files are comb's own and are not migrated.
+- **Automatic migration:** when the daemon loads an older schema with `schema.migrate = true`, it rewrites the file in place (preserving comments/formatting, backing up the original to `<file>.bak`, and following symlinks) under a lock in `$XDG_STATE_HOME/beachcomber/`. Clients (`comb get`, `put`, `status`) never modify config files — they interpret older files in memory and leave migration to the daemon or `comb migrate`.
+- **Manual migration:** run `comb migrate [FILE...] [--dry-run]` to preview and apply migrations explicitly.
+- **Errors & warnings:** an older file with `schema.migrate = false` (or unwritable) fails to load; a file with a `schema.version` newer than the installed `comb` fails to load; if a dotfiles manager reverts a migrated file back to an older schema, the daemon migrates it again with a warning. `defaults/` files are managed by the daemon and never migrated.
 
-| schema | comb | what changed |
+| Schema | Beachcomber version | Change |
 |---|---|---|
-| 1 | before 0.11.0 | — |
-| 2 | 0.11.0 | comb's functions are called through `_`: each call in a template string is rewritten (`lup(...)` to `_.lup(...)`, `log.warn(...)` to `_.log.warn(...)`), filters and everything else in the file left as they are. Stored `:template` and `:macro` puts are rewritten when the daemon reads them back |
+| `1` | `< 0.11.0` | Initial format |
+| `2` | `0.11.0` | Beachcomber template functions moved under `_` (`lup(...)` → `_.lup(...)`, `log.warn(...)` → `_.log.warn(...)`). Stored `:template` and `:macro` puts are migrated automatically on load |
 
 ## Roots
 
-A file has two top-level tables (and its [`schema`](#schema-and-migration)). Anything else at the top level is an error.
+Top-level TOML files support two root tables (plus optional `schema.*` keys):
 
-| Table | Holds |
+| Table | Purpose |
 |---|---|
-| `[daemon]` | the daemon's settings, `[daemon.plugin]` and `[daemon.providers]` |
-| `[client]` | `[client.providers]`: what clients render (templates, macros) |
+| `[daemon]` | Daemon settings, `[daemon.limits]`, `[daemon.http]`, `[daemon.persist]`, `[daemon.stats]`, `[daemon.secrets]`, `[daemon.plugin]`, and `[daemon.providers]` |
+| `[client]` | `[client.providers]` — client-rendered templates, `var` expressions, and macro libraries |
 
-`[providers]`, `[lifecycle]`, `[failback]` and `[tree]` are errors that say where their contents moved.
+Any other top-level table is a config error.
 
 ## `[daemon]`
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `socket_path` | path | `$BEACHCOMBER_SOCKET`, else `/tmp/beachcomber-<uid>/sock` | The Unix socket. The CLI's `--socket` beats it |
-| `log_level` | `off` `error` `warn` `info` `debug` `trace` | `info` | Log level. Logs go to `$XDG_STATE_HOME/beachcomber/daemon.log` |
-| `timeout` | duration, ≥ 1ms | `10s` | How long one run of a Source may take, for every Source whose `return` has no `timeout(...)` |
-| `budget` | duration, ≥ 1ms | `50ms` | How long a read of an out-of-date record waits for its Source's run before answering with what is stored, for every Source whose `return` has no `budget(...)` |
-| `env_file` | path | `env` beside `config.toml` | `KEY=VALUE` lines loaded into the daemon's environment at startup; blanks and `#` comments skipped, one pair of quotes stripped |
-| `idle_shutdown` | duration, whole seconds, ≥ 1s | unset: stay resident | How long with no client before the daemon exits; the next client starts a new one |
-| `watchdog_interval` | duration, whole seconds, ≥ 1s | unset: no watchdog | How often the watchdog checks the scheduler's heartbeat |
-| `watchdog_threshold` | duration, whole seconds | 3 × `watchdog_interval` | How stale the heartbeat may get before the daemon exits for its supervisor to restart. Needs an interval and may not be below it |
-
-A path may start `~/` (`~user` is an error) and may not be empty. Any other key is an error. Removed keys name their
-replacement: `provider_timeout_secs` is `timeout`, `idle_shutdown_secs` is `idle_shutdown`, the `[daemon.budget]` table
-is `budget`.
+| `socket_path` | path | `$BEACHCOMBER_SOCKET`, else `/tmp/beachcomber-<uid>/sock` | Unix socket path (overridden by CLI `--socket`) |
+| `log_level` | `off` `error` `warn` `info` `debug` `trace` | `info` | Daemon log level (writes to `$XDG_STATE_HOME/beachcomber/daemon.log`) |
+| `timeout` | duration, ≥ 1ms | `10s` | Default execution timeout for Sources without a `timeout(...)` decorator |
+| `budget` | duration, ≥ 1ms | `50ms` | Default wait budget when reading a stale record before returning the cached value |
+| `env_file` | path | `env` beside `config.toml` | `KEY=VALUE` file loaded into the daemon's environment at startup (ignores blanks/`#` comments; strips one pair of quotes) |
+| `idle_shutdown` | duration, whole seconds, ≥ 1s | unset (stay resident) | Idle duration with no client activity before the daemon exits |
+| `watchdog_interval` | duration, whole seconds, ≥ 1s | unset (disabled) | How often the watchdog checks the scheduler's heartbeat |
+| `watchdog_threshold` | duration, whole seconds | `3 × watchdog_interval` | Maximum heartbeat staleness before the daemon exits for restart (requires `watchdog_interval` and must be ≥ it) |
 
 ```toml
 [daemon]
@@ -205,8 +173,8 @@ Default per-host pacing applied to outbound `_.url()` requests so Sources loopin
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `rate` | rate string (`"2/s"`, `"30/m"`, `"60/h"`) or duration (`"250ms"`, `"1s"`) | unset (`0s`: no pacing) | Minimum interval between requests to the same `host[:port]`. Rates accept a positive finite number per `/s`, `/m`, or `/h` |
-| `jitter` | duration string (`"100ms"`, `"1s"`) | unset (`0s`: no jitter) | Maximum random jitter (`0..=jitter`) added to each scheduled per-host request slot |
+| `rate` | rate string (`"2/s"`, `"30/m"`, `"60/h"`) or duration (`"250ms"`, `"1s"`) | unset (`0s`: no pacing) | Minimum interval between requests to the same `host[:port]` |
+| `jitter` | duration (`"100ms"`, `"1s"`) | unset (`0s`: no jitter) | Maximum random jitter (`0..=jitter`) added to each scheduled request slot |
 
 ```toml
 [daemon.http]
@@ -214,32 +182,31 @@ rate = "2/s"
 jitter = "100ms"
 ```
 
-- Individual `_.url(..., rate=..., jitter=...)` calls override these defaults when set (passing `rate='0s'` or `jitter='0ms'` disables the corresponding default for that call).
+- Individual `_.url(..., rate=..., jitter=...)` calls override these defaults (`rate='0s'` or `jitter='0ms'` disables pacing/jitter for that call).
 - Pacing is tracked per lowercased `host[:port]`, so requests to different hosts do not block each other.
-- Project files: a `.comb.toml` cannot set `[daemon.http]` (ignored with a warning).
+- Project `.comb.toml` files cannot set `[daemon.http]` (ignored with a warning).
 
 ## `[daemon.persist]` and `[daemon.persist.stores.<name>]`
 
-Persistence is backed exclusively by **bundled SQLite** (`rusqlite`, WAL mode, zero external runtime dependencies). On first startup, any legacy `~/.cache/beachcomber/puts.json` (or early-0.12 `persisted_puts` table) is automatically migrated into the `records` table of `persist.db`.
+Persistence uses **bundled SQLite** (`rusqlite`, WAL mode, no external runtime dependencies).
 
-Top-level `[daemon.persist]` sets optional defaults inherited by `default` and custom stores (the built-in `history` store has its own independent defaults below and does not inherit top-level `[daemon.persist]`):
+Top-level `[daemon.persist]` sets optional defaults inherited by `default` and custom stores (the built-in `history` store has its own independent defaults):
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `path` | path (`~/` expanded) | `$XDG_CACHE_HOME/beachcomber/persist.db` | Optional path override for the `default` store |
-| `default_store` | string | `"default"` | Store targeted by `comb persist` and `\| persist()` when no store name is given |
-| `max_rows` | integer (`0` = unlimited) | unset (`default`/custom stores default to `1`) | Optional per-`(key, path, layer)` row cap override for `default` and custom stores |
-| `max_age` | duration (`ms`/`s`/`m`/`h`/`d`/`w`/`y`) or `"unlimited"` | unset (`default`/custom stores default to `"unlimited"`) | Optional age retention override for `default` and custom stores |
-| `dedupe` | bool | unset (`default`/custom stores default to `false`) | Optional deduplication override for `default` and custom stores |
+| `path` | path | `$XDG_CACHE_HOME/beachcomber/persist.db` | Optional path override for the `default` store |
+| `default_store` | string | `"default"` | Store used by `comb persist` and `\| persist()` when no store name is given |
+| `max_rows` | integer (`0` = unlimited) | unset (`default`/custom stores default to `1`) | Optional per-`(key, path, layer)` row cap |
+| `max_age` | duration (`ms`/`s`/`m`/`h`/`d`/`w`/`y`) or `"unlimited"` | unset (`default`/custom stores default to `"unlimited"`) | Optional age retention cap |
+| `dedupe` | bool | unset (`default`/custom stores default to `false`) | Skip writing consecutive identical values |
 
-Named stores live under `[daemon.persist.stores.<name>]` and each accept `path`, `max_rows`, `max_age`, and `dedupe`. Three built-in stores are always defined unless overridden:
+Named stores live under `[daemon.persist.stores.<name>]` and accept `path`, `max_rows`, `max_age`, and `dedupe`. Three built-in stores are defined automatically:
 
-- **`default`** (`<cache_dir>/persist.db`, `max_rows = 1`, `max_age = "unlimited"`, `dedupe = false`): single-value KV store backing `comb persist` (unless `--store` is set) and warm-start `\| persist()`.
-- **`history`** (`<cache_dir>/history.db`, `max_rows = 1000`, `max_age = "7d"`, `dedupe = true`): rolling append store with its own independent defaults, used by shipped history-enabled Sources (such as `battery`) and available to any Source, memoised template, or `comb persist --store history`.
+- **`default`** (`<cache_dir>/persist.db`, `max_rows = 1`, `max_age = "unlimited"`, `dedupe = false`): single-value KV store backing `comb persist` and warm-start `| persist()`.
+- **`history`** (`<cache_dir>/history.db`, `max_rows = 1000`, `max_age = "7d"`, `dedupe = true`): rolling append store used by history-enabled Sources (such as `battery`) and `comb persist --store history`.
+- **`stats`** (`<cache_dir>/stats.db`, `max_rows = 2000`, `max_age = "7d"`, `dedupe = false`): separate database for [`[daemon.stats]`](#daemonstats) run timings so stats writes do not contend with `history`.
 
-- **`stats`** (`<cache_dir>/stats.db`, `max_rows = 2000`, `max_age = "7d"`, `dedupe = false`): the run times [`[daemon.stats]`](#daemonstats) keeps as history. It has its own file, so these writes do not contend with `history`; naming another store in `[daemon.stats] store` shares that store's database, by choice.
-
-Retention enforces both `max_rows` (when `> 0`) and `max_age` (when not `"unlimited"`), while **always preserving the single latest non-deleted row** per `(layer, key, path, source_name)` past `max_age` (unless expired by an explicit `--ttl`), so `:comb:source:persist` is never wiped for infrequently changing Sources.
+Retention enforces both `max_rows` (`> 0`) and `max_age` (when not `"unlimited"`), while **always preserving the latest non-deleted row** per `(layer, key, path, source_name)` past `max_age` (unless expired by an explicit `--ttl`), so `:comb:source:persist` is never wiped for infrequently changing Sources.
 
 ```toml
 [daemon.persist]
@@ -256,47 +223,47 @@ max_age = "7d"
 dedupe = true
 ```
 
-Sources opt into persistence either per-field with `\| persist(store?, max_rows?, max_age?, dedupe?)` on `result.<field>`, or at the Source level via `persist = true | "<store>"` (or a `[daemon.providers.<p>.sources.<s>.persist]` table supporting `store`, `max_rows`, `max_age`, `dedupe`, `fields`, and `exclude`). Setting `persist = false` disables inherited persistence from `sources._`. Untrusted `.comb.toml` files cannot write to persist stores or call `_.sql("store:<name>", ...)`.
+Sources opt into persistence either per-field with `| persist(store?, max_rows?, max_age?, dedupe?)` on `result.<field>`, or at the Source level via `persist = true | "<store>"` (or a `[daemon.providers.<p>.sources.<s>.persist]` table accepting `store`, `max_rows`, `max_age`, `dedupe`, `fields`, and `exclude`). Setting `persist = false` disables persistence inherited from `sources._`. Untrusted `.comb.toml` files cannot write to persist stores or call `_.sql("store:<name>", ...)`.
 
 ## `[daemon.stats]`
 
-Run statistics: every Source run is timed into the [`:stats` facet](../concepts/facets.md#how-long-it-took-stats), a run longer than `slow_ms` logs one `WARN`, and, with `history` on, each run's time is kept as history.
+Every Source run is timed into the [`:stats` facet](../concepts/facets.md#how-long-it-took-stats). Runs exceeding `slow_ms` log a `WARN`, and when `history = true`, timings are recorded as time-series history.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `slow_ms` | duration string (`"500ms"`, `"1s"`) | `"1s"` | A run strictly longer than this counts as slow. A bare integer is refused; `"0s"` makes every run slow |
-| `history` | bool | `false` | Keep every run's time as history (`:comb:source:stats:history`). Off by default: the writer thread's SQLite work measurably slows a saturated run loop |
-| `store` | store name | `"stats"` | The [persist store](#daemonpersist-and-daemonpersiststoresname) the history is written to |
-| `max_rows`, `max_age`, `dedupe` | as a store's | the store's | Retention for stats samples, over the store's own |
+| `slow_ms` | duration string (`"500ms"`, `"1s"`) | `"1s"` | Runs strictly longer than this count as slow (bare integers are refused; `"0s"` flags every run) |
+| `history` | bool | `false` | Record every run's duration to `:comb:source:stats:history` (off by default to avoid SQLite overhead on saturated loops) |
+| `store` | store name | `"stats"` | Target [persist store](#daemonpersist-and-daemonpersiststoresname) for stats history |
+| `max_rows`, `max_age`, `dedupe` | same as store | store's defaults | Retention overrides for stats samples |
 
 ```toml
 [daemon.stats]
 slow_ms = "1s"
-history = true      # off by default
+history = true
 store = "stats"
 max_age = "3d"
 
 [daemon.providers.heavy.sources.main.stats]
-slow_ms = "5s"      # this Source is known to be slow
-max_rows = 50000    # and is being watched, so keep more of it
+slow_ms = "5s"
+max_rows = 50000
 max_age = "30d"
 ```
 
-- A Source overrides any key with a `stats` table of its own. Each key resolves on its own (unlike `persist`, whose nearest table wins whole): the Source's `stats`, over its provider's `sources._`, over `[daemon.providers._.sources._]`, over `[daemon.stats]`, over the store's defaults. A memo has no Source and uses `[daemon.stats]` alone.
-- `slow_ms` and `history` apply on a reload; `store` and the retention keys need a restart, as the stores they name do. A reload that changes `slow_ms` does not recount `slow`.
-- A slow run writes one `WARN` at the Source's origin, `Source 'p.s' took 6.1s (slow_ms 1s)`, through the repeating log: a Source that is always slow logs once and then counts (`(repeated 40 times)`).
-- Nothing on the run or read path touches SQLite. Samples queue in memory (up to 4096) and a writer thread flushes them every 5 s or 256 samples, in one transaction per store, and once more at shutdown. A full queue drops its oldest samples; drops and failed writes count in `stats_dropped` (`comb check daemon`).
-- Project files: a `.comb.toml` cannot set `[daemon.stats]` (ignored with a warning). A project Source's `stats` table takes `slow_ms` and `history` only (`store` and retention keys are refused with a warning), and its history is written only once the file is trusted.
+- **Inheritance:** each key in a Source's `stats` table resolves independently (`Source` → `<p>.sources._` → `_.sources._` → `[daemon.stats]` → store defaults). Client memos use `[daemon.stats]` directly.
+- **Reloading:** `slow_ms` and `history` hot-reload (changing `slow_ms` does not retroactively recount past runs); `store` and retention keys require a daemon restart.
+- **Logging:** slow runs log once per Source (`Source 'p.s' took 6.1s (slow_ms 1s)`) and deduplicate repeated slow runs (`(repeated 40 times)`).
+- **Async flushing:** nothing on the read or run path touches SQLite. Samples buffer in memory (up to 4096) and flush every 5 s or 256 samples (plus on shutdown). Overflows and write errors increment `stats_dropped` (`comb check daemon`).
+- **Project files:** `.comb.toml` cannot set `[daemon.stats]`. A project Source's `stats` table accepts `slow_ms` and `history` only (other keys warn), and writes history only when the file is trusted.
 
 ## `[daemon.secrets]`
 
-Scoped secrets resolution for `_.secret(name)` in daemon Sources. Secrets are scoped to `(provider, source)` with fallback to provider-wide `(provider, *)`, cached in memory only, refused from leaking into Source outputs, and redacted (`[REDACTED]`) from errors and logs.
+Scoped secret resolution for `_.secret(name)` in daemon Sources. Secrets are scoped to `(provider, source)` with fallback to `(provider, *)`, cached in memory only, prevented from leaking into Source outputs, and redacted as `[REDACTED]` in errors and logs.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `env_prefix` | string | `"COMB_SECRET_"` | Prefix for `env` (harvested & scrubbed from `std::env` at daemon startup) and `file` backends |
-| `file` | path (`~/` expanded) | unset | Path to a `0600`-checked `KEY=VALUE` secrets file (refused if group/world-readable) |
-| `shuhi_sets` | table (`provider` or `provider.source` → set) | `{}` | Map providers or Sources to named `shuhi` sets |
+| `env_prefix` | string | `"COMB_SECRET_"` | Prefix for `env` (harvested and scrubbed from `std::env` at startup) and `file` backends |
+| `file` | path | unset | Path to a `0600`-permissioned `KEY=VALUE` secrets file (refused if group/world-readable) |
+| `shuhi_sets` | table (`provider` or `provider.source` → set) | `{}` | Maps providers or Sources to named `shuhi` secret sets |
 | `cmd` | list of strings (argv) | unset | Escape-hatch command invoked with provider/source/name; reads secret from stdout |
 | `ttl_secs` | integer (seconds) | `300` | In-memory secret cache TTL |
 
@@ -312,61 +279,47 @@ shuhi_sets = { mydb = "mydb" }
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `path` | list of directories, each absolute or `~/` | `["<config dir>/plugins"]` | Where `_.plugin(name, …)` looks for `lib<name>.dylib` or `lib<name>.so`, in order. A later file's list replaces the earlier one |
+| `path` | list of directories (absolute or `~/`) | `["<config dir>/plugins"]` | Search order for `lib<name>.dylib` / `lib<name>.so` when calling `_.plugin(name, ...)`. A later config file replaces the entire list |
 
 ```toml
 [daemon.plugin]
 path = ["~/.local/lib/beachcomber", "/opt/beachcomber/plugins"]
 ```
 
-See [Shared-library plugins](../custom-providers/plugins.md). A library loads only when its exact content is trusted
-(`comb trust <library>`), wherever it is found: see [Project files and trust](../concepts/trust.md#plugin-libraries).
+See [Shared-library plugins](../custom-providers/plugins.md). Every plugin library must be approved by SHA-256 with `comb trust <library>` before it can load ([Plugin libraries](../concepts/trust.md#plugin-libraries)).
 
 ## Project files: `.comb.toml`
 
-A `.comb.toml` is configuration from a project, for its directory and below. The daemon finds every one from the
-directory a read asks about up to `$HOME` (`_.lup('.comb.toml', all=true)`, files only), outer first, each a layer at
-its own directory: a read takes a leaf from the nearest layer that sets it, then the user's files above. See [Project
-files and trust](../concepts/trust.md).
+A `.comb.toml` file configures Beachcomber for its directory and subdirectories. On each read, the daemon walks upward to `$HOME` (`_.lup('.comb.toml', all=true)`, files only) and layers them outer-to-inner; the nearest layer that defines a leaf wins over outer project files and your global config. See [Project files and trust](../concepts/trust.md).
 
-| Key | Applies | |
+| Key / Table | Allowed in `.comb.toml`? | Behaviour |
 |---|---|---|
-| `include` | top level of `.comb.toml` only | a list of paths or globs, relative to its directory, `~` expanded; each match read after it in name order, a later one winning. Each is part of what `comb trust` approves |
-| `[client.providers.<p>]` | yes | templates, vars and macros, as in your own config |
-| `[daemon.providers.<p>] template` | yes | the provider's `template` line, rendered over the file's own `[client]` tree |
-| `[daemon.providers.<p>.sources.<s>]` | yes, at its directory and below | a Source, or a change to one of yours, as in your own config (a Source's `enabled` excepted). Rooted at the file's directory or below it: no `root` line is one instance there, a `root` above it is the file's directory |
-| any other key of `[daemon.providers.<p>]` (`result`, `return`, `enabled`, `cache`) | no, with a warning | they shape every read of the provider: set them in your own config |
-| any other `[daemon]` key, `[daemon.plugin]`, anything else | no, with a warning | what changes comb everywhere is yours to set |
+| `include` | Top level only | List of relative paths or globs (`~/` expanded) loaded after `.comb.toml` in lexical order (later wins). Included files are covered by `comb trust` |
+| `[client.providers.<p>]` | Yes | Templates, `var` expressions, and macro libraries |
+| `[daemon.providers.<p>] template` | Yes | Provider `template` line rendered over the file's `[client]` tree |
+| `[daemon.providers.<p>.sources.<s>]` | Yes (scoped to directory and below) | Defines or overrides a Source (except `enabled`). If `root` is omitted or resolves above `.comb.toml`, it is clamped to the `.comb.toml` directory |
+| Other `[daemon.providers.<p>]` keys (`result`, `return`, `enabled`, `cache`) | Ignored (warning) | Global provider shaping must be set in your own config |
+| `[daemon]`, `[daemon.plugin]`, `[daemon.http]`, `[daemon.stats]`, etc. | Ignored (warning) | Global daemon settings must be set in your own config |
 
-- **Trust.** A file and its includes are approved together, by SHA-256, with `comb trust`. Until then, and after any
-  edit, its read-only parts apply and its acting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, a `listening` probe
-  of another host) fail with `exec() is off: <file> is not trusted`, in a template and in a
-  Source alike; a cached leaf, and a Source's last good value, stand.
-- **Kept current.** The directories of a file and its includes are watched: an edit reloads the layer and a removed
-  file drops it, so a `comb watch` stream sees either. Each read beneath a file also checks it (one `stat` per file it
-  is made of), because a watch's event can land after the read that follows an edit. A new file is found by the next
-  read beneath it, from the stamps the read's own path resolution takes. A Source the file changes runs again at its
-  instances beneath the file (keeping its value until it does); one only the file defined goes with it. A file no
-  read has reached for 30 minutes is let go, its records and its watch with it.
-- **Warnings** (an ignored key, an include matching nothing, a template that does not compile, the file untrusted)
-  are lines of `comb get -v` at any directory beneath it, and lines of the daemon's log.
+- **Trust:** `.comb.toml` and its `include` files are approved together by SHA-256 via `comb trust`. Until approved (or after any edit), read-only expressions still work, while side-effecting calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, remote `listening`) fail with `exec() is off: <file> is not trusted` (existing cached values stay intact).
+- **Live updates:** the daemon watches `.comb.toml` directories and re-stats on reads so edits and deletions take effect immediately (including in `comb watch`). Sources modified by `.comb.toml` re-run for subdirectories beneath it. Unused project layers are unloaded after 30 minutes without reads.
+- **Warnings:** ignored keys, unmatched `include` globs, compile errors, and untrusted status appear in `comb get -v` and the daemon log.
 
 ## `[daemon.providers.<p>]`
 
-One table per provider. `<p>` names a provider, or is `_`, the **abstract provider** whose lines every provider without
-its own takes.
+One table per provider. Use `_` as `<p>` to configure the **abstract provider** whose defaults apply to any provider that does not override them.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `sources.<s>` | table | none | A Source ([below](#daemonproviderspsourcess)) |
-| `enabled` | bool, or a table of `template` and `poll` | `true` | `false` switches the provider off; `enabled.template` switches it by a polled check ([below](#enabled)). Not on `_` |
-| `enabled.poll` | duration, whole seconds, ≥ 1s | `30s` (from `_`) | How often `enabled.template` is rendered. On `_`, every provider's |
-| `template` | jinja line | from `_` | Builds the provider's `:template` facet from `[client]` |
-| `result` | jinja line | from `_` | What the provider holds at a directory, from its Sources |
-| `return` | jinja line | from `_` | What a read of the provider answers |
-| `cache._.decay` | integer, 1 to 16 | 4 (from `_`) | Backoff steps an unread entry takes before eviction. Seeded as `<p>:cache._.decay`; on `_`, every provider's |
+| `sources.<s>` | table | none | A background [Source](#daemonproviderspsourcess) |
+| `enabled` | bool, or table (`template`, `poll`) | `true` | `false` disables the provider; `enabled.template` toggles it via a polled check ([`enabled`](#enabled)). Not valid on `_` |
+| `enabled.poll` | duration, whole seconds, ≥ 1s | `30s` (from `_`) | Poll interval for `enabled.template` |
+| `template` | Jinja expression | from `_` | Builds the provider's `:template` facet from `[client]` |
+| `result` | Jinja expression | from `_` | Combines the provider's cached Source records at a directory |
+| `return` | Jinja expression | from `_` | Shapes the final read response for the provider |
+| `cache._.decay` | integer (`1`–`16`) | `4` (from `_`) | Exponential backoff steps before an unread entry is evicted (seeded as `<p>:cache._.decay`) |
 
-Any other key is an error. A provider exists once either root names it, even with no Sources.
+A provider exists as soon as either `[daemon.providers.<p>]` or `[client.providers.<p>]` names it, even if it has no Sources.
 
 ```toml
 [daemon.providers.kv]
@@ -378,7 +331,7 @@ decay = 2
 
 ### Provider lines
 
-The shipped abstract provider, in `defaults/00-comb.toml`:
+The shipped abstract provider (`defaults/00-comb.toml`):
 
 ```toml
 [daemon.providers._]
@@ -387,23 +340,18 @@ result   = "{{ _.merge(sources) }}"
 return   = "{{ result | facet('template', template) }}"
 ```
 
-| Line | Runs | Sees | Gives |
+| Line | When it runs | Variables in scope | Output |
 |---|---|---|---|
-| `template` | when facets are seeded, once per file | `client` (that file's `[client]` tree), `_` | a table of template leaves: the `:template` facet |
-| `result` | on a read, at each directory it reaches | `sources`, `daemon`, `_` | the provider's data there. `_.merge(sources)` merges every Source's record; `sources.<s>()` is one Source's |
-| `return` | once per read | `result`, `template`, `daemon`, `_` | the answer. `\| facet('template', template)` attaches the template half |
+| `template` | Once per file when facets are seeded | `client` (that file's `[client]` tree), `_` | Table of template leaves (`:template` facet) |
+| `result` | Synchronously on every read | `sources`, `daemon`, `_` | Combined provider data (`_.merge(sources)` merges all Sources; `sources.<s>()` reads one Source) |
+| `return` | Once per read | `result`, `template`, `daemon`, `_` | Final response (`\| facet('template', template)` attaches client templates) |
 
-- `_.name` is the provider the line applies to.
-- An absent line is `_`'s, whole. `| super` on `return` pipes into `_`'s `return`; on `template` or `result` it is an
-  error.
-- The lines run on every read and do no IO: `exec`, `read`, `lup`, `url`, `plugin` and the schedule decorators are load
-  errors in them.
-- Under any `result` or `return` other than the shipped ones, a field read runs every Source of the provider.
-- With the default `result`, two Sources of one provider may not declare the same field. A `result` that names them,
-  `_.merge(sources.a(), sources.b())`, chooses the order, and the last wins.
-- A line that fails to render makes the read a miss, logged once.
-- `facet(name, value)` takes `template`, `macro`, `memo`, `put`, `source` or `cache`; only `template` is read off a
-  `return`.
+- `_.name` holds the provider's name.
+- Omitted lines inherit from `[daemon.providers._]`. Use `| super` on `return` to chain into `_`'s `return` (`| super` is an error on `template` or `result`).
+- **Pure only:** provider lines run synchronously on every read, so IO, `exec`, `url`, `plugin`, and schedule decorators are load errors here.
+- **Custom `result`/`return`:** overriding the default `result` or `return` causes a field read to evaluate all Sources of that provider. With the default `result`, two Sources in the same provider cannot declare the same field; a custom `result` such as `_.merge(sources.a(), sources.b())` sets an explicit merge order (last wins).
+- If a provider line fails to render, the read returns a miss and logs the error once.
+- `facet(name, value)` accepts `template`, `macro`, `memo`, `put`, `source`, or `cache` (only `template` is read from `return`).
 
 ### `enabled`
 
@@ -412,18 +360,16 @@ return   = "{{ result | facet('template', template) }}"
 enabled = false
 ```
 
-| Effect | |
+| Surface | Behaviour when `enabled = false` |
 |---|---|
-| reads | a miss: no data and no template half. `<p>:template` is still readable by name, and puts under `<p>` still read |
-| Sources | none is run, polled, watched or kept warm, built-in ones included |
-| `comb refresh <p>` | error `nothing to refresh: <p> is disabled` |
-| `comb get --force <p>` | error |
-| a call of one of its Sources from another line | `none`; not a load error |
-| `comb check providers` | `disabled` |
-| `result`, `return` on the same provider | not used (still checked at load) |
+| Reads (`comb get <p>`) | Miss (no data or template half; `<p>:template` and `put` values remain readable by explicit address) |
+| Sources | Never run, polled, watched, or kept warm |
+| `comb refresh <p>` / `comb get -FF <p>` | Error (`nothing to refresh: <p> is disabled`) |
+| Cross-provider `sources.<s>()` calls | Returns `none` (not a load error) |
+| `comb check providers` | Reports `disabled` |
+| `result` / `return` lines | Validated at load, never executed |
 
-It is a bool, and a later file may set `true` again. A table holding only `enabled` for a name no provider has is an
-error (`no provider is named 'gti'`).
+A later config file can re-enable a provider with `enabled = true`. Defining a table containing only `enabled` for an unknown provider name is a config error (`no provider is named 'gti'`).
 
 #### `enabled.template`
 
@@ -433,86 +379,61 @@ enabled.template = "{{ '/var/run/docker.sock' | stat }}"
 enabled.poll = "10s"
 
 [daemon.providers._]
-enabled.poll = "1m"   # every provider's check without its own
+enabled.poll = "1m"   # default poll interval for all providers
 ```
 
-A check that switches the provider: a jinja line that renders to a truthiness. `none`, `false`, `0` and an empty string,
-list or table are off, and the provider is disabled exactly as `enabled = false` disables it (the table above);
-anything else is on.
+Dynamically enables or disables a provider based on a Jinja expression's truthiness (`none`, `false`, `0`, or an empty string/list/table disables it; any other value enables it).
 
-- It is rendered at load, at each reload, and every `enabled.poll` (the provider's own, else `_`'s, else `30s`).
-- It sees `env` (the daemon's environment) and `_`, and may call what reads files and the clock: `exec`, `execa`,
-  `url` and `plugin` are load errors naming the line.
-- It runs at the lowest priority, on the blocking pool, holding no lock: a slow check delays only itself.
-- A switch touches only that provider (its Sources' instances and records go when it goes off, and the Sources
-  that call them): the daemon is not restarted, and every other provider keeps what it holds.
-- A check that fails leaves the provider as it was, and is logged once until its error changes.
-- `comb check providers` says `disabled (enabled.template rendered false)`, or, when the check failed,
-  `disabled (enabled.template failed: <error>)` and a `WARN` verdict naming the error.
-- On `_`, only `enabled.poll`: `enabled` and `enabled.template` there are errors. A later file's `enabled = true` or
-  `false` replaces the table.
+- Evaluated at load, on config reload, and every `enabled.poll` (provider's own → `_`'s → `30s`).
+- Sees `env` (daemon environment) and `_`; allows pure, clock, and file-IO filters (`exec`, `execa`, `url`, and `plugin` are load errors).
+- Runs at lowest priority on the blocking pool without holding locks, so a slow check never blocks reads.
+- Toggling off evicts only that provider's Sources and cached records (no daemon restart). If the check errors, the provider keeps its current state and logs the error once until it changes.
+- `comb check providers` reports `disabled (enabled.template rendered false)` or `disabled (enabled.template failed: <error>)` with a `WARN`.
+- On `_`, only `enabled.poll` is valid. A later file setting `enabled = true` or `false` replaces an `enabled.template` table.
 
 #### A Source's `enabled`
 
 ```toml
 [daemon.providers.brew.sources.refresh]
-enabled = true                       # shipped false
+enabled = true                       # shipped disabled
 
 [daemon.providers.docker.sources.compose]
 enabled.template = "{{ 'docker-compose' | which }}"
 ```
 
-A Source takes `enabled` in the same shape, and switches only itself: its siblings run, poll and answer as before.
+Individual Sources support `enabled` and `enabled.template` with the same semantics, affecting only that Source while sibling Sources continue running normally:
 
-| Effect | |
+| Surface | Behaviour when Source is disabled |
 |---|---|
-| its fields | a miss; the provider's other fields read as usual |
-| the Source | not run, polled, watched or kept warm; its records go when it is switched off |
-| `comb refresh` / `comb get --force` of a key only it serves | error `nothing to refresh: <p>.<s> is disabled` / `cannot --force disabled source <p>.<s>` |
-| `comb refresh <p>` | refreshes the Sources that are on |
-| a call of it from another line | `none`; not a load error |
-| `comb check providers` | its row in `sources` has `"disabled": true` and the reason as its `invalidation` |
+| Source's fields | Miss (sibling fields read normally) |
+| Execution | Never run, polled, watched, or kept warm; cached records are evicted |
+| `comb refresh` / `comb get -FF` on a key only this Source serves | Error naming the disabled Source (`comb refresh <p>` refreshes enabled siblings) |
+| Cross-Source calls | Returns `none` (not a load error) |
+| `comb check providers` | Marks `"disabled": true` with the reason in `invalidation` |
 
-- `enabled.template` is a check as above, rendered, polled and refused alike; in it `_.name` is the Source's name.
-- `enabled.poll` is the Source's own, else its prototypes' (`<p>.sources._`, then `_.sources._`), else
-  `[daemon.providers._] enabled.poll`, else `30s`.
-- On a prototype (`sources._`), only `enabled.poll`: `enabled` and `enabled.template` there are errors.
-- A provider whose every Source is off is a provider with no Source answering: a read is a miss, and `comb refresh <p>`
-  is an error naming them.
+In a Source's `enabled.template`, `_.name` is the Source's name. `enabled.poll` inherits from `Source` → `<p>.sources._` → `_.sources._` → `[daemon.providers._]` → `30s`. Prototypes (`sources._`) accept only `enabled.poll`.
 
 ## `[daemon.providers.<p>.sources.<s>]`
 
-A Source. `<s>` is a name, or `_` for a **prototype**: `[daemon.providers.<p>.sources._]` gives defaults to every Source
-of `<p>`, and `[daemon.providers._.sources._]` to every Source of every provider. A prototype is never a Source itself.
+Defines a background Source. Use `_` as `<s>` to define a **prototype** (`<p>.sources._` applies to all Sources of `<p>`; `_.sources._` applies to all Sources of all providers). Prototypes never run on their own.
 
-| Line | Type | Required | Sees | Meaning |
+| Key | Type | Required | Variables in scope | Meaning |
 |---|---|---|---|---|
-| `root` | jinja line | no | `env`, `_` | The directory an instance answers for, usually `{{ _.lup('<marker>') \| dirname }}`. Empty or none: one instance at `~`. Under `nearest`, none means no instance. `exec`, `url` and `plugin` are allowed here, but comb warns: the line runs again for each new directory resolved, so prefer `_.lup()` |
-| `data` | jinja line | yes | `env`, `comb`, `sources`, `daemon`, `_`, and any provider by name | The body, run in the daemon with the root as working directory. Can call every engine function, `exec`, `url` and `plugin` included (so can `root` and `result`; put the work here so it runs once and every `result` shares it) |
-| `result` | jinja line, or a table of them | yes | `data`, `_` | `result = "{{ data }}"` makes the whole value the provider's node; `result.<field> = "…"` declares fields one by one |
-| `return` | jinja line | no | `result`, `_` | The schedule: `result` piped through [decorators](#return-decorators) |
-| `enabled` | bool, or a table of `template` and `poll` | no (`true`) | `env`, `_` | `false` switches the Source off; `enabled.template` switches it by a polled check ([A Source's `enabled`](#a-sources-enabled)). On `_` only `enabled.poll` |
-| `stats` | table | no | | `slow_ms`, `history`, `store` and retention for this Source's run times, over [`[daemon.stats]`](#daemonstats) key by key |
+| `root` | Jinja line | No | `env`, `_` | Working directory for an instance, usually `{{ _.lup('<marker>') \| dirname }}`. Empty/`none` creates one global instance at `~` (or no instance under `nearest`). Prefer `_.lup()` over `exec`/`url`/`plugin` (which trigger a warning since `root` runs on directory resolution) |
+| `data` | Jinja line | Yes | `env`, `comb`, `sources`, `daemon`, `_`, and provider names | Main body run in the daemon with `root` as cwd. Supports all engine functions including `_.exec`, `_.url`, `_.sql`, `_.secret`, and `_.plugin` |
+| `result` | Jinja line or table | Yes | `data`, `_` | `result = "{{ data }}"` sets the provider node directly; `result.<field> = "..."` declares individual fields |
+| `return` | Jinja line | No | `result`, `_` | Schedule and lifecycle: `result` piped through [`return` decorators](#return-decorators) |
+| `enabled` | bool or table | No (`true`) | `env`, `_` | Disables the Source or toggles it via `enabled.template` ([A Source's `enabled`](#a-sources-enabled)) |
+| `stats` | table | No | — | Per-Source `slow_ms`, `history`, `store`, and retention overrides over [`[daemon.stats]`](#daemonstats) |
 
-- Every line of a Source can call the engine's functions whatever its Sees column lists; that column is the names it
-  reads. In a Source's lines `_.name` is the Source's name.
-- `env` is the daemon's environment, env file included. `comb.<p>` reads another provider as a `get` would.
-  `sources.<s>()` calls a sibling Source, `daemon.providers.<p>.sources.<s>()` any provider's; a Source cannot call
-  itself.
-- In `data`, a provider is also read by its plain name, `{{ git.branch }}`, and means the same as `comb.git.branch`:
-  the value the daemon stores. The line's own words (`env`, `comb`, `sources`, `daemon`, `_`) win over a provider of
-  the same name; `comb.<p>` still reads it.
-- A name in `data` that no provider has, or that only a client template gives (the daemon never renders one), is a
-  load **warning**, since a `put` may yet supply it. In the other lines, a name the line does not see is a load error,
-  not a silent `none`.
-- An absent line is the nearest prototype's. `| super` on `return` pipes into the next prototype's `return`; a
-  decorator the nearer line sets wins.
-- The shipped default is `[daemon.providers._.sources._] return = "{{ result | poll('60s', 12) | failback('1s', 3) }}"`.
-- Any other key is an error.
+- In Source lines, `_.name` is the Source's name.
+- `env` is the daemon's environment (including `env_file`). `comb.<p>` reads another provider; `sources.<s>()` calls a sibling Source; `daemon.providers.<p>.sources.<s>()` calls any provider's Source (a Source cannot call itself).
+- In `data`, providers can also be read bare (`{{ git.branch }}`, equivalent to `comb.git.branch`). Reserved names (`env`, `comb`, `sources`, `daemon`, `_`) take precedence over a provider of the same name (use `comb.<p>` to disambiguate).
+- Referencing an unknown provider in `data` logs a load **warning** (since a `put` may supply it later). Unknown names in other Source lines are load errors.
+- Omitted lines inherit from the nearest prototype. Use `| super` on `return` to chain into the prototype's `return` (nearer decorators override prototype decorators).
+- Shipped default: `[daemon.providers._.sources._] return = "{{ result | poll('60s', 12) | failback('1s', 3) }}"`.
 
-The functions and filters `data` and `result` can call are in the [Template Library](./template-library.md); `_.url()`'s
-arguments are in [From an HTTP API](../custom-providers/from-an-http-api.md#_url-arguments). `cache()`, and `watch()` and
-`ttl()` as filters, are client-template items and a load error here.
+Available filters and functions are documented in the [Template Library](./template-library.md); `_.url()` options are covered in [From an HTTP API](../custom-providers/from-an-http-api.md#_url-arguments). Client memo filters (`cache()`, `watch()`, `ttl()`) are load errors in Sources.
 
 ```toml
 [daemon.providers.pkg.sources.main]
@@ -525,22 +446,20 @@ return = "{{ result | watch('package.json') | poll('5m') | nearest }}"
 
 ### `return` decorators
 
-A `return` line must decorate `result`. Arguments are constants; a decorator takes no keyword arguments. A later call of
-one decorator in a line replaces an earlier one.
+A `return` line must start with `result` and pipe it through one or more decorators. Decorator arguments must be positional constants (no keyword arguments); repeating a decorator replaces the earlier call.
 
 | Decorator | Arguments | Default | Meaning |
 |---|---|---|---|
-| `poll(interval, count)` | interval: whole seconds, 1s to 1 year; count: 1 to 10000 | count 12 | Re-run every `interval` while read; after `count` runs unread, start decaying |
-| `watch(path, …)` | one or more non-empty paths | | Re-run when a path changes. Relative to the root; `/`, `~` or `$` start an absolute path; `'.'` is the whole root; `'!dir'` leaves `dir` out of `'.'` (needs `'.'`); `~` and `/` are watched on their entries only, not their trees |
-| `ttl(interval)` | as `poll`'s interval | | The value is live for `interval`, then stale (served, nothing run in the background) for as long again; a read while stale runs the Source, unread it is evicted at about twice `interval`. Never runs on its own. Not with `poll` |
-| `failback(interval, count)` | interval first, as a string (`'1s'`); count 1 to 10000 | `'1s', 3` | After `count` failures in a row, retry from `interval`, doubling |
-| `budget(d)` | duration ≥ 1ms; a number is whole seconds | `[daemon] budget` | How long a read waits for this Source's run |
-| `timeout(d)` | duration ≥ 1ms | `[daemon] timeout` | How long one run may take |
-| `nearest` | none | off | The nearest instance answers alone; no fallback up the directory chain |
-| `super` | none | | Continue with the next prototype's `return` |
+| `poll(interval, count)` | `interval`: whole seconds (`1s`–`1y`); `count`: `1`–`10000` | `count = 12` | Re-run every `interval` while read; after `count` unread runs, begin exponential decay |
+| `watch(path, ...)` | One or more non-empty paths | — | Re-run on filesystem changes. Relative to `root`; `/`, `~`, or `$` start an absolute path; `'.'` watches the whole root; `'!dir'` excludes `dir` from `'.'`; `~` and `/` watch top-level entries only |
+| `ttl(interval)` | Whole seconds (`1s`–`1y`) | — | Live for `interval`, then stale (served without background runs) for another `interval` before eviction at ~`2 × interval`. Never runs on a timer; cannot be combined with `poll` |
+| `failback(interval, count)` | `interval` string (`'1s'`); `count`: `1`–`10000` | `'1s', 3` | After `count` consecutive failures, back off starting at `interval`, doubling each failure |
+| `budget(d)` | Duration ≥ 1ms | `[daemon] budget` | Maximum time a read waits for this Source's run |
+| `timeout(d)` | Duration ≥ 1ms | `[daemon] timeout` | Maximum execution time for one run |
+| `nearest` | None | off | Answer only from the nearest instance; do not fall back up the directory chain |
+| `super` | None | — | Chain into the next prototype's `return` |
 
-`watch` and `poll` together re-run on either. A Source with neither runs on its first read and keeps that value until
-`comb refresh` or eviction. A decorator on a provider's own line is a load error.
+Combining `watch` and `poll` re-runs on either trigger. A Source with neither runs once on first read and holds its value until `comb refresh` or eviction. Using a schedule decorator on a provider-level line is a load error.
 
 ```toml
 return = '''{{ result
@@ -553,16 +472,15 @@ return = '''{{ result
 
 ## `[client.providers.<p>]`
 
-What clients render. The daemon stores these and never evaluates them.
+Client-side templates, shared variables, and macro libraries. The daemon stores and serves these to clients without evaluating them.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `template.<leaf>` | string, or a table of them | A template, seeded as `<p>:template.<leaf>`. Nested tables are groups |
-| `macro.<name>` | string | A [macro library](./macros.md), seeded as `<p>:macro.<name>` |
-| `var.<name>` | string | A value the provider's templates share, read bare (`{{ name.field }}`); seeded as `<p>:template.var.<name>` |
+| `template.<leaf>` | string or nested table | Template leaf seeded as `<p>:template.<leaf>` (nested tables create groups) |
+| `macro.<name>` | string | [Macro library](./macros.md) seeded as `<p>:macro.<name>` |
+| `var.<name>` | string | Shared expression evaluated at most once per read for this provider's templates (`<p>:template.var.<name>`) |
 
-Any other key in `[client]` or `[client.providers.<p>]` is an error. `[client.providers._]`, the prototype, holds only
-`var`: its vars reach every provider a `[client.providers]` table names.
+`[client.providers._]` (the client prototype) accepts only `var`, making those vars available to every provider declared under `[client.providers]`.
 
 ```toml
 [client.providers.prompt.template]
@@ -574,20 +492,19 @@ mode = "{{ env.THEME_MODE or 'dark' }}"
 
 ### Template leaves
 
-| Written as | Evaluates to |
+| Leaf syntax | Return type |
 |---|---|
-| exactly one `{{ expr }}` | the expression's own type; `none` or undefined is absent |
-| statements, then one `{{ expr }}`, only whitespace between | the expression's own type |
-| text and/or more than one tag | a string |
-| no tags | its literal text |
+| Single `{{ expr }}` | Preserves `expr`'s native type (`none` / undefined = absent) |
+| Statements (`{% ... %}`) followed by one `{{ expr }}` (whitespace only between) | Preserves `expr`'s native type |
+| Literal text and/or multiple `{{ ... }}` tags | String |
+| No Jinja tags | Literal string |
 
-- A leaf that is not a string or a table is an error. A leaf that does not compile is an error, and nothing of that
-  file's tree for `<p>` is seeded.
-- A leaf that reads a name nothing supplies is a warning, not an error: a `put` may create that provider later.
-- A template at the same path as a cached field wins on read.
-- A later file replaces one leaf, or one macro library, and keeps its siblings.
+- A leaf must be a string or a nested table. Compile errors excise that leaf (siblings still load).
+- Referencing an unknown provider name logs a warning rather than an error, since `comb put` can create providers dynamically.
+- When a template leaf and a cached data field share the same path, the template wins on read.
+- Later config files override individual leaves or macro libraries without disturbing siblings.
 
-The language is in [Templates](../concepts/templates.md) and the [Template Library](./template-library.md).
+See [Templates](../concepts/templates.md) and the [Template Library](./template-library.md).
 
 ### Vars
 
@@ -600,33 +517,32 @@ agent = "{{ listed.exit_code != 2 }}"
 keys = "{{ (listed.stdout | trim | split('\\n') | length) if listed.exit_code == 0 }}"
 ```
 
-- A var is a value expression, written as a template leaf is, and its value any value one renders: a map from
-  `_.execa()`, a list, a string. A template of the same provider reads it by its bare name, and its fields by
-  attribute.
-- It is computed at most once per read, however many leaves read it, and only when a leaf the read renders names it.
-  A var absent (`none`, undefined) binds nothing, as a missing ref does.
-- A var reads what a template reads: `env`, providers (`comb.*` and bare names), and the provider's other vars. Vars
-  that read each other in a ring are a load error naming them (`var cycle: a -> b -> a`).
-- A var's name is a jinja identifier, not `_`, `comb`, `env`, `loop` or a word of the engine's own (`none`, `if`, …).
-  Within the provider it hides a provider of the same name.
-- `[client.providers._] var.<name>` reaches every provider; a provider's own var of that name wins, whichever file
-  either is in. Among one kind a later file replaces a var and keeps its siblings.
-- A var piped through `cache()` is memoised as a cached leaf is, at `<p>:memo.var.<name>` ([Caching a
-  template](./template-library.md#caching-a-template)).
-- A var is no field: `comb get <p>` leaves it out and a read of `<p>.var` answers only data. `comb get <p>:template`
-  shows the vars under `var`, beside the leaves; `template.var` is reserved for them. A `put` does not write a var.
-- The daemon sends a provider's vars beside the template it sends for a read ([var
-  half](./protocol-reference.md#var-half)): a read costs no request more, with vars or without.
+- **Lazy and shared:** a `var` is evaluated at most once per read, only if a rendered leaf references it. Any template in the same provider accesses it by bare name (e.g. `listed.exit_code`). Absent results (`none`/undefined) bind nothing.
+- **Scope:** vars can read `env`, providers (`comb.*` or bare names), and other vars in the same provider. Circular var dependencies are load errors (`var cycle: a -> b -> a`).
+- **Naming:** must be a valid Jinja identifier and not `_`, `comb`, `env`, `loop`, or a Jinja keyword (`none`, `if`, ...). A var shadows any provider of the same name within its provider.
+- **Prototype vars:** `[client.providers._] var.<name>` applies to all client providers; a provider's own var of the same name overrides it.
+- **Memoisation:** piping a `var` through `cache()` stores its memo at `<p>:memo.var.<name>` ([Caching and memoisation](./template-library.md#caching-a-template)).
+- **Not an exposed field:** `comb get <p>` omits vars, and `comb put` cannot write them. `comb get <p>:template` displays them under `var` (`template.var` is reserved).
+- **Zero extra round trips:** the daemon sends a provider's vars alongside its template in the [var half](./protocol-reference.md#var-half).
 
 ## Names
 
-A provider name, a Source name, a template leaf and a macro name follow one rule (a var name is a jinja identifier,
-[above](#vars)):
+Provider names, Source names, template leaves, and macro names share one naming rule (vars must also be valid Jinja identifiers; see [Vars](#vars)):
 
-- no `:`, `.`, `[`, `]` or `*`, and not starting with `/`, `~` or `<`;
-- not empty; a quoted key holding a `.` (`"a.b" = …`) is one name, read as `t['a.b']`;
-- not `env`, `comb`, `_` or `*` as a provider name.
+- Cannot be empty.
+- Cannot contain `:`, `.`, `[`, `]`, or `*`, and cannot start with `/`, `~`, or `<`.
+- A quoted TOML key containing `.` (`"a.b" = ...`) is treated as a single name, accessed as `t['a.b']`.
+- Provider names cannot be `env`, `comb`, `_`, or `*`.
 
-A dotted key (`template.glyph = …` under `[client.providers.p]`) cannot add to a table a
-`[client.providers.p.template.…]` header already created; TOML forbids it. Write such keys under the
-`[client.providers.p.template]` header instead.
+**TOML table note:** a dotted key (such as `template.glyph = ...` under `[client.providers.p]`) cannot add keys to a table already opened by a `[client.providers.p.template.*]` header. Place those keys under `[client.providers.p.template]` instead.
+
+## Renamed and removed keys
+
+If an older config still uses removed tables or keys, Beachcomber reports an error pointing to the current spelling:
+
+| Removed | Replacement |
+|---|---|
+| `[providers]`, `[lifecycle]`, `[failback]`, `[tree]` | Moved under `[daemon]` / `[daemon.providers]` / `[client.providers]` |
+| `[daemon] provider_timeout_secs` | `[daemon] timeout` |
+| `[daemon] idle_shutdown_secs` | `[daemon] idle_shutdown` |
+| `[daemon.budget]` table | `[daemon] budget` |

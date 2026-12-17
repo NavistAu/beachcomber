@@ -22,6 +22,7 @@ const config: Config = {
 
   trailingSlash: false,
   onBrokenLinks: 'throw',
+  onBrokenAnchors: 'throw',
 
   // Control the <title> shown by link previews (Discord, Slack, Twitter).
   titleDelimiter: '·',
