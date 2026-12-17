@@ -5,23 +5,26 @@ title: Protocol Reference
 
 # Protocol Reference
 
-beachcomber uses a simple newline-delimited JSON protocol over a Unix socket. Any language that can open a Unix socket and read/write JSON can be a client — no client library required. This page is the wire contract for SDK and client implementers. Every request, response and payload on it is a type in `libbeachcomber::protocol`: the daemon writes them, and `bc_status` and `bc_introspect` hand them to the SDKs as written.
+Beachcomber uses a newline-delimited JSON protocol over a Unix domain socket. Any language that can open a Unix socket and read or write JSON can act as a client without a client library.
+
+This page defines the wire contract for SDK and client implementers. Every request, response, and payload corresponds to a type in `libbeachcomber::protocol`: the daemon serializes them directly, and `bc_status` and `bc_introspect` pass them through to SDKs as written.
 
 ## Connection
 
-Socket path resolution order:
-1. `daemon.socket_path` in config, if set (the CLI and daemon only; the SDKs skip this step)
-2. `BEACHCOMBER_SOCKET` env var, if non-empty
-3. `/tmp/beachcomber-<uid>/sock`
+The daemon socket path is resolved in this order:
 
-Connect with `AF_UNIX`, `SOCK_STREAM`. Each request is one line: a JSON object followed by `\n`. Each response is one line the same way. There is no framing beyond the newline.
+1. `daemon.socket_path` in configuration, if set (used by the CLI and daemon only; SDKs skip this step).
+2. The `BEACHCOMBER_SOCKET` environment variable, if non-empty.
+3. `/tmp/beachcomber-<uid>/sock`.
 
-1. **Connect.**
-2. **Handshake (recommended):** send `hello` and check that the returned `protocol_version` has the major the client was built against ([Versioning](#versioning)); the shipped clients refuse a daemon whose major differs. The daemon does not require it; a client that skips it has no signal when the daemon advertises a breaking change.
-3. **Interact:** send one or more ops, read one response per op, in any order.
-4. **Close:** close the socket. The daemon sends no goodbye.
+Connect with `AF_UNIX` and `SOCK_STREAM`. Each request is a single JSON object followed by `\n`, and each response uses the same single-line format with no framing beyond the newline.
 
-A connection holds no state of its own except a `watch` stream, which holds it until the client disconnects. A connection has no directory: every request carries its `path`.
+1. **Connect** to the socket.
+2. **Handshake (recommended):** Send `hello` and verify that the returned `protocol_version` matches the major version the client was built against (see [Versioning](#versioning)). Shipped clients refuse a daemon with a different major version. The daemon does not require a handshake, but skipping it leaves a client with no signal when the daemon advertises a breaking change.
+3. **Interact:** Send one or more operations and read one response per operation, in any order.
+4. **Close:** Close the socket when finished. The daemon does not send a goodbye message.
+
+A connection holds no state of its own except during a `watch` stream, which occupies the connection until the client disconnects. Connections have no working directory; every directory-scoped request carries its own `path`.
 
 ## Request Format
 
@@ -34,17 +37,21 @@ A connection holds no state of its own except a `watch` stream, which holds it u
 {"op": "introspect", "subject": "daemon"}
 ```
 
-**Fields:**
+**Common fields:**
 
 | Field | Type | Description |
 |---|---|---|
-| `op` | string | Operation: `hello`, `get`, `refresh`, `status`, `introspect`, `put`, `memo`, `watch`, `layers` |
-| `key` | string | Provider name (`git`) or field path (`git.branch`); see [Keys](#keys) |
-| `path` | string | Absolute directory the request addresses |
+| `op` | string | Operation: `hello`, `get`, `refresh`, `status`, `introspect`, `put`, `memo`, `history`, `watch`, or `layers`. |
+| `key` | string | Provider name (`git`) or field path (`git.branch`); see [Keys](#keys). |
+| `path` | string | Absolute directory the request addresses. |
 
-Other fields vary per op. A field the op does not take is refused, never ignored, on every op including `status` and `hello`: `{"ok":false,"error":"invalid request: unknown field `format`, expected …"}`.
+Additional fields vary by operation. Every operation, including `status` and `hello`, refuses unknown fields rather than ignoring them: ``{"ok":false,"error":"invalid request: unknown field `format`, expected …"}``.
 
-**`path`.** Omitting it, or giving `$HOME` (the same address), addresses the **global entry**. A `path` is absolute on every op that takes one: the client makes a relative or `~` path absolute against the caller's own directory and home (`libbeachcomber::path::normalise`), which the daemon cannot see. A path that is not absolute (`""`, `"."`, `"rel/x"`, `"~/x"`) is refused, `path must be absolute: "<path>"`, never joined to the daemon's working directory.
+**`path` rules:**
+
+- Omitting `path`, or setting it to `$HOME`, addresses the **global entry** (the fallback record shared across all directories).
+- Every operation that accepts `path` requires an absolute path. Clients must convert relative or `~`-prefixed paths against the caller's own working directory and home directory (`libbeachcomber::path::normalise`), because the daemon cannot see the caller's environment.
+- Any non-absolute path (`""`, `"."`, `"rel/x"`, `"~/x"`) is rejected with `path must be absolute: "<path>"` and is never joined to the daemon's working directory.
 
 ## Response Format
 
@@ -59,86 +66,107 @@ Other fields vary per op. A field the op does not take is refused, never ignored
 
 | Field | Type | Description |
 |---|---|---|
-| `ok` | bool | Whether the operation succeeded |
-| `data` | any | Result: object (full provider) or scalar (single field); omitted on a miss |
-| `age_ms` | int | Milliseconds since the record that answered was last computed ([Freshness](#freshness)); `0` on `hello`, `status` and `introspect` |
-| `error` | string | Error message when `ok` is false. Human-readable; not stable enough to parse |
-| `template` | any | `get` and `watch`: the [template half](#template-half) |
-| `rest` | string | `get` and `watch`: the part of the key the template walk could not consume |
-| `memo` | any | `get` and `watch`: the [memo half](#memo-half), beside the template half |
-| `var` | object | `get` and `watch`: the provider's [vars](#var-half), beside the template half; omitted when it has none |
-| `var_memo` | object | `get` and `watch`: the vars' memos, by name, beside `var`; omitted when no var has one |
-| `log` | array | `get` with a `log` level: the log lines behind the answer, each `{"level", "msg", "origin", "count", "path", "key"}` — `origin` is `source(<name>)`; `count`, present when more than 1, is how many times the line came; `path` the directory of the Source instance that raised it (omitted for the global entry); `key` the leaf a client's render raised it for (omitted here). Repeats are one line; a line's text is cut at 512 bytes; past 16 lines one line, `… more lines`, counts the rest at the highest level among them. Omitted when there are none |
+| `ok` | bool | Whether the operation succeeded. |
+| `data` | any | Result object (full provider) or scalar (single field); omitted on a miss. |
+| `age_ms` | int | Milliseconds since the answering record was computed ([Freshness](#freshness)); `0` on `hello`, `status`, and `introspect`. |
+| `error` | string | Human-readable error message when `ok` is `false`; not stable for parsing. |
+| `template` | any | On `get` and `watch`: the [template half](#template-half). |
+| `rest` | string | On `get` and `watch`: key segments the template walk could not consume. |
+| `memo` | any | On `get` and `watch`: the [memo half](#memo-half), alongside `template`. |
+| `var` | object | On `get` and `watch`: the provider's [vars](#var-half); omitted when none exist. |
+| `var_memo` | object | On `get` and `watch`: cached memos for vars by name; omitted when none exist. |
+| `log` | array | On `get` with a `log` level: log entries behind the answer (format below); omitted when empty. |
 
-A field with no value is omitted, never set to `null`. A response field a client does not know should be ignored: a newer daemon may add one. JSON key order is not part of the contract, in requests, responses or payloads.
+Fields with no value are omitted rather than set to `null`. Clients should ignore response fields they do not recognize so a newer daemon can add fields safely. JSON key order is not part of the contract for requests, responses, or payloads.
+
+**`log` array entries:** When a `get` request specifies a `log` level, each entry in `log` is an object of the form `{"level", "msg", "origin", "count", "path", "key"}`:
+
+- `origin` identifies the emitter, such as `source(<name>)`.
+- `count` is included only when greater than `1` and counts repeated occurrences of the same line (duplicates are collapsed into one entry).
+- `path` is the directory of the Source instance that raised the line (omitted for the global entry).
+- `key` is the leaf key for client-side render logs (omitted for daemon-side Source logs).
+- Each message is truncated at 512 bytes. Beyond 16 lines, the remaining lines are replaced by a single `… more lines` entry carrying the highest severity level among them.
 
 ## Keys
 
-A key is a **head** and an **address** below it. The head is `<provider>` or a facet address, `<provider>:<facet>`, and runs to the first `.` or `[`. The address is any run of segments, each written one of three ways — jinja's own spellings, so a key reads the same here as in a template:
+A key consists of a **head** and an optional **address** below it. The head is either a **provider** (a named namespace such as `git`) or a **facet** address (`<provider>:<facet>`, selecting a specific storage tier or metadata view on that provider), running up to the first `.` or `[`.
 
-- `.seg` — any characters but `.`, `[` and `]`: `git.branch`, `mise.cargo:cargo-nextest`, `mise.npm:@scope/pkg`;
-- `[n]` — an array index, the same segment as `.n`: `p.list[0]` is `p.list.0`; a negative index counts from the end (`p.list[-1]`, `p.list.-1`);
-- `['…']` or `["…"]` — a quoted segment, where a backslash escapes only the quote and the backslash: `mise['go:golang.org/x/tools/gopls']`.
+The address is a sequence of segments below the head. Segments use Jinja's syntax so keys read the same on the wire and in templates:
 
-Only a colon in the head names a facet; below it a colon is an ordinary character, so `git.branch:age` is an ordinary miss. Facets form a closed hierarchical set — `:final`, `:eval`, `:comb`, `:template`, `:macro`, `:memo`, `:memo:persist`, `:put`, `:persist`, `:source`, `:source:persist`, `:history`, `:cache`, and chained layer addresses (`:final:put`, `:final:put:persist` / `:final:persist`, `:eval:memo`, `:eval:memo:persist`, `:eval:live`, `:template:put`, `:template:put:persist` / `:template:persist`, `:template:config`, `:comb:put`, `:comb:put:persist` / `:comb:persist`, `:comb:source`, `:comb:source:persist`, plus `:cache` and `:history` as read-only per-layer suffixes) — and any unknown facet name or empty provider before the colon is `invalid facet key: <head> (…)`, on every op. Anything else the grammar cannot read is `invalid key: <key>`: an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, an index that is not a canonical decimal (`[01]`).
+- `.seg` — an unquoted segment containing any characters except `.`, `[`, and `]`, such as `git.branch`, `mise.cargo:cargo-nextest`, or `mise.npm:@scope/pkg`.
+- `[n]` — an array index, equivalent to `.n` (for example, `p.list[0]` is `p.list.0`). Negative indices count from the end (`p.list[-1]`, `p.list.-1`).
+- `['…']` or `["…"]` — a quoted segment where backslashes escape only the matching quote and the backslash itself, such as `mise['go:golang.org/x/tools/gopls']`.
 
-Every address the daemon or a client prints is in **canonical form**, so it can be sent back as a key: bare segments joined by `.`, and a segment that is empty or holds `.`, `[` or `]` written `['…']`.
+**Facet syntax and validation:**
+
+- Only a colon in the head names a facet. Below the head, a colon is an ordinary character, so `git.branch:age` is simply a miss.
+- Facets form a closed hierarchical set:
+  - Base facets: `:final`, `:eval`, `:comb`, `:template`, `:macro`, `:memo`, `:memo:persist`, `:put`, `:persist`, `:source`, `:source:persist`, `:history`, `:cache`, and `:stats`.
+  - Chained layer addresses: `:final:put`, `:final:put:persist` (`:final:persist`), `:eval:memo`, `:eval:memo:persist`, `:eval:live`, `:template:put`, `:template:put:persist` (`:template:persist`), `:template:config`, `:comb:put`, `:comb:put:persist` (`:comb:persist`), `:comb:source`, and `:comb:source:persist`.
+  - Read-only per-layer suffixes: `:cache` and `:history` (plus `:stats` on the three heads documented in [The `:stats` facet](#the-stats-facet)).
+- Any unknown facet name or empty provider before the colon returns `invalid facet key: <head> (…)` on every operation.
+- Any other malformed key returns `invalid key: <key>`. This includes an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, or a non-canonical decimal index such as `[01]`.
+
+Every address printed by the daemon or a client uses **canonical form** so it can be sent back verbatim as a key: bare segments are joined by `.`, and any segment that is empty or contains `.`, `[`, or `]` is written as `['…']`.
 
 ### Layers and facets
 
-Every facet has the provider's shape: `get git` returns that part of the tree, and so does `get git:cache`. An unknown provider is a miss, and so is a facet nothing has written. A field's value is the first layer that has it: the effective template (rendered by the client), then `put`, then the Source. Each layer is readable on its own:
+Every facet mirrors the provider's tree shape: `get git` returns that provider's data tree, and `get git:cache` returns the corresponding cache metadata tree. Querying an unknown provider or a facet with no written data returns a miss.
 
-- `<p>:template` — the templates: data the client renders. The daemon never evaluates one, but a `put` of one that does not compile is refused, naming the leaf, and so is a `put` of a leaf that is not a string.
-- `<p>:macro` — `<p>`'s macro libraries, `<p>:macro.<name>` each a text of `{% macro %}` definitions. Read like `:template`, with no template half; the nearest directory's library wins. A `put` is checked as a configured library is: a string under a name, at `<p>:macro.<name>` or as a table of them at `<p>:macro`, that compiles and prints nothing outside its macros.
-- `<p>:memo` — the values `| cache()` stored for `<p>`'s template leaves, each at its leaf's address ([Memo half](#memo-half)). Read like `:template` (`get kubecontext:memo.context`); each value's `age_ms` is its memo's, and a memo of absence holds no value here. Written only by the `memo` op: a `put` to it is `<p>:memo is written by cache(); edit <p>:template.<f>, or refresh <p>`.
-- `<p>:put` — what `put` and `config:<file>` seeds stored.
-- `<p>:source` — what the provider's Sources produced. A `put` does not hide it here.
-- `<p>:memo:persist` (`:eval:memo:persist`) — the latest persisted memo record in SQLite (pulled on demand; `null` write tombstones SQLite without evicting RAM; non-null writes are refused as read-only).
-- `<p>:source:persist` (`:comb:source:persist`) — the latest persisted Source record from SQLite (pulled on demand on cold miss, type-uniform with `:source`). Read-only.
-- `<p>:history` (or `<p>:<layer>:history`) — newest-first `[{"at": <unix_ms>, "value": <v>}, ...]` series pulled on demand from SQLite (default 50 entries). Read-only.
-- `<p>:cache` — the daemon's metadata about `<p>`, below.
-- `<p>:stats` — how long `<p>`'s runs took (`:comb:source:stats`) or its memos' renders (`:eval:memo:stats`), [below](#the-stats-facet). Read-only.
+A field's value resolves from the first layer that defines it: the effective template (rendered by the client), then `put`, then the provider's **Source** (a daemon-managed collector that computes fields). Each layer is also readable directly:
 
-`<p>:put` and `<p>:source` are read-only: a `put` to either is `<p>:put and <p>:source are read-only; write <p>.<node>`, and they never warm a Source or start a lifecycle. `null` means absent, never `""`: a Source or put that has no value for a field has no node for it.
+- `<p>:template` — template expressions rendered by the client. The daemon never evaluates templates, but a `put` rejects any leaf that is not a string or does not compile (naming the failing leaf).
+- `<p>:macro` — macro libraries for `<p>`, where each `<p>:macro.<name>` contains `{% macro %}` definitions. Reads behave like `:template` without a template half, and the nearest directory's library wins. A `put` accepts a string at `<p>:macro.<name>` or a table of strings at `<p>:macro`, and validates that each library compiles and prints nothing outside its macros.
+- `<p>:memo` — cached values stored by `| cache()` for `<p>`'s template leaves (a **memo**), addressed at each leaf's path (see [Memo half](#memo-half)). Reads behave like `:template` (for example, `get kubecontext:memo.context`); `age_ms` reflects the memo's age, and a memo of absence holds no value here. Only the `memo` operation can write to `:memo`; a `put` fails with `<p>:memo is written by cache(); edit <p>:template.<f>, or refresh <p>`.
+- `<p>:put` — values stored by `put` and `config:<file>` seeds.
+- `<p>:source` — values produced by the provider's Sources. A `put` does not shadow values when reading this facet.
+- `<p>:memo:persist` (`:eval:memo:persist`) — the latest persisted memo record in SQLite, loaded on demand. Writing `null` tombstones the SQLite record without evicting RAM; non-null writes are refused as read-only.
+- `<p>:source:persist` (`:comb:source:persist`) — the latest persisted Source record from SQLite, loaded on demand on a cold miss and type-uniform with `:source`. Read-only.
+- `<p>:history` (or `<p>:<layer>:history`) — newest-first `[{"at": <unix_ms>, "value": <v>}, ...]` series loaded on demand from SQLite (default 50 entries). Read-only.
+- `<p>:cache` — daemon metadata about `<p>`, described in [The `:cache` facet](#the-cache-facet).
+- `<p>:stats` — execution timing for `<p>`'s Source runs (`:comb:source:stats`) or memo renders (`:eval:memo:stats`), described in [The `:stats` facet](#the-stats-facet). Read-only.
+
+`<p>:put` and `<p>:source` are read-only: a `put` to either returns `<p>:put and <p>:source are read-only; write <p>.<node>`, and reading them never warms a Source or starts a lifecycle. `null` means absent, never `""`: a Source or `put` with no value for a field simply has no node for it.
 
 ### The `:cache` facet
 
-`<p>:cache.<field>` holds the daemon's metadata about `<p>.<field>` at the same path and for the same record that a read of `<p>.<field>` resolves to, so a value cannot be reported with another record's metadata. It mirrors `<p>.<path>` for any node: a leaf answers with an object, and an object node answers with the tree of its leaves' answers.
+`<p>:cache.<field>` holds the daemon's metadata for `<p>.<field>` at the same path and for the exact record that a read of `<p>.<field>` resolves to, so a value is never paired with another record's metadata. It mirrors `<p>.<path>` for any node: a leaf (terminal value) returns a metadata object, and an object node returns a tree of its leaves' metadata objects.
 
 ```json
 {"age_ms": 1200, "source": "source(head)", "executing": false,
  "watch": [".git"], "hash": "9c6001d328a94690", "decay": 4}
 ```
 
-- `age_ms` and `source` are derived at the read. `source` is `put`, `template`, `memo`, `config(<file>)` for a configuration seed, `computed(result)` / `computed(return)` for a leaf a provider line computed, or `source(<name>)` for a Source. A value served by a template with no memo has `source` `template` only. A template leaf with a memo answers for the memo: `source` `memo`, the memo's `age_ms`, and its stored keys.
-- `executing` is derived too, for a Source's record: `true` while a run of the record's instance is in flight, whoever started it (a read that stopped waiting for it, a poll, a file event, a refresh). A template can read it (`comb['git:cache'].branch.executing`, for a spinner).
-- `poll` (`{interval, count}`), `watch` and `decay` are stored: written when a Source registers or a `put` carries a `ttl`. `watch` is an array of patterns.
-- `persist` is `true` for a put made with `persist` (on a root put, at each top-level key) while the daemon keeps it; absent otherwise.
-- `hash` is stored for a Source's record with stat inputs: the validity hash of those inputs as its run stamped them (FNV-1a 64 over each input's path and stamp, `libbeachcomber::validity`), 16 lowercase hex digits. A read checks the record by stamping the inputs again. A Source that only polls has none. A memo's `hash` is the one its `memo` op carried, until an invalidation drops it; its `watch` is the absolute paths the op named.
-- `decay` is the number of decay steps before eviction. It is data: a Source takes the nearest `_` prototype, looking at each directory from the requested one up to `$HOME` for `<p>:cache._.decay` and then `*:cache._.decay` (every provider), and 4 when there is none; so does a memo without a `ttl`. A prototype is put like any value (`put git:cache._.decay 6`, `put '*:cache._.decay' 3`, with a `path` for a directory) and read back with `get git:cache._.decay`; a lifecycle fixes its depth when it registers.
-- The only `:cache` key a `put` may write is `_.decay`, a positive integer. A derived key is `<key> is derived and cannot be written`; any other key is `<key> is written by the daemon`.
-- A `:cache` key cannot be refreshed, and a watch on it wakes on a data write to its namespace.
+- `age_ms` and `source` are derived on read. `source` is `put`, `template`, `memo`, `config(<file>)` for a configuration seed, `computed(result)` or `computed(return)` for a leaf computed by a provider line, or `source(<name>)` for a Source. A value served by a template with no memo reports only `source: "template"`. A template leaf with a memo answers for the memo: `source: "memo"`, the memo's `age_ms`, and its stored keys.
+- `executing` is derived for a Source record and is `true` while a run of that instance is in flight, regardless of what started it (a read that stopped waiting, a poll, a file event, or a refresh). Templates can read it (for example, `comb['git:cache'].branch.executing` to render a spinner).
+- `poll` (`{interval, count}`), `watch` (an array of path patterns), and `decay` are stored when a Source registers or when a `put` carries a `ttl`.
+- `persist` is `true` while the daemon keeps a `put` created with `persist` (recorded at each top-level key for a root `put`), and omitted otherwise.
+- `hash` is stored for a Source record with stat inputs: a 16-character lowercase hex FNV-1a 64-bit validity hash over each input's path and stamp (`libbeachcomber::validity`). A read validates the record by stamping those inputs again. A polling-only Source has no `hash`. A memo's `hash` is the one supplied by its `memo` operation until invalidation drops it, and its `watch` lists the absolute paths that operation named.
+- `decay` is the number of decay steps before an idle entry is evicted. A Source inherits `decay` from the nearest `_` prototype by checking each directory from the requested one up to `$HOME` for `<p>:cache._.decay` and then `*:cache._.decay` (every provider), defaulting to `4`; a memo without a `ttl` does the same. Write a prototype like any value (`put git:cache._.decay 6`, `put '*:cache._.decay' 3`, with an optional `path`) and read it back with `get git:cache._.decay`. A lifecycle fixes its decay depth when it registers.
+- **Write, refresh, and watch rules:** The only `:cache` key a `put` may write is `_.decay`, which must be a positive integer. Writing a derived key returns `<key> is derived and cannot be written`; writing any other key returns `<key> is written by the daemon`. A `:cache` key cannot be refreshed, and watching one wakes whenever data is written to its namespace.
 
 ### The `:stats` facet
 
-`<p>:stats.<field>` times the layer that answers a read of `<p>.<field>`, as bare `:cache` does; `<p>:comb:source:stats.<field>` the run of the Source that owns `<field>`, at the instance answering for the read's directory; `<p>:eval:memo:stats.<field>` the client renders of a memoised leaf. Like `:cache`, it mirrors `<p>.<path>`: a leaf answers with an object, an object node with the tree of its leaves' answers. It is accepted only in those three heads, as the last suffix before an optional `:history` (`<p>:comb:source:stats:history.<field>`, the stored samples in the `history` shape); anything else, `:persist:stats` included, is an unknown facet.
+`<p>:stats.<field>` reports timing for whichever layer answers a read of `<p>.<field>`, just as bare `:cache` does. You can also target a specific layer: `<p>:comb:source:stats.<field>` times the Source instance answering for the read's directory, and `<p>:eval:memo:stats.<field>` times client renders of a memoized leaf.
+
+Like `:cache`, `:stats` mirrors `<p>.<path>`: a leaf returns a stats object, and an object node returns a tree of its leaves' stats objects. `:stats` is accepted only in those three heads, as the final suffix before an optional `:history` (`<p>:comb:source:stats:history.<field>`, returning stored samples in the `history` shape); any other placement, including `:persist:stats`, is rejected as an unknown facet.
 
 ```json
 {"run_ms": 41, "max_ms": 6120, "p50_ms": 38, "p95_ms": 2210,
  "runs": 412, "slow": 3, "failed": 1, "window": 32, "slow_ms": 1000}
 ```
 
-- `run_ms` is the last run's wall time, from its start to its result (a failure counts; a run superseded before it ended does not). `max_ms`, `p50_ms` and `p95_ms` are over the last `window` runs (up to 32), nearest-rank. All are whole milliseconds, saturating at `u32::MAX`; under 1 ms is `0`.
-- `runs`, `slow` and `failed` count since the daemon started or the instance came back from eviction. A run is slow when it took strictly longer than `slow_ms`; `slow` counts against the threshold in force when each run finished, and `slow_ms` is the one in force now. A memo's value has no `failed`: a failed render writes no memo.
-- Every field of one Source shares its stats. A Source that has only failed answers (with `failed` counted), though it has no record. A `put`, a `config` seed, a template with no `cache()` and a persisted seed have none: a miss.
-- A `watch` on a `:stats` key wakes when a run finishes, a failed run and one whose value did not change included. A `:stats` key cannot be written or refreshed.
-- `:stats:history` is empty when `history = false`. Its members are not projected across samples, so `.run_ms` is not addressable there.
+- `run_ms` is the wall-clock duration of the last run from start to result (failures count; runs superseded before finishing do not). `max_ms`, `p50_ms`, and `p95_ms` are nearest-rank percentiles over the last `window` runs (up to 32). All values are whole milliseconds saturating at `u32::MAX`; durations under 1 ms are reported as `0`.
+- `runs`, `slow`, and `failed` count executions since the daemon started or since the instance returned from eviction. A run is slow when it takes strictly longer than `slow_ms`: `slow` counts against the threshold in force when each run finished, while `slow_ms` reports the threshold currently in force. A memo's stats omit `failed`, because a failed render writes no memo.
+- Every field of a single Source shares its stats. A Source that has only failed still answers with `failed` counted, even though it has no cached record. A `put`, a `config` seed, a template with no `cache()`, and a persisted seed have no stats and return a miss.
+- A `watch` on a `:stats` key wakes whenever a run finishes, including failed runs and runs whose value did not change. `:stats` keys cannot be written or refreshed.
+- `:stats:history` is empty when `history = false`. Individual stats fields are not projected across samples, so `.run_ms` is not addressable under `:stats:history`.
 
 ## Operations
 
 ### `hello`
 
-Version negotiation. Clients should send this as the first op on any new connection.
+Version negotiation. Clients should send `hello` as the first operation on every new connection.
 
 ```json
 {"op":"hello"}
@@ -150,7 +178,10 @@ Response:
 {"ok":true,"data":{"daemon_version":"0.13.0","protocol_version":"2.2"},"age_ms":0}
 ```
 
-`protocol_version` follows semver (major.minor) and is independent of `daemon_version`, the daemon binary's build version. It is `2.1` from comb 0.12 (additive over `2.0`: optional `physical`/`fresh` flags on `get`, optional `alts` array on memo records, chained facet keys including `<layer>:persist`/`:history`, `history` op, `Put.store`, and `Memo` persist fields). It is `2.2` from comb 0.13 (additive over `2.1`: the `:stats` facet, `render_ms` on `memo`, run fields on `status` rows, `stats_dropped` on `introspect`'s `daemon`). A client refuses a daemon whose major is not its own; a minor difference talks. libbeachcomber (and through it `comb`, the C ABI and every SDK) sends `hello` before a connection's first request (once per client, once per session) and answers every op on such a daemon with the error kind `protocol_mismatch`, naming both versions: `the daemon speaks protocol 1.0 and this client 2.2, which cannot talk: restart the daemon (comb kill; the next query starts this release's)`, or, for a newer daemon, `upgrade this client to one that speaks it`. `hello` itself still answers. A different `daemon_version` alone is skew, reported and not refused.
+- `protocol_version` follows two-part semver (`MAJOR.MINOR`) and is independent of `daemon_version` (the daemon binary's build version). See [Protocol version history](#protocol-version-history) for what each minor version added.
+- A client refuses a daemon whose major version differs from its own; minor version differences remain compatible.
+- `libbeachcomber` (and through it `comb`, the C ABI, and every SDK) sends `hello` before a connection's first request (once per client, once per session). On a major mismatch, every subsequent operation fails with error kind `protocol_mismatch` naming both versions: `the daemon speaks protocol 1.0 and this client 2.2, which cannot talk: restart the daemon (comb kill; the next query starts this release's)` for an older daemon, or `upgrade this client to one that speaks it` for a newer daemon.
+- `hello` itself always answers. A different `daemon_version` with a matching major protocol version is treated as version skew: it is reported, not refused.
 
 ### `get`
 
@@ -160,56 +191,68 @@ Read a value.
 {"op": "get", "key": "git.branch", "path": "/absolute/path", "force": false, "wait": "50ms"}
 ```
 
-- `key` (required) — `provider` or an address below it; see [Keys](#keys).
-- `path` (optional) — the directory the read is addressed at. Static records (source `put` or `config:<file>`) are collected from that path and every ancestor up to `$HOME` (or `/` for a path outside `$HOME`) and then the global entry, the nearest winning. Records a Source produces live at the instances of that Source and are read [instance by instance](#template-half).
-- `force` (optional, default `false`) — re-execute every Source the key demands, at every instance the read reaches, whether or not it was stale, past the failback backoff. Nothing is evicted first: a run that fails leaves the last good value, which the read answers. The client renders a cached template past its memo on a forced read, so a read whose answer has a template half is answered on a namespace with no Source too; a static namespace (a facet included) with no template half is an error: `cannot --force static namespace '<name>': no source to re-execute from`.
-- `wait` (optional) — how long the read waits for a run it needs: a duration (`"0"`, `"50ms"`, `"2s"`, `"1m30s"`; a bare number is seconds) or `"forever"`. Absent (or `null`), the read waits its **budget**. Anything else, a boolean included, is an invalid request (``invalid wait `soon`: …``).
-- `log` (optional) — the least level of log line the answer carries: `"debug"`, `"info"`, `"warn"`, `"error"` or `"fatal"`. Absent, it carries none, at no cost; this is what `comb get -v` sends (`-v` `warn`, `-vv` `info`, `-vvv` `debug`). The response's `log` then holds, for each Source instance the read reached and each one its provider's lines call: the lines its latest stored run raised (`_.log.debug/info/warn`), and, while the instance is failing, an `error` with its last failure (the read is served the last good value) or a `fatal` when `_.log.fatal` stopped it. A run keeps `info` and `warn` lines; it keeps `debug` lines while a read with `log: "debug"` has asked for that provider within the last 12 minutes (an instance's default Active window), so the run after that read has them. An evicted instance's lines go with its record. A failed run leaves the stored run's lines as they were.
-- `physical` (optional, default `false`, protocol `2.1`) — hint that `path` is already a canonical physical path (e.g. from `getcwd`), allowing the daemon to skip `realpath` canonicalization on warm reads.
-- `fresh` (optional, default `false`, protocol `2.1`) — synchronously validate recorded input files, walked root directories (`kept_root`), and tree-watch barriers (`Barrier`) before answering. Default (`false`) serves warm cache entries directly from memory and relies on background file watchers and poll timers for invalidation.
+- `key` (required) — provider name or address below it; see [Keys](#keys).
+- `path` (optional) — the directory the read addresses. Static records (`put` or `config:<file>`) are collected from `path`, each ancestor up to `$HOME` (or `/` for a path outside `$HOME`), and then the global entry, with the nearest winning. Source records live at the instances of that Source and resolve [instance by instance](#template-half).
+- `force` (optional, default `false`) — re-executes every Source the key demands at every instance the read reaches, whether or not it is stale and past failback backoff. Nothing is evicted beforehand, so a failed run leaves the last good value for the read to return. On a forced read, clients also render cached templates past their memo, so a namespace with a template half and no Source still succeeds. Forcing a static namespace (including a facet) with no template half fails with `cannot --force static namespace '<name>': no source to re-execute from`.
+- `wait` (optional) — how long to wait for a needed Source run: a duration (`"0"`, `"50ms"`, `"2s"`, `"1m30s"`; a bare number means seconds) or `"forever"`. When omitted or `null`, the read waits its **budget**. Any other value, including a boolean, is rejected with ``invalid wait `soon`: …``.
+- `log` (optional) — minimum severity of log lines to attach: `"debug"`, `"info"`, `"warn"`, `"error"`, or `"fatal"`. Omitting it attaches no logs at zero cost (`comb get -v` sends `warn`, `-vv` sends `info`, `-vvv` sends `debug`). When set, the response's `log` array collects entries from every Source instance the read reaches and any instance its provider's lines call:
+  - Lines raised by the instance's latest stored run (`_.log.debug`, `_.log.info`, `_.log.warn`).
+  - While the instance is failing, an `error` line with its last failure (the read still receives the last good value), or a `fatal` line when `_.log.fatal` stopped it.
+  - A run always retains `info` and `warn` lines. It retains `debug` lines while a read with `log: "debug"` has queried that provider within the last 12 minutes (an instance's default Active window), so the next run after that read captures them.
+  - Evicting an instance discards its logs along with its record. A failed run leaves the previous stored run's log lines intact.
+- `physical` (optional, default `false`, protocol `2.1`) — hints that `path` is already a canonical physical path (for example, from `getcwd`), allowing the daemon to skip `realpath` canonicalization on warm reads.
+- `fresh` (optional, default `false`, protocol `2.1`) — synchronously validates recorded input files, walked root directories (`kept_root`), and tree-watch barriers (`Barrier`) before answering. By default (`false`), warm cache entries are served directly from memory and rely on background file watchers and poll timers for invalidation.
 
-A record is valid while it is within its lifetime and its stat inputs (the files its Source declares, stat'd on the read) are as its run found them, and a valid record is served as is, as is an instance in failback backoff. Otherwise the read runs the instance's Source (or takes the run in flight, when that run sees the inputs as they are) and waits:
+A record is valid while it is within its lifetime and its stat inputs (the files its Source declares, stat'd on the read) match what its run observed. Valid records and instances in failback backoff are served immediately. Otherwise, the daemon runs the instance's Source (or joins an in-flight run that sees the current inputs) and waits:
 
-| The read finds | With no `wait` it waits | With a `wait` |
+| What the read finds | Wait without `wait` | Wait with `wait` |
 |---|---|---|
-| a record past its lifetime, or whose inputs changed | the Source's budget (`budget(...)`, else `[daemon] budget`, default `50ms`) | that long (`"forever"`: the run's end) |
-| nothing stored | the run's end, which its `timeout` bounds | as above |
-| anything, with `force` | the run's end | as above |
+| Stale record or changed inputs | The Source's budget (`budget(...)`, else `[daemon] budget`, default `50ms`) | The specified duration (`"forever"` waits until completion) |
+| Nothing stored | Until the run ends (bounded by the Source's `timeout`) | The specified duration (`"forever"` waits until completion) |
+| Anything, with `force: true` | Until the run ends | The specified duration (`"forever"` waits until completion) |
 
-Each wait counts from the read's start. Answered in time, the read has the fresh value; late, it has what is stored (a miss when nothing is), `:cache.<field>.executing` is `true` while the run goes on, and the run records itself for the next read and for any `watch` of the key. A namespace read starts the runs of every Source it needs before it waits for any. A client's read of the answer may take its own timeout plus the `wait`; `"forever"` has no deadline.
+Each wait is measured from the start of the read. If the run finishes in time, the read returns the fresh value. If the wait expires first, the read returns whatever is stored (or a miss if nothing is stored), `:cache.<field>.executing` remains `true` while the run continues, and the finished run records its result for the next read and any `watch` subscribers.
+
+A namespace read starts every Source run it needs before waiting for any of them. A client's read of the response may take its own timeout plus `wait`; `"forever"` has no deadline.
 
 ```json
 {"ok": true, "data": {"branch": "main", "dirty": false}, "age_ms": 42}
 {"ok": true}
 ```
 
-`ok: true` with no `data` is a miss: nothing answers that address (a rooted provider queried outside a matching directory, an unknown provider, a sub-path into an object that has no such key or past a scalar). There is no `unknown field` error.
+A response with `ok: true` and no `data` is a miss: nothing answers that address (for example, a rooted provider queried outside a matching directory, an unknown provider, or a sub-path into an object with no matching key or past a scalar). There is no `unknown field` error.
 
 #### Freshness
 
 `age_ms` describes the *record* that answered, not the cache entry it lives in:
 
-- a leaf reports how long since its own record's Source last refreshed;
-- an object assembled from several records reports the largest of their ages;
-- a static record (`put` or `config:<file>`) reports the time since it was written;
-- a rendered template value is a lookup, not a stored record: age 0;
-- a response with no `data` carries no `age_ms`.
+- A leaf reports how many milliseconds have elapsed since its record's Source last refreshed.
+- An object assembled from several records reports the largest `age_ms` among them.
+- A static record (`put` or `config:<file>`) reports the time since it was written.
+- A rendered template value is a lookup rather than a stored record, so its age is `0`.
+- A response with no `data` omits `age_ms`.
 
-The same number, with the record's source and lifecycle, is readable through the [`:cache` facet](#the-cache-facet).
+The same number, along with the record's source and lifecycle state, is readable through [the `:cache` facet](#the-cache-facet).
 
 #### Template half
 
-A `get` on a key whose head names no facet does two lookups: the data at the addressed node, and the same node in the merged tree of the namespace's `template` facet (`<provider>:template`). Whichever exist come back, so a response may carry the template half with no `data` at all: a namespace holding only templates is a hit.
+A `get` on a key whose head names no facet performs two lookups: the data at the addressed node, and the same node in the merged tree of the namespace's `template` facet (`<provider>:template`). Whichever exists is returned, so a response may carry `template` with no `data` at all: a namespace holding only templates is still a hit.
 
-The two halves are addressed from different places. The data half sits at the instances of the Source that owns the key. A Source answers `root(dir)` — the directory whose instance serves `dir`, or none for the one instance at `~` — and a read asks the nearest instance first (`R1 = root(dir)`). If it lacks the key, the read moves to the parent of that root and asks again (`root(parent(R1))`), ending at the instance at `~` and never past it. A namespace read takes every instance on the way and merges them, the nearer winning per leaf: that is a **cascade**, the default. A Source marked `nearest` is answered by `R1` alone: a key it lacks is absent, and no root found means no value (git works this way: a nested repository never shows its superproject's values). A template is a static record, so the template half is read from the requested directory itself and resolves up the chain from there: `get git.branch` with `path` `<repo>/sub` reads git's records at `<repo>` and its templates from `<repo>/sub`.
+The two halves resolve from different starting points:
 
-`template` is a JSON tree whose string leaves are value expressions the **client** renders and whose objects are groups; the daemon never renders one. The client is `libbeachcomber::resolve`: `comb get`, `bc_get` and every SDK's `get` answer with the rendered value, and none of them hands back this two-halved response. A caller that wants the template unrendered reads it as a facet, `<provider>:template.<field>`. Walking the key through the tree:
+- **Data half:** Source records live at the instances of the Source that owns the key. A Source defines `root(dir)` — the directory whose instance serves `dir`, or none for the global instance at `~` — and a read queries the nearest instance first (`R1 = root(dir)`).
+- **Cascade vs. `nearest`:** By default, a Source uses **cascade** resolution: if `R1` lacks the key, the read moves to `root(parent(R1))` and asks again, stopping at `~` and never walking above it. A namespace read merges every instance along that chain, with nearer instances winning per leaf. A Source marked `nearest` consults `R1` alone: a missing key is absent, and no matching root produces no value (`git` works this way so a nested repository never shows its superproject's values).
+- **Template half:** Templates are static records, so the template half starts at the requested directory itself and resolves up the directory chain. For example, `get git.branch` with `path` `<repo>/sub` reads git's Source records at `<repo>` and its templates starting from `<repo>/sub`.
 
-- landing on an object or a string with the key consumed → that node is `template`;
-- landing on a string with segments left over → that string is `template` and the remainder, rejoined in canonical form, is `rest`. The client walks `rest` into what the string renders; where the render holds nothing there, the template has no value at the key and the client answers with the `data` half, so a template at `p.a` never hides a put or a Source at `p.a.b`;
-- a miss, or a non-string scalar in the way or at the address → neither field is attached.
+`template` is a JSON tree whose string leaves are value expressions rendered by the **client** and whose objects are groups; the daemon never renders templates. `libbeachcomber::resolve` handles client-side rendering, so `comb get`, `bc_get`, and every SDK's `get` return the rendered value rather than this two-halved response. A caller that wants an unrendered template reads the `<provider>:template.<field>` facet instead.
 
-A `get` on a facet key (`<provider>:<facet>…`) is already inside a facet and never carries a template half; it reads the facet's own records as `data`.
+Walking the key through the template tree produces one of three outcomes:
+
+- Landing on an object or a string with the key fully consumed returns that node as `template`.
+- Landing on a string with segments left over returns that string as `template` and the remainder (rejoined in canonical form) as `rest`. The client walks `rest` into the rendered result; if the render holds nothing there, the client falls back to the `data` half so a template at `p.a` never hides a `put` or Source at `p.a.b`.
+- Missing, or hitting a non-string scalar along the way or at the address, attaches neither `template` nor `rest`.
+
+A `get` on a facet key (`<provider>:<facet>…`) is already inside a facet and never carries a template half; it returns the facet's own records directly as `data`.
 
 ```json
 {"ok": true, "template": "{{ {'cpu': 40, 'mem': 12} }}", "rest": "cpu"}
@@ -217,30 +260,34 @@ A `get` on a facet key (`<provider>:<facet>…`) is already inside a facet and n
 
 #### Memo half
 
-A template leaf whose expression pipes through `| cache()` has its value stored by the client after it renders (the [`memo`](#memo) op): its **memo**, at the leaf's address in the `<p>:memo` facet, with its record in `<p>:cache`. A `get` that attaches a template half attaches the memo half beside it, `memo`, when a leaf of that template has a memo: for a string template one object, the memo of that leaf; for a group a tree shaped like the template, with that object at each leaf that has a memo.
+A template leaf whose expression pipes through `| cache()` has its rendered value stored by the client via the [`memo`](#memo) operation. That cached value — its **memo** — lives at the leaf's address in `<p>:memo`, with its metadata in `<p>:cache`. When a `get` attaches a template half and at least one leaf has a memo, the response attaches `memo` beside `template`: a single memo object for a string template, or a tree shaped like `template` with a memo object at each memoized leaf.
 
 ```json
 {"ok": true, "template": "{{ 'kubectl config current-context' | cache() | exec() }}",
  "memo": {"hash": "9c6001d328a94690", "stale": false, "age_ms": 5200, "data": "prod"}}
 ```
 
-- `hash` — the hash the client computed when it stored the memo, 16 lowercase hex digits. Absent once an invalidation has dropped it: a memo with no hash is a miss for every reader.
-- `stale` — whether the memo is past its `ttl`; `age_ms` — how long since it was stored.
-- `data` — the leaf's value. Absent for a **memo of absence**: a leaf that rendered nothing is remembered as having rendered nothing, and `null` is never stored.
-- `untrusted` — the project file (`.comb.toml`) that set this leaf, when that file is not trusted: the client renders
-  the leaf with `_.exec()` and `_.execa()` refused (`exec() is off: <file> is not trusted`),
-  and answers a refused leaf with the memo's `data` when there is one, with a warning. A leaf from an untrusted file
-  carries this object even with no memo (then it holds only `untrusted`, and is no memo). Omitted otherwise.
-- `log` — the lines the render that stored the memo raised (as a `get`'s [`log`](#response-format) lines), sent only to a `get` that asked for a `log`; omitted when there are none. A client that takes the memo replays them as the read's own, with `origin` `memo`.
-- `alts` (optional, protocol `2.1`) — bounded LRU of up to 7 alternate `{hash, stale, age_ms, data?, log?}` memo records stored under different input hashes for the same leaf (e.g. shells alternating `$KUBECONFIG` or `$AWS_PROFILE`). The client checks the primary `hash` first and then `alts`.
+- `hash` — 16-character lowercase hex hash computed by the client when it stored the memo. Omitted once an invalidation clears it; a memo with no `hash` is a miss for every reader.
+- `stale` — whether the memo is past its `ttl`.
+- `age_ms` — milliseconds since the memo was stored.
+- `data` — the leaf's value. Omitted for a **memo of absence** (a leaf that rendered nothing is remembered as having rendered nothing; `null` is never stored).
+- `untrusted` — the project file (`.comb.toml`) that set this leaf when that file is not trusted. The client renders the leaf with `_.exec()` and `_.execa()` refused (`exec() is off: <file> is not trusted`) and falls back to the memo's `data` (when present) with a warning. A leaf from an untrusted file carries this object even when it has no memo (containing only `untrusted`, which is not a memo). Omitted otherwise.
+- `log` — log lines raised by the render that stored the memo (in the same format as `get`'s [`log`](#response-format) array), sent only when the `get` request asked for a `log` and omitted when empty. A client that accepts the memo replays them as the read's own with `origin` set to `memo`.
+- `alts` (optional, protocol `2.1`) — bounded LRU of up to 7 alternate `{hash, stale, age_ms, data?, log?}` memo records stored under different input hashes for the same leaf (for example, shells alternating `$KUBECONFIG` or `$AWS_PROFILE`). The client checks the primary `hash` first and then `alts`.
 
-A memo is found as a static record is: up the chain from the requested path, nearest first, so a memo stored at a directory serves the directories below it. It is read only through its template: with no template at an address there is no memo half. The daemon does not decide a hit: the client compares the hash with its own and takes the memo only when they are equal and the memo is not stale.
+A memo resolves like a static record: walking up the directory chain from the requested path, nearest first, so a memo stored at a directory serves the directories below it. Memos are read only through their template; without a template at an address, no memo half is attached. The daemon does not decide memo hits — the client compares the memo's `hash` with its own and accepts the memo only when they match and `stale` is `false`.
 
-The daemon drops a memo's hash, and notifies the namespace's watchers at the memo's directory, when the field is invalidated: a `put` or a configuration reload of the template at or above the leaf, a data write at or under the leaf (a `put` to `<p>`, its removal or expiry, a configuration seed, or a Source's run storing the field), a `refresh` of the key, the memo's `ttl` running out, and a change to one of its `watch` paths while it is Active.
+The daemon drops a memo's `hash` and notifies the namespace's watchers at the memo's directory whenever the field is invalidated by:
+
+- a `put` or configuration reload of the template at or above the leaf;
+- a data write at or under the leaf (a `put` to `<p>`, its removal or expiry, a configuration seed, or a Source run storing the field);
+- a `refresh` of the key;
+- the memo's `ttl` expiring; or
+- a change to one of its `watch` paths while the memo is Active.
 
 #### Var half
 
-A provider's `var.<name>` bindings ([configuration](./configuration-reference.md#vars)) are seeded at `<p>:template.var.<name>`. They are no field: the template half of a read never holds the `var` node (a read of `<p>.var…` answers data alone), and `<p>:template` shows it as configuration. A response that carries a template half of a provider with vars carries them beside it, so the client renders a leaf that reads one without another request:
+A provider's `var.<name>` bindings ([configuration](./configuration-reference.md#vars)) are seeded at `<p>:template.var.<name>`. They are not regular fields: the template half of a read never includes the `var` node (a read of `<p>.var…` returns data alone), while `<p>:template` exposes it as configuration. Any response carrying a template half for a provider that defines vars includes them alongside `template` so the client can render leaves without an extra round-trip:
 
 ```json
 {"ok": true, "template": "{{ listed.exit_code != 2 }}",
@@ -248,33 +295,33 @@ A provider's `var.<name>` bindings ([configuration](./configuration-reference.md
  "var_memo": {"listed": {"hash": "9c6001d328a94690", "stale": false, "age_ms": 5200, "data": {"exit_code": 0, "stdout": "…"}}}}
 ```
 
-- `var` — every var of the provider, by name, each a value expression; the prototype's (`[client.providers._]`) already merged beneath the provider's own. Omitted when the provider has none, and on a response with no template half.
-- `var_memo` — each cached var's memo, by name, shaped as a leaf's [memo half](#memo-half): a var memoises at `<p>:memo.var.<name>`, written by the `memo` op with key `<p>.var.<name>`. Omitted when no var has one.
+- `var` — every var of the provider, keyed by name, each holding a value expression (with `[client.providers._]` prototype vars already merged beneath the provider's own). Omitted when the provider has no vars or when the response has no template half.
+- `var_memo` — each cached var's memo, keyed by name and shaped like a leaf's [memo half](#memo-half). A var memoizes at `<p>:memo.var.<name>` and is written via the `memo` operation with key `<p>.var.<name>`. Omitted when no var has a memo.
 
-Both are additive: a client that does not know them ignores them, and renders a template that reads a var with the var absent.
+Both fields are additive: a client that does not recognize them ignores them and renders any template referencing a var as if that var were absent.
 
 ### `refresh`
 
-Re-execute the Sources the key demands — every Source of the namespace for a bare `provider`, only the one owning the field for `provider.field` — each at the instance that answers for the requested directory (the root its `root` names for it, or the one instance at `~` for a Source with no root), out-of-band. It does not return the new value: it answers `{"ok": true}` once acknowledged, and later `get` calls return the refreshed value once the run completes.
+Re-execute the Sources that `key` demands out-of-band: every Source of the namespace for a bare `provider`, or only the Source owning the field for `provider.field`. Each Source runs at the instance answering for the requested directory (the root returned by its `root` function, or the single instance at `~` for a rootless Source). `refresh` does not return the new value; it answers `{"ok": true}` once acknowledged, and subsequent `get` calls return the updated value once the run finishes.
 
 ```json
 {"op": "refresh", "key": "git", "path": "/some/path"}
 ```
 
-A `refresh` also drops the hash of every memo at or under the key, at every directory, so the next read of a cached template renders it afresh. A key that names no Source but holds memos answers `{"ok": true}` for that alone.
+A `refresh` also drops the `hash` of every memo at or under `key` across all directories so the next read of a cached template re-renders it. A key that names no Source but holds memos still succeeds with `{"ok": true}`.
 
 Errors:
 
-- a key naming no Source and no memo — a static namespace, a `:template`/`:macro`/`:memo` key, an unknown name, or a field no Source owns: `nothing to refresh: <key> has no sources`;
-- a `nearest` Source with no instance at the path: `nothing to refresh: <key> has no instance at <path>`;
-- a disabled provider: `nothing to refresh: <p> is disabled`;
-- a `:put`, `:source` or `:cache` key: `cannot refresh <key>: a layer facet is read-only`.
+- A key naming no Source and no memo (a static namespace, a `:template`/`:macro`/`:memo` key, an unknown name, or a field no Source owns): `nothing to refresh: <key> has no sources`.
+- A `nearest` Source with no instance at the path: `nothing to refresh: <key> has no instance at <path>`.
+- A disabled provider: `nothing to refresh: <p> is disabled`.
+- A `:put`, `:source`, or `:cache` key: `cannot refresh <key>: a layer facet is read-only`.
 
-Reading configuration afresh is not a refresh: the config watcher does that.
+Reloading configuration is not a refresh; the config watcher handles configuration reloads automatically.
 
 ### `put`
 
-Write static data at any node. `key` is `namespace` or `namespace.node…`, the same address `get` takes, and `namespace` may be a facet address; of the facets, `put` writes only `template`, `macro` and a `cache` `_.decay` (`memo` is the `memo` op's). `data` is required: a request without it is `invalid request: missing field `data``.
+Write static data at any node. `key` is `namespace` or `namespace.node…` (the same syntax `get` accepts), and `namespace` may be a facet address. Among facets, `put` writes only `template`, `macro`, and `cache` `_.decay` (`memo` is written by the `memo` operation). `data` is required; omitting it returns ``invalid request: missing field `data` ``.
 
 ```json
 {"op":"put","key":"myapp","data":{"status":"healthy","version":"1.2.3"}}
@@ -285,64 +332,70 @@ Write static data at any node. `key` is `namespace` or `namespace.node…`, the 
 {"op":"put","key":"myapp","data":null}
 ```
 
-Response: `{"ok":true}`, with a `log` of `warn` lines (origin `put`) when the put replaced what was put below it at that directory (`<key>: replaced, so these went: <keys>`) or, without `persist`, stopped keeping persisted puts (`<key>: not --persist, so no longer kept across a restart: <keys>`).
+Response: `{"ok":true}`. When the write displaces existing puts below `key` at that directory, the response includes a `log` of `warn` lines (with `origin: "put"`): `<key>: replaced, so these went: <keys>`. When a write without `persist` stops retaining previously persisted puts, it warns `<key>: not --persist, so no longer kept across a restart: <keys>`.
 
-- **Replaces.** A put replaces the node it addresses; nothing merges implicitly, so `put my {"b":2}` states all of `my` at that directory, and `put my.b 2` replaces only `my.b`.
-- **Equal is a renewal.** A put whose `data` equals what the put layer already holds at that exact key and directory (compared as JSON after the `null` leaves are dropped, never against a merged read or the Source beneath) with the same `ttl` renews the put: its expiry moves forward and the reply is the same, but watchers are not notified, memos over it are kept, and a `persist` put does not rewrite the SQLite store (`persist.db`) unnecessarily (a persisted `ttl` put writes only to move its `expires`). A Source storing a result equal to the one it holds, under the same schedule, likewise notifies no watcher. A different value, another `ttl`, or a put where nothing is stored behaves as any put.
-- **Absent.** `"data": null` removes the put layer at the node: the node and every put address at or below it. The layer below shows through. A `null` inside `data` is an absent leaf, never `""`.
-- **Shape.** `data` at a namespace root must be an object; below the root, any JSON. An object key may hold a `.`: it is one name, read back as the quoted segment `['a.b']`. The node part of `key` is capped at ten segments.
-- **Arrays.** An array is stored and returned as an array, and is a leaf: a put of an array replaces whatever is there whole, and a nearer layer's array replaces a farther one's whole. A `null` element is absent and the array closes up behind it (`[1, null, 3]` is `[1, 3]`). A put at an index inside the put's own array (`my.list.0`, `my.list[0]`) replaces that element, at one past its end appends, and `null` there removes it; a put at any other index, or into an array another layer holds, writes the address as an object.
-- **Layering.** A put sits above the Source in the layer order, so it hides Source and seed values at its node. The Source keeps refreshing its own layer beneath it, and removing the put shows that layer at once.
-- **`path`** addresses the entry the record is written to: omitted, or `$HOME`, writes the global entry, which every path's chain ends at.
-- **`ttl`** (`"30s"`, `"5m"`, at least `1s`) makes the put a lifecycle entry of its own: live for the ttl, then stale (still served) for as long again, then evicted at about twice the ttl. Reads do not renew it; the next put does. Each put address (key and directory) has its own lifecycle, so `build.status` and `build.eta` put with different ttls expire independently, and a re-put without a `ttl` drops the expiry. `status` shows such a row as a lifecycle entry, source `put`; `<p>:cache.<node>` reports its `poll` and `decay`.
-- **`persist: true`** keeps the put across a daemon restart in the bundled SQLite store configured under `[daemon.persist]` (defaulting to `[daemon.persist] default_store`, i.e. `default` at `~/.cache/beachcomber/persist.db`). Before serving, the daemon replays live `:persist` entries from all configured stores, dropping any whose `expires` passed while down.
-- **`store`** (optional, protocol `2.1`) — target a named store from `[daemon.persist.stores.*]` (e.g. `"history"`). Valid only when `persist: true` (or when tombstoning with `data: null` on a `:persist` tier); rejected otherwise.
+- **Replaces:** A `put` replaces the addressed node completely with no implicit merging. For example, `put my {"b":2}` sets all of `my` at that directory, whereas `put my.b 2` replaces only `my.b`.
+- **Equal is a renewal:** If `data` equals what the `put` layer already holds at that exact key and directory (compared as JSON after dropping `null` leaves, never against a merged read or underlying Source) and the `ttl` is unchanged, the `put` acts as a renewal. Its expiry moves forward and the reply is unchanged, but watchers are not notified, memos over it are kept, and a `persist` put avoids rewriting the SQLite store (`persist.db`) unnecessarily (a persisted `ttl` put writes only to update its `expires` timestamp). A Source storing an unchanged result under the same schedule likewise notifies no watchers. A different value, a different `ttl`, or a `put` where nothing was stored behaves as a normal write.
+- **Absent:** Setting `"data": null` removes the `put` layer at that node and every `put` address below it, letting underlying layers show through. A `null` inside `data` represents an absent leaf, never `""`.
+- **Shape:** `data` at a namespace root must be a JSON object; below the root, any JSON value is allowed. An object key may contain `.` as a single key name and is read back as the quoted segment `['a.b']`. The node portion of `key` is limited to 10 segments.
+- **Arrays:** Arrays are stored and returned as arrays and behave as leaves: putting an array replaces whatever was there whole, and a nearer layer's array replaces a farther layer's whole. Any `null` element is treated as absent and removed (`[1, null, 3]` becomes `[1, 3]`). Writing to an index inside the `put` layer's own array (`my.list.0` or `my.list[0]`) replaces that element, writing one past the end appends, and writing `null` removes it. Writing to any other index, or into an array owned by another layer, writes the address as an object instead.
+- **Layering:** The `put` layer sits above Sources and configuration seeds, shadowing them at its node. The Source continues refreshing its own layer underneath, and removing the `put` reveals that layer immediately.
+- **`path`:** Selects the directory entry written to. Omitting `path` or setting it to `$HOME` writes the global entry, which terminates every directory chain.
+- **`ttl`:** A duration such as `"30s"` or `"5m"` (at least `1s`) gives the `put` its own lifecycle: live for the `ttl`, then stale (still served) for as long again, then evicted at roughly twice the `ttl`. Reads do not renew it; only another `put` does. Each `(key, path)` address has an independent lifecycle (so `build.status` and `build.eta` expire separately), and a subsequent `put` without `ttl` removes the expiry. `status` lists such entries as lifecycle rows with source `put`, and `<p>:cache.<node>` reports their `poll` and `decay`.
+- **`persist: true`:** Retains the `put` across daemon restarts in the SQLite store configured under `[daemon.persist]` (defaulting to `[daemon.persist] default_store`, which is `default` at `~/.cache/beachcomber/persist.db`). On startup, before serving requests, the daemon replays live `:persist` entries from all configured stores and drops any whose `expires` timestamp passed while the daemon was down.
+- **`store`** (optional, protocol `2.1`): Targets a named store from `[daemon.persist.stores.*]` (for example, `"history"`). Valid only when `persist: true` or when tombstoning with `data: null` on a `:persist` tier; rejected otherwise.
 
 Errors:
 
-- an invalid facet: `invalid facet key: <head> (…)`; a key the grammar cannot read: `invalid key: <key>`
-- a write to a layer facet: `<p>:put and <p>:source are read-only; write <p>.<node>`
-- a write to `<p>:memo`: `<p>:memo is written by cache(); edit <p>:template.<f>, or refresh <p>`
-- a field named `_`, in `key` or anywhere in `data` (outside `:cache`, where `_.decay` is the prototype): `invalid field in <key>: '_' is reserved: …`
-- a write at `<p>:template.var`, or of a `<p>:template` tree holding `var`: `<key>: var is the vars' node, set in [client.providers.<p>] var.<name>; a put does not write a var`
-- a write to `<p>:cache` other than `_.decay`, or a `_.decay` that is not a positive integer: see [The `:cache` facet](#the-cache-facet)
-- a `:template` leaf that is not a string, or a template that does not compile (naming the leaf)
-- a `ttl` of `0s`: `ttl: must be at least 1s`; one finer than a second: `ttl: must be a whole number of seconds`; an unparsable one: ``ttl: invalid duration `<ttl>`: <the grammar>``; a `ttl` with `data: null`: `a ttl on an absent value has no meaning`
-- non-object `data` at a namespace root: `put data at the root must be an object`
-- more than ten node segments: `put key is nested too deeply (limit 10 segments)`
+- An invalid facet returns `invalid facet key: <head> (…)`; a syntactically invalid key returns `invalid key: <key>`.
+- Writing to a read-only layer facet returns `<p>:put and <p>:source are read-only; write <p>.<node>`.
+- Writing to `<p>:memo` returns `<p>:memo is written by cache(); edit <p>:template.<f>, or refresh <p>`.
+- A field named `_` in `key` or anywhere in `data` (outside `:cache`, where `_.decay` is the prototype) returns `invalid field in <key>: '_' is reserved: …`.
+- Writing to `<p>:template.var`, or writing a `<p>:template` tree containing `var`, returns `<key>: var is the vars' node, set in [client.providers.<p>] var.<name>; a put does not write a var`.
+- Writing to `<p>:cache` other than `_.decay`, or setting `_.decay` to a non-positive integer: see [The `:cache` facet](#the-cache-facet).
+- Writing a non-string leaf or an uncompilable template to `:template` returns an error naming the leaf.
+- Invalid `ttl` values: `0s` returns `ttl: must be at least 1s`; sub-second durations return `ttl: must be a whole number of seconds`; unparseable durations return ``ttl: invalid duration `<ttl>`: <the grammar>``; pairing `ttl` with `data: null` returns `a ttl on an absent value has no meaning`.
+- Non-object `data` at a namespace root returns `put data at the root must be an object`.
+- More than 10 node segments returns `put key is nested too deeply (limit 10 segments)`.
 
 ### `memo`
 
-Store what a template leaf's `| cache()` computed. The client's resolver sends it after a render that missed, once the value has been handed to its caller; no SDK binds it.
+Store the result computed by a template leaf's `| cache()`. The client's resolver sends this operation after a render that missed, once the value has been returned to the caller; no SDK exposes it directly.
 
 ```json
 {"op":"memo","key":"kubecontext.context","path":"/project","hash":"9c6001d328a94690","data":"prod","watch":["/home/me/.kube/config"],"ttl":"10m"}
 ```
 
-- `key` (required) — the template leaf, `provider.field`.
-- `path` (optional) — the reader's directory; omitted (or `$HOME`) is the global entry. A memo is stored at the reader's directory and serves the directories below it.
-- `hash` (required) — the client's hash of the leaf's inputs, sixteen lowercase hex digits.
-- `data` (optional) — the leaf's value. Absent (or `null`) stores a memo of absence.
-- `watch` (optional) — the absolute paths whose change invalidates the memo.
-- `ttl` (optional) — how long the memo is valid, whole seconds and at least `1s`, as a `put`'s.
-- `log` (optional) — the lines the leaf's render raised, as a `get`'s `log` lines: `info` and above, `debug` too when the read asked for it. Kept within a log's bounds (16 lines of 512 bytes) and sent back in the memo half to a `get` that asks for a `log`; not part of `<p>:cache.<field>`.
-- `persist_store` (optional, protocol `2.1`) — named SQLite store to persist the memo to (set when the template includes `| persist(...)`).
-- `max_rows` (optional, protocol `2.1`) — per-leaf row cap override (`0` = unlimited).
+- `key` (required) — the template leaf address (`provider.field`).
+- `path` (optional) — the reader's directory; omitted (or `$HOME`) targets the global entry. A memo stored at `path` serves `path` and its subdirectories.
+- `hash` (required) — the client's hash of the leaf's inputs, 16 lowercase hex digits.
+- `data` (optional) — the leaf's value. Omitting it (or sending `null`) stores a memo of absence.
+- `watch` (optional) — absolute file or directory paths whose changes invalidate the memo.
+- `ttl` (optional) — how long the memo remains valid, in whole seconds and at least `1s` (same rules as `put`).
+- `log` (optional) — log lines raised during the leaf's render (in the same format as `get`'s `log` lines): `info` and above, plus `debug` when the read requested it. Bounded to 16 lines of 512 bytes and returned in the memo half when a `get` requests `log`; not exposed in `<p>:cache.<field>`.
+- `persist_store` (optional, protocol `2.1`) — named SQLite store to persist the memo to (set when the template uses `| persist(...)`).
+- `max_rows` (optional, protocol `2.1`) — per-leaf row cap override (`0` means unlimited).
 - `max_age_ms` / `max_age_unlimited` (optional, protocol `2.1`) — per-leaf age retention override (`max_age_ms` in milliseconds, or `max_age_unlimited: true` for `"unlimited"`).
 - `dedupe` (optional, protocol `2.1`) — per-leaf deduplication override (default `true`).
-- `render_ms` (optional, protocol `2.2`) — the client's time from the start of the leaf's render (its dependencies bound) to its value, in whole milliseconds; it includes the daemon reads the render makes lazily (`comb[...]`, `_.history`). The daemon pushes it into the memo's stats (`<p>:eval:memo:stats`); a write without it, and a memo of absence, push nothing. Requests refuse unknown fields, so a client sends it only when `hello` reported `2.2` or later.
+- `render_ms` (optional, protocol `2.2`) — wall-clock time the client spent rendering the leaf (from binding its dependencies to producing its value, including lazy daemon reads such as `comb[...]` and `_.history`), in whole milliseconds. The daemon records it in `<p>:eval:memo:stats`; writes without `render_ms` and memos of absence record nothing. Because requests reject unknown fields, clients should send `render_ms` only when `hello` reports protocol `2.2` or later.
 
-The write replaces the memo at that address and directory — its value, its stored keys and its age together — and any memo at an address above or below it there, and notifies the namespace's watchers at `path`. A memo's `hash`, `watch`, `poll` and `decay` are read back through `<p>:cache.<field>`, its value through `<p>:memo.<field>` and the memo half. Response: `{"ok": true}`.
+A `memo` write replaces any existing memo at that address and directory (updating its value, stored metadata keys, and age together), clears any memos above or below it at that directory, and notifies namespace watchers at `path`. A memo's `hash`, `watch`, `poll`, and `decay` are readable through `<p>:cache.<field>`, and its value is readable through `<p>:memo.<field>` and the memo half. Response: `{"ok": true}`.
 
-**Lifecycle.** The write starts the memo's lifecycle at its address, afresh for a memo written again, and nothing else renews it: a read of the leaf does not. With a `ttl` the memo is live for that long, when its hash is dropped (it is stale from then on), stale for as long again, and evicted at about twice the ttl, its value and record with it. Its `watch` paths are watched while it is Active, each one not there yet through the nearest directory above it that is, and a change to one drops its hash; entering decay lets go of them. With no `ttl` the memo is Active for the default window (12 minutes), then decays at its provider's `_.decay` (default 4 steps) and is evicted at the end of that ladder, about six hours after its write. `introspect demand`, `lifecycle` and `timers` list it with `"source": "memo"` and `"node": "<field>"`.
+**Lifecycle:**
+
+- Writing a memo starts (or resets) its lifecycle at that address. Reads never renew a memo's lifecycle.
+- **With a `ttl`:** The memo stays live for the `ttl` duration, after which its `hash` is dropped (marking it stale). It remains stale for roughly another `ttl` before eviction removes both its value and record (at about twice the `ttl`).
+- **Without a `ttl`:** The memo stays Active for the default window (12 minutes), then steps through its provider's `_.decay` ladder (default 4 steps) and is evicted at the end of that ladder, roughly six hours after it was written.
+- **Watch paths:** Paths listed in `watch` are monitored while the memo is Active; any path that does not yet exist is watched through its nearest existing ancestor directory. A change to any watched path drops the memo's `hash`, and entering decay releases the watches.
+- `introspect demand`, `lifecycle`, and `timers` list memos with `"source": "memo"` and `"node": "<field>"`.
 
 Errors:
 
-- a facet key: `memo takes a provider.field key, not a facet: <key>`; a bare provider: `memo takes a provider.field key: <key> names no field`
-- a hash that is not sixteen lowercase hex digits: `invalid memo hash: <hash> (sixteen lowercase hex digits)`
-- a relative watch path: `a memo's watch paths are absolute: <path>`
-- a `ttl` of `0s`: `ttl: must be at least 1s`; one finer than a second: `ttl: must be a whole number of seconds`; an unparsable one: ``ttl: invalid duration `<ttl>`: <the grammar>``
-- more than ten node segments, an invalid key or provider name: as for `put`
+- A facet key returns `memo takes a provider.field key, not a facet: <key>`; a bare provider returns `memo takes a provider.field key: <key> names no field`.
+- A `hash` that is not 16 lowercase hex digits returns `invalid memo hash: <hash> (sixteen lowercase hex digits)`.
+- A relative watch path returns `a memo's watch paths are absolute: <path>`.
+- Invalid `ttl` values: `0s` returns `ttl: must be at least 1s`; sub-second durations return `ttl: must be a whole number of seconds`; unparseable durations return ``ttl: invalid duration `<ttl>`: <the grammar>``.
+- More than 10 node segments, invalid keys, or invalid provider names return the same errors as `put`.
 
 ### `history`
 
@@ -353,11 +406,11 @@ Query persisted historical samples from SQLite on demand (protocol `2.1`).
 ```
 
 - `key` (required) — canonical field or subtree key (`provider.field` or `provider`).
-- `path` (optional) — absolute directory to walk up from (nearest ancestor with matching rows wins; omitted or `$HOME` queries the global entry).
-- `layer` (optional) — filter to a specific layer (`comb:source`, `comb:source:persist`, `comb:put:persist` / `comb:persist`, `eval:memo`, `eval:memo:persist`, `final:put:persist` / `final:persist`, `template:put:persist` / `template:persist`).
+- `path` (optional) — absolute directory to walk up from (the nearest ancestor with matching rows wins; omitting `path` or setting it to `$HOME` queries the global entry).
+- `layer` (optional) — filter to a specific layer (`comb:source`, `comb:source:persist`, `comb:put:persist` / `comb:persist`, `eval:memo`, `eval:memo:persist`, `final:put:persist` / `final:persist`, or `template:put:persist` / `template:persist`).
 - `store` (optional) — named store from `[daemon.persist.stores.*]`.
-- `limit` (optional, default `50`) — maximum rows returned, clamped to `[daemon.limits] max_history_rows` (default `10000`).
-- `since_ms` / `until_ms` (optional) — inclusive Unix-epoch-millisecond bounds.
+- `limit` (optional, default `50`) — maximum number of rows returned, clamped to `[daemon.limits] max_history_rows` (default `10000`).
+- `since_ms` / `until_ms` (optional) — inclusive Unix-epoch-millisecond time bounds.
 
 Response (newest-first, excluding tombstoned `deleted = 1` rows):
 
@@ -367,7 +420,7 @@ Response (newest-first, excluding tombstoned `deleted = 1` rows):
 
 ### `status`
 
-Returns the warm cache as an array of row objects, one per (provider, path, source, field). This is the data that `comb s` renders as a table. For daemon health (pid, uptime, …), use `{"op":"introspect","subject":"daemon"}`.
+Returns the warm cache as an array of row objects, one per `(provider, path, source, field)`. This is the data `comb s` renders as a table. For daemon health (PID, uptime, and similar metrics), use `{"op":"introspect","subject":"daemon"}`.
 
 ```json
 {"op":"status"}
@@ -383,16 +436,16 @@ Response:
 ],"age_ms":0}
 ```
 
-- Rows are sorted by `provider`, then `path` (the global entry first), then `source` as presented, then `field`.
-- `path` is the directory the row is stored at, `null` for the global entry.
-- `source` is always present, presented as a `:cache` answer's is: `source(<name>)` for a Source of the provider, `put`, `config(<file>)`, `computed(<line>)`, or `memo` for a `<p>:memo` row (one per memo that holds a value, aged by its memo).
-- `kind` is always present, an object tagged by its own `kind`: `{"kind": "lifecycle", "decay": N, "depth": D, "watches_files": bool}` for a lifecycle entry (`decay` 0 is Active), or `{"kind": "once"}`, `{"kind": "static"}`, `{"kind": "transient"}`.
-- Optional fields, omitted when they have no value: `age_ms`, `poll_interval_secs`, `poll_count`, `polls_elapsed`, `next_poll_in_secs`, and `failure` (`{consecutive_failures, suppressed_until_unix_ms, last_error}`, where `last_error` is the latest failure's whole message), omitted when there is none, and `warn`, the latest `warn` (or worse) line a Source's stored run raised (`_.log.warn`).
-- Run times (protocol `2.2`), for a row whose source is a Source of the provider and omitted otherwise: `run_ms` (the instance's last run), `p95_ms` (over its last 32 runs) and `slow` (`true` when the last run was slow, omitted when not). A Source that has only failed has them on its absent row.
+- Rows are sorted by `provider`, then `path` (global entry first), then `source` as formatted, then `field`.
+- `path` is the directory where the row is stored, or `null` for the global entry.
+- `source` is always present and uses the same format as `:cache`: `source(<name>)` for a provider Source, `put`, `config(<file>)`, `computed(<line>)`, or `memo` for a `<p>:memo` row (one row per memo holding a value, aged by that memo).
+- `kind` is always present and is tagged by its own `kind` field: `{"kind": "lifecycle", "decay": N, "depth": D, "watches_files": bool}` for a lifecycle entry (`decay: 0` means Active), or `{"kind": "once"}`, `{"kind": "static"}`, or `{"kind": "transient"}`.
+- Optional fields (omitted when absent): `age_ms`, `poll_interval_secs`, `poll_count`, `polls_elapsed`, `next_poll_in_secs`, `failure` (`{consecutive_failures, suppressed_until_unix_ms, last_error}`, where `last_error` is the latest failure's full message), and `warn` (the latest `warn` or higher log line raised by a Source's stored run via `_.log.warn`).
+- Run times (protocol `2.2`), present on rows whose source is a provider Source and omitted otherwise: `run_ms` (the instance's last run), `p95_ms` (over its last 32 runs), and `slow` (`true` when the last run was slow; omitted otherwise). A Source that has only failed includes these fields on its absent row.
 
 ### `watch`
 
-Stream a key's value. The connection switches to streaming: the daemon emits one frame with the current value, then one on each change, until the client disconnects. A watch may address any key, including one nothing answers yet: the first frame is then a miss, and a later write wakes it. A watch on a layer facet or `:cache` key warms no Source.
+Stream changes to a key's value. The connection switches to streaming mode: the daemon emits one frame with the current value, then one frame on each change until the client disconnects. A watch may address any key, including one with no value yet (the first frame is a miss, and a later write wakes it). Watching a layer facet or `:cache` key never warms a Source.
 
 ```json
 {"op":"watch","key":"git.branch","path":"/project"}
@@ -403,16 +456,18 @@ Stream a key's value. The connection switches to streaming: the daemon emits one
 {"ok":true,"data":"feature/foo","age_ms":0}
 ```
 
-- Every frame is the same chain-resolved read `get` returns, with every half (`data`, `template`, `memo`); each frame's `age_ms` is what `get` would report.
-- The watch fires on a change to any entry on either chain: a `put` at an ancestor, or at the global entry, reaches a watch opened at a project path. Any write to a namespace or one of its facets wakes the namespace's watchers, so a template edited on its own delivers a frame with the new `template` and no new `data`.
-- A frame is sent only when its `data`, `template` or `memo` half changed; ages are not compared, so a memo whose hash was dropped is a frame, and one that only grew older is not.
-- The connection is single-purpose: after the watch request the client must not write again. Any further bytes — a pipelined line, a stray newline — end the watch just as a close does. The daemon drops the subscription as soon as the client closes the connection.
+- Every frame is the same chain-resolved read that `get` returns, including all halves (`data`, `template`, `memo`) and the same `age_ms` calculation.
+- The watch fires on a change to any entry along either chain: a `put` at an ancestor directory or at the global entry wakes a watch opened at a project path. Any write to a namespace or one of its facets wakes that namespace's watchers, so editing a template delivers a frame with the updated `template` and no new `data`.
+- A frame is emitted only when `data`, `template`, or `memo` changes. Ages are not compared, so a memo whose `hash` was dropped triggers a frame, whereas one that merely grew older does not.
+- The connection becomes single-purpose: after sending `watch`, the client must not write anything else. Any further bytes (such as a pipelined request or a stray newline) terminate the watch just like closing the socket. The daemon drops the subscription as soon as the client disconnects.
 
-*Resolved* watching — a value re-resolved over every key its resolution reads, emitted only when that value changes — is client-side: `libbeachcomber::watch` (`ResolvedWatch`) opens several `watch` subscriptions and re-resolves on their frames, and `comb watch`, `bc_watch_open` and every SDK's `watch` are clients of it. The wire op answers about exactly one address.
+*Resolved* watching — re-resolving a value across every key its evaluation reads and emitting only when the final value changes — is implemented client-side. `libbeachcomber::watch` (`ResolvedWatch`) opens multiple `watch` subscriptions and re-resolves on incoming frames, powering `comb watch`, `bc_watch_open`, and every SDK's `watch`. The wire operation itself watches exactly one address.
 
 ### `introspect`
 
-Diagnostic queries into daemon internals. `subject` selects what to inspect: `daemon`, `providers`, `config`, `cache`, `lifecycle`, `watches`, `timers`, `demand`, `procs`; any other is `unknown introspect subject: <name>`. `procs` takes an optional `duration_secs` integer for profiling, and its answer may take that much longer. Every subject's `data` carries `verdicts`, a list of `{level, message}` with `level` `PASS`, `WARN` or `FAIL`.
+Diagnostic queries into daemon internals. `subject` selects what to inspect: `daemon`, `providers`, `config`, `cache`, `lifecycle`, `watches`, `timers`, `demand`, or `procs`. Any other value returns `unknown introspect subject: <name>`.
+
+`procs` accepts an optional `duration_secs` integer for profiling, and its response may take that much longer. Every subject's `data` includes `verdicts`, an array of `{level, message}` objects where `level` is `PASS`, `WARN`, or `FAIL`.
 
 ```json
 {"op":"introspect","subject":"daemon"}
@@ -432,9 +487,14 @@ Diagnostic queries into daemon internals. `subject` selects what to inspect: `da
 },"age_ms":0}
 ```
 
-`config_path` is omitted when no configuration file was loaded, and `reaper` on an embedded server that has none. `watch_backend` is `native`, `polling`, `disabled` or `unknown`; `reaper.visibility` is `system-wide` or `confined`. `in_flight` counts the runs of Source instances in flight, whoever started them. `stats_dropped` (protocol `2.2`) counts run samples dropped before reaching the stats store, from a full queue or a failed batch write. `active_watchers` counts open `watch` connections, not distinct keys or clients: a resolved `comb watch` opens one per dependency its key's resolution reads. A watch whose registration failed adds a `WARN` verdict.
+- `config_path` is omitted when no configuration file was loaded, and `reaper` is omitted on an embedded server without one.
+- `watch_backend` is `native`, `polling`, `disabled`, or `unknown`. `reaper.visibility` is `system-wide` or `confined`.
+- `in_flight` counts Source instance runs currently executing, regardless of what started them.
+- `stats_dropped` (protocol `2.2`) counts run samples dropped before reaching the stats store due to a full queue or a failed batch write.
+- `active_watchers` counts open `watch` connections, not distinct keys or clients (a resolved `comb watch` opens one connection per dependency read during resolution).
+- A watch whose registration failed adds a `WARN` verdict.
 
-**`watches`:** `data.watches` is every path watched for a Source, with where its registration stands:
+**`watches`:** `data.watches` lists every path watched for a Source along with its registration state:
 
 ```json
 {"watches": [
@@ -446,9 +506,13 @@ Diagnostic queries into daemon internals. `subject` selects what to inspect: `da
  "verdicts": [{"level": "PASS", "message": "watching 4 paths"}]}
 ```
 
-Watches exist only while an instance is Active, so a daemon with no Active instance lists none and says `PASS` `idle: no instance is Active, so no path is watched`. `asked_secs_ago` is the whole seconds since the path was last asked for. A registration is made off the scheduler's loop, so a path is `pending` until it is made, and its changes are not seen until then. `active` is registered: on the path and everything below it or, with `via`, while the path does not exist, on the entries of the nearest directory above it that does. `failed` carries the error, adds a `WARN` verdict (as does a path still `pending` after 30 seconds), and is asked for again by the next read of a Source that watches it.
+- Watches exist only while an instance is Active. When no instance is Active, `watches` is empty and `verdicts` reports `PASS` with `idle: no instance is Active, so no path is watched`.
+- `asked_secs_ago` is the whole number of seconds since the path was last requested.
+- Because registration runs off the scheduler's loop, a path starts in `pending` until registration completes; file changes are not observed while it is `pending`.
+- `active` means the watch is registered on the path and everything below it, or — when `via` is present because the path does not yet exist — on the entries of its nearest existing ancestor directory.
+- `failed` carries the OS error, adds a `WARN` verdict (as does a path still `pending` after 30 seconds), and is retried on the next read of a Source that watches it.
 
-**`providers`:** `data.providers` is one object per provider, sorted by name:
+**`providers`:** `data.providers` contains one object per provider, sorted by name:
 
 ```json
 {"name": "git", "source": "source",
@@ -456,25 +520,32 @@ Watches exist only while an instance is Active, so a daemon with no Active insta
  "invalidation": "watch .git/HEAD", "in_backoff": null, "disabled": false, "failing": null}
 ```
 
-`source` is `static` (a namespace with no Sources), `source` or `unknown`. A provider carries no `scope`: whether a Source has a root is a question asked of a directory. `disabled` is true for a provider switched off with `[daemon.providers.<p>] enabled = false`; its `invalidation`, and each Source's, then reads `disabled`. `failing` is `null`, or `{sources, consecutive_failures}`: the Sources whose last runs failed and the longest streak, each also a `WARN` verdict. `data.verdicts` leads with the provider count.
+- `source` is `static` (a namespace with no Sources), `source`, or `unknown`. Providers do not carry a `scope`; whether a Source has a root is evaluated per directory.
+- `disabled` is `true` when the provider is switched off via `[daemon.providers.<p>] enabled = false`, in which case its `invalidation` (and each Source's) reads `disabled`.
+- `failing` is `null`, or `{sources, consecutive_failures}` listing the Sources whose last runs failed and the longest failure streak (each also produces a `WARN` verdict).
+- `data.verdicts` begins with the total provider count.
 
-**`config`:** `data` is `{path, parsed, errors, config_source_count, verdicts}`. `path` is the `config.toml` that was loaded, or null when the file does not exist. `errors` is one line per error of the configuration the daemon runs, each ending with what it cost: `(excised: <unit>)`, or `(kept: <unit>, its last good definition)` after a reload. `config_source_count` is the number of `[daemon.providers.<p>.sources.<s>]` tables that declare a config Source (prototypes are not counted).
+**`config`:** `data` is `{path, parsed, errors, config_source_count, verdicts}`:
 
-**`demand`, `lifecycle`, `timers`:** the scheduler's entries (Active ones, decaying ones, and those with a poll) by `provider`, `path` and `source`, the Source's name or `put` or `memo` for a static address, which also has its `node`: `{"provider":"kubecontext","path":"/project","source":"memo","node":"context",...}`.
+- `path` is the loaded `config.toml` path, or `null` when the file does not exist.
+- `errors` has one line per configuration error, each ending with its effect: `(excised: <unit>)`, or `(kept: <unit>, its last good definition)` after a reload.
+- `config_source_count` counts `[daemon.providers.<p>.sources.<s>]` tables that declare a config Source (excluding prototypes).
 
-The shapes of `cache` and `procs` are diagnostic and not yet part of this contract; `src/server/introspect.rs` builds them.
+**`demand`, `lifecycle`, `timers`:** Lists the scheduler's entries (Active entries, decaying entries, and entries with an active poll) keyed by `provider`, `path`, and `source` (the Source name, or `put` or `memo` for a static address, which also includes `node`, as in `{"provider":"kubecontext","path":"/project","source":"memo","node":"context",...}`).
+
+The shapes of `cache` and `procs` are diagnostic and not yet part of this contract; `src/server/introspect.rs` defines them.
 
 ### `layers`
 
-The stack of layers a read of `key` from `path` consults, per leaf: the data behind `comb status --tree`. It is CLI-only: no SDK or C ABI function binds it.
+Inspect the stack of layers a read of `key` from `path` consults, per leaf. This backs `comb status --tree` and is CLI-only (no SDK or C ABI function binds it).
 
 ```json
 {"op": "layers", "key": "aws.region", "path": "/home/me/ws/project"}
 ```
 
-`key` is a provider or a field (`p`, `p.f`, `p.group.f`); a facet key is `layers takes a provider or field key, not a facet: <key>`. Like a `:cache` read, it finds the instances a read would reach but warms none of them and signals no demand: a Source with nothing stored adds no layer, and a namespace with nothing anywhere is a miss.
+`key` must be a provider or field (`p`, `p.f`, `p.group.f`); passing a facet key returns `layers takes a provider or field key, not a facet: <key>`. Like a `:cache` read, `layers` finds the instances a read would reach without warming any of them or signalling demand: a Source with nothing stored adds no layer, and a namespace with nothing stored anywhere returns a miss.
 
-`data` is a tree shaped like the value with an ordered array at each leaf (a leaf key answers with its array alone):
+`data` is a tree shaped like the value, with an ordered array at each leaf (a leaf key returns its array directly):
 
 ```json
 [{"label": "config(/home/me/.config/beachcomber/defaults/aws.toml)",
@@ -487,16 +558,18 @@ The stack of layers a read of `key` from `path` consults, per leaf: the data beh
 
 Layers are ordered in read precedence:
 
-1. **Memo records** for a template leaf (`<p>:memo` walking up from `path`, nearest first): `label: "memo"`, `facet: "memo"`, `value` is the memo's value (`null` for a memo of absence).
-2. **Template records** for the leaf (nearest first): `facet: "template"`, `value` is the raw template expression.
+1. **Memo records** for a template leaf (`<p>:memo` walking up from `path`, nearest first): `label: "memo"`, `facet: "memo"`, and `value` set to the memo's value (`null` for a memo of absence).
+2. **Template records** for the leaf (nearest first): `facet: "template"` and `value` set to the raw template expression.
 3. **Computed leaves** produced by the provider's `result` or `return` line: `label: "computed(<line>)"`.
 4. **Per-directory data layers** (walking up the directory chain, nearest first): `put`, `config(<file>)` seeds (every file setting the leaf, last in composition order first), and each Source instance reached there (`source(<name>)`, following cascade or `nearest` as in `get`).
 
-A leaf's list also includes any scalar record on an ancestor node that hides the leaf in that layer. `label` matches `:cache`'s `source` format, and `path` is the directory the record is stored at (`null` for the global entry). `answered: true` marks the winning layer: for a template leaf, the nearest live memo (has a `hash` and is not stale), or else the first template record; otherwise the record the merged read resolves to.
+A leaf's array also includes any scalar record on an ancestor node that shadows the leaf in that layer. `label` uses the same format as `:cache`'s `source`, and `path` is the directory where the record is stored (`null` for the global entry).
+
+`answered: true` marks the winning layer: for a template leaf, that is the nearest live memo (has a `hash` and is not stale) or else the first template record; otherwise, it is the record the merged read resolves to.
 
 ## Text and Shell Rendering
 
-The wire protocol is JSON-only — there is no `format` field, and a request that sets one is refused. Text (`-f text`, the default) and shell (`-f sh`, shorthand `.s`) rendering are performed client-side by the CLI and SDKs after receiving the JSON response. Errors are carried by `ok: false`, and values are escaped JSON strings, so a value that looks like an error or holds blank lines cannot be mistaken for anything else.
+The wire protocol is JSON-only — there is no `format` field, and any request that sets one is refused. Text (`-f text`, the default) and shell (`-f sh`, shorthand `.s`) rendering are performed client-side by the CLI and SDKs after receiving the JSON response. Because errors are carried in `ok: false` and values are escaped JSON strings, a value that looks like an error or contains blank lines cannot be mistaken for protocol framing.
 
 ## Versioning
 
@@ -512,6 +585,22 @@ The wire protocol is JSON-only — there is no `format` field, and a request tha
 | Change an existing field's type or semantics | Major |
 | Change wire encoding | Major |
 
-A test holds the number to the wire: `libbeachcomber/tests/wire_shape.json` is the shape of every request and of the response structs, taken at the version it names, and the suite fails when the shape changes while `PROTOCOL_VERSION` does not. Bump the version as the table says, then refresh the snapshot with `UPDATE_WIRE_SHAPE=1 cargo nextest run -p libbeachcomber -E 'test(wire_shape)'`.
+### Protocol version history
 
-The [versioning policy](../about/versioning-policy.md) covers the rest of the public surface. The `hello` handshake exists so clients can detect incompatibility at connection time rather than at first-op failure.
+- **`2.0`** — Baseline version 2 wire protocol.
+- **`2.1` (comb `0.12`, additive over `2.0`):**
+  - Optional `physical` and `fresh` flags on `get`.
+  - Optional `alts` array on memo records.
+  - Chained facet keys, including `<layer>:persist` and `:history`.
+  - `history` operation.
+  - `store` field on `put`.
+  - Persistence fields (`persist_store`, `max_rows`, `max_age_ms`, `max_age_unlimited`, `dedupe`) on `memo`.
+- **`2.2` (comb `0.13`, additive over `2.1`):**
+  - The `:stats` facet.
+  - `render_ms` field on `memo`.
+  - `run_ms`, `p95_ms`, and `slow` fields on `status` rows.
+  - `stats_dropped` field on `introspect`'s `daemon` subject.
+
+A test pins `PROTOCOL_VERSION` to the wire types: `libbeachcomber/tests/wire_shape.json` records the shape of every request and response struct at the version it names, and the test suite fails if the shape changes without a version bump. Update the version according to the table above, then refresh the snapshot with `UPDATE_WIRE_SHAPE=1 cargo nextest run -p libbeachcomber -E 'test(wire_shape)'`.
+
+The [versioning policy](../about/versioning-policy.md) covers the rest of the public surface. The `hello` handshake exists so clients can detect incompatibility at connection time rather than waiting for the first operation to fail.
