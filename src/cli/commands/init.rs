@@ -261,6 +261,27 @@ pub fn wrapper(shell: &str) -> String {
     }
 }
 
+/// Write or refresh `init.{zsh,bash,fish}` in `dir` (`$XDG_CACHE_HOME/beachcomber`).
+///
+/// Called on daemon startup so shells can source the cached file directly with
+/// zero startup forks (`source "${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh" 2>/dev/null`)
+/// and stay up to date automatically across `comb` upgrades.
+/// Skips files whose content is already current; writes atomically via temp + rename.
+pub fn write_cached_wrappers(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let pid = std::process::id();
+    for (filename, content) in [("init.zsh", ZSH), ("init.bash", BASH), ("init.fish", FISH)] {
+        let target = dir.join(filename);
+        if std::fs::read_to_string(&target).ok().as_deref() == Some(content) {
+            continue;
+        }
+        let tmp = dir.join(format!(".{filename}.{pid}.tmp"));
+        std::fs::write(&tmp, content)?;
+        std::fs::rename(&tmp, &target)?;
+    }
+    Ok(())
+}
+
 const BASH: &str = r#"# beachcomber: `comb get` / `comb eval` through the shared resolver.
 if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then
 declare -gA _comb_need
@@ -770,6 +791,34 @@ mod install_tests {
         assert!(
             !install(&zshrc, "zsh", r#"eval "$(comb init zsh)""#).unwrap(),
             "one written by hand counts"
+        );
+    }
+
+    #[test]
+    fn write_cached_wrappers_creates_and_refreshes_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("beachcomber");
+        super::write_cached_wrappers(&cache).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(cache.join("init.zsh")).unwrap(),
+            super::wrapper("zsh")
+        );
+        assert_eq!(
+            std::fs::read_to_string(cache.join("init.bash")).unwrap(),
+            super::wrapper("bash")
+        );
+        assert_eq!(
+            std::fs::read_to_string(cache.join("init.fish")).unwrap(),
+            super::wrapper("fish")
+        );
+
+        // Overwrite one file with stale content; a second call refreshes it.
+        std::fs::write(cache.join("init.zsh"), "# stale").unwrap();
+        super::write_cached_wrappers(&cache).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cache.join("init.zsh")).unwrap(),
+            super::wrapper("zsh")
         );
     }
 }

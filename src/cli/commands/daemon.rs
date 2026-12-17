@@ -66,6 +66,10 @@ pub fn run_daemon(
         let _ = fs::create_dir_all(parent);
     }
 
+    // Keep cached shell init scripts (`$XDG_CACHE_HOME/beachcomber/init.{zsh,bash,fish}`)
+    // fresh so shells can `source` them directly with zero startup forks.
+    let _ = crate::cli::commands::init::write_cached_wrappers(&Config::cache_dir());
+
     // Open log file (append mode).
     let log_file = fs::OpenOptions::new()
         .create(true)

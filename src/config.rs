@@ -1797,14 +1797,20 @@ impl Config {
         libbeachcomber::spawn::log_path()
     }
 
-    /// Cache directory for persistence stores (`$XDG_CACHE_HOME/beachcomber`,
+    /// Cache directory for beachcomber runtime artifacts (`$XDG_CACHE_HOME/beachcomber`,
     /// else `~/.cache/beachcomber`).
-    fn persist_cache_dir() -> PathBuf {
+    pub fn cache_dir() -> PathBuf {
         let xdg = xdg::BaseDirectories::with_prefix("beachcomber");
         xdg.get_cache_home().unwrap_or_else(|| {
             let home = std::env::var("HOME").unwrap_or_default();
             PathBuf::from(format!("{home}/.cache/beachcomber"))
         })
+    }
+
+    /// Cache directory for persistence stores (`$XDG_CACHE_HOME/beachcomber`,
+    /// else `~/.cache/beachcomber`).
+    fn persist_cache_dir() -> PathBuf {
+        Self::cache_dir()
     }
 
     /// The legacy persisted puts path: `$XDG_CACHE_HOME/beachcomber/puts.json`.
