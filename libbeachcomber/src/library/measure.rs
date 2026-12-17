@@ -37,15 +37,17 @@ pub(super) fn add_truncate(jinja: &mut Environment<'_>) {
     jinja.add_filter(
         "truncate",
         |value: MjValue, args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
-            let (n, end) = truncate_args(&args, &kwargs)?;
+            let (n, end, middle) = truncate_args(&args, &kwargs)?;
             if is_absent(&value) {
                 return Ok(UNDEFINED);
             }
-            Ok(MjValue::from(term::cut(
-                &text("truncate", &value)?,
-                n,
-                &end,
-            )))
+            let s = text("truncate", &value)?;
+            let out = if middle {
+                cut_middle(&s, n, &end)
+            } else {
+                term::cut(&s, n, &end)
+            };
+            Ok(MjValue::from(out))
         },
     );
 }
@@ -89,9 +91,9 @@ fn pad(s: &str, n: i64, align: Align) -> String {
     format!("{}{s}{}", " ".repeat(left), " ".repeat(right))
 }
 
-/// `truncate(n, end='…')`: `n` first, then `end`, either by name.
-fn truncate_args(args: &[MjValue], kwargs: &Kwargs) -> Result<(usize, String), Error> {
-    let [n, end] = arguments("truncate", args, kwargs, ["n", "end"])?;
+/// `truncate(n, end='…', middle=false)`: `n` first, then `end` and `middle`, either by name.
+fn truncate_args(args: &[MjValue], kwargs: &Kwargs) -> Result<(usize, String, bool), Error> {
+    let [n, end, middle] = arguments("truncate", args, kwargs, ["n", "end", "middle"])?;
     let n = n.ok_or_else(|| op_error("truncate(): takes a length and an optional end"))?;
     let n = whole("truncate", "the length", &n)?;
     let n =
@@ -101,7 +103,56 @@ fn truncate_args(args: &[MjValue], kwargs: &Kwargs) -> Result<(usize, String), E
         Some(e) if is_absent(e) => "…".to_string(),
         Some(e) => text("truncate", e)?,
     };
-    Ok((n, end))
+    let middle = match middle.as_ref() {
+        None => false,
+        Some(m) if is_absent(m) => false,
+        Some(m) if m.kind() == minijinja::value::ValueKind::Bool => m.is_true(),
+        Some(_) => return Err(op_error("truncate(): middle must be a bool")),
+    };
+    Ok((n, end, middle))
+}
+
+/// Truncate `s` to at most `n` display columns by keeping the start and end
+/// with `end` in the middle (e.g. `feat/very-lo…name`).
+fn cut_middle(s: &str, n: usize, end: &str) -> String {
+    use unicode_width::UnicodeWidthChar;
+
+    if term::width(s) <= n {
+        return s.to_string();
+    }
+    let end_w = term::width(end);
+    if end_w >= n {
+        return term::cut(s, n, end);
+    }
+    let budget = n - end_w;
+    let left_budget = budget.div_ceil(2);
+    let right_budget = budget - left_budget;
+
+    let mut left = String::new();
+    let mut left_w = 0;
+    for ch in s.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if left_w + w > left_budget {
+            break;
+        }
+        left.push(ch);
+        left_w += w;
+    }
+
+    let mut right_chars = Vec::new();
+    let mut right_w = 0;
+    for ch in s.chars().rev() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if right_w + w > right_budget {
+            break;
+        }
+        right_chars.push(ch);
+        right_w += w;
+    }
+    right_chars.reverse();
+    let right: String = right_chars.into_iter().collect();
+
+    format!("{left}{end}{right}")
 }
 
 #[cfg(test)]
@@ -209,5 +260,26 @@ mod tests {
             assert!(err.contains("truncate():"), "`{bad}` gave `{err}`");
         }
         assert_eq!(eval("(none | truncate(3)) is undefined").unwrap(), "True");
+    }
+
+    #[test]
+    fn truncate_middle_keeps_start_and_end() {
+        assert_eq!(
+            eval("'feature/very-long-branch-name' | truncate(16, middle=true)").unwrap(),
+            "feature/…ch-name"
+        );
+        assert_eq!(
+            eval("'short' | truncate(16, middle=true)").unwrap(),
+            "short"
+        );
+        assert_eq!(
+            eval("'abcdef' | truncate(5, end='..', middle=true)").unwrap(),
+            "ab..f"
+        );
+        assert!(
+            eval("'abcdef' | truncate(4, middle='yes')")
+                .unwrap_err()
+                .contains("middle must be a bool")
+        );
     }
 }
