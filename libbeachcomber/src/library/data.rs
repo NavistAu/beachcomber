@@ -10,6 +10,27 @@ pub(super) fn add_truthy(env: &mut Environment<'_>) {
     env.add_filter("truthy", truthy);
 }
 
+pub(super) fn add_fmt(env: &mut Environment<'_>) {
+    env.add_filter("fmt", fmt);
+}
+
+/// `v | fmt(template)`: format a truthy value into `template`, replacing `{}`
+/// with `v` (or returning `template` as-is if it has no `{}` — handy for
+/// booleans like `git.dirty | fmt('*')`). Absent or falsy (`0`, `""`, `false`,
+/// empty list/map) gives undefined so nothing is rendered.
+fn fmt(v: MjValue, template: MjValue) -> Result<MjValue, Error> {
+    if is_absent(&v) || !v.is_true() {
+        return Ok(UNDEFINED);
+    }
+    let Some(tpl) = template.as_str() else {
+        return Err(op_error(format!(
+            "fmt(): template must be a string, got {}",
+            template.kind()
+        )));
+    };
+    Ok(MjValue::from(tpl.replace("{}", &v.to_string())))
+}
+
 /// `v | truthy`: a bool is itself; text (trimmed, any case) `true`, `1`, `yes`,
 /// `on` is true and `false`, `0`, `no`, `off`, `''` false; a number is true unless
 /// zero; absent gives undefined. Any other text, or kind, is an error.
@@ -447,5 +468,21 @@ mod tests {
             j(&format!("({a}) | merge({{'x': {{'p': none}}, 'y': none}})")),
             r#"{"x":{"q":2},"z":[1]}"#
         );
+    }
+
+    #[test]
+    fn fmt_formats_truthy_and_elides_absent_or_falsy() {
+        assert_eq!(eval("3 | fmt(' ⇣{}')").unwrap(), " ⇣3");
+        assert_eq!(eval("'main' | fmt('[{}]')").unwrap(), "[main]");
+        assert_eq!(eval("true | fmt('*')").unwrap(), "*");
+        for falsy in ["0", "false", "''", "[]", "{}", "none", "missing_var"] {
+            assert_eq!(
+                eval(&format!("{falsy} | fmt(' ⇣{{}}')")).unwrap(),
+                "",
+                "{falsy}"
+            );
+        }
+        let err = eval("'x' | fmt(1)").unwrap_err();
+        assert!(err.contains("fmt(): template must be a string"), "{err}");
     }
 }

@@ -174,6 +174,7 @@ pub const ITEMS: &[Item] = &[
     item!("omit", Filter, Pure, data::add_omit),
     item!("clamp", Filter, Pure, data::add_clamp),
     item!("truthy", Filter, Pure, data::add_truthy),
+    item!("fmt", Filter, Pure, data::add_fmt),
     // Read once per process, so it is the same on every read.
     item!("os", Value, Pure, host::add_os),
     item!("now", Function, Clock, time::add_now),
@@ -637,6 +638,7 @@ mod tests {
             ("omit", "[1] | omit('a')"),
             ("clamp", "'x' | clamp(0, 1)"),
             ("truthy", "'maybe' | truthy"),
+            ("fmt", "'x' | fmt(1)"),
             ("fromjson", "'{' | fromjson"),
             ("fromini", "[1] | fromini"),
             ("read", "[1] | read"),

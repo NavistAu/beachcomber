@@ -128,6 +128,7 @@ mod tests {
             "ramp" => vec![MjValue::from(vec![50]), MjValue::from(vec!["lo", "hi"])],
             "pick" | "omit" => vec![MjValue::from("a")],
             "clamp" => vec![MjValue::from(0), MjValue::from(1)],
+            "fmt" => vec![MjValue::from("{}")],
             _ => vec![],
         }
     }
