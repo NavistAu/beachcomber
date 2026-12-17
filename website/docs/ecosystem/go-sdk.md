@@ -1,5 +1,5 @@
 ---
-sidebar_position: 5
+sidebar_position: 6
 ---
 
 # Go SDK
@@ -114,7 +114,7 @@ Write a value into the cache as static data. `persist`: keep the put across a da
 
 #### `c.Io(putKey, getKey string, input interface{}, cwd string, env map[string]string, options ...IoOption) (interface{}, error)`
 
-`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is any value `json.Marshal` takes, or JSON text as a `string` or `[]byte`. Options are `Force`, `Wait(d)`, `Ttl(d)` and `Persist`. Returns what `Get` returns. `Session.Io` is the same on the session's connection.
+Put `input` (any `json.Marshal`-able value, or JSON text as a `string` or `[]byte`) at `putKey`, then read `getKey` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Any `{field}` placeholder in either key is substituted from the input's top-level string or number fields; a missing field returns `ErrParse` without storing anything, while non-object input skips the put and proceeds with the read. `cwd` applies to both the put and the read. Options are `Force`, `Wait(d)`, `Ttl(d)`, and `Persist`. Returns the same value shape as `Get`. `Session.Io` runs the same operation on the session's persistent connection.
 
 #### `c.Introspect(subject IntrospectSubject, durationSecs ...uint64) (*IntrospectResponse, error)`
 
@@ -139,7 +139,8 @@ Open a persistent connection.
 | `Get(key, cwd string, env map[string]string, options ...GetOption) (any, error)` | `c.Get` on this session's connection; `cwd == ""` is the session's directory when `SetContext` has set one, else the global entry |
 | `Refresh(key, path string) error` | Force recomputation |
 | `SetContext(path string) error` | Set this session's directory: every later `Get` with `cwd == ""`, and `Put` and `Refresh` with `path == ""`, address it |
-| `Put(key string, data interface{}, ttl, path string) error` | Write a static-data entry |
+| `Put(key string, data interface{}, ttl, path string, persist bool) error` | Write a static-data entry |
+| `Io(putKey, getKey string, input interface{}, cwd string, env map[string]string, options ...IoOption) (interface{}, error)` | `c.Io` on this session's connection; `cwd == ""` is the session's directory when `SetContext` has set one, else the global entry |
 | `Close() error` | Close the connection |
 
 `Status`, `Hello` and `Introspect` address no directory and need no connection of their own, so they are the `Client`'s alone.

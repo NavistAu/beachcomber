@@ -40,8 +40,8 @@ $ comb g.j python
 ## mise
 
 The tools [mise](https://mise.jdx.dev) sets for a directory. At a project, the nearest directory with a `mise.toml` or
-`.mise.toml`, it holds only the tools that project's own mise files set, as `mise ls --current` reports them there. Its
-overrides: a tool from your global config is not in it. Anywhere else it reads `~`, which holds every tool mise
+`.mise.toml`, it holds only the tools that project's own mise files set, as `mise ls --current` reports them there —
+project-local overrides only, omitting tools inherited from your global config. Anywhere else it reads `~`, which holds every tool mise
 resolves there, the global ones. The nearest instance answers alone, so a project never shows the global tools beside
 its own. Reruns when a mise file there, or mise's global config directory, changes. Needs `mise` on the daemon's
 `PATH`; without it the provider is off.

@@ -1,5 +1,5 @@
 ---
-sidebar_position: 7
+sidebar_position: 8
 ---
 
 # Ruby SDK
@@ -90,9 +90,9 @@ Opens a fresh socket connection for each call. Simple and stateless.
 | `status` | Daemon cache status as typed rows. Returns `Array<CacheRow>`. |
 | `hello` | Handshake. Returns a `HelloInfo`. |
 | `introspect(subject, duration_secs: nil)` | Inspect a daemon subsystem. Returns an `IntrospectResponse`. |
-| `io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)` | `comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a Hash or JSON text. Returns what `get` returns. |
+| `io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)` | Put `input` (a `Hash` or JSON text) at `put_key`, then read `get_key` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). `{field}` placeholders in either key are substituted from top-level string or number fields; a missing field raises `ParseError` without storing anything, while non-object input skips the put and proceeds with the read. `cwd:` applies to both the put and the read. Returns the same value shape as `get`. |
 | `session { \|s\| }` | Open a persistent connection (see below). |
-| `close` | Free the client's handle. Idempotent; an operation on a closed client raises `IOError`. |
+| `close` | Free the client's handle. Idempotent; an operation on a closed client raises `IoError`. |
 
 `get` returns the bare value. The daemon holds the templates
 (`<provider>:template`, seeded from configuration or `put`) and the client
@@ -177,7 +177,7 @@ loaded).
 | `IoError` | `io_error` | A read or write on the socket failed. |
 | `ParseError` | `parse_error` | A request, a response or a template could not be read. |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render. |
-| `TimeoutError` | `timeout` | A read or write ran out `timeout_ms`, or `next_event` ran out its `timeout_ms`. |
+| `TimeoutError` | `timeout` | A read or write exceeded `timeout_ms`, or `next_event` exceeded its `timeout_ms`. |
 | `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library. |
 | `BusyError` | `busy` | A session or watch is in use by another caller. |
 | `PanicError` | `panic` | The library panicked; the panic was caught at the boundary. |

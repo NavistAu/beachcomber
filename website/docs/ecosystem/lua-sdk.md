@@ -1,5 +1,5 @@
 ---
-sidebar_position: 6
+sidebar_position: 7
 ---
 
 # Lua SDK
@@ -85,7 +85,9 @@ Connect to the daemon and return a `Client`.
 | `socket_path` | string | Override automatic socket discovery |
 | `timeout_ms` | number | `ffi` transport: how long one read or write on the socket may take. Left out, the library's default (250); the SDK has none of its own. 0 is refused |
 | `connect_timeout_ms` | number | `ffi` transport: how long connecting keeps retrying a socket nobody answers yet; 0 is a single attempt. Left out, the library's default (1500) |
+| `autostart` | boolean | `ffi` transport: start a daemon when none serves the auto-discovered socket. Left out, the library's default (on) |
 | `exec` | boolean | `ffi` transport: let templates this client renders call `_.exec()`. Off by default — a template that calls it then fails with `exec() is disabled in this context` |
+| `library_path` | string | `ffi` transport: explicit path to `libbeachcomber.{dylib,so}`, acting like `$BEACHCOMBER_LIB` (useful because standard Lua has no `setenv`) |
 | `backend` | module | Override the socket backend (advanced) |
 
 The subprocess transport cannot bound a spawned `comb`, so `comb.connect` refuses `timeout_ms` and `connect_timeout_ms` there: it returns `nil` and an `unsupported` error naming the `ffi` transport.
@@ -116,7 +118,7 @@ Write a value into the cache as static data. Pass `nil` (or `beachcomber.null`) 
 
 ### `Client:io(put_key, get_key, input [, opts])` → `value | nil [, error]`
 
-`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a table or JSON text; `opts` are `cwd`, `env`, `force` and `wait` as `get`, and `ttl` and `persist` as `put`. Returns what `get` returns. Over the subprocess transport it runs `comb io`. `Session:io` is the same on the session's connection.
+Put `input` (a table or JSON text) at `put_key`, then read `get_key` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Any `{field}` placeholder in either key is substituted from the input's top-level string or number fields; a missing field returns `nil, err` with `err.kind == "parse_error"` without storing anything, while non-object input skips the put and proceeds with the read. `opts` accepts `get`'s options (`cwd`, `env`, `force`, `wait`) plus `ttl` and `persist`; `cwd` applies to both the put and the read. Returns the same value shape as `get`. Over the subprocess transport, this runs `comb io`. `Session:io` runs the same operation on the session's persistent connection.
 
 ### `Client:introspect(subject [, opts])` → `table | nil, error`
 
@@ -128,7 +130,7 @@ Subscribe to a key's value — what `Client:get` answers for it — and receive 
 
 ### `Client:eval(template_str [, opts])` → `value | nil, error`
 
-Render a template that is stored nowhere — the same value `comb eval` prints, every ref resolved as it would be inside a stored template, so `eval("{{ p.f }}")` and `get("p.f")` agree. `opts.cwd` and `opts.env` as `Client:get` takes them (no `cwd` is the global entry). `ffi` transport only.
+Render a template that is stored nowhere — the same value `comb eval` prints, every ref resolved as it would be inside a stored template, so `eval("{{ p.f }}")` and `get("p.f")` agree. `opts.cwd` and `opts.env` as `Client:get` takes them (no `cwd` is the global entry).
 
 ### `Client:session()` → `Session | nil, error`
 

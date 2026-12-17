@@ -1,5 +1,5 @@
 ---
-sidebar_position: 4
+sidebar_position: 5
 ---
 
 # Node.js SDK
@@ -98,7 +98,7 @@ Write a value into the cache as static data. Omit `data` or pass `null` to clear
 
 #### `client.io(putKey, getKey, input, opts?)`
 
-`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is an object or JSON text; `opts` are `get`'s (`cwd`, `env`, `force`, `wait`) and `ttl` and `persist`. Resolves to what `get` resolves to. The subprocess transport runs `comb io`. `session.io` is the same on the session's connection.
+Put `input` (an object or JSON text) at `putKey`, then read `getKey` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Any `{field}` placeholder in either key is substituted from the input's top-level string or number fields; a missing field rejects with `ParseError` without storing anything, while non-object input skips the put and proceeds with the read. `cwd` applies to both the put and the read; `opts` accepts `get`'s options (`cwd`, `env`, `force`, `wait`) plus `ttl` and `persist`. Resolves to the same value shape as `get`. Over the subprocess transport, this runs `comb io`. `session.io` runs the same operation on the session's persistent connection.
 
 #### `client.introspect(subject, opts?)`
 
@@ -110,7 +110,7 @@ Subscribe to a key's value — what `get(key, opts)` answers for it — and rece
 
 #### `client.eval(templateStr, opts?)`
 
-Render a template that is stored nowhere — the same value `comb eval` prints. Every ref resolves exactly as it would inside a stored template, so `eval('{{ p.f }}')` and `get('p.f')` agree. `opts` is `{ cwd?, env? }`, read as `get` reads them: no `cwd` is the global entry. `templateStr` accepts a single `{{ expr }}` tag (keeps the expression's natural type), or literal text/several tags (a string, absent when its tags print only whitespace — a source with no tags at all is its literal text). FFI transport only.
+Render a template that is stored nowhere — the same value `comb eval` prints. Every ref resolves exactly as it would inside a stored template, so `eval('{{ p.f }}')` and `get('p.f')` agree. `opts` is `{ cwd?, env? }`, read as `get` reads them: no `cwd` is the global entry. `templateStr` accepts a single `{{ expr }}` tag (keeps the expression's natural type), or literal text/several tags (a string, absent when its tags print only whitespace — a source with no tags at all is its literal text).
 
 ```typescript
 const value = await client.eval('{{ myapp.workspace }}', {
@@ -121,7 +121,7 @@ const value = await client.eval('{{ myapp.workspace }}', {
 
 #### `client.session()`
 
-Open a persistent connection. More efficient when querying multiple keys in sequence (one TCP round-trip per query instead of one connection per query).
+Open a persistent connection. More efficient when querying multiple keys in sequence (one Unix socket round-trip per query instead of one connection per query).
 
 ```typescript
 const session = await client.session();
@@ -132,7 +132,7 @@ await session.refresh('git');
 session.close();
 ```
 
-`setContext` sets the session's directory: every later `get` that names no `cwd`, and `put` and `refresh` that name no `path`, address it. `session.get` takes the same `opts` as `client.get`. A session has `setContext`, `get`, `put`, `refresh` and `close`; `status`, `hello` and `introspect` are the client's alone.
+`setContext` sets the session's directory: every later `get` or `io` that names no `cwd`, and `put` and `refresh` that name no `path`, address it. `session.get` takes the same `opts` as `client.get`, and `session.io` takes the same `opts` as `client.io`. A session has `setContext`, `get`, `put`, `io`, `refresh` and `close`; `status`, `hello` and `introspect` are the client's alone.
 
 ## Errors
 
@@ -145,7 +145,7 @@ One class per error kind, each extending `CombError` (which extends `Error`) and
 | `IoError` | `io_error` | A read or write on the socket failed |
 | `ParseError` | `parse_error` | A request, a response or a template could not be read |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render |
-| `TimeoutError` | `timeout` | A read or write ran out `timeoutMs`, or `nextEvent` ran out its timeout |
+| `TimeoutError` | `timeout` | A read or write exceeded `timeoutMs`, or `nextEvent` exceeded its timeout |
 | `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library |
 | `BusyError` | `busy` | A session or watch is in use by another caller |
 | `PanicError` | `panic` | The native library panicked (caught at the FFI boundary) |
