@@ -387,46 +387,6 @@ fn fish_wrapper_answers_as_the_binary_does() {
     }
 }
 
-/// `comb init --install`: `$SHELL`'s rc file gets the line, once; a shell
-/// named wins over `$SHELL`; one it cannot tell is an error naming the choices.
-#[test]
-fn init_install_adds_the_line_to_the_shells_rc_file_once() {
-    let home = tempfile::tempdir().unwrap();
-    let comb = |args: &[&str], shell: &str| {
-        Command::new(env!("CARGO_BIN_EXE_comb"))
-            .args(args)
-            .env("HOME", home.path())
-            .env("XDG_CONFIG_HOME", home.path().join(".config"))
-            .env("SHELL", shell)
-            .env_remove("ZDOTDIR")
-            .output()
-            .unwrap()
-    };
-    let out = comb(&["init", "--install"], "/bin/zsh");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let zshrc = std::fs::read_to_string(home.path().join(".zshrc")).unwrap();
-    assert!(zshrc.ends_with("eval \"$(comb init zsh)\"\n"), "{zshrc}");
-    let again = comb(&["init", "--install"], "/bin/zsh");
-    assert!(String::from_utf8_lossy(&again.stdout).contains("already has comb init zsh"));
-    assert_eq!(
-        std::fs::read_to_string(home.path().join(".zshrc")).unwrap(),
-        zshrc
-    );
-
-    let out = comb(&["init", "--install", "fish"], "/bin/zsh");
-    assert!(out.status.success());
-    let fish = std::fs::read_to_string(home.path().join(".config/fish/config.fish")).unwrap();
-    assert!(fish.ends_with("comb init fish | source\n"), "{fish}");
-
-    let out = comb(&["init", "--install"], "/usr/bin/tcsh");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("bash|zsh|fish"));
-}
-
 /// The files and open fds a resolver of `dir`'s socket holds.
 fn resolver_footprint(dir: &Path) -> (Vec<String>, Option<usize>) {
     let mut files: Vec<String> = std::fs::read_dir(dir)

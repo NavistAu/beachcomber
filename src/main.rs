@@ -403,11 +403,6 @@ enum Commands {
     Init {
         #[arg(value_parser = ["bash", "zsh", "fish"])]
         shell: Option<String>,
-        /// Add the wrapper's init line to the shell's rc file (the shell named,
-        /// else `$SHELL`'s): ~/.zshrc, ~/.bashrc (~/.bash_profile on macOS),
-        /// or fish's config.fish. Once: a file that has it is left alone
-        #[arg(long)]
-        install: bool,
     },
     /// The shared resolver shells' `comb` wrapper talks to (internal)
     #[command(hide = true)]
@@ -913,14 +908,8 @@ fn run(cli: Cli) -> Outcome {
                 style,
             )
         }
-        Commands::Init {
-            shell,
-            install: true,
-        } => beachcomber::cli::commands::init::run_install(shell.as_deref()),
-        Commands::Init { shell: None, .. } => run_init(),
-        Commands::Init {
-            shell: Some(shell), ..
-        } => {
+        Commands::Init { shell: None } => run_init(),
+        Commands::Init { shell: Some(shell) } => {
             print!("{}", beachcomber::cli::commands::init::wrapper(&shell));
             Outcome::Done
         }
