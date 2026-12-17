@@ -10,8 +10,8 @@ import SDKs from '../components/SDKs';
 export default function Home(): JSX.Element {
   return (
     <Layout
-      title="Shell state, cached."
-      description="One daemon that caches your shell environment — git status, kubernetes context, battery, and more. Prompts, status bars, and editors read from a shared cache instead of forking a process per keystroke."
+      title="Obsessively fast µs cache engine"
+      description="Obsessively fast µs cache engine. Lightspeed shells, reduced load. Store anything, automate everything."
     >
       <Hero />
       <Problem />

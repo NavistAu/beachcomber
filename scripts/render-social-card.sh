@@ -22,10 +22,14 @@ if [ ! -f "$SRC" ]; then
     exit 1
 fi
 
-# --yes suppresses the "ok to proceed?" prompt on first use.
-npx --yes -p sharp-cli@^2 sharp \
-    --input "$SRC" \
-    --output "$DST" \
-    resize 1200 630 --fit fill
+if command -v rsvg-convert >/dev/null 2>&1; then
+    rsvg-convert -w 1200 -h 630 "$SRC" -o "$DST"
+else
+    # Fallback when librsvg is not installed.
+    npx --yes -p sharp-cli@^2 sharp \
+        --input "$SRC" \
+        --output "$DST" \
+        resize 1200 630 --fit fill
+fi
 
 echo "rendered $DST"
