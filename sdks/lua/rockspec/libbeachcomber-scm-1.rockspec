@@ -16,7 +16,7 @@ description = {
     which one is active. Ships a minimal JSON encoder/decoder — no
     external dependency either way.
   ]],
-  homepage = "https://github.com/NavistAu/beachcomber",
+  homepage = "https://beachcomber.sh",
   license  = "MIT",
 }
 

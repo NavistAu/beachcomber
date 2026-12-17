@@ -16,7 +16,7 @@ Section: libdevel
 Priority: optional
 Architecture: amd64
 Maintainer: NavistAu <github@navistau.io>
-Homepage: https://github.com/NavistAu/beachcomber
+Homepage: https://beachcomber.sh
 Description: C client library for the beachcomber daemon (development files)
  Header and pkg-config file for libbeachcomber, the C ABI of the daemon's
  shared client library. The shared library itself ships with the beachcomber
