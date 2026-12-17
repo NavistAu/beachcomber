@@ -16,8 +16,9 @@ data = "{{ _.exec('date +%T') | trim }}"
 result.by_default = "{{ data }}"
 ```
 
-Each example below is another source in this `clock` provider, the same as this one but for its `return` line. The
-source and its value are named after what the example shows, so `clock.every_2s` is the one polled every 2 seconds.
+Each example below is another source in this `clock` provider, the same as this one except for its `return` line
+(`_.exec(...)` runs a shell command and returns its output). The source and its value are named after what the example
+shows, so `clock.every_2s` is the one polled every 2 seconds.
 
 ## With no `return` line
 
@@ -113,11 +114,15 @@ The shipped sources are written the same way:
 |---|---|---|
 | `git.branch` | `watch('.git/HEAD')` | it only changes when that file does |
 | `battery.percent` | `poll('30s', 4)` | there's no file to watch |
-| `git.lines_added` | `watch('.', '!.git') \| poll('30s', 4)` | any file in the repository, and a timer as a backstop |
+| `git.lines_added` | `watch('.', '!.git') \| poll('30s', 4)` | any file in the repository (excluding `.git`), and a timer as a backstop |
+
+A leading `!` in `watch()` excludes a path, so `watch('.', '!.git')` watches the working tree without triggering on
+changes inside `.git`.
 
 ## When a run fails or is slow
 
-More go on the same line: three for when a run doesn't go to plan, and `nearest` for nested roots:
+You can add four more filters to the `return` line—three for handling failures and slow runs, and `nearest` for nested
+roots:
 
 | write | means | default |
 |---|---|---|

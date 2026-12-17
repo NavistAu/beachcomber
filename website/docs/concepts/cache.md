@@ -6,7 +6,8 @@ title: Caching a template with cache()
 # Caching a template with `cache()`
 
 A template is worked out every time it's read. When it runs a command, that command runs on every read too, and a
-prompt reads a lot. `cache()` gives a template a kept answer, so the command runs once and later reads reuse it.
+prompt reads a lot. `cache()` gives a template a cached value (a **memo**), so the command runs once and later reads
+reuse it.
 
 To see it working, use a command whose answer changes every second: `date`.
 
@@ -44,16 +45,16 @@ $ comb get time.once
 05:26:41
 ```
 
-The first read ran `date` and kept the answer. The second found the kept answer at `cache()` and stopped there:
-`_.exec()` never ran.
+The first read ran `date` and cached the result. The second found the cached value at `cache()` and stopped there:
+`exec()` never ran.
 
-Everything before `cache()` decides whether the kept answer can be used. Everything after it is the work that's
+Everything before `cache()` decides whether the cached value can be used. Everything after it is the work that's
 skipped when it can.
 
 ### How `cache()` knows the answer still fits
 
-Each time it's reached, `cache()` builds a **key** from what it's given, and the kept answer carries the key it was
-made with. Same key: the kept answer is used. Different key: the work runs, and its answer replaces the kept one.
+Each time it's reached, `cache()` builds a **key** from what it's given, and the cached value carries the key it was
+made with. Same key: the cached value is reused. Different key: the work runs, and its result replaces the cached one.
 
 The key is made from:
 
@@ -68,20 +69,20 @@ The key is made from:
   ```
 
   ```shell-session
-  $ comb get last.subject
+  $ comb get time.subject
   init
   $ git commit --allow-empty -m 'fix the login button'
-  $ comb get last.subject
+  $ comb get time.subject
   fix the login button
   ```
 - **The files named by `watch()`** before it, as they are now: their size, modification time and identity. A file
   that changes, appears or disappears changes the key.
 
-Nothing else goes in. Not your directory: there's one kept answer per value, and a read from any directory below the
+Nothing else goes in. Not your directory: there's one cached value per field, and a read from any directory below the
 one it was made in uses it too. And not your environment, unless you name a variable in `cache()`. comb can't see
 which variables a command reads, so a command that depends on `$KUBECONFIG` needs `cache(env.KUBECONFIG)`.
 
-There's only one kept answer per value, so a key that changes back and forth runs the work each time it changes:
+There's only one cached value per field, so a key that changes back and forth runs the work each time it changes:
 
 ```toml
 template.per_place = "{{ 'date +%T' | cache(env.STAGE, env.REGION) | exec() | trim }}"
@@ -98,14 +99,14 @@ $ STAGE=dev REGION=au comb get time.per_place
 06:20:47
 ```
 
-`comb get time:cache.once` shows the key, as `hash`.
+`comb get time:cache.once` inspects the entry's `:cache` metadata [facet](./facets.md) and shows the key as `hash`.
 
 ## Saying when the answer is out of date
 
-A kept answer with nothing else said lasts a long time, a few hours. Usually you know better, and you say so before
+A cached value with no expiry set lasts a long time, a few hours. Usually you know better, and you say so before
 `cache()`.
 
-**After a while: `ttl()`.** The kept answer is used for this long, then the next read works it out again:
+**After a while: `ttl()`.** The cached value is used for this long, then the next read works it out again:
 
 ```toml
 template.for_5s = "{{ 'date +%T' | ttl('5s') | cache() | exec() | trim }}"
@@ -124,7 +125,7 @@ There's no `poll()` here, as there is for a source. Only the daemon runs things 
 out by `comb` in your shell, with your environment and directory, so it can only be worked out again when something
 reads it.
 
-**When a file changes: `watch()`.** The kept answer is dropped as soon as the file changes:
+**When a file changes: `watch()`.** The cached value is dropped as soon as the file changes:
 
 ```toml
 template.until_touched = "{{ 'date +%T' | watch('~/flag') | cache() | exec() | trim }}"
@@ -168,14 +169,15 @@ template.context = '''{{ 'kubectl config current-context'
 ```
 
 `kubectl` runs when the kube config changes, when `$KUBECONFIG` points somewhere else, or at most every ten minutes.
-Every other prompt gets the kept answer.
+Every other prompt gets the cached value.
 
 A template this long reads better over several lines. A TOML string in `'''` can span lines, and line breaks inside
 `{{ }}` don't reach the output, so this is the same template as the one-line version.
 
-## Seeing the kept answer
+## Inspecting the cached value
 
-`:cache` shows a template's kept answer and how old it is:
+The `:cache` [facet](./facets.md) shows metadata for a template's cached value, including its age (`age_ms`) and its
+source (`memo`, which is comb's name for a cached template render):
 
 ```shell-session
 $ comb get time:cache.once
@@ -184,9 +186,9 @@ source  memo
 …
 ```
 
-`comb get --force` ignores the kept answer and works it out again.
+`comb get --force` ignores the cached value and computes it again.
 
-The kept answer lives in the daemon, so every shell in the directory shares it. `comb eval` and `-f` never keep
-anything: in them, `cache()` does nothing.
+The memo lives in the daemon, so every shell in the directory shares it. `comb eval` and `-f` never cache anything: in
+them, `cache()` does nothing.
 
 **Next:** [Where did this value come from?](./facets.md)

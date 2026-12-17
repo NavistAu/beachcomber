@@ -5,14 +5,14 @@ title: A value's life
 
 # A value's life
 
-comb keeps answers so it doesn't work them out again. A kept answer can go out of date, so every value has a life:
-how it starts, how it's kept current, and when it's let go. This page follows two built-in values through theirs:
-`git.branch`, which changes when a file changes, and `battery.percent`, which changes with time.
+comb caches values so it doesn't have to compute them on every read. A cached value can go out of date, so every value
+has a life: how it starts, how it's kept current, and when it's let go. This page follows two built-in values through
+theirs: `git.branch`, which changes when a file changes, and `battery.percent`, which changes with time.
 
 ## 1. Born on the first read
 
-Nothing is worked out until someone asks. The first `comb get git.branch` in a repository runs git's source, keeps
-the answer, and returns it. Every read after that gets the kept answer.
+Nothing is worked out until someone asks. The first `comb get git.branch` in a repository runs git's source, caches
+the result, and returns it. Every read after that gets the cached value.
 
 ## 2. Kept current while it's being read
 
