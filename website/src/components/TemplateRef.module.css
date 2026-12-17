@@ -1,13 +1,9 @@
 .tableWrap {
   overflow-x: auto;
-  margin-bottom: var(--ifm-spacing-vertical);
+  margin: 0.75rem 0 1.5rem;
 }
 
-/* Inherits Infima's native doc table typography, borders, and stripe tokens */
 .refTable {
-  width: 100%;
-  display: table;
-  border-collapse: collapse;
   margin: 0;
 }
 
@@ -16,45 +12,54 @@
 }
 
 .availHeader {
-  text-align: center;
+  text-align: center !important;
   width: 5.25rem;
   white-space: nowrap;
 }
 
-/* Group each 2-row item in its own tbody so Infima's stripe applies per item */
+/* Each Item is its own tbody: stripe per 2-row item rather than per tr */
 .itemGroup {
-  border-bottom: var(--ifm-table-border-width) solid var(--ifm-table-border-color);
+  border-bottom: 1px solid var(--ifm-color-emphasis-200);
 }
 
 .refTable tbody:nth-of-type(odd) tr {
-  background-color: var(--ifm-table-stripe-background);
+  background-color: rgba(44, 36, 22, 0.035) !important;
 }
 
 .refTable tbody:nth-of-type(even) tr {
-  background-color: var(--ifm-table-background);
+  background-color: transparent !important;
 }
 
-.sigRow td,
-.descRow td {
-  border-top: none;
-  border-bottom: none;
+[data-theme='dark'] .refTable tbody:nth-of-type(odd) tr {
+  background-color: rgba(255, 255, 255, 0.03) !important;
+}
+
+[data-theme='dark'] .refTable tbody:nth-of-type(even) tr {
+  background-color: transparent !important;
+}
+
+.sigRow,
+.descRow {
+  border-bottom: none !important;
 }
 
 .sigCell {
-  padding-bottom: 0.2rem;
-  vertical-align: middle;
+  padding-bottom: 0.15rem !important;
+  vertical-align: middle !important;
 }
 
 .sigCell code {
+  font-size: 0.88em;
   font-weight: 600;
   background: transparent;
   padding: 0;
+  color: var(--ifm-font-color-base);
 }
 
 .availCell {
   text-align: center;
-  vertical-align: middle;
-  padding-bottom: 0.2rem;
+  vertical-align: middle !important;
+  padding: 0.55rem 0.5rem 0.15rem !important;
   white-space: nowrap;
 }
 
@@ -70,17 +75,17 @@
 .note {
   display: inline-block;
   font-family: var(--ifm-font-family-monospace);
-  font-size: 0.78em;
-  padding: 0.05em 0.35em;
+  font-size: 0.74rem;
+  padding: 0.05rem 0.35rem;
   border-radius: 4px;
   background-color: var(--ifm-code-background);
   color: var(--ifm-font-color-secondary);
 }
 
 .descCell {
-  padding-top: 0.1rem;
-  padding-left: 1.75rem;
+  padding: 0.1rem 0.9rem 0.65rem 1.75rem !important;
   color: var(--ifm-font-color-secondary);
+  line-height: 1.55;
 }
 
 .descCell p {
@@ -95,31 +100,23 @@
   margin-bottom: 0;
 }
 
-/* Nested sub-table (e.g. _.bar track keys) using the same native Infima table tokens */
+/* Nested sub-table inherits the global doc table style; only set column widths */
 .subTableWrap {
   overflow-x: auto;
   margin: 0.75rem 0 0.25rem;
 }
 
 .subTable {
-  width: 100%;
-  display: table;
-  border-collapse: collapse;
+  font-size: 0.88rem !important;
   margin: 0;
 }
 
 .subKeyHeader {
-  text-align: left;
   width: 9rem;
   white-space: nowrap;
 }
 
-.subDescHeader {
-  text-align: left;
-}
-
 .subDefHeader {
-  text-align: left;
   width: 10rem;
   white-space: nowrap;
 }
@@ -128,6 +125,7 @@
   font-weight: 600;
   background: transparent;
   padding: 0;
+  color: var(--ifm-font-color-base);
 }
 
 .subDesc {
@@ -135,5 +133,6 @@
 }
 
 .subDef code {
+  font-size: 0.84em;
   color: var(--ifm-font-color-secondary);
 }
