@@ -20,7 +20,7 @@ Every duration below takes the one grammar in [CLI Commands: Durations](./cli-co
 | `~/.config/beachcomber/config.toml` | you; optional | over `defaults/` |
 | `~/.config/beachcomber/conf.d/*.toml` | you | over `config.toml`, in lexical order |
 | `~/.config/beachcomber/env` | you | not TOML: the [env file](#daemon) |
-| `.comb.toml` in a directory, and what it includes | a project | over all of the above, for its directory and below: [project files](#project-files-comb-toml) |
+| `.comb.toml` in a directory, and what it includes | a project | over all of the above, for its directory and below: [project files](#project-files-combtoml) |
 
 `~/.config/beachcomber` is `$XDG_CONFIG_HOME/beachcomber`; `$XDG_CONFIG_DIRS` is not read.
 
@@ -75,6 +75,17 @@ for something never configured.
   it cannot use. Clients read the socket from the files
   themselves, so a daemon on the default socket in its place would serve where they do not look, or take another
   daemon's socket.
+
+The daemon at startup, a reload, and `comb check config` check the same rules and report every mistake at once, each naming its file and table (`WARN` items load normally; `FAIL` items excise or keep their unit as above):
+
+```
+  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): [daemon.providers.p.sources.s] return: failback(): takes the interval first, as a string like '1s', then the count: failback('1s', 3)
+  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): [daemon.providers.q.sources.s] result.x: cache(): a client template's filter; a Source's records are the daemon's
+  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): unknown key 'other' in [client.providers.r]
+  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): unknown key 'bogus' in [daemon]
+  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): [daemon] budget: must be at least 1ms
+  [WARN] local    config(~/.config/beachcomber/conf.d/96-bad.toml): [client.providers.r] template.ok: unknown name 'gti' (this line sees env, comb, input, …)
+```
 
 ### Reloading
 
@@ -500,7 +511,7 @@ of `<p>`, and `[daemon.providers._.sources._]` to every Source of every provider
 - Any other key is an error.
 
 The functions and filters `data` and `result` can call are in the [Template Library](./template-library.md); `_.url()`'s
-arguments are in [From an HTTP API](../custom-providers/from-an-http-api.md#url-arguments). `cache()`, and `watch()` and
+arguments are in [From an HTTP API](../custom-providers/from-an-http-api.md#_url-arguments). `cache()`, and `watch()` and
 `ttl()` as filters, are client-template items and a load error here.
 
 ```toml
@@ -619,19 +630,3 @@ A provider name, a Source name, a template leaf and a macro name follow one rule
 A dotted key (`template.glyph = …` under `[client.providers.p]`) cannot add to a table a
 `[client.providers.p.template.…]` header already created; TOML forbids it. Write such keys under the
 `[client.providers.p.template]` header instead.
-
-## Errors
-
-The daemon at startup, a reload and `comb check config` check the same rules and report every mistake at once, each
-naming its file and table:
-
-```
-  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): [daemon.providers.p.sources.s] return: failback(): takes the interval first, as a string like '1s', then the count: failback('1s', 3)
-  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): [daemon.providers.q.sources.s] result.x: cache(): a client template's filter; a Source's records are the daemon's
-  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): unknown key 'other' in [client.providers.r]
-  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): unknown key 'bogus' in [daemon]
-  [FAIL] local    config(~/.config/beachcomber/conf.d/96-bad.toml): [daemon] budget: must be at least 1ms
-  [WARN] local    config(~/.config/beachcomber/conf.d/96-bad.toml): [client.providers.r] template.ok: unknown name 'gti' (this line sees env, comb, input, …)
-```
-
-A `FAIL` stops the daemon starting, or a reload applying. A `WARN` loads.

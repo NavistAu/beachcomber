@@ -28,7 +28,11 @@ A template is recognised by its tags, never by not being a format's name: `-f` w
 |-------|------|---------|
 | `comb g` | `comb get` | `text` (default), `json`, `sh`, `csv`, `CSV`, `tsv`, `TSV`, a template |
 | `comb s` | `comb status` | `human` (default), `table`, `json`, `sh`, `csv`, `CSV`, `tsv`, `TSV`, a template |
+| — | `comb inspect` | `human` (default), `table`, `json`, `sh`, `csv`, `CSV`, `tsv`, `TSV`, a template |
 | `comb p` | `comb put` | — |
+| — | `comb persist` | — |
+| — | `comb rm` | — |
+| — | `comb history` | `text` (default), `json`, `sh`, `csv`, `CSV`, `tsv`, `TSV`, a template |
 | `comb r` | `comb refresh` | — |
 | `comb w` | `comb watch` | as `get` |
 | `comb e` | `comb eval` | — |
@@ -77,9 +81,15 @@ Every command exits the same way, whatever its format — the format is applied 
 
 The template filters `fg`, `bg`, `bold` and `dim` follow the same choice without asking for a terminal — a prompt reads them through a pipe — so they draw their escapes unless `NO_COLOR` is set in the render's environment or `--color never` is given, and `--color always` draws them whatever `NO_COLOR` says. `--color` is written into the environment of the run, so `env.NO_COLOR` and an `_.exec()` child see the same choice. An SDK's `resolve`/`eval` reads `NO_COLOR` from the `env` it is handed.
 
-`--no-exec` is a global flag too: every template the command renders (`get`, `eval`, `watch`, a `status` row or `-f` template) runs with `_.exec()` off, so a template that calls it fails with `exec() is disabled in this context` and nothing is spawned. Without it, `comb` allows `_.exec()`, as it is the user's own shell. The SDK subprocess tiers pass it for a client whose `exec` option is off, which is the default.
+## Global flags
 
-`--no-autostart` is a global flag: when no daemon is serving the resolved socket, `comb` fails immediately instead of spawning one. The Lua and Node subprocess tiers pass it when constructed with `autostart: false`.
+These flags are accepted before or after any subcommand:
+
+- `-S` / `--strict` — exit `1` on a miss (`get` and `eval`); see [Exit codes](#exit-codes).
+- `-c` / `--color auto|always|never` and `--ascii` — control colour and Unicode output; see [Colour and glyphs](#colour-and-glyphs).
+- `--socket <PATH>` — override the daemon Unix socket path; see [`comb daemon`](#comb-daemon-d).
+- `--no-exec` — disable `_.exec()` in every template the command renders (`get`, `eval`, `watch`, a `status` row, or a `-f` template). A template that calls it fails with `exec() is disabled in this context` and nothing is spawned. Without `--no-exec`, `comb` allows `_.exec()` since it runs in the user's own shell. SDK subprocess tiers pass `--no-exec` when the client's `exec` option is off (the default).
+- `--no-autostart` — fail immediately when no daemon is serving the resolved socket instead of spawning one. The Lua and Node subprocess tiers pass this when constructed with `autostart: false`.
 
 ## `comb get` (`g`)
 
@@ -89,7 +99,7 @@ comb g <key>... [path] [-p <path>] [-g|--global] [-f <format>] [-F|-FF] [-w <dur
 
 Query a value. Returns cached data immediately. On a cold cache (first query for a key), executes the provider inline and blocks briefly while it runs — subsequent queries return the cached value with no delay. `comb get` is a client of `libbeachcomber::resolve`, the same function behind `comb eval` and every SDK's `resolve`: it always needs the daemon, even for a key (`env.HOME`) it answers without a request.
 
-**Flags:** `-F` / `--fresh` (synchronously validate recorded input files, walked root directories, and tree-watch barriers before answering; default serves warm cache directly from memory and relies on background watchers/polls), `-FF` / `--force` (trigger immediate recomputation before returning: a Source re-executes, and a cached template renders past its memo; on a namespace a `put` made, an address with no template has nothing to force and is an error), `-w` / `--wait <DURATION|forever>` (how long to wait for a run the read needs before answering what is stored: `--wait 0` answers at once, and takes a cached template's memo past its ttl rather than render it; `--wait forever` waits for the run; without it a stored record waits its Source's `budget` and a cold read waits for its run; the bare `--wait` is a usage error), `-p` / `--path <dir>` (query a directory other than the current one), `-g` / `--global` (query the global entry, `$HOME`) — see [Addressing a directory](#addressing-a-directory), `-I` / `--stdin <put-key>` (put stdin, then read: [`comb io`](#comb-io)), `-t` / `--ttl` and `-P` / `--persist` (the stdin put's options, as on `io`; an error without `--stdin`). Multiple keys can be passed in a single connection (variadic).
+**Flags:** `-F` / `--fresh` (synchronously validate recorded input files, walked root directories, and tree-watch barriers before answering; default serves warm cache directly from memory and relies on background watchers/polls), `-FF` / `--force` (trigger immediate recomputation before returning: a Source re-executes, and a cached template renders past its memo; on a namespace a `put` made, an address with no template has nothing to force and is an error), `-w` / `--wait <DURATION|forever>` (how long to wait for a run the read needs before answering what is stored: `--wait 0` answers at once, and takes a cached template's memo past its ttl rather than render it; `--wait forever` waits for the run; without it a stored record waits its Source's `budget` and a cold read waits for its run; the bare `--wait` is a usage error), `-p` / `--path <dir>` (query a directory other than the current one), `-g` / `--global` (query the global entry, `$HOME`) — see [Addressing a directory](#addressing-a-directory), `-I` / `--stdin <put-key>` (put stdin, then read: [`comb io`](#comb-io)), `-t` / `--ttl` (the stdin put's TTL option, as on `io`; an error without `--stdin`; for durable writes use [`comb persist`](#comb-persist)). Multiple keys can be passed in a single connection (variadic).
 
 **Path:** after at least one key, a last argument that starts with `/`, `~` or `.` is the directory to read from (`comb g git.branch .`, `comb g git "$PWD"`); no key starts with those, so a key holding a `/` (`mise.npm:@scope/pkg`) is always a key, and a lone argument is always a key. A leading `~` the shell left unexpanded (it was quoted) is `$HOME`. With no `--path` and no such argument, `get` queries the current working directory. A read at a directory resolves data stored by `put` (and by config) up the directory chain to `$HOME`, the nearest write winning; a provider's own data stays where its source scope puts it. `--global` reads `$HOME` alone and cannot be combined with a path.
 
@@ -116,7 +126,7 @@ Brackets are the one quoting form; quote the whole key for the shell (`comb g 'p
 
 The `provider.field` form automatically routes to the source that owns the field — a source name is metadata on the record, never a key you address directly. Unlike a field, a source has no address at all.
 
-**Templates.** A key whose namespace carries a template (`[client.providers.<p>] template.*` in configuration, the managed `defaults/`, or a `comb p <p>:template.<f>`) is rendered by `comb get` with this shell's environment and directory — `comb g python.version`, `comb g aws.region` and `comb g kubecontext.context` are all templates, and `_.exec()` is enabled here. A template at a cached field's path wins on read. A template that does not compile, or cycles, exits `2` with a message naming the field — for a namespace query too, so `comb g scanline` fails on a broken `scanline.widgets.foo` rather than silently omitting it; a runtime failure such as a failed `_.exec()` is omitted from a namespace object and fails a single-leaf query. See [Configuration Reference — Templates](../concepts/templates.md). A template that caches its value (`| cache()`) is served from its memo while the memo is live, and runs nothing then; a read that renders it prints the value first and writes the new memo back before it exits. See [Caching a template](/docs/reference/template-library#caching-a-template).
+**Templates.** A key whose namespace carries a template (`[client.providers.<p>] template.*` in configuration, the managed `defaults/`, or a `comb p <p>:template.<f>`) is rendered by `comb get` with this shell's environment and directory — `comb g python.version`, `comb g aws.region` and `comb g kubecontext.context` are all templates, and `_.exec()` is enabled here. A template at a cached field's path wins on read. A template that does not compile, or cycles, exits `2` with a message naming the field — for a namespace query too, so `comb g scanline` fails on a broken `scanline.widgets.foo` rather than silently omitting it; a runtime failure such as a failed `_.exec()` is omitted from a namespace object and fails a single-leaf query. See [Templates](../concepts/templates.md). A template that caches its value (`| cache()`) is served from its memo while the memo is live, and runs nothing then; a read that renders it prints the value first and writes the new memo back before it exits. See [Caching a template](./template-library.md#caching-a-template).
 
 ```sh
 # Query a specific field — text is the default
@@ -190,7 +200,14 @@ The **chain** is every layer that could supply the leaf, in the order each super
 | `-vv` | every row, each with its `value`; a Source's `config` files | + `info` |
 | `-vvv` | + the rest of its `:cache`: `hash`, `decay`, `poll`, `watch` | + `debug` |
 
-The lines are the `_.log.*` lines behind the value (a Source's latest stored run's, a template's from this render or, on a memo hit, the render that stored the memo), the reasons comb gives for its own decisions (a memo hit or miss and why), and the failures a read hides: a Source that failed and was served its last good value (`error`), one `_.log.fatal` stopped (`fatal`), a leaf left out of an object because its template failed (`error`), and what a configuration error took out of the read: the leaf, a Source or a line of its provider, or, for a read that found nothing, a file that did not load (`error`, origin `config`; `warn` for a unit a reload kept at its last good definition; [Configuration Reference: Errors](./configuration-reference.md#errors)). A line sits under the row that raised it; one no row raised, or that a Source raised for several leaves, sits on the node, saying where it came from (`origin`, and `path` for a Source's). comb's own reasons, each naming the key: a memo's miss and why (no memo, `--force`, past its ttl, its hash dropped by an invalidation, an input or watched file changed; `info`), its hit with its age (`debug`), a stale memo `--wait 0` served (`warn`); a Source in failback backoff, for how long and after how many failures (`warn`); a read of a disabled provider, or of a provider no one has (`warn`, origin `read`); a template's read of a key the daemon refused (`warn`); each template render's duration and the names it read, and each `exec`/`execa` run's argv, outcome and duration (`debug`). The client's own `tracing` events are lines too, origin `client`, at the level `-v` asks (`RUST_LOG` overrides). A Source keeps `debug` lines while a `-vvv` read has asked about its provider in the last 12 minutes, so the run after that read has them (`comb g -vvv --force …`).
+What the log lines include:
+
+- **Provider and template logs:** `_.log.*` lines from a Source's latest stored run, or from a template's render (on a memo hit, the render that stored the memo).
+- **Hidden failures:** a failed Source served from its last good value (`error`), a Source stopped by `_.log.fatal` (`fatal`), a leaf omitted from an object because its template failed (`error`), and units excised or kept after a configuration error (`error`/`warn`, origin `config`; see [Configuration Reference: Errors](./configuration-reference.md#errors)).
+- **Comb's own decisions (each naming the key):** memo misses and why (`info`), memo hits with age (`debug`), stale memos served by `--wait 0` (`warn`), failback backoff (`warn`), reads of disabled or unknown providers (`warn`, origin `read`), refused daemon keys (`warn`), template render durations and dependencies (`debug`), and `exec`/`execa` argv, outcome, and duration (`debug`).
+- **Client tracing:** the client's own `tracing` events (origin `client`) at the level `-v` requests (`RUST_LOG` overrides).
+
+Each line sits under the row that raised it; a line raised by no single row, or by a Source for multiple leaves, sits on the node with its `origin` (and `path` for a Source). A Source captures `debug` lines for 12 minutes after a `-vvv` read asks about its provider, so the run after that read has them (`comb g -vvv --force …`).
 
 ```
 $ comb g git.branch -vv
@@ -209,7 +226,13 @@ prompt.branch  rendered                                   ▸ demo              
 └─ :template   config(~/.config/beachcomber/config.toml)  {{ comb.git.branch | default… }}  ~         2d
 ```
 
-Under `text` the metadata is drawn as [`comb status --tree`](#--tree-the-layers-behind-each-value) draws its rows, with its headings, words, glyphs and colours, under one header for every key read: per key, and per leaf of an object, a field row that is the answer, its VALUE marked `▸` (`>` under `--ascii`), aged to a tenth of a second under a minute. From `-vv` the layers behind it hang under it as `--tree` hangs them: `:template` for a template record, `shadowed` for a layer the read did not take, a `config(<file>)` row for each config file that sets the leaf. A memo hit's field row is the memo, its lines straight under it. Under a Source's row, the answer or a shadowed one, hangs an `origin` row per file of its `config`, two columns in from that row's FIELD text as its lines are, after them: SOURCE `config(<file>)`, VALUE the leaves the file sets, PATH `-`, AGE since the file last changed, and `origin shadowed`, dimmed, for a file a later one overrides in full. These are the files as this comb reads them now, the same reading as [`comb check config --origins`](#comb-check-c), so an edit the daemon has not yet reloaded already shows; nothing marks one. A log line hangs under the row that raised it, marked `┆` (`:` under `--ascii`) two columns in from the start of that row's FIELD text rather than with a branch, since it is no layer, and a `│` runs past it only to reach a later sibling: `[level] message` from the SOURCE column on, uncut, the level coloured on a terminal at 7:1 contrast (dark or light by `COLORFGBG`). A line no single row raised (a hidden layer's at `-v`, comb's own, the client's) hangs under the field row, saying where it came from (`  ┆  [warn] source(head) ~/proj: …`). A RUN column shows how long a leaf took: from `-v` a template leaf this read rendered, its render time; at `-vvv` a Source leaf, its last run (`run_ms`, with p95 beside it when more than double, in the warning colour when slow), as `comb status` shows it. At `-vvv` the POLL and TTL columns join, showing a Source's answer as `comb status` does (decay, poll, watch), AGE and POLL as wide as status keeps them; `hash` is in the other formats only. A `-vvv` read that starts a provider's debug capture says so (`info`, origin `comb`): a stored run from before it kept none, so they appear after its next run (`comb g -vvv --force`, or `comb refresh`). The columns fit stderr's width, 120 off a terminal, as `comb status` fits its own. Every other format prints the tree as it prints any object: for one key that key's, for several one document keyed by key (`{"git.branch": {"_": {…}}, "git.ahead": {"_": {…}}}` under json). `-v` costs a `:cache` read and a `layers` op per key, and `-vv` composes the configuration's origins once; a read without it costs nothing more.
+How `text` renders the metadata table (fitted to stderr's width, or 120 columns off a terminal):
+
+- **Answer and layers:** drawn like [`comb status --tree`](#--tree-the-layers-behind-each-value) under one header. Each key (or leaf) shows its answering row with `▸` (`>` under `--ascii`) and sub-minute ages to a tenth of a second. From `-vv`, hidden layers hang beneath it (`:template`, `shadowed`, `config(<file>)`); a memo hit's field row is the memo with its lines directly below.
+- **Source config origins:** under a Source's row (answering or shadowed), an `origin` row lists each config file in `config` (`SOURCE` `config(<file>)`, `VALUE` the leaves it sets, `PATH` `-`, `AGE` since last modified; `origin shadowed`, dimmed, when fully overridden). These are read directly from disk like [`comb check config --origins`](#comb-check-c), so un-reloaded edits already appear.
+- **Log lines:** indented two columns under the row that raised them with `┆` (`:` under `--ascii`), showing `[level] message` uncut and coloured at 7:1 contrast on a terminal (respecting `COLORFGBG`). Lines not tied to one row hang under the field row with their origin (`  ┆  [warn] source(head) ~/proj: …`).
+- **Extra columns:** `RUN` shows render time for a template leaf (from `-v`) and last run time for a Source leaf (at `-vvv`, with p95 when more than double, highlighted when slow). At `-vvv`, `POLL` and `TTL` join as in `comb status` (`hash` appears in structured formats only). Starting debug capture logs an `info` note (`origin: comb`) since prior runs have no debug lines until the next run (`comb g -vvv --force` or `comb refresh`).
+- **Structured formats & cost:** every other format prints the metadata tree as an object (for multiple keys, one document keyed by key, e.g. `{"git.branch": {"_": {…}}}`). `-v` adds one `:cache` read and one `layers` op per key, and `-vv` composes config origins once; reads without `-v` pay no extra cost.
 
 **Layers and the `:cache` facet.** A field's value is the first layer that has it: the effective template (rendered here), then `put` (what `comb p` and the `config:` seeds stored), then the Source. Nothing merges implicitly, `null` means absent, and each layer is readable on its own at any depth: `provider:template`, `provider:put` and `provider:source` (the last two are read-only), `provider:memo` (what a cached template stored; only its write-back writes it), and `provider:cache`, the daemon's metadata about the same tree.
 
@@ -221,9 +244,9 @@ Under `text` the metadata is drawn as [`comb status --tree`](#--tree-the-layers-
 | `poll` | object | `{interval, count}` — present for polled Sources, `--ttl` puts and memos with a `ttl()` |
 | `watch` | array | Watched paths — present for watching Sources and memos with a `watch()` |
 | `decay` | int | Decay steps before eviction (default 4) |
-| `persist` | bool | `true` for a put made with `--persist`; absent otherwise |
+| `persist` | bool | `true` for a persisted write (`comb persist`); absent otherwise |
 
-Only a colon in the provider's own segment names a facet (`git:cache`), and the facets are `template`, `macro`, `memo`, `put`, `source` and `cache` alone: any other (`git:notes`) is `invalid facet key: git:notes (a facet is template, macro, memo, put, source or cache)`, exit `2`, on `get`, `put`, `refresh` and `watch` alike. Below the provider's segment a colon is an ordinary character, so `git.branch:age` is a miss like any unknown field. A key the grammar cannot read — `p..a`, `p['a`, `p[01]`, a provider starting with `/` or `~` — is `invalid key: <key>`, exit `2`.
+Only a colon in the provider's own segment names a facet (`git:cache`). Facets form a closed hierarchical set: `:final`, `:eval`, `:comb`, `:persist`, `:history`, `:stats`, `:template`, `:macro`, `:memo`, `:put`, `:source`, and `:cache` (plus chained layer addresses such as `:final:put`, `:eval:memo`, `:eval:live`, `:template:put`, `:comb:source`, and read-only `:persist`, `:stats`, `:cache`, or `:history` suffixes). Any other facet (`git:notes`) fails with `invalid facet key: git:notes (a facet is final, eval, comb, template, macro, memo, put, persist, source or cache …)`, exit `2`, on `get`, `put`, `refresh`, and `watch` alike. Below the provider's segment a colon is an ordinary character, so `git.branch:age` is a miss like any unknown field. A key the grammar cannot read — `p..a`, `p['a`, `p[01]`, a provider starting with `/` or `~` — is `invalid key: <key>`, exit `2`.
 
 **Exit codes** ([as for every command](#exit-codes)):
 - `0` — success, a miss included in every format (e.g. `git` queried outside a git repository): `text` prints nothing, `json` prints `null`, and a miss among several keys holds its place
@@ -431,13 +454,45 @@ A template is checked as the configuration's are: every `:template` leaf must be
 
 **Replace:** a write replaces whatever a put left at the node, so `comb p myapp '{"version":"1.2.4"}'` states all of `myapp` and a `status` written earlier is gone, while `comb p myapp.version '"1.2.4"'` replaces only that node. A `put` never removes a record a provider's Source produces: it sits above it in the layer order and hides it until the put is removed (`comb g provider:source` still shows the Source's answer). `comb p myapp null` removes the node and writes nothing in its place.
 
-`data` at a namespace root must be a JSON object (`put data at the root must be an object`); below the root any JSON is legal, so `comb p myapp.deploy.count 3` and `comb p myapp.status '"healthy"'` are both fine. `data` is required: `comb p myapp` is a usage error, and removal is the JSON value `null`. A nested `null` inside `data` is an absent leaf, not `""`. Arrays are stored and returned as objects keyed by index.
+`data` at a namespace root must be a JSON object (`put data at the root must be an object`); below the root any JSON is legal, so `comb p myapp.deploy.count 3` and `comb p myapp.status '"healthy"'` are both fine. `data` is required: `comb p myapp` is a usage error, and removal is the JSON value `null`. A nested `null` inside `data` is an absent leaf, not `""`. An array is stored and returned as an array, and is a leaf: putting an array replaces whatever is there whole, and a nearer layer's array replaces a farther one's whole.
 
 **TTL:** `--ttl` (at least `1s`; not with `null`) makes the put a lifecycle entry of its own, one per put address: live for the ttl, then stale (still served) for as long again, and gone at about twice the ttl. Reads do not renew it; the next put does. `comb p --ttl 300 build.status '"passing"'` and `comb p --ttl 60 build.eta '"4m"'` expire independently, and a re-put without `--ttl` drops the expiry. `comb g build:cache.status` shows its `poll` and `decay`.
 
 **Non-destructive `:put > :persist` tiers:** Every writable stage (`:final`, `:template`, `:comb`) holds independent `:put` (ephemeral) and `:persist` (durable) tiers. An ephemeral `comb put` shadows a persisted value without deleting it; removing or expiring `:put` exposes `:persist` again immediately.
 
 **`put` warns of what it changes beneath you**, on stderr: a put that hides a Source's value (`warning: git.branch: the put hides source(head) at ~`), one a template answers over so no read sees it, and one that replaced what was put below it (`warning: q: replaced, so these went: q.b`).
+
+**No field is named `_`.** `_` is a node's own, as the decay prototype and the metadata `comb get -v` keeps at each node are, so a put whose key or value names a field `_` is refused (`'_' is reserved: …`), and so is a template or a Source `result` field of that name at load. A Source whose whole `result` is an object with a `_` member is not checked.
+
+**Path:** `put` defaults to the current working directory, exactly as `get` does, so a plain `comb p` followed by a plain `comb g` in the same directory round-trips. `--global` writes `$HOME`, the entry every directory's chain ends at, which is how you publish one value for the whole machine; it cannot be combined with a path ([Addressing a directory](#addressing-a-directory)).
+
+### Session-scoped entries
+
+The `--path` value is a cache coordinate, not a filesystem lookup — a path that doesn't exist on disk is stored
+verbatim. Appending a session discriminator to the directory gives each writer its own cache entry, so several agents
+working in the same directory can publish independent state:
+
+```sh
+# Two agents in one project, each with its own path
+comb p agent '{"context_pct":42}' --path "/home/user/project#session-a"
+comb p agent '{"context_pct":97}' --path "/home/user/project#session-b"
+
+comb g agent.context_pct "/home/user/project#session-a"   # 42
+```
+
+Reads must pass the exact path the writer used: `project#session-a` is a sibling name, not a child of `project`,
+so a session-scoped path inherits from the parent directory (`/home/user`) and up — never from the plain project
+directory. A relative path is resolved against your directory, as everywhere.
+
+Read back with standard `comb g`:
+
+```sh
+comb g myapp.status        # healthy
+```
+
+There is no ownership: storing to a field name a Source already produces is allowed. The put is a layer of its own above the Source's, and removing it shows the Source's value again at once.
+
+**Exit codes:** `0` on success, `2` on error.
 
 ## `comb persist`
 
@@ -482,50 +537,19 @@ Read-only stages (`:source`, `:source:persist`, `:history`, `:template:config`, 
 comb history <key> [path] [-m|--max N] [--since <dur>] [--until <dur>] [-P|--store <name>] [-l|--layer <layer>] [-p <path>] [-g|--global] [-f <format>]
 ```
 
-Query persisted historical samples for `<key>` from SQLite, newest-first (default `--limit 50`, capped by `[daemon.limits] max_history_rows`, default `10000`). Supports all `-f` formats and format suffixes (`comb history.j`, `comb history.t`, etc.).
+Query persisted historical samples for `<key>` from SQLite, newest-first (default `-m`/`--max` 50, alias `--limit`, capped by `[daemon.limits] max_history_rows`, default `10000`). Supports all `-f` formats and format suffixes (`comb history.j`, `comb history.t`, etc.).
 
 ```sh
 comb history battery.percent                               # last 50 persisted samples
-comb history battery.percent --since 24h --limit 200       # windowed query
+comb history battery.percent --since 24h --max 200         # windowed query
 comb history.j deploy.latency --store history              # JSON array of {at, value}
 comb history github.stars_delta_1d --layer eval:memo       # filter to a specific layer
 ```
 
+- `-m` / `--max` (alias `--limit`) sets the maximum number of samples returned (default `50`).
 - `--since` / `--until` accept relative durations (`15m`, `24h`, `7d`, `1y`) or Unix timestamps.
 - `--layer` selects a specific persisted layer (`comb:source`, `comb:source:persist`, `comb:put:persist` / `comb:persist`, `eval:memo`, `eval:memo:persist`, `final:put:persist` / `final:persist`, `template:put:persist` / `template:persist`).
 - `--store` queries a specific named store from `[daemon.persist.stores.*]`.
-
-**No field is named `_`.** `_` is a node's own, as the decay prototype and the metadata `comb get -v` keeps at each node are, so a put whose key or value names a field `_` is refused (`'_' is reserved: …`), and so is a template or a Source `result` field of that name at load. A Source whose whole `result` is an object with a `_` member is not checked.
-
-**Path:** `put` defaults to the current working directory, exactly as `get` does, so a plain `comb p` followed by a plain `comb g` in the same directory round-trips. `--global` writes `$HOME`, the entry every directory's chain ends at, which is how you publish one value for the whole machine; it cannot be combined with a path ([Addressing a directory](#addressing-a-directory)).
-
-### Session-scoped entries
-
-The `--path` value is a cache coordinate, not a filesystem lookup — a path that doesn't exist on disk is stored
-verbatim. Appending a session discriminator to the directory gives each writer its own cache entry, so several agents
-working in the same directory can publish independent state:
-
-```sh
-# Two agents in one project, each with its own path
-comb p agent '{"context_pct":42}' --path "/home/user/project#session-a"
-comb p agent '{"context_pct":97}' --path "/home/user/project#session-b"
-
-comb g agent.context_pct "/home/user/project#session-a"   # 42
-```
-
-Reads must pass the exact path the writer used: `project#session-a` is a sibling name, not a child of `project`,
-so a session-scoped path inherits from the parent directory (`/home/user`) and up — never from the plain project
-directory. A relative path is resolved against your directory, as everywhere.
-
-Read back with standard `comb g`:
-
-```sh
-comb g myapp.status        # healthy
-```
-
-There is no ownership: storing to a field name a Source already produces is allowed. The put is a layer of its own above the Source's, and removing it shows the Source's value again at once.
-
-**Exit codes:** `0` on success, `2` on error.
 
 ## `comb refresh` (`r`)
 
@@ -577,7 +601,7 @@ Ctrl-C to stop.
 ## `comb io`
 
 ```sh
-comb io <put-key> <get-key> [-p <path>] [--global] [-f <format>] [--force] [--wait <duration>] [--ttl <duration>] [--persist]
+comb io <put-key> <get-key> [-p <path>] [--global] [-f <format>] [--force] [--wait <duration>] [--ttl <duration>]
 ```
 
 Put what arrives on stdin, then read a render of current state, in one call: for a host that starts a fresh process for every call, hands it a blob on stdin and shows what it prints (Claude Code's statusline, a status-bar script, a prompt hook). `comb get <get-key> --stdin <put-key>` is the same operation spelled as a get; both are one implementation.
@@ -591,7 +615,7 @@ comb io 'claude_statusline.{session_id}' claude.statusline
 2. It is put at `<put-key>`. The input must be a JSON object; one that is not valid JSON, or not an object, stores nothing, and the call goes on to step 3 (the reason is a warning on stderr from `-v` up, where comb shows hidden failures). `io` addresses the global entry by default, because the input is about a session or a host and not a directory; `--path <dir>` addresses a directory, for the put and the read alike.
 3. `<get-key>` is read on the same connection, once the put has replied, exactly as `comb get` reads it, with the same flags (`-f`, `--wait`, `--force`, `--strict`, `-v`). Templates that read `comb.<provider>` see this call's input. The input is also bound as `input` in the templates this read renders and in an `-f` template (`{{ input.session_id }}`); on an ordinary `get` there is no `input`.
 
-**Put options:** `--ttl <duration>` and `--persist` are `comb put`'s, parsed and checked the same (a ttl is whole seconds of at least `1s`, refused before a daemon is started) and applied to the put in step 2; `get --stdin` takes them too. A host that calls `io` on every refresh can give its record a ttl, so that one whose host died expires: `comb io --ttl 15s 'claude_statusline.{session_id}' claude.statusline`. See [`comb put`](#comb-put-p) and [`comb persist`](#comb-persist) for what each does. `comb put`'s `-` data and `null` do not apply: stdin is always the data, and it is an object.
+**Put options:** `--ttl <duration>` is `comb put`'s TTL option, parsed and checked the same (whole seconds of at least `1s`, refused before a daemon is started) and applied to the put in step 2; `get --stdin` takes it too. A host that calls `io` on every refresh can give its record a ttl, so that one whose host died expires: `comb io --ttl 15s 'claude_statusline.{session_id}' claude.statusline`. For durable writes that survive daemon restarts, use [`comb persist`](#comb-persist). `comb put`'s `-` data and `null` do not apply: stdin is always the data, and it is an object.
 
 Either key may hold `{field}` placeholders, filled from the input's top-level fields: `claude_statusline.{session_id}` puts at `claude_statusline.<the input's session_id>`. A field that is missing, or is neither a string nor a number, is an error for the whole call: nothing is stored, nothing is rendered and the exit status is 1. The value is written into the key as it is, so a field holding a `.` or `:` addresses deeper.
 
@@ -667,7 +691,7 @@ comb e '{{ _.exec(["git", "rev-parse", "--short", "HEAD"]) }}' .
 | Failure | a non-zero exit, a timeout, an oversized stdout, or a spawn error is an eval error naming the command, with stderr (truncated) attached |
 | Availability | Every CLI surface that renders a template — `comb get`, `comb eval`, `comb watch`, `comb status`, and a `-f` template on any of them — since the CLI user already has a shell, and an SDK client constructed with `exec` on (`Client(exec=True)` and the equivalent in each SDK; off by default). A call on an SDK client without the option fails immediately with `exec() is disabled in this context`. |
 
-`_.exec()` always runs client-side — the daemon never executes it, the same as every other value expression. See the [Configuration Reference](./template-library.md) for a template that wraps a script call.
+`_.exec()` always runs client-side — the daemon never executes it, the same as every other value expression. See the [Template Library](./template-library.md) for a template that wraps a script call.
 
 ## `comb init` (`i`)
 
@@ -719,9 +743,18 @@ comb c procs             # 1-minute process snapshot (-d 2m for longer), categor
 
 Each check prints `[PASS]`, `[WARN]`, or `[FAIL]` with a short explanation.
 
-`comb c config` validates the composed configuration locally (a `FAIL` for each error, ending with what a daemon started on it runs without, `(excised: the template scanline.cache_hit)`; a `WARN` for each warning: a client template reading a name no provider has) as well as relaying the daemon's view (a `FAIL` for each error of the configuration it runs, with what it excised or `(kept: …, its last good definition)`) — locally on `defaults/` as a daemon started now would leave it (its shipped files this binary would write are this binary's bodies, so a fresh machine is linted as one with `defaults/` written is; a file it would leave, edited or not, and any other `*.toml` there are linted as they are) over which come `config.toml` and `conf.d/`, and with the variables a daemon started on it would have, the shell's with the env file's over them — and reports the managed `defaults/` directory without writing any defaults (a `.comb-probe.<pid>` write probe is created and removed to test writability): `[PASS] local    defaults <dir> (<n> files, comb <version>)` when every shipped file is current, `[WARN]` when shipped files are missing or stale (the daemon writes them on its next start) or when the directory holds files `comb` did not write, and `[FAIL]` when the directory is not writable.
+`comb c config` validates configuration in two views without modifying any files:
 
-`comb c config --origins [KEY]` shows how the composed configuration came together instead, read from the files with no daemon (so it works when the daemon cannot start). Every leaf of the composition — `[daemon]` settings, Source and provider lines, `_` prototypes, `enabled`, `cache._.decay`, `[client.providers.*] template.*` — is a row: its key in key form (`daemon.providers.git.sources._.return`, a name holding a `.` as `template['a.b']`), the file that set it as `status` labels one, `config(<file>)`, and its value. Beneath it, every earlier file that set the same leaf and was overridden is marked `shadowed`, the one it overrode first: `conf.d/` files from last to first, then `config.toml`, then `defaults/`. A setting no file sets but `comb` gives a value of its own shows `built-in` as its source: `daemon.log_level`, `daemon.timeout`, `daemon.budget`, `daemon.env_file` and `daemon.plugin.path` (both beside `config.toml`), and `daemon.watchdog_threshold` when an interval is set (three of it); one `comb` gives no value (`socket_path`, the watchdog, `idle_shutdown`) has no row. `KEY` limits the rows to that key and what is below it (`--origins daemon.providers.git`, `--origins 'client.providers.aws.template.profile'`).
+- **Local validation:** composes `defaults/` (using this binary's built-in defaults for managed files, plus any extra `*.toml` files on disk), `config.toml`, and `conf.d/`, with the shell environment overlaid by the env file. Reports `[FAIL]` for each error with what a daemon started on it would excise (`(excised: the template scanline.cache_hit)`), and `[WARN]` for warnings such as a client template reading an unknown provider.
+- **Daemon view:** relays every error in the running daemon's configuration, noting whether each unit was excised or kept at its previous definition (`(kept: …, its last good definition)`).
+- **Managed `defaults/` check:** tests writability via a temporary `.comb-probe.<pid>` file without writing defaults. Reports `[PASS]` when all shipped files are current, `[WARN]` when shipped files are missing/stale or unmanaged files are present, and `[FAIL]` when the directory is not writable.
+
+`comb c config --origins [KEY]` inspects the composed configuration directly from disk without a daemon (so it works even when the daemon cannot start):
+
+- **Rows:** lists every leaf (`[daemon]` settings, Source and provider lines, `_` prototypes, `enabled`, `cache._.decay`, `[client.providers.*] template.*`) with its key (`daemon.providers.git.sources._.return`, quoting dots like `template['a.b']`), its `config(<file>)` source, and its value.
+- **Shadowed layers:** beneath each leaf, lists every earlier file that set the same key in override order (`conf.d/` last-to-first, `config.toml`, `defaults/`).
+- **Built-in defaults:** settings with built-in defaults (`daemon.log_level`, `daemon.timeout`, `daemon.budget`, `daemon.env_file`, `daemon.plugin.path`, and `daemon.watchdog_threshold` when an interval is set) show `built-in`; unset optional keys (`socket_path`, `watchdog_interval`, `idle_shutdown`) are omitted.
+- **Filtering:** pass `KEY` to restrict output to that subtree (`--origins daemon.providers.git`, `--origins 'client.providers.aws.template.profile'`).
 
 ```
 $ comb c config --origins client.providers.aws.template.profile
@@ -825,8 +858,7 @@ of another host) off, and a plugin does not load. See [Project files and trust](
   Esc, Ctrl-C, Ctrl-D) declines, and a key typed before the question counts for nothing. Without a terminal on stdin
   and stdout it asks nothing and exits 2 (`no terminal to ask on`), having printed the review.
 - What is approved is what was shown: the bytes read for the review, not the file as it is when you answer.
-- `--list` prints every approval: `trusted`, `changed` or `missing` now, its file (with how many it includes), how
-  long ago, and how it was given.
+- `-a` / `--all` (alias `--list`) prints every approval: its current standing (`trusted`, `changed`, or `missing`), its file (with how many files it includes), how long ago it was approved, and how approval was given.
 
 ```shell-session
 $ comb trust .comb.toml

@@ -238,7 +238,7 @@ A memo is found as a static record is: up the chain from the requested path, nea
 
 The daemon drops a memo's hash, and notifies the namespace's watchers at the memo's directory, when the field is invalidated: a `put` or a configuration reload of the template at or above the leaf, a data write at or under the leaf (a `put` to `<p>`, its removal or expiry, a configuration seed, or a Source's run storing the field), a `refresh` of the key, the memo's `ttl` running out, and a change to one of its `watch` paths while it is Active.
 
-### Var half
+#### Var half
 
 A provider's `var.<name>` bindings ([configuration](./configuration-reference.md#vars)) are seeded at `<p>:template.var.<name>`. They are no field: the template half of a read never holds the `var` node (a read of `<p>.var…` answers data alone), and `<p>:template` shows it as configuration. A response that carries a template half of a provider with vars carries them beside it, so the client renders a leaf that reads one without another request:
 
@@ -332,27 +332,6 @@ Store what a template leaf's `| cache()` computed. The client's resolver sends i
 - `dedupe` (optional, protocol `2.1`) — per-leaf deduplication override (default `true`).
 - `render_ms` (optional, protocol `2.2`) — the client's time from the start of the leaf's render (its dependencies bound) to its value, in whole milliseconds; it includes the daemon reads the render makes lazily (`comb[...]`, `_.history`). The daemon pushes it into the memo's stats (`<p>:eval:memo:stats`); a write without it, and a memo of absence, push nothing. Requests refuse unknown fields, so a client sends it only when `hello` reported `2.2` or later.
 
-### `history`
-
-Query persisted historical samples from SQLite on demand (protocol `2.1`).
-
-```json
-{"op":"history","key":"battery.percent","path":".","layer":"comb:source","store":"history","limit":100,"since_ms":1733606400000,"until_ms":null}
-```
-
-- `key` (required) — canonical field or subtree key (`provider.field` or `provider`).
-- `path` (optional) — directory to walk up from (nearest ancestor with matching rows wins; omitted/`$HOME` queries global).
-- `layer` (optional) — filter to a specific layer (`comb:source`, `comb:source:persist`, `comb:put:persist` / `comb:persist`, `eval:memo`, `eval:memo:persist`, `final:put:persist` / `final:persist`, `template:put:persist` / `template:persist`).
-- `store` (optional) — named store from `[daemon.persist.stores.*]`.
-- `limit` (optional, default `50`) — maximum rows returned, clamped to `[daemon.limits] max_history_rows` (default `10000`).
-- `since_ms` / `until_ms` (optional) — inclusive Unix-epoch-millisecond bounds.
-
-Response (newest-first, excluding tombstoned `deleted = 1` rows):
-
-```json
-{"ok":true,"data":[{"at":1733610000000,"value":87},{"at":1733609700000,"value":88}],"age_ms":0}
-```
-
 The write replaces the memo at that address and directory — its value, its stored keys and its age together — and any memo at an address above or below it there, and notifies the namespace's watchers at `path`. A memo's `hash`, `watch`, `poll` and `decay` are read back through `<p>:cache.<field>`, its value through `<p>:memo.<field>` and the memo half. Response: `{"ok": true}`.
 
 **Lifecycle.** The write starts the memo's lifecycle at its address, afresh for a memo written again, and nothing else renews it: a read of the leaf does not. With a `ttl` the memo is live for that long, when its hash is dropped (it is stale from then on), stale for as long again, and evicted at about twice the ttl, its value and record with it. Its `watch` paths are watched while it is Active, each one not there yet through the nearest directory above it that is, and a change to one drops its hash; entering decay lets go of them. With no `ttl` the memo is Active for the default window (12 minutes), then decays at its provider's `_.decay` (default 4 steps) and is evicted at the end of that ladder, about six hours after its write. `introspect demand`, `lifecycle` and `timers` list it with `"source": "memo"` and `"node": "<field>"`.
@@ -364,6 +343,27 @@ Errors:
 - a relative watch path: `a memo's watch paths are absolute: <path>`
 - a `ttl` of `0s`: `ttl: must be at least 1s`; one finer than a second: `ttl: must be a whole number of seconds`; an unparsable one: ``ttl: invalid duration `<ttl>`: <the grammar>``
 - more than ten node segments, an invalid key or provider name: as for `put`
+
+### `history`
+
+Query persisted historical samples from SQLite on demand (protocol `2.1`).
+
+```json
+{"op":"history","key":"battery.percent","path":"/path/to/repo","layer":"comb:source","store":"history","limit":100,"since_ms":1733606400000,"until_ms":null}
+```
+
+- `key` (required) — canonical field or subtree key (`provider.field` or `provider`).
+- `path` (optional) — absolute directory to walk up from (nearest ancestor with matching rows wins; omitted or `$HOME` queries the global entry).
+- `layer` (optional) — filter to a specific layer (`comb:source`, `comb:source:persist`, `comb:put:persist` / `comb:persist`, `eval:memo`, `eval:memo:persist`, `final:put:persist` / `final:persist`, `template:put:persist` / `template:persist`).
+- `store` (optional) — named store from `[daemon.persist.stores.*]`.
+- `limit` (optional, default `50`) — maximum rows returned, clamped to `[daemon.limits] max_history_rows` (default `10000`).
+- `since_ms` / `until_ms` (optional) — inclusive Unix-epoch-millisecond bounds.
+
+Response (newest-first, excluding tombstoned `deleted = 1` rows):
+
+```json
+{"ok":true,"data":[{"at":1733610000000,"value":87},{"at":1733609700000,"value":88}],"age_ms":0}
+```
 
 ### `status`
 
@@ -485,11 +485,18 @@ The stack of layers a read of `key` from `path` consults, per leaf: the data beh
   "age_ms": 3000}]
 ```
 
-The order is the read's: the memo records for a template leaf first (`<p>:memo` up the chain from `path`, nearest first, label `memo`, `facet: "memo"`, `value` the memo's value, `null` for a memo of absence), then the template records for the leaf (nearest first, `facet: "template"`, `value` the raw expression), then a leaf the provider's `result` or `return` line computed (`computed(<line>)`), then, for each directory of the read's chain nearest first, its `put`, its `config(<file>)` seeds (every file that sets the leaf, the last in composition order first), and the records of each Source instance the read reaches there (`source(<name>)`; cascade and `nearest` as for `get`). A leaf's list also holds a record that stands as a scalar on an ancestor of it, which hides the leaf in that layer. `label` is presented as a `:cache` answer's `source` is; `path` is the directory the record is stored at (`null`: the global entry). `answered` is present, and true, on the one layer the read takes: when a template stands at the leaf, the nearest memo while it is live (it has a `hash` and is not stale), else the first template record; otherwise the record the merged read resolves to.
+Layers are ordered in read precedence:
+
+1. **Memo records** for a template leaf (`<p>:memo` walking up from `path`, nearest first): `label: "memo"`, `facet: "memo"`, `value` is the memo's value (`null` for a memo of absence).
+2. **Template records** for the leaf (nearest first): `facet: "template"`, `value` is the raw template expression.
+3. **Computed leaves** produced by the provider's `result` or `return` line: `label: "computed(<line>)"`.
+4. **Per-directory data layers** (walking up the directory chain, nearest first): `put`, `config(<file>)` seeds (every file setting the leaf, last in composition order first), and each Source instance reached there (`source(<name>)`, following cascade or `nearest` as in `get`).
+
+A leaf's list also includes any scalar record on an ancestor node that hides the leaf in that layer. `label` matches `:cache`'s `source` format, and `path` is the directory the record is stored at (`null` for the global entry). `answered: true` marks the winning layer: for a template leaf, the nearest live memo (has a `hash` and is not stale), or else the first template record; otherwise the record the merged read resolves to.
 
 ## Text and Shell Rendering
 
-The wire protocol is JSON-only — there is no `format` field, and a request that sets one is refused. Text (`-t`) and shell (`-s`) rendering are performed client-side by the CLI and SDKs after receiving the JSON response. Errors are carried by `ok: false`, and values are escaped JSON strings, so a value that looks like an error or holds blank lines cannot be mistaken for anything else.
+The wire protocol is JSON-only — there is no `format` field, and a request that sets one is refused. Text (`-f text`, the default) and shell (`-f sh`, shorthand `.s`) rendering are performed client-side by the CLI and SDKs after receiving the JSON response. Errors are carried by `ok: false`, and values are escaped JSON strings, so a value that looks like an error or holds blank lines cannot be mistaken for anything else.
 
 ## Versioning
 

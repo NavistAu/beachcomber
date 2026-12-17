@@ -62,9 +62,14 @@ The Server and Scheduler share `Arc<Cache>` and `Arc<ProviderRegistry>`. The Ser
 | `src/project/` | `.comb.toml`: reading a project file and its includes through the registry, what of it applies, its items for review; `Projects`, the daemon's found files per directory (kept by the stamps of the read's own path resolution, `query::Walked`) and their layers, seeded at their directories, with the untrusted ones' leaves marked in a read's memo half |
 | `src/client.rs` | `Client` (one-shot) and `ClientSession` (persistent) for consumer-side socket communication |
 
-Every provider is a shipped file. `git` is `defaults/git.toml`: six config Sources, each calling the compiled-in `git` plugin (`src/plugin/git/`). `hostname`, `user`, `uname`, `load`, `uptime`, `battery` and `network` are shipped files, `defaults/<name>.toml`, each one config Source whose `data` line calls the compiled-in `sys` plugin (`src/plugin/sys/`); so is `mise`, whose `data` line runs `mise ls --current --json`. `aws_profiles` and `gcloud_configs` are **data providers** whose cached fields are indexed by the templates in the managed `defaults/aws.toml` and `defaults/gcloud.toml`, which the client renders as the `aws` and `gcloud` namespaces. `conda`, `op`, `kubecontext` and `talos` are not providers at all: their fields are templates in `defaults/`, the last two rendered by calling `kubectl`/`talosctl` through `_.exec()`.
+Every provider is defined as a shipped configuration file in `defaults/`:
+- `git` (`defaults/git.toml`) defines six config Sources (`head`, `refs`, `diff`, `branches`, `lineage`, `status`), each calling the compiled-in `git` plugin (`src/plugin/git/`).
+- `hostname`, `user`, `uname`, `load`, `uptime`, `battery`, and `network` (`defaults/<name>.toml`) each define a config Source calling the compiled-in `sys` plugin (`src/plugin/sys/`), while `mise` runs `mise ls --current --json`.
+- `terraform`, `python`, `direnv`, `asdf`, `aws_profiles`, `gcloud_configs`, and `sudo` are pure config Sources that read files directly from disk with no Rust provider code behind them.
+- `aws_profiles` and `gcloud_configs` act as **data providers** whose cached fields are indexed by client-side templates in `defaults/aws.toml` and `defaults/gcloud.toml` (exposing the `aws` and `gcloud` namespaces).
+- `conda`, `op`, `kubecontext`, and `talos` are template-only namespaces in `defaults/` (the last two call `kubectl` and `talosctl` client-side via `_.exec()`).
 
-Shipped files: `terraform`, `python`, `direnv`, `asdf`, `aws_profiles`, `gcloud_configs` and `sudo` have no Rust behind them either. Their Sources are config Sources in `defaults/terraform.toml`, `defaults/python.toml`, `defaults/direnv.toml`, `defaults/asdf.toml`, `defaults/aws.toml`, `defaults/gcloud.toml` and `defaults/sudo.toml` that read the files themselves; the daemon writes the files and composes them as its lowest layer, so a user overrides any line of them as of a Source of their own.
+Because the daemon writes `defaults/` and composes it as the lowest configuration layer, any line in a shipped provider can be overridden in `config.toml` or `conf.d/`.
 
 ### Provider→Source layering
 
@@ -162,15 +167,15 @@ The client opens a Unix stream to the socket and verifies peer credentials (`get
 
 **Step 3: Request serialisation**
 
-The CLI constructs:
+The CLI resolves `"."` against the caller's working directory to an absolute path (the daemon refuses relative paths), constructs:
 ```json
-{"op":"get","key":"git.branch","path":"."}
+{"op":"get","key":"git.branch","path":"/home/user/myrepo"}
 ```
 and writes it as a single newline-terminated line.
 
 **Step 4: Server receives the request**
 
-`Server::run()` has accepted the connection and spawned `handle_connection()` as a tokio task. The task reads lines from a `BufReader`, deserialises into `Request::Get { key: "git.branch", path: Some(".") }`.
+`Server::run()` has accepted the connection and spawned `handle_connection()` as a tokio task. The task reads lines from a `BufReader` and deserialises into `Request::Get { key: "git.branch", path: Some("/home/user/myrepo"), .. }`.
 
 **Step 5: Key splitting**
 
@@ -178,7 +183,7 @@ and writes it as a single newline-terminated line.
 
 **Step 6: Path resolution**
 
-`QueryPlan::build` canonicalises the explicit path `"."` (if the CLI had omitted the path argument, the session's context path would be used instead). Which instance of each demanded Source answers for it is found next, by `Source::root`, nearest first: a Source with no root has one instance, at `~`, whatever the path.
+`QueryPlan::build` normalises the absolute path (skipping `realpath` on warm reads when the client sets `physical: true`). It then resolves which instance of each demanded Source answers for that directory via `Source::root`, nearest first. A Source with no `root` line has a single instance at `~` regardless of path.
 
 **Step 7: Cache lookup**
 
@@ -200,15 +205,15 @@ The client reads the response line, strips metadata, and writes the formatted ou
 
 The server finds no record for the instance and starts its run (`Runs::start`), or takes the run already in flight, whoever started it. The run executes on `tokio::task::spawn_blocking` and writes its result to the cache itself; the read waits for it and answers from what it wrote, in the same response. The client receives data on the first query — there is no empty response or polling step. A read that stops waiting (its connection gone) takes nothing with it: the run records itself.
 
-**On a record whose inputs changed, or past its lifetime:**
+**On a stale record, or an invalid record under `--fresh`:**
 
-A record whose stat inputs changed since its run (a `git checkout` rewrote `HEAD`) is invalid; one older than its Source's poll interval is `stale`. Either way the read runs the Source and waits up to the Source's budget (`budget(...)`, else `[daemon] budget`, default `50ms`), counted from when the read began; a read's own `wait` (`--wait 0`, `--wait 2s`, `--wait forever`) replaces the budget, and replaces a cold read's or a forced one's wait for its run's end too. A stale record takes the run in flight; an invalid one takes it only if that run's own inputs are as they are now (it stamped them after the change, or has yet to), else the run queued behind it. In time, the read answers the fresh value; late, it answers the stored one (`stale` if it is past its lifetime) while `:cache.<field>.executing` says the run goes on, and the run records itself for the next read and for any `watch`. A namespace read starts every run it needs before it waits for any, so its Sources run together.
+A record older than its Source's poll interval is `stale`; under `--fresh`, a record whose stamped input files changed since its run (for example, `git checkout` rewrote `HEAD`) is `invalid`. In either case the read triggers the Source and waits up to the Source's budget (`budget(...)`, else `[daemon] budget`, default `50ms`), measured from the start of the read. An explicit `wait` (`--wait 0`, `--wait 2s`, `--wait forever`) overrides the budget (and also overrides a cold or `--force` read's default wait-to-completion). A stale record joins any run already in flight; an invalid record joins the in-flight run only if that run's stamped inputs still match disk, otherwise it joins the run queued behind it. If the run finishes within the wait, the read returns the fresh value; if not, it returns the stored value while `:cache.<field>.executing` reports `true`, and the run updates the cache for subsequent reads and `watch` subscribers. A namespace read starts all needed Source runs in parallel before waiting on any of them.
 
-When `--fresh` is passed, a read after a change answers the new value whether or not the file event has arrived; without `--fresh`, warm reads answer from memory and background watchers/polls handle invalidation. A run stamps its declared inputs immediately before it executes, so a change during the run fails the next `--fresh` check: one run more, never a stale answer.
+When `--fresh` is passed, a read after a file change returns the new value even if the OS file event has not arrived yet; without `--fresh`, warm reads serve directly from memory and rely on background watchers and poll timers for invalidation. Each run stamps its declared inputs immediately before executing, so a concurrent modification during execution fails the next `--fresh` check rather than leaving a stale answer.
 
-A record's inputs are the files its Source declares and the files its run's lines read. A config Source's lines note each file they read in the run's account (`run::reads_here`, the `EngineCtx`'s `touched`), stamped immediately before it is read: `read`, `stat` and `realpath` the path, `lup` every path its walk probed (a marker made nearer is a change, so misses count as hits do), `glob` each directory it listed, as a node, and each literal component it found missing or ended on. The run's record is checked for its declared inputs and then those, a path both declared and read keeping its declared stamp. A run reads at most 64 files that count (`MOST_TOUCHED` in `libbeachcomber::fs`): past that, a file is not checked and the daemon logs once per Source (`<p>.<s>: 150 files read; the first 64 are checked on read`). A read that finds an input changed takes the run in flight only if that run's declared stamps, and the stamps of what its lines have read so far, are as the files are now. A `root` line's walk is not a run's input: the root a directory finds is kept by the registry.
+A record's recorded inputs consist of its declared `watch(...)` paths plus up to 64 files read by the Source's lines during execution (`MOST_TOUCHED` in `libbeachcomber::fs`), stamped immediately before each read (`read`, `stat`, `realpath`, probed `lup` paths, and `glob` directories). Past 64 files, additional files are not checked on read and the daemon logs a one-time notice per Source. A `root` line's walk is cached separately per directory by the registry rather than stored as a run input.
 
-What an `exec` child reads, or a change deeper than a checked directory, stays eventual, brought up to date by the watch and the poll. A read of `:cache`, `:put` or `:source`, a `watch` frame, `status` and `refresh` check nothing.
+Files read inside an `_.exec()` subprocess, or changes deeper than a checked directory, remain eventually consistent via background watches and polls. Reads of `:cache`, `:put`, or `:source`, `watch` frames, `status`, and `refresh` do not run input checks.
 
 ---
 
@@ -228,13 +233,13 @@ The scheduler's `tokio::select!` loop picks up `Some(paths) = fs_rx.recv()`. A p
 
 `resolve_keys_from_paths` iterates over the changed paths. For each changed path, it scans `watch_paths` (a `HashMap<PathBuf, Vec<Subscription>>`, each subscription a lifecycle key and the patterns an event below the path must match) looking for any registered watch path that is a prefix of (or equal to) the changed path. A pattern with a `/` matches by whole components, so `.git/index` matches `.git/index` and `.git/refs` matches `.git/refs/heads/main`; `.git/index.lock` matches neither.
 
-**Step 4: the run is started**
+**Step 4: Debounce and start the run**
 
-An Active entry takes the event (`LifecycleRegistry::on_fsevent`; a decaying one has no watch, and a late event does nothing). A Source instance waits for its files to go quiet, 30 ms after the last change and at most 500 ms after the first (`Settling`): one command makes a burst of changes, and a run during the burst reads a state about to go and shares the budget of the read that follows. Then `Scheduler::fire` does what the key's event means. For a Source instance, `self.execute_source("git", "refs", Some("/home/user/myrepo"), Want::Fresh)` asks the run table for a run of that instance that begins after the event (`Runs::start`): a file event may follow a change the run in flight has already read past. For a memo (below), it drops the memo's hash.
+An `Active` entry accepts the event (`LifecycleRegistry::on_fsevent`; decaying entries have no watches, so late events are ignored). Source instances wait for changes to settle — 30 ms after the last event, capped at 500 ms after the first (`Settling`) — so bursts of writes from a single command do not trigger mid-operation runs. `Scheduler::fire` then acts on the event: for a Source instance, `self.execute_source("git", "refs", Some("/home/user/myrepo"), Want::Fresh)` requests a run starting after the event (`Runs::start`); for a memo, it drops the memo's hash.
 
-A Source whose `watch` has a `.` covers the tree below its root. An event there runs nothing and resets no decay: it moves a count the record's run noted before it began (`TreeEvents`), so `Validity::check` says the record is invalid and the next read runs the Source. Until the root's registration has been made, and from entering decay until the next demand makes it again, no record is valid: nothing would say what changed.
+For a Source watching an entire tree (`watch('.', ...)`), filesystem events do not trigger a background run or reset decay. Instead, they increment a generation counter (`TreeEvents`) that the Source's run records before starting; when `--fresh` runs `Validity::check`, a mismatch marks the record invalid so the read triggers a fresh run. Until the root watch registration completes — and while the instance is decaying with no active watches — tree-watched records are treated as invalid under `--fresh`.
 
-A read of such a Source first passes `Barrier` (`src/watcher.rs`), so the event is in before it looks. It touches a sentinel file in a directory of the daemon's, watched like any other path, and waits for that event at the scheduler's own loop, at most 20 ms: a watcher delivers in order, so what came before has been through that loop. On macOS, 17 more touches take the kernel past the 16 pending events at which it wakes `fseventsd` at once, about 0.9 ms where its timer takes about 11; were that ever to change a read would take the 11 ms and still be right. Readers that arrive during a barrier share the next, and a whole read of `git` passes one. Under the polling fallback there is none.
+When `--fresh` is set, a read of a tree-watched Source first passes through `Barrier` (`src/watcher.rs`) so any already-completed filesystem writes are processed by the scheduler before validity is checked. `Barrier` touches a daemon-owned sentinel file watched by the same watcher and waits up to 20 ms for that event to arrive at the scheduler loop (since watcher delivery is ordered, prior events have already been processed). On macOS, 17 extra touches push the kernel past its 16-event threshold so `fseventsd` flushes immediately (~0.9 ms instead of its ~11 ms timer). Concurrent `--fresh` readers share the next barrier, and a whole-provider read passes at most one. Default warm reads (without `--fresh`) skip `Barrier` and serve directly from memory; under the polling fallback, `Barrier` is a no-op.
 
 **Step 5: One run per instance**
 
@@ -290,13 +295,12 @@ A memo (a template leaf's value that `| cache()` stored, §5) watches the absolu
 
 Every `get` request sends `SchedulerMessage::QueryActivity { provider, instances }` to the scheduler, one `(source, root)` for every instance the read reached. This records the current time in the `demand` HashMap for each. If an instance is new to demand, the scheduler immediately sets up polling (based on provider metadata) and filesystem watching (relative `watch` paths under the instance's root; none for the relative paths of the instance at `~`), and starts the instance's run if it has nothing stored (a read that found it cold has one in flight, which it takes).
 
-**Demand window**
+**Active window and decay transition**
 
-The scheduler's per-second tick checks all demand entries. Any key not queried within the last 120 seconds is considered expired. When demand expires for a key:
+There is no fixed grace period. Each Source instance stays `Active` for its configured Active window (`poll_interval × poll_count` after its last read; watch-only Sources use the default `60s × 12`, or 12 minutes). When the Active window elapses with no reads:
 
-- The poll timer for that key is removed.
-- Filesystem watches for that key are removed (if no other keys share the watch path).
-- The key enters the decay lifecycle managed by `LifecycleRegistry` (`src/scheduler/lifecycle.rs`).
+- Filesystem watches for that instance are removed (if no other active instances share the watch path).
+- The instance enters the exponential decay sequence managed by `LifecycleRegistry` (`src/scheduler/lifecycle.rs`).
 
 **Cache lifecycle (decay sequence)**
 
@@ -305,7 +309,7 @@ Lifecycle state is tracked **per source instance** at `(provider, path, source)`
 ```mermaid
 stateDiagram-v2
     [*] --> Active : demand present
-    Active --> Decay1 : demand expires  (default depth 4)
+    Active --> Decay1 : Active window expires  (default depth 4)
     Decay1 --> Decay2
     Decay2 --> Decay3
     Decay3 --> Decay4
@@ -316,7 +320,7 @@ stateDiagram-v2
     Decay4 --> Active : QueryActivity
 ```
 
-Each decay step doubles the poll interval and the step duration relative to the previous step. The number of steps is the entry's `decay`, which is data (default 4; see `<p>:cache._.decay`), and the diagram shows the default. At `Evicted`, `cache.remove()` is called. If `QueryActivity` arrives for a key during any decay stage, the key is reinstated to `Active` immediately. An instance watches its files only while it is `Active`: entering `Decay1` drops its watches, so an idle daemon holds none, and a file event never reinstates it. The read that reinstates it registers its watches again; until then a read checks the record's files by stat, so a decaying record is never answered past a change to them.
+Each decay step doubles the poll interval and step duration relative to the previous step. The number of steps is the entry's `decay` (default `4`; configured via `<p>:cache._.decay`). At `Evicted`, `cache.remove()` is called. If `QueryActivity` arrives during any decay stage, the instance is reinstated to `Active` immediately and its watches are re-registered. Because an instance watches its files only while `Active`, an idle daemon holds no kernel watches, and file events never reinstate a decaying entry; `--fresh` reads synchronously stat the record's inputs while watches are absent.
 
 There are no `Grace`, `BackoffState`, `SlowPoll`, or `Frozen` states. The only states are Active, Decay (1 to `decay`), and Evicted.
 
@@ -362,7 +366,7 @@ Sources are `Send + Sync` but stateless. They hold no mutable state. The same `A
 
 **Single-string cache keys (`"provider\0path"`)**
 
-Early versions used a `(String, Option<String>)` tuple as the DashMap key, requiring two heap allocations per lookup. Changing to a single string with a null-byte separator (`"git\0/home/user/repo"`) reduced this to one allocation and improved cache read latency by 16% (183ns to 157ns). The null byte is safe as a separator because it cannot appear in valid filesystem paths. See `docs/performance.md` §1.2.
+Early versions used a `(String, Option<String>)` tuple as the DashMap key, requiring two heap allocations per lookup. Changing to a single string with a null-byte separator (`"git\0/home/user/repo"`) reduced this to one allocation and improved cache read latency by 16% (183ns to 157ns). The null byte is safe as a separator because it cannot appear in valid filesystem paths. See [Performance §1.2](./performance.md#12-cache-key--reduce-allocations-per-lookup).
 
 **spawn_blocking, not async sources**
 
