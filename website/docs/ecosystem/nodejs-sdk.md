@@ -60,9 +60,14 @@ no flag to carry it.
 
 #### `client.get(key, opts?)`
 
-The value `comb get` prints for this key, cwd and env: the daemon holds the templates (`<provider>:template`, seeded from configuration or `put`) and the client renders them. A plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace; a miss is `null`.
+Resolve `key` for the given `cwd` and `env`, returning the value that `comb get` prints or `null` on a cache miss. The daemon stores templates under `<provider>:template` (seeded from configuration or `put`) and the client renders them in-process. A plain field returns its cached value, a templated field (`kubecontext.context`, `python.version`) returns its rendered value, and a bare provider name returns the full merged namespace.
 
-`opts` is `{ cwd?, env?, force?, wait? }`. `cwd` is the directory the read addresses (`~` is home, a relative path is against this process's working directory); omitted, it is the global entry. `env` is the caller's environment for `env.*` refs; omitted, the calling process's environment, as `comb` renders. `force` re-executes every Source the read demands first, as `comb get --force`; `wait` is how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration (`'0'`, `'50ms'`, `'2s'`) or `'forever'`, anything else a `ParseError`.
+Optional fields in `opts` (`{ cwd?, env?, force?, wait? }`):
+
+- `cwd` — directory addressed by the read (`~` expands to the home directory; relative paths resolve against the process working directory). Omitting `cwd` targets the global entry.
+- `env` — environment map for `env.*` references. Omitting `env` uses the calling process's environment, matching `comb`.
+- `force` — set to `true` to re-execute every Source (a command or probe that populates cached provider fields) required by the read before returning, matching `comb get --force`.
+- `wait` — how long to wait for a required Source run before answering with stored data, matching `comb get --wait`. Accepts a duration string (`'0'`, `'50ms'`, `'2s'`) or `'forever'`; any other value rejects with `ParseError`.
 
 ```typescript
 const branch = await client.get('git.branch', { cwd: '/some/repo' });
@@ -72,9 +77,10 @@ await client.put('myapp:template', { workspace: '{{ env.MYAPP_ENV or comb.myappc
 const workspace = await client.get('myapp.workspace', { cwd: '/some/repo', env: { MYAPP_ENV: 'prod' } });
 ```
 
-The unrendered halves are facets, read like any key: `git:template.branch` is the template as stored, `myapp:put.workspace` and `git:source.branch` those layers' values.
+Additional notes:
 
-Over the subprocess fallback a `get` is one `comb get -f json`, an `eval` one `comb eval -f json`, and a `watch` one long-lived `comb watch -f json`. The call's `env` map is the spawned `comb`'s whole environment (with no map, this process's), `--socket` carries `socketPath` or `$BEACHCOMBER_SOCKET`, `--color` follows `NO_COLOR` in the render's environment, and `--no-exec` goes unless the client was made with `exec: true`, so it renders as the FFI transport does.
+- **Facets:** Unrendered layers of a provider's namespace are read like any other key: `git:template.branch` returns the stored template, while `myapp:put.workspace` and `git:source.branch` return those layers' values.
+- **Subprocess transport:** When using the subprocess fallback, `get` runs `comb get -f json`, `eval` runs `comb eval -f json`, and `watch` runs a long-lived `comb watch -f json`. The `env` map becomes the spawned `comb` process's entire environment (or inherits the current process's environment when omitted). `--socket` carries `socketPath` or `$BEACHCOMBER_SOCKET`, `--color` follows `NO_COLOR` in the render environment, and `--no-exec` is passed unless the client was created with `exec: true`, matching FFI rendering behavior.
 
 #### `client.refresh(key, path?)`
 
@@ -86,31 +92,54 @@ await client.refresh('git', '/some/repo');
 
 #### `client.status()`
 
-Return typed cache rows as `CacheRow[]` (one per warm cache entry): `provider`, `path`, `source`, `field`, `value`, `ageMs`, `kind`, `pollIntervalSecs`, `pollCount`, `pollsElapsed`, `nextPollInSecs` and `failure`, a field with no value undefined. Status data that is not an array is a `ParseError`.
+Return typed cache rows as `CacheRow[]` (one per warm cache entry). Each row contains `provider`, `path`, `source`, `field`, `value`, `ageMs`, `kind`, `pollIntervalSecs`, `pollCount`, `pollsElapsed`, `nextPollInSecs`, and `failure`; any field with no value is `undefined`. If the daemon returns status data that is not an array, this method rejects with `ParseError`.
 
 #### `client.hello()`
 
-Handshake — returns a `HelloInfo` with daemon and protocol version strings.
+Perform a handshake and return a `HelloInfo` with daemon and protocol version strings.
 
 #### `client.put(key, data?, opts?)`
 
-Write a value into the cache as static data. Omit `data` or pass `null` to clear the entry. `opts` are `ttl`, `path` and `persist` (keep the put across a daemon restart, best effort).
+Write a value into the cache as static data. Omit `data` or pass `null` to clear the entry.
+
+Optional fields in `opts`:
+
+- `ttl` — time-to-live duration string.
+- `path` — target directory (defaults to the global entry).
+- `persist` — set to `true` to keep the entry across a daemon restart on a best-effort basis.
 
 #### `client.io(putKey, getKey, input, opts?)`
 
-Put `input` (an object or JSON text) at `putKey`, then read `getKey` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Any `{field}` placeholder in either key is substituted from the input's top-level string or number fields; a missing field rejects with `ParseError` without storing anything, while non-object input skips the put and proceeds with the read. `cwd` applies to both the put and the read; `opts` accepts `get`'s options (`cwd`, `env`, `force`, `wait`) plus `ttl` and `persist`. Resolves to the same value shape as `get`. Over the subprocess transport, this runs `comb io`. `session.io` runs the same operation on the session's persistent connection.
+Write `input` (an object or JSON string) to `putKey`, then read `getKey` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Resolves to the same value shape as `get`.
+
+- **Placeholders:** Any `{field}` placeholder in `putKey` or `getKey` is substituted from the input's top-level string or number fields. A missing field rejects with `ParseError` without storing anything.
+- **Non-object input:** If `input` is not a JSON object, the put step is skipped and the read proceeds immediately.
+- **Options:** `opts` accepts `get`'s options (`cwd`, `env`, `force`, `wait`) plus `ttl` and `persist`. `cwd` applies to both the put and the read.
+- **Transports and sessions:** Over the subprocess transport, this runs `comb io`. `session.io` runs the same operation on the session's persistent connection.
 
 #### `client.introspect(subject, opts?)`
 
-Inspect a daemon subsystem (`"daemon"` | `"providers"` | `"config"` | `"cache"` | `"lifecycle"` | `"watches"` | `"timers"` | `"demand"` | `"procs"`). The response is `{ subject, daemon, other }`: `daemon` is the typed `DaemonHealth` (its `reaper` `null` when the daemon has none) for the `daemon` subject and `null` otherwise; `other` is any other subject's JSON, `null` for `daemon`.
+Inspect a daemon subsystem (`"daemon"` | `"providers"` | `"config"` | `"cache"` | `"lifecycle"` | `"watches"` | `"timers"` | `"demand"` | `"procs"`). Returns `{ subject, daemon, other }`:
+
+- For `"daemon"`, `daemon` is a typed `DaemonHealth` (`reaper` is `null` when the daemon has none) and `other` is `null`.
+- For all other subjects, `other` contains the parsed JSON returned by the daemon and `daemon` is `null`.
 
 #### `client.watch(key, opts?)`
 
-Subscribe to a key's value — what `get(key, opts)` answers for it — and receive it again whenever it changes; a template edited under the watch fires it just as a changed cache record does. `opts` is `{ cwd?, env? }`, read as `get` reads them: no `cwd` watches the global entry. Returns a `WatchStream`: `nextEvent(timeoutMs?)` resolves the next `WatchEvent` (whose `data` is the value, `null` for a miss), or `null` once the stream has ended; a `timeoutMs` that runs out with no event rejects with `TimeoutError`, and omitted it waits indefinitely. `cancel()` ends the stream, `close()` ends and releases it, and `for await (const event of stream)` iterates until the end. Over the subprocess fallback a watch is one long-lived `comb watch -f json`, spawned as `get` is, whose child `cancel()` and `close()` stop.
+Subscribe to a key's resolved value (the same value returned by `get(key, opts)`) and receive updates whenever it changes. Editing a template under the watch triggers an event just like updating a cache record.
+
+- **`opts`:** Accepts `{ cwd?, env? }` with the same rules as `get` (omitting `cwd` watches the global entry).
+- **`stream.nextEvent(timeoutMs?)`:** Resolves to the next `WatchEvent` (where `data` is the resolved value, or `null` on a cache miss), or `null` once the stream has ended. Omitting `timeoutMs` waits indefinitely; if `timeoutMs` expires with no event, it rejects with `TimeoutError`.
+- **`stream.cancel()` / `stream.close()`:** `cancel()` ends the stream, and `close()` ends and releases it.
+- **Async iteration:** `for await (const event of stream)` iterates until the stream ends.
+- **Subprocess transport:** Runs a long-lived `comb watch -f json` child process with the same environment and flags as `get`; calling `cancel()` or `close()` stops the child process.
 
 #### `client.eval(templateStr, opts?)`
 
-Render a template that is stored nowhere — the same value `comb eval` prints. Every ref resolves exactly as it would inside a stored template, so `eval('{{ p.f }}')` and `get('p.f')` agree. `opts` is `{ cwd?, env? }`, read as `get` reads them: no `cwd` is the global entry. `templateStr` accepts a single `{{ expr }}` tag (keeps the expression's natural type), or literal text/several tags (a string, absent when its tags print only whitespace — a source with no tags at all is its literal text).
+Render an ad-hoc template string in-process, returning the same value that `comb eval` prints. Every reference resolves the same way it would inside a stored template, so `eval('{{ p.f }}')` and `get('p.f')` agree.
+
+- **`opts`:** Accepts `{ cwd?, env? }` with the same rules as `get` (omitting `cwd` targets the global entry).
+- **Template syntax:** A single `{{ expr }}` tag preserves the expression's natural type. Literal text or multiple tags return a string, or `null` when the tags print only whitespace (a template with no tags returns its literal text).
 
 ```typescript
 const value = await client.eval('{{ myapp.workspace }}', {
@@ -121,7 +150,7 @@ const value = await client.eval('{{ myapp.workspace }}', {
 
 #### `client.session()`
 
-Open a persistent connection. More efficient when querying multiple keys in sequence (one Unix socket round-trip per query instead of one connection per query).
+Open a persistent connection. Using a session is more efficient when querying multiple keys in sequence because it performs one Unix socket round-trip per query instead of opening a new connection each time.
 
 ```typescript
 const session = await client.session();
@@ -132,11 +161,19 @@ await session.refresh('git');
 session.close();
 ```
 
-`setContext` sets the session's directory: every later `get` or `io` that names no `cwd`, and `put` and `refresh` that name no `path`, address it. `session.get` takes the same `opts` as `client.get`, and `session.io` takes the same `opts` as `client.io`. A session has `setContext`, `get`, `put`, `io`, `refresh` and `close`; `status`, `hello` and `introspect` are the client's alone.
+Session behavior:
+
+- `setContext(path)` sets the session's default directory for subsequent `get` and `io` calls that omit `cwd`, and for `put` and `refresh` calls that omit `path`.
+- `session.get` accepts the same `opts` as `client.get`, and `session.io` accepts the same `opts` as `client.io`.
+- `Session` exposes `setContext`, `get`, `put`, `io`, `refresh`, and `close`. `status`, `hello`, and `introspect` are available only on `Client`.
 
 ## Errors
 
-One class per error kind, each extending `CombError` (which extends `Error`) and carrying `kind` (the slug), `message` (the library's words, unchanged) and `libraryVersion` (the library that raised it).
+Each error kind maps to its own class extending `CombError` (which extends `Error`). Every error instance exposes three properties:
+
+- `kind` — the error kind slug.
+- `message` — the unchanged message from the native library.
+- `libraryVersion` — the version of the library that raised the error.
 
 | Class | `kind` | When thrown |
 |---|---|---|

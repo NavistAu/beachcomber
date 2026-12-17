@@ -78,63 +78,108 @@ local client = comb.connect({ socket_path = '/run/user/1000/beachcomber/sock' })
 
 ### `comb.connect([opts])` → `Client | nil, error`
 
-Connect to the daemon and return a `Client`.
+Connect to the daemon and return a `Client`. Omitted options use the `libbeachcomber` library defaults; the SDK adds no defaults of its own.
 
 | Option | Type | Description |
 |---|---|---|
-| `socket_path` | string | Override automatic socket discovery |
-| `timeout_ms` | number | `ffi` transport: how long one read or write on the socket may take. Left out, the library's default (250); the SDK has none of its own. 0 is refused |
-| `connect_timeout_ms` | number | `ffi` transport: how long connecting keeps retrying a socket nobody answers yet; 0 is a single attempt. Left out, the library's default (1500) |
-| `autostart` | boolean | `ffi` transport: start a daemon when none serves the auto-discovered socket. Left out, the library's default (on) |
-| `exec` | boolean | `ffi` transport: let templates this client renders call `_.exec()`. Off by default — a template that calls it then fails with `exec() is disabled in this context` |
-| `library_path` | string | `ffi` transport: explicit path to `libbeachcomber.{dylib,so}`, acting like `$BEACHCOMBER_LIB` (useful because standard Lua has no `setenv`) |
-| `backend` | module | Override the socket backend (advanced) |
+| `socket_path` | string | Override automatic socket discovery. |
+| `timeout_ms` | number | `ffi` transport: maximum read or write duration in ms (default `250`; `0` is refused). |
+| `connect_timeout_ms` | number | `ffi` transport: how long to retry connecting in ms (default `1500`; `0` makes one attempt). |
+| `autostart` | boolean | `ffi` transport: start a daemon when none serves the auto-discovered socket (default `true`). |
+| `exec` | boolean | `ffi` transport: allow templates rendered by this client to call `_.exec()` (default `false`). |
+| `library_path` | string | `ffi` transport: explicit path to `libbeachcomber.{dylib,so}`, equivalent to `$BEACHCOMBER_LIB`. |
+| `backend` | module | Override the socket backend (advanced). |
 
-The subprocess transport cannot bound a spawned `comb`, so `comb.connect` refuses `timeout_ms` and `connect_timeout_ms` there: it returns `nil` and an `unsupported` error naming the `ffi` transport.
+Without `exec = true`, any template that calls `_.exec()` fails with `exec() is disabled in this context`. Because standard Lua has no `setenv`, `library_path` provides an alternative to `$BEACHCOMBER_LIB`.
+
+The `subprocess` transport cannot bound a spawned `comb` process, so `comb.connect` rejects `timeout_ms` and `connect_timeout_ms` on that transport by returning `nil` and an `unsupported` error naming the `ffi` transport.
 
 Returns `nil, err` on failure.
 
 ### `Client:get(key [, opts])` → `value | nil, error`
 
-The value `comb get` prints for this key, cwd and env: the daemon holds the templates (`<provider>:template`, seeded from configuration or `put`) and the client renders them. A plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace; a miss is `nil` with no error. The unrendered halves are facets, read like any key: `p:template.x` is the template as stored, `p:put.x` and `p:source.x` those layers' values. `key` is `"provider"` or `"provider.field"`.
+Resolve `key` (`"provider"` or `"provider.field"`) and return the value that `comb get` prints, or `nil` with no error on a cache miss. The daemon stores templates under `<provider>:template` (seeded from configuration or `put`) and the client renders them. A plain field returns its cached value, a templated field (`kubecontext.context`, `python.version`) returns its rendered value, and a bare provider name returns the full merged namespace.
 
-`opts.cwd` is the directory the read addresses (default: the global entry); `opts.env` is the caller's environment for `env.*` refs (default: the calling process's environment, as `comb` renders); `opts.force` re-executes every Source the read demands first, as `comb get --force`; `opts.wait` is how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration (`"0"`, `"50ms"`, `"2s"`) or `"forever"`, anything else a `"parse_error"` on both transports. A template that calls `_.exec()` needs `exec = true` on the connect. Over `subprocess` the spawned `comb` runs with exactly `opts.env` as its environment, so `env.*` and an `_.exec()` child see that map; a `get` without it sees this process's environment.
+Optional fields in `opts`:
+
+- `cwd` — directory addressed by the read (defaults to the global entry).
+- `env` — environment map for `env.*` references (defaults to the calling process's environment, matching `comb`).
+- `force` — set to `true` to re-execute every Source (a command or probe that populates cached provider fields) required by the read before returning, matching `comb get --force`.
+- `wait` — how long to wait for a required Source run before answering with stored data, matching `comb get --wait`. Accepts a duration string (`"0"`, `"50ms"`, `"2s"`) or `"forever"`. Any other value returns a `"parse_error"` on both transports.
+
+Additional notes:
+
+- **Facets:** Unrendered layers of a provider's namespace are read like any other key: `p:template.x` returns the stored template, while `p:put.x` and `p:source.x` return those layers' values.
+- **Template `_.exec()`:** Calling `_.exec()` inside a template requires `exec = true` in `comb.connect`.
+- **Subprocess transport:** The spawned `comb` process runs with `opts.env` as its full environment, so both `env.*` references and `_.exec()` child processes see that map. When `opts.env` is omitted, the subprocess inherits the current process's environment.
 
 ### `Client:refresh(key [, opts])` → `true | nil, error`
 
-Re-execute the Sources `key` demands — every Source of the namespace for a bare `provider`, the one Source owning the field for `provider.field`. A key that names no Source (a `put`-created namespace, a facet key, an unknown name, a field no Source owns) is an error. Over `subprocess` this is one `comb refresh <key>`; the daemon's refusal comes back as `err.kind == "server_error"` in the daemon's words. `opts.path` is the directory (default: the global entry).
+Re-execute the Sources required by `key` — every Source in the namespace for a bare `provider`, or the Source owning the field for `provider.field`.
+
+- Passing `opts.path` scopes the refresh to that directory; omitting it targets the global entry.
+- Passing a key that names no Source (a `put`-created namespace, a facet key, an unknown name, or a field no Source owns) returns an error.
+- Over the `subprocess` transport, this runs `comb refresh <key>` and surfaces the daemon's refusal with `err.kind == "server_error"`.
 
 ### `Client:status()` → `table[] | nil, error`
 
-Return the cache rows (one per warm cache entry) as an array of tables with the fields `libbeachcomber::protocol::CacheRow` defines — `provider`, `path` (`nil` for the global entry), `source`, `field`, `value`, `age_ms` and the lifecycle fields. A status that cannot be read is `nil, err` on either transport, never an empty list.
+Return the warm cache entries as an array of tables with the fields defined by `libbeachcomber::protocol::CacheRow`: `provider`, `path` (`nil` for the global entry), `source`, `field`, `value`, `age_ms`, and the lifecycle fields. If status cannot be read, this method returns `nil, err` on both transports rather than an empty list.
 
 ### `Client:hello()` → `table | nil, error`
 
-Handshake — returns a table with `daemon_version` and `protocol_version` fields.
+Perform a handshake and return a table with `daemon_version` and `protocol_version` fields.
 
 ### `Client:put(key, data [, opts])` → `true | nil, error`
 
-Write a value into the cache as static data. Pass `nil` (or `beachcomber.null`) for `data` to remove the node. `opts.ttl` (e.g. `"30s"`), `opts.path` (default: the global entry), `opts.persist` (keep the put across a daemon restart, best effort).
+Write a value into the cache as static data. Pass `nil` (or `beachcomber.null`) for `data` to remove the node.
+
+Optional fields in `opts`:
+
+- `ttl` — time-to-live duration string (for example, `"30s"`).
+- `path` — target directory (defaults to the global entry).
+- `persist` — set to `true` to keep the entry across a daemon restart on a best-effort basis.
 
 ### `Client:io(put_key, get_key, input [, opts])` → `value | nil [, error]`
 
-Put `input` (a table or JSON text) at `put_key`, then read `get_key` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Any `{field}` placeholder in either key is substituted from the input's top-level string or number fields; a missing field returns `nil, err` with `err.kind == "parse_error"` without storing anything, while non-object input skips the put and proceeds with the read. `opts` accepts `get`'s options (`cwd`, `env`, `force`, `wait`) plus `ttl` and `persist`; `cwd` applies to both the put and the read. Returns the same value shape as `get`. Over the subprocess transport, this runs `comb io`. `Session:io` runs the same operation on the session's persistent connection.
+Write `input` (a table or JSON string) to `put_key`, then read `get_key` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Returns the same value shape as `get`.
+
+- **Placeholders:** Any `{field}` placeholder in `put_key` or `get_key` is substituted from the input's top-level string or number fields. A missing field returns `nil, err` with `err.kind == "parse_error"` without storing anything.
+- **Non-object input:** If `input` is not a JSON object, the put step is skipped and the read proceeds immediately.
+- **Options:** `opts` accepts `get`'s options (`cwd`, `env`, `force`, `wait`) plus `ttl` and `persist`. `cwd` applies to both the put and the read.
+- **Transports and sessions:** Over the `subprocess` transport, this runs `comb io`. `Session:io` runs the same operation on the session's persistent connection.
 
 ### `Client:introspect(subject [, opts])` → `table | nil, error`
 
-Inspect a daemon subsystem. `subject` is a string: `"daemon"`, `"providers"`, `"config"`, `"cache"`, `"lifecycle"`, `"watches"`, `"timers"`, `"demand"`, or `"procs"`; `opts.duration_secs` is the `procs` subject's only option. Answers `{subject, daemon}` for `"daemon"` and `{subject, other}` for the rest.
+Inspect a daemon subsystem. `subject` must be one of `"daemon"`, `"providers"`, `"config"`, `"cache"`, `"lifecycle"`, `"watches"`, `"timers"`, `"demand"`, or `"procs"`.
+
+- `opts.duration_secs` is the only supported option and applies only to the `"procs"` subject.
+- Returns `{ subject, daemon }` for `"daemon"` and `{ subject, other }` for all other subjects.
 
 ### `Client:watch(key [, opts])` → `WatchStream | nil, error`
 
-Subscribe to a key's value — what `Client:get` answers for it — and receive it again whenever it changes; a template edited under the watch fires it just as a changed cache record does. `opts.cwd` and `opts.env` as `Client:get` takes them. Returns a `WatchStream`. `stream:next_event([timeout_ms])` answers the event `{data}` (whose `data` carries no age or staleness; `nil` data is a miss), `nil` with no error once the stream has ended, or `nil, err` of kind `"timeout"` when `timeout_ms` ran out; no `timeout_ms` waits indefinitely. `stream:cancel()` ends it, `stream:close()` cancels and releases it, and `for event in stream:each() do … end` iterates it. `ffi` transport only.
+Subscribe to a key's resolved value (the same value returned by `Client:get`) and receive updates whenever it changes. Editing a template under the watch triggers an event just like updating a cache record. Available on the `ffi` transport only.
+
+- **`opts`:** Accepts `cwd` and `env` with the same semantics as `Client:get`.
+- **`stream:next_event([timeout_ms])`:** Returns the next event table `{ data }` (with no age or staleness fields; `data == nil` indicates a cache miss), `nil` with no error once the stream has ended, or `nil, err` with `err.kind == "timeout"` if `timeout_ms` expires. Omitting `timeout_ms` waits indefinitely.
+- **`stream:cancel()`:** Ends the stream.
+- **`stream:close()`:** Cancels and releases the stream.
+- **`stream:each()`:** Returns an iterator for `for event in stream:each() do ... end`.
 
 ### `Client:eval(template_str [, opts])` → `value | nil, error`
 
-Render a template that is stored nowhere — the same value `comb eval` prints, every ref resolved as it would be inside a stored template, so `eval("{{ p.f }}")` and `get("p.f")` agree. `opts.cwd` and `opts.env` as `Client:get` takes them (no `cwd` is the global entry).
+Render an ad-hoc template string in-process, returning the same value that `comb eval` prints. Every reference resolves the same way it would inside a stored template, so `eval("{{ p.f }}")` and `get("p.f")` return the same result.
+
+- `opts.cwd` and `opts.env` work the same way as in `Client:get` (omitting `cwd` targets the global entry).
 
 ### `Client:session()` → `Session | nil, error`
 
-A session: one connection and a directory of its own. `s:set_context(path)` sets the directory; `s:get(key [, opts])`, `s:put(key, data [, opts])` and `s:refresh(key [, opts])` are the client's, addressing that directory when they name none; `s:close()` closes it. Over `subprocess` there is no connection to keep, and the session remembers its directory between spawns.
+Open a persistent session with a dedicated connection and default directory.
+
+- `s:set_context(path)` — set the session's default directory.
+- `s:get(key [, opts])`, `s:put(key, data [, opts])`, `s:io(put_key, get_key, input [, opts])`, and `s:refresh(key [, opts])` — behave like the corresponding `Client` methods, defaulting to the session's directory when no path or `cwd` is specified.
+- `s:close()` — close the session.
+
+Over the `subprocess` transport there is no persistent socket, so the session simply remembers its context directory across spawned `comb` calls.
 
 ### `Client:close()` → `true`
 
@@ -142,7 +187,16 @@ Release the client.
 
 ### Errors
 
-An `err` carries `kind`, one of `Error.KINDS` — the ABI's `daemon_not_running`, `connection_failed`, `io_error`, `parse_error`, `server_error`, `timeout`, `protocol_mismatch` (the daemon speaks another protocol major: restart it, or upgrade the library), `busy` and `panic`, and this SDK's own `library_not_found`, `library_symbol` and `unsupported`; `message`, the ABI's message as it came; and `library_version`, the loaded library's version (`nil` over `subprocess`). Branch on `kind`.
+Every error table `err` has three fields:
+
+- `kind` — one of the slugs in `Error.KINDS`. Branch on this field when handling errors.
+- `message` — the unchanged message from the native library.
+- `library_version` — the loaded library's version string (`nil` over `subprocess`).
+
+Supported error kinds in `Error.KINDS`:
+
+- **C ABI kinds:** `daemon_not_running`, `connection_failed`, `io_error`, `parse_error`, `server_error`, `timeout`, `protocol_mismatch` (the daemon speaks a different protocol major version; restart the daemon or upgrade the library), `busy`, and `panic`.
+- **Lua SDK kinds:** `library_not_found`, `library_symbol`, and `unsupported`.
 
 ## Wire protocol reference
 
