@@ -122,3 +122,89 @@
 .descCell p:last-child {
   margin-bottom: 0;
 }
+
+/* Nested / companion sub-table (e.g. _.bar track keys) matching refTable styling */
+.subTableWrap {
+  overflow-x: auto;
+  margin: 0.75rem 0 0.5rem;
+}
+
+.subTable {
+  width: 100%;
+  display: table;
+  border-collapse: collapse;
+  border: 1px solid var(--ifm-color-emphasis-200);
+  border-radius: 6px;
+  font-size: 0.88rem;
+  margin: 0;
+}
+
+.subTable thead tr {
+  background-color: var(--ifm-background-surface-color);
+  border-bottom: 2px solid var(--ifm-color-emphasis-300);
+}
+
+.subTable th {
+  font-family: var(--ifm-heading-font-family);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ifm-font-color-secondary);
+  padding: 0.45rem 0.65rem;
+  border: none;
+  text-align: left;
+}
+
+.subKeyHeader {
+  width: 9rem;
+  white-space: nowrap;
+}
+
+.subDefHeader {
+  width: 10rem;
+  white-space: nowrap;
+}
+
+.subTable tbody tr {
+  border-bottom: 1px solid var(--ifm-color-emphasis-200);
+}
+
+.subTable tbody tr:nth-of-type(odd) {
+  background-color: rgba(44, 36, 22, 0.035);
+}
+
+.subTable tbody tr:nth-of-type(even) {
+  background-color: transparent;
+}
+
+[data-theme='dark'] .subTable tbody tr:nth-of-type(odd) {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+[data-theme='dark'] .subTable tbody tr:nth-of-type(even) {
+  background-color: transparent;
+}
+
+.subTable td {
+  border: none;
+  padding: 0.45rem 0.65rem;
+  vertical-align: top;
+}
+
+.subKey code {
+  font-weight: 600;
+  background: transparent;
+  padding: 0;
+  border: none;
+  color: var(--ifm-font-color-base);
+}
+
+.subDesc {
+  color: var(--ifm-font-color-secondary);
+}
+
+.subDef code {
+  font-size: 0.84em;
+  color: var(--ifm-font-color-secondary);
+}

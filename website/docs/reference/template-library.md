@@ -3,7 +3,7 @@ sidebar_position: 5
 title: Template Library
 ---
 
-import { ItemTable, Item } from '@site/src/components/TemplateRef';
+import { ItemTable, Item, SubTable, SubRow } from '@site/src/components/TemplateRef';
 
 # Template Library
 
@@ -14,8 +14,8 @@ Beachcomber templates use [MiniJinja](https://docs.rs/minijinja/) (Jinja2 syntax
 Each table marks where an item can run across three columns:
 
 - **Client** — `[client.providers.*]` template leaves, `comb get -f`, `comb eval`, `comb status` rows, and SDK `get`/`eval` calls.
-- **Source** — `[daemon.providers.*]` Source expressions and `enabled` checks, executed in the background by the daemon.
-- **Provider** — lightweight provider-level expressions and `return` decorators evaluated on every read (pure items only).
+- **Source** — `[daemon.providers.<p>.sources.<s>]` (`root`, `data`, `result`, and `enabled`). Runs in the background on a poll/watch schedule, so IO, processes, clock/randomness, HTTP, SQL, secrets, and plugins are allowed.
+- **Provider** — `[daemon.providers.<p>]` combining expressions (`template`, `result`, `return` lines and decorators) that shape already-cached Source values synchronously on every read. Restricted to pure items so reads stay in the tens of microseconds.
 
 `✓` means available, `—` means unavailable (load error or refusal), and a short label (`exec`, `leaf`, `loopback`) notes a condition.
 
@@ -203,20 +203,20 @@ Returns an uncoloured Nerd Fonts glyph for `path` (via nvim-web-devicons tables)
 
 Renders a styled row exactly `width` terminal columns wide, composed of **labels** (string or `{'label': text, 'fg': colour, 'bg': colour}`) and **tracks** (mappings with `value`, below). Labels take their own width; tracks split the remaining columns equally (floor on earlier tracks). Shared defaults can be splatted with `**style`.
 
+<SubTable headers={['Track key', 'Meaning', 'Default']}>
+  <SubRow name="value" def="required">Fill fraction `0`–`1`, stacked list of `[fraction, colour]` pairs, or `none`</SubRow>
+  <SubRow name="colour" def="required (numeric)">Fill colour (errors if `value` is a stacked list)</SubRow>
+  <SubRow name="from_right" def="false">Grow fill from the right edge</SubRow>
+  <SubRow name="marker" def="none">Fraction `0`–`1` placing a single marker column, or `none`</SubRow>
+  <SubRow name="marker_round" def="'round'">`'round'` or `'floor'` for converting `marker × track_width` to a column</SubRow>
+  <SubRow name="marker_char" def="'▏'">Single-column marker glyph</SubRow>
+  <SubRow name="marker_fg" def="region fg">Foreground colour of the marker</SubRow>
+  <SubRow name="text" def="''">Overlay text aligned to the track's start (truncated/padded to track width)</SubRow>
+  <SubRow name="text_fg" def="bar text_fg">Foreground colour for overlay text over the unfilled portion</SubRow>
+</SubTable>
+
   </Item>
 </ItemTable>
-
-| Track key | Meaning | Default |
-|---|---|---|
-| `value` | Fill fraction `0`–`1`, stacked list of `[fraction, colour]` pairs, or `none` | required |
-| `colour` | Fill colour (errors if `value` is a stacked list) | required for a number |
-| `from_right` | Grow fill from the right edge | `false` |
-| `marker` | Fraction `0`–`1` placing a single marker column, or `none` | `none` |
-| `marker_round` | `'round'` or `'floor'` for converting `marker × track_width` to a column | `'round'` |
-| `marker_char` | Single-column marker glyph | `'▏'` |
-| `marker_fg` | Foreground colour of the marker | region foreground |
-| `text` | Overlay text aligned to the track's start (truncated/padded to track width) | `''` |
-| `text_fg` | Foreground colour for overlay text over the unfilled portion | `bar`'s `text_fg` |
 
 ```jinja
 {{ _.bar(26,

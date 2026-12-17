@@ -66,3 +66,48 @@ export function ItemTable({ children }: { children: ReactNode }): ReactNode {
     </div>
   );
 }
+
+export function SubRow({
+  name,
+  def,
+  children,
+}: {
+  name: string;
+  def: string;
+  children: ReactNode;
+}): ReactNode {
+  return (
+    <tr>
+      <td className={styles.subKey}>
+        <code>{name}</code>
+      </td>
+      <td className={styles.subDesc}>{children}</td>
+      <td className={styles.subDef}>
+        <code>{def}</code>
+      </td>
+    </tr>
+  );
+}
+
+export function SubTable({
+  headers = ['Key', 'Meaning', 'Default'],
+  children,
+}: {
+  headers?: [string, string, string];
+  children: ReactNode;
+}): ReactNode {
+  return (
+    <div className={styles.subTableWrap}>
+      <table className={styles.subTable}>
+        <thead>
+          <tr>
+            <th className={styles.subKeyHeader}>{headers[0]}</th>
+            <th className={styles.subDescHeader}>{headers[1]}</th>
+            <th className={styles.subDefHeader}>{headers[2]}</th>
+          </tr>
+        </thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  );
+}
