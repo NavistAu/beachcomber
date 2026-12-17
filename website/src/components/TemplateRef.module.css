@@ -1,0 +1,124 @@
+.tableWrap {
+  overflow-x: auto;
+  margin: 0.75rem 0 1.5rem;
+}
+
+.refTable {
+  width: 100%;
+  display: table;
+  border-collapse: collapse;
+  border: 1px solid var(--ifm-color-emphasis-200);
+  border-radius: 6px;
+  font-size: 0.94rem;
+  margin: 0;
+}
+
+.refTable thead tr {
+  background-color: var(--ifm-background-surface-color);
+  border-bottom: 2px solid var(--ifm-color-emphasis-300);
+}
+
+.refTable th {
+  font-family: var(--ifm-heading-font-family);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ifm-font-color-secondary);
+  padding: 0.5rem 0.75rem;
+  border: none;
+}
+
+.sigHeader {
+  text-align: left;
+}
+
+.availHeader {
+  text-align: center;
+  width: 5.25rem;
+  white-space: nowrap;
+}
+
+/* Each Item is its own tbody so odd/even striping covers both signature + description */
+.itemGroup {
+  border-bottom: 1px solid var(--ifm-color-emphasis-200);
+}
+
+.refTable tbody:nth-of-type(odd) tr {
+  background-color: rgba(44, 36, 22, 0.035);
+}
+
+.refTable tbody:nth-of-type(even) tr {
+  background-color: transparent;
+}
+
+[data-theme='dark'] .refTable tbody:nth-of-type(odd) tr {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+[data-theme='dark'] .refTable tbody:nth-of-type(even) tr {
+  background-color: transparent;
+}
+
+.sigRow td,
+.descRow td {
+  border: none;
+}
+
+.sigCell {
+  padding: 0.55rem 0.75rem 0.15rem;
+  vertical-align: middle;
+}
+
+.sigCell code {
+  font-size: 0.88em;
+  font-weight: 600;
+  background: transparent;
+  padding: 0;
+  border: none;
+  color: var(--ifm-font-color-base);
+}
+
+.availCell {
+  text-align: center;
+  vertical-align: middle;
+  padding: 0.55rem 0.5rem 0.15rem;
+  white-space: nowrap;
+}
+
+.yes {
+  color: var(--ifm-color-primary);
+  font-weight: 700;
+}
+
+.no {
+  color: var(--ifm-color-emphasis-300);
+}
+
+.note {
+  display: inline-block;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.74rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 4px;
+  background-color: var(--ifm-code-background);
+  color: var(--ifm-font-color-secondary);
+}
+
+.descCell {
+  padding: 0.1rem 0.9rem 0.65rem 1.75rem;
+  color: var(--ifm-font-color-secondary);
+  line-height: 1.55;
+}
+
+.descCell p {
+  margin: 0.25rem 0;
+}
+
+.descCell p:first-child {
+  margin-top: 0;
+}
+
+.descCell p:last-child {
+  margin-bottom: 0;
+}
