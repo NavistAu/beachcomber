@@ -95,13 +95,13 @@ waybar generates CSS class names from module names by replacing `/` with `-`. Ta
 waybar's `interval` is in seconds. Setting it to `1` or `2` is safe with beachcomber. If a provider returns an empty string (daemon not running, provider not available), the module will display nothing — add a fallback in your exec if you want a placeholder:
 
 ```json
-"exec": "comb g battery.percent || echo '--'"
+"exec": "comb g -S battery.percent || echo '--'"
 ```
 
 ## Troubleshooting
 
 - **Rooted providers return wrong data:** bar programs often run scripts without a defined working directory. Always pass an absolute path for rooted providers like `git` and `terraform`.
-- **Distinguishing "no data" from "daemon down":** add a fallback to your exec: `comb g git.branch /path || echo '--'`. If you see `--`, the daemon is not running or the key does not exist.
+- **Distinguishing "no data" from "daemon down":** add `-S` (`--strict`) with a fallback: `comb g -S git.branch /path || echo '--'`. If you see `--`, the daemon is not running or the key does not exist.
 - **CSS not applying:** waybar maps `custom/name` to CSS selector `#custom-name` (slash becomes hyphen).
 
 See the [built-in providers reference](../providers/built-in-providers.md) for the full list of providers and fields, and the [general troubleshooting guide](../getting-started/troubleshooting.md).

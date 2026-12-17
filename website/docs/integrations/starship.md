@@ -35,9 +35,9 @@ which comb
 Starship's `[custom.NAME]` blocks define a module that runs an arbitrary shell command. Two fields matter here:
 
 - `command` — the shell command whose stdout becomes the module's displayed text.
-- `when` — a shell command that must exit 0 and produce non-empty output for the module to appear. If the `when` command returns empty output, starship hides the module entirely.
+- `when` — a shell command that must exit 0 for the module to appear. If `when` exits non-zero, starship hides the module entirely.
 
-For beachcomber, both fields can use the same `comb g` invocation. When the daemon has no data for a key (daemon not running, provider not applicable to the current directory), `comb g` returns empty output. That naturally satisfies the `when` contract — if there is no data, the module disappears cleanly.
+For beachcomber, `when` uses `comb g -S` (`--strict`), which exits non-zero when a key is missing, empty, or the daemon is not running. That matches starship's `when` contract — if there is no data, the module disappears cleanly.
 
 ## Where to put the config
 
@@ -66,7 +66,7 @@ Then check that starship renders the module:
 starship module custom.git_branch
 ```
 
-If the module is configured correctly and `comb g` returns data, this prints the formatted module output. If it prints nothing, the `when` condition evaluated to empty — see the Troubleshooting section.
+If the module is configured correctly and `comb g` returns data, this prints the formatted module output. If it prints nothing, the `when` check exited non-zero — see the Troubleshooting section.
 
 ## Git module
 
@@ -80,14 +80,14 @@ disabled = true
 disabled = true
 
 [custom.git]
-command = '''comb e '{{ git.branch }}{{ "*" if git.dirty }}{{ " stash:" ~ git.stash_count if git.stash_count }}' -p .'''
-when = "comb g git.branch ."
+command = '''comb e '{{ git.branch }}{{ git.dirty | fmt("*") }}{{ git.stash | fmt(" stash:{}") }}' '''
+when = "comb g -S git.branch"
 format = "[$output]($style) "
 style = "bold blue"
 description = "Git branch, dirty state, and stash count via beachcomber"
 ```
 
-If you want separate styles per indicator (e.g. a red `*` or yellow stash count), put the styled template in `[client.providers.prompt.template]` using `| fg(...)` and read it with `command = "comb g prompt.git ."`.
+If you want separate styles per indicator (e.g. a red `*` or yellow stash count), put the styled template in `~/.config/beachcomber/conf.d/prompt.toml` under `[client.providers.prompt]` (`template.git = ...`) using `| fg(...)` and read it with `command = "comb g prompt.git"`.
 
 Rooted providers (git, terraform, mise, asdf) answer for a directory. The `.` shown above names the directory starship runs the command in; with no path argument `comb` addresses the same directory.
 
@@ -98,21 +98,21 @@ These providers are global — no path argument is needed.
 ```toml
 [custom.battery]
 command = "comb g battery.percent"
-when = "comb g battery.percent"
+when = "comb g -S battery.percent"
 format = "[BAT $output%]($style) "
 style = "bold yellow"
 description = "Battery percentage via beachcomber"
 
 [custom.load]
 command = "comb g load.one"
-when = "comb g load.one"
+when = "comb g -S load.one"
 format = "[load $output]($style) "
 style = "dimmed white"
 description = "1-minute load average via beachcomber"
 
 [custom.network]
 command = "comb g network.ssid"
-when = "comb g network.ssid"
+when = "comb g -S network.ssid"
 format = "[$output]($style) "
 style = "dimmed cyan"
 description = "Wi-Fi SSID via beachcomber"
@@ -128,14 +128,14 @@ disabled = true
 
 [custom.kube]
 command = "comb g kubecontext.context"
-when = "comb g kubecontext.context"
+when = "comb g -S kubecontext.context"
 format = "[$output]($style) "
 style = "bold cyan"
 description = "Kubernetes context via beachcomber"
 
 [custom.kube_namespace]
 command = "comb g kubecontext.namespace"
-when = "comb g kubecontext.namespace"
+when = "comb g -S kubecontext.namespace"
 format = "[$output]($style) "
 style = "cyan"
 description = "Kubernetes namespace via beachcomber"
@@ -149,7 +149,7 @@ disabled = true
 
 [custom.aws]
 command = "comb g aws.profile"
-when = "comb g aws.profile"
+when = "comb g -S aws.profile"
 format = "[aws:$output]($style) "
 style = "bold orange"
 description = "AWS profile via beachcomber"
@@ -159,7 +159,7 @@ disabled = true
 
 [custom.gcloud]
 command = "comb g gcloud.project"
-when = "comb g gcloud.project"
+when = "comb g -S gcloud.project"
 format = "[gcp:$output]($style) "
 style = "bold blue"
 description = "GCloud project via beachcomber"
@@ -175,7 +175,7 @@ disabled = true
 
 [custom.conda]
 command = "comb g conda.env"
-when = "comb g conda.env"
+when = "comb g -S conda.env"
 format = "[conda:$output]($style) "
 style = "bold green"
 description = "Conda environment via beachcomber (template over $CONDA_DEFAULT_ENV)"
@@ -185,7 +185,7 @@ disabled = true
 
 [custom.terraform]
 command = "comb g terraform.workspace ."
-when = "comb g terraform.workspace ."
+when = "comb g -S terraform.workspace ."
 format = "[tf:$output]($style) "
 style = "bold purple"
 description = "Terraform workspace via beachcomber"
@@ -222,63 +222,63 @@ disabled = true
 
 [custom.git_branch]
 command = "comb g git.branch ."
-when = "comb g git.branch ."
+when = "comb g -S git.branch ."
 format = "on [$output]($style) "
 style = "bold blue"
 description = "Git branch via beachcomber"
 
 [custom.git_dirty]
 command = 'test "$(comb g git.dirty .)" = "true" && echo "*"'
-when = "comb g git.branch ."
+when = "comb g -S git.branch ."
 format = "[$output]($style)"
 style = "bold red"
 description = "Git dirty indicator via beachcomber"
 
 [custom.kube]
 command = "comb g kubecontext.context"
-when = "comb g kubecontext.context"
+when = "comb g -S kubecontext.context"
 format = "[kube:$output]($style) "
 style = "bold cyan"
 description = "Kubernetes context via beachcomber"
 
 [custom.aws]
 command = "comb g aws.profile"
-when = "comb g aws.profile"
+when = "comb g -S aws.profile"
 format = "[aws:$output]($style) "
 style = "bold yellow"
 description = "AWS profile via beachcomber"
 
 [custom.gcloud]
 command = "comb g gcloud.project"
-when = "comb g gcloud.project"
+when = "comb g -S gcloud.project"
 format = "[gcp:$output]($style) "
 style = "bold blue"
 description = "GCloud project via beachcomber"
 
 [custom.terraform]
 command = "comb g terraform.workspace ."
-when = "comb g terraform.workspace ."
+when = "comb g -S terraform.workspace ."
 format = "[tf:$output]($style) "
 style = "bold purple"
 description = "Terraform workspace via beachcomber"
 
 [custom.conda]
 command = "comb g conda.env"
-when = "comb g conda.env"
+when = "comb g -S conda.env"
 format = "[conda:$output]($style) "
 style = "bold green"
 description = "Conda environment via beachcomber (template over $CONDA_DEFAULT_ENV)"
 
 [custom.load]
 command = "comb g load.one"
-when = "comb g load.one"
+when = "comb g -S load.one"
 format = "[load:$output]($style) "
 style = "dimmed white"
 description = "System load via beachcomber"
 
 [custom.battery]
 command = "comb g battery.percent"
-when = "comb g battery.percent"
+when = "comb g -S battery.percent"
 format = "[bat:$output%]($style) "
 style = "bold yellow"
 description = "Battery via beachcomber"

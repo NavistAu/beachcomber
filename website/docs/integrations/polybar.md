@@ -24,7 +24,7 @@ Add these to your `config.ini`:
 # comb g returns plain text by default. g = get, no suffix needed.
 [module/git-branch]
 type = custom/script
-exec = comb g git.branch .
+exec = comb g git.branch /home/yourname/myproject
 interval = 2
 format = <label>
 label = %output%
@@ -65,14 +65,7 @@ format = <label>
 label = up %output%
 ```
 
-Providers with no root (battery, load, network, uptime) need no path argument, nor does the `kubecontext` template (it asks `kubectl` for the current context, which is not directory-scoped). Rooted providers (git, terraform, etc.) take the target directory as a second argument — `.` means the current working directory, but since polybar runs scripts without a meaningful working directory you should pass an explicit path:
-
-```ini
-[module/git-branch]
-type = custom/script
-exec = comb g git.branch /home/yourname/myproject
-interval = 2
-```
+Providers with no root (battery, load, network, uptime) need no path argument, nor does the `kubecontext` template (it asks `kubectl` for the current context, which is not directory-scoped). Rooted providers (git, terraform, etc.) take the target directory as a second argument — since polybar runs scripts without a meaningful working directory, pass an explicit absolute path rather than `.`.
 
 ## Referencing modules
 
@@ -92,6 +85,6 @@ polybar's `interval` is in seconds. With beachcomber, setting `interval = 1` is 
 ## Troubleshooting
 
 - **Rooted providers return wrong data:** bar programs often run scripts without a defined working directory. `.` resolves to wherever the bar process started. Always pass an absolute path for rooted providers like `git` and `terraform`.
-- **Distinguishing "no data" from "daemon down":** add a fallback to your exec: `comb g git.branch /path || echo '--'`. If you see `--`, the daemon is not running or the key does not exist.
+- **Distinguishing "no data" from "daemon down":** add `-S` (`--strict`) with a fallback: `comb g -S git.branch /path || echo '--'`. If you see `--`, the daemon is not running or the key does not exist.
 
 See the [built-in providers reference](../providers/built-in-providers.md) for the full list of providers and fields, and the [general troubleshooting guide](../getting-started/troubleshooting.md).
