@@ -6,7 +6,7 @@ import type * as Preset from '@docusaurus/preset-classic';
 
 const config: Config = {
   title: 'beachcomber',
-  tagline: 'One daemon that caches your shell environment — git status, kubernetes context, battery, and more. Prompts, status bars, and editors read from a shared cache instead of forking a process per keystroke.',
+  tagline: 'Obsessively fast µs cache engine. Lightspeed shells, reduced load. Store anything, automate everything.',
   favicon: 'img/favicon.svg',
 
   // Future flags, see https://docusaurus.io/docs/api/docusaurus-config#future
@@ -39,7 +39,7 @@ const config: Config = {
       tagName: 'meta',
       attributes: {
         property: 'og:image:alt',
-        content: 'beachcomber — one daemon, one cache, every consumer reads from it.',
+        content: 'beachcomber — obsessively fast µs cache engine. Lightspeed shells, reduced load. Store anything, automate everything.',
       },
     },
     // PNG favicon fallbacks for browsers that don't support SVG favicons

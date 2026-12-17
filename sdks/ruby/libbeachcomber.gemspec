@@ -6,7 +6,7 @@ Gem::Specification.new do |s|
                   'to query cached shell-environment data (git state, hostname, battery, etc.).'
   s.authors     = ['NavistAu']
   s.license     = 'MIT'
-  s.homepage    = 'https://github.com/NavistAu/beachcomber'
+  s.homepage    = 'https://beachcomber.sh'
 
   s.required_ruby_version = '>= 3.0'
 

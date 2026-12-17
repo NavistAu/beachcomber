@@ -320,7 +320,7 @@ def render(theme, sim, ic):
     C, Hh = T['chaos'], T['hub']
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" font-family="{FONT}" '
          f'font-size="15" font-weight="600" role="img" aria-labelledby="t">'
-         f'<title id="t">beachcomber: faster prompts, less load. Without comb, every tool runs the same commands itself; with comb, the daemon runs each once and '
+         f'<title id="t">beachcomber: one cache for shells, TUIs, and apps. Without comb, every tool runs the same commands itself; with comb, the daemon runs each once and '
          f'every tool reads the cached answer.</title>',
          '<defs>',
          f'<radialGradient id="gc"><stop offset="0" stop-color="{C["out"]}"/><stop offset=".35" stop-color="{C["out"]}" stop-opacity=".35"/>'
@@ -399,7 +399,7 @@ def render(theme, sim, ic):
     o.append(f'<text x="{W / 2}" y="80" text-anchor="middle" font-size="64" font-weight="800" letter-spacing="-2.5" '
              f'fill="{T["title"]}">beach<tspan fill="{Hh["label"]}">comb</tspan>er</text>'
              f'<text x="{W / 2}" y="122" text-anchor="middle" font-size="21" font-weight="400" fill="{T["fg"]}">'
-             f'Faster prompts, less load.</text>')
+             f'One cache for shells, TUIs, and apps.</text>')
 
     o += stats(T, ev['count'])
     o.append('</svg>')

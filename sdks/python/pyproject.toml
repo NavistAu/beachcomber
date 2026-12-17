@@ -27,7 +27,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/NavistAu/beachcomber"
+Homepage = "https://beachcomber.sh"
+Documentation = "https://beachcomber.sh/docs/ecosystem/python-sdk"
 Repository = "https://github.com/NavistAu/beachcomber"
 Issues = "https://github.com/NavistAu/beachcomber/issues"
 

@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [main]
+    branches: ['release/*']
   workflow_dispatch:
     inputs:
       force:
@@ -14,12 +14,13 @@ permissions:
   contents: write
 
 jobs:
-  # Every push to `main` is a release: `main` only advances via the develop->main
-  # release PR (the gate). This workflow reads the version from Cargo.toml and
-  # releases it unless that tag already exists. There is no tag-push trigger, so
-  # no PAT / App token is needed — the provenance tag `vX.Y.Z` is created inside
-  # the run by the `release` job using the default GITHUB_TOKEN (nothing is
-  # *triggered* by it, so the token's recursion suppression does not matter).
+  # Pushing a `release/*` branch (e.g. `release/v0.14.0`, cut from green `main`
+  # after the version-bump PR lands) is the release trigger. This workflow reads
+  # the version from Cargo.toml and releases it unless that tag already exists.
+  # There is no tag-push trigger, so no PAT / App token is needed — the
+  # provenance tag `vX.Y.Z` is created inside the run by the `release` job using
+  # the default GITHUB_TOKEN (nothing is *triggered* by it, so the token's
+  # recursion suppression does not matter).
   # Manual re-release: run via workflow_dispatch with `force: true`.
   gate:
     name: Release gate

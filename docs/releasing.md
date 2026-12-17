@@ -2,17 +2,17 @@
 
 Step-by-step process for cutting a new beachcomber release.
 
-> **Branch model:** `develop` is the default/integration branch; `main` is the release branch.
-> Releases are prepared on `develop` and promoted to `main` via a PR (the release gate — `main` is
-> protected and requires green CI to merge). **Merging that PR is the release:** `release.yml`
-> triggers on push to `main`, tags `vX.Y.Z` on the merge commit, and publishes. No manual tagging.
+> **Branch model:** `main` is the default/integration branch (protected; requires green CI via PR).
+> Releases are prepared via a version-bump PR into `main`, then cut by pushing a `release/vX.Y.Z`
+> branch from `main`. **Pushing `release/*` is the release:** `release.yml` triggers on push to
+> `release/*`, tags `vX.Y.Z` on that commit, and publishes. No manual tagging.
 > See `CONTRIBUTING.md` → "Branch Workflow".
 
 ## Prerequisites
 
-- All feature work for the release merged to `develop`, and `develop` is green
+- All feature work for the release merged to `main`, and `main` is green
 - No outstanding feature branches or worktrees (`git worktree list`, `git branch -a`)
-- Version bump and changelog (steps 1–3) are done **on `develop`**
+- Version bump and changelog (steps 1–3) are prepared on a branch off `main` and merged via PR into `main`
 
 ## 1. Version Bump
 
@@ -22,7 +22,7 @@ One command rewrites every version touchpoint:
 cargo xtask set-version X.Y.Z          # preview first with --dry-run
 ```
 
-This updates all 17 files — `Cargo.toml`, `libbeachcomber/Cargo.toml`, both lockfiles, the 5 SDK manifests, the 3 AUR PKGBUILDs, `packaging/nix/flake.nix`, the `release.yml` rockspec reference, the README and website install docs (`.deb`/`.rpm` download URLs, the protocol sample), and the Lua rockspec (renaming its versioned filename and updating `version` + `tag`) — then runs `cargo check` to validate the workspace and refresh `Cargo.lock`. Each edit is count-guarded: if any file's occurrence count has drifted (e.g. a manifest was reformatted) the run aborts before writing anything, so re-sync that file and re-run. Use `--dry-run` to preview the plan and `--no-verify` to skip the `cargo check`.
+This updates all 19 files — `Cargo.toml`, `libbeachcomber/Cargo.toml`, both lockfiles, the 5 SDK manifests, the 3 AUR PKGBUILDs, `packaging/deb-csdk/build.sh`, `packaging/rpm-csdk/build.sh`, `packaging/nix/flake.nix`, the `release.yml` rockspec reference, the website install/protocol/C-SDK docs, and the Lua rockspec (renaming its versioned filename and updating `version` + `tag`) — then runs `cargo check` to validate the workspace and refresh `Cargo.lock`. Each edit is count-guarded: if any file's occurrence count has drifted (e.g. a manifest was reformatted) the run aborts before writing anything, so re-sync that file and re-run. Use `--dry-run` to preview the plan and `--no-verify` to skip the `cargo check`.
 
 The CHANGELOG is intentionally **not** touched — write release notes by hand (next step).
 
@@ -48,9 +48,9 @@ Verify docs reflect the new version's features:
 - `website/docs/reference/cli-commands.md` — new subcommands
 - `website/docs/reference/protocol-reference.md` — new protocol ops
 
-## 4. Release PR (`develop` → `main`) — the release gate
+## 4. Release Prep PR → `main`, then Cut `release/vX.Y.Z`
 
-Commit steps 1–3 to `develop` and push it. Then open a PR from `develop` into `main`.
+Commit steps 1–3 on a prep branch off `main` (e.g. `prep/vX.Y.Z`), push it, and open a PR into `main`.
 
 **Release PR body rules** (draw from both `CHANGELOG.md` and the ticked `### Target: X.Y` items in `docs/roadmap.md`):
 
@@ -60,8 +60,8 @@ Commit steps 1–3 to `develop` and push it. Then open a PR from `develop` into 
 - **Stay concrete and scannable.** Name the command, config table, or provider field the user actually touches, and link to `CHANGELOG.md` for full technical details (never use `--fill` or dump raw changelog paragraphs).
 
 ```sh
-git push origin develop
-gh pr create --base main --head develop --title "Release vX.Y.Z" --body-file - <<'EOF'
+git push -u origin prep/vX.Y.Z
+gh pr create --base main --head prep/vX.Y.Z --title "Release vX.Y.Z" --body-file - <<'EOF'
 ## Release vX.Y.Z
 
 ### Breaking Changes (pre-1.0)
@@ -74,7 +74,7 @@ gh pr create --base main --head develop --title "Release vX.Y.Z" --body-file - <
 #### <User-facing theme>
 ...
 
-Full technical details in [`CHANGELOG.md`](https://github.com/NavistAu/beachcomber/blob/develop/CHANGELOG.md).
+Full technical details in [`CHANGELOG.md`](https://github.com/NavistAu/beachcomber/blob/main/CHANGELOG.md).
 EOF
 ```
 
@@ -87,16 +87,23 @@ EOF
 - Installer validation: npm, PyPI
 - Audit: `cargo audit` against `Cargo.lock` (blocking; `audit.yml`). The npm audit job there is advisory only
 
-Do not merge until CI is fully green. **Merging the PR is the release** — there is nothing to do by hand afterwards (see step 5).
+Once the PR is merged into `main`, cut the release branch from `main`:
 
-## 5. Release fires automatically on merge
+```sh
+git checkout main && git pull --ff-only
+git push origin main:refs/heads/release/vX.Y.Z
+```
 
-`release.yml` triggers on **push to `main`** (i.e. the merge in step 4). A `gate` job reads the version from `Cargo.toml`, and unless `vX.Y.Z` already exists as a tag, runs the full pipeline — creating the `vX.Y.Z` provenance tag on the merge commit itself (via the default `GITHUB_TOKEN`; no PAT or App token, because the tag is no longer the trigger).
+**Pushing `release/vX.Y.Z` is the release** — there is nothing to do by hand afterwards (see step 5). For a patch release against an older minor, cherry-pick fixes onto that `release/*` branch, bump the patch version, and push.
 
-There is **no manual `git tag` step.** Merge the green release PR and walk away.
+## 5. Release fires automatically on `release/*` push
+
+`release.yml` triggers on **push to `release/*`** (step 4). A `gate` job reads the version from `Cargo.toml`, and unless `vX.Y.Z` already exists as a tag, runs the full pipeline — creating the `vX.Y.Z` provenance tag on that commit (via the default `GITHUB_TOKEN`; no PAT or App token, because the tag is no longer the trigger).
+
+There is **no manual `git tag` step.** Push the `release/vX.Y.Z` branch and walk away.
 
 - **Re-run / recover** (a publish job hiccupped): re-run the failed job from the Actions UI (publishes are idempotent — `skip-existing` / `Already published, skipping`), or re-run the whole workflow via **Actions → Release → Run workflow** with `force: true` to bypass the already-tagged check.
-- **Skip behaviour:** a push to `main` whose `Cargo.toml` version is already tagged is a no-op (the gate short-circuits and every downstream job skips), so a hotfix that doesn't bump the version won't re-publish.
+- **Skip behaviour:** a push to `release/*` whose `Cargo.toml` version is already tagged is a no-op (the gate short-circuits and every downstream job skips), so a non-version-bumping commit won't re-publish.
 
 The workflow:
 

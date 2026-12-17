@@ -39,7 +39,7 @@
 
           meta = with pkgs.lib; {
             description = "Daemon that caches shell environment state for instant prompt rendering";
-            homepage = "https://github.com/NavistAu/beachcomber";
+            homepage = "https://beachcomber.sh";
             license = licenses.mit;
             mainProgram = "comb";
           };

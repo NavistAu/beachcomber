@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://beachcomber.sh/docs
+    about: Guides, CLI reference, configuration reference, and SDK docs.
+  - name: GitHub Discussions
+    url: https://github.com/NavistAu/beachcomber/discussions
+    about: Questions, custom Sources, prompt/tmux setups, and general discussion.
+  - name: Security Policy
+    url: https://github.com/NavistAu/beachcomber/blob/main/SECURITY.md
+    about: Report a security vulnerability privately.

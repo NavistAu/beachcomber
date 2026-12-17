@@ -5,7 +5,7 @@ Version:        %{version}
 Release:        1%{?dist}
 Summary:        C client library for the beachcomber daemon (development files)
 License:        MIT
-URL:            https://github.com/NavistAu/beachcomber
+URL:            https://beachcomber.sh
 Source0:        https://github.com/NavistAu/beachcomber/archive/refs/tags/v%{version}.tar.gz#/beachcomber-%{version}.tar.gz
 
 BuildRequires:  gcc

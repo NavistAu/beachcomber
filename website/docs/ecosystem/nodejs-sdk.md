@@ -6,7 +6,7 @@ sidebar_position: 4
 
 Node.js/TypeScript client for the beachcomber shell state daemon. A binding over the shared `libbeachcomber` C ABI, not a hand-rolled wire-protocol client: `koffi` (an optional peer dependency) gives direct FFI access to the native library when installed; without it, the SDK falls back to shelling out to `comb` (~5ms per call vs ~0.3ms via FFI). Published on [npm](https://www.npmjs.com/package/libbeachcomber).
 
-It follows the one SDK API table every beachcomber SDK follows ([`docs/sdk-api.md`](https://github.com/NavistAu/beachcomber/blob/develop/docs/sdk-api.md)): the same operations, names, value shapes and error kinds, in camelCase.
+It follows the one SDK API table every beachcomber SDK follows ([`docs/sdk-api.md`](https://github.com/NavistAu/beachcomber/blob/main/docs/sdk-api.md)): the same operations, names, value shapes and error kinds, in camelCase.
 
 ## Requirements
 

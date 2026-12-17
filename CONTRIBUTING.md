@@ -5,7 +5,7 @@ Thanks for your interest in contributing! beachcomber is a Rust project that ben
 ## Getting Started
 
 ```sh
-git clone https://github.com/OWNER/beachcomber.git
+git clone https://github.com/NavistAu/beachcomber.git
 cd beachcomber
 mise install         # installs Rust + cargo-nextest
 cargo build
@@ -23,7 +23,7 @@ cargo run -- get hostname.name
 ### Prerequisites
 
 - Rust 1.85+ (see `mise.toml` for exact version)
-- macOS (Linux support is planned but not yet implemented)
+- macOS or Linux
 
 ### Running Tests
 
@@ -71,17 +71,16 @@ See `website/docs/internals/provider-development.md` for a step-by-step walkthro
 
 ## Branch Workflow
 
-beachcomber uses a two-branch model:
+beachcomber uses `main` as the default branch with `release/*` branches for releases:
 
-- **`develop`** is the default branch and the integration target. Branch your feature/fix work off `develop` and open PRs **back into `develop`**. This is where day-to-day development lands.
-- **`main`** is the release branch. It only advances via a PR from `develop` → `main`, and that PR is the **release gate**: `main` is protected so a PR cannot merge until all CI checks pass (no direct pushes to `main`).
-- **Releases** are cut from `main`: merging a `develop` → `main` PR *is* the release. `release.yml` triggers on push to `main`, reads the version from `Cargo.toml`, tags `vX.Y.Z` on the merge commit, and publishes. No manual tagging. See `docs/releasing.md`.
+- **`main`** is the default branch and the integration target. Branch your feature/fix work off `main` and open PRs **back into `main`**. `main` is protected and requires green CI to merge.
+- **`release/*`** branches (e.g. `release/v0.14.0`) trigger releases: once a version-bump PR lands on `main`, pushing `release/vX.Y.Z` from `main` triggers `release.yml`, which reads the version from `Cargo.toml`, tags `vX.Y.Z`, and publishes. Patch releases can backport onto a `release/*` branch. See `docs/releasing.md`.
 
-CI (`.github/workflows/ci.yml`) runs on pushes to and PRs targeting both `develop` and `main`, so your PR into `develop` is fully checked before it lands.
+CI (`.github/workflows/ci.yml`) runs on pushes to and PRs targeting `main` and `release/*`.
 
 ## Pull Requests
 
-- **Target `develop`** (the default branch), not `main` — only release PRs go `develop` → `main`
+- **Target `main`** (the default branch), or a `release/*` branch for backports
 - One logical change per PR
 - Include tests for new functionality
 - Run `cargo clippy` and `cargo fmt` before submitting
