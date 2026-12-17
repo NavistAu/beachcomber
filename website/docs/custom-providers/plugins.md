@@ -40,8 +40,8 @@ cc -shared -fPIC -o ~/.config/beachcomber/plugins/libhello.so hello.c       # Li
 
 ## Trust it
 
-A plugin is code the daemon runs inside itself, so it loads only once you have approved its exact content, wherever it
-is, this directory included. Review it and say yes, on a terminal:
+Because a plugin runs directly inside the daemon process, the daemon will not load it — even from the default plugins
+directory — until you explicitly approve its exact binary. Review and trust it from an interactive terminal:
 
 ```sh
 comb trust ~/.config/beachcomber/plugins/libhello.dylib

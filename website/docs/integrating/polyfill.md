@@ -52,7 +52,7 @@ source <(curl -fsSL https://beachcomber.sh/scripts/polyfill.sh)
 ```toml
 [custom.git_branch]
 command = "comb g git.branch ."
-when = "comb g git.branch ."
+when = "comb g -S git.branch ."
 format = "[$output]($style) "
 style = "bold blue"
 ```
@@ -67,22 +67,22 @@ If you don't want to source the polyfill, you can write individual wrapper funct
 # Returns the current git branch.
 # Uses beachcomber if installed; falls back to git directly.
 _git_branch() {
-    comb g git.branch . 2>/dev/null && return
+    comb g -S git.branch . 2>/dev/null && return
     git rev-parse --abbrev-ref HEAD 2>/dev/null
 }
 
 _git_dirty() {
-    comb g git.dirty . 2>/dev/null && return
+    comb g -S git.dirty . 2>/dev/null && return
     git diff --quiet 2>/dev/null || echo "true"
 }
 
 _kube_context() {
-    comb g kubecontext.context 2>/dev/null && return
+    comb g -S kubecontext.context 2>/dev/null && return
     kubectl config current-context 2>/dev/null
 }
 
 _battery_percent() {
-    comb g battery.percent 2>/dev/null && return
+    comb g -S battery.percent 2>/dev/null && return
     pmset -g batt 2>/dev/null | grep -Eo '[0-9]+%' | head -1 | tr -d '%'
 }
 ```
@@ -91,25 +91,25 @@ fish equivalents:
 
 ```fish
 function _git_branch
-    comb g git.branch . 2>/dev/null; and return
+    comb g -S git.branch . 2>/dev/null; and return
     git rev-parse --abbrev-ref HEAD 2>/dev/null
 end
 
 function _git_dirty
-    comb g git.dirty . 2>/dev/null; and return
+    comb g -S git.dirty . 2>/dev/null; and return
     git diff --quiet 2>/dev/null; or echo "true"
 end
 ```
 
-These work whether or not beachcomber is installed — `comb` exits non-zero when it's not available, the `&& return` skips, and the fallback runs.
+These work whether or not beachcomber is installed — `comb` exits non-zero when it's not available (or on a miss with `-S`), the `&& return` skips, and the fallback runs.
 
 ## Alternative: inline `||` fallback
 
 For one-off uses in scripts (not hot loops like prompts), skip the wrapper entirely:
 
 ```sh
-branch=$(comb g git.branch . 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null)
-dirty=$(comb g git.dirty . 2>/dev/null || git diff --quiet 2>/dev/null || echo "true")
+branch=$(comb g -S git.branch . 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null)
+dirty=$(comb g -S git.dirty . 2>/dev/null || git diff --quiet 2>/dev/null || echo "true")
 ```
 
 Portable with zero comb dependency. Prefer the polyfill for prompt/framework integrations where the pattern repeats across many keys.

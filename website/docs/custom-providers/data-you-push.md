@@ -103,7 +103,7 @@ comb get job.state        # (nothing: the value has expired)
 The ttl is whole seconds, at least `1s`.
 
 A put that repeats the value already there, with the same ttl, only renews it: watchers are not woken, a template's
-cached result stays, and a `--persist` put is not written to disk again. A heartbeat or a statusline can put every
+cached result stays, and a `comb persist` write is not flushed to disk again. A heartbeat or a statusline can put every
 second at no cost to what watches it.
 
 ## Over a Source's value
@@ -130,18 +130,20 @@ comb persist --global editor '{"theme":"dark"}'
 comb kill && comb get editor.theme      # dark: the daemon that started replayed it
 ```
 
-An ephemeral `comb put` at the same address shadows `:persist` without deleting it; removing `:put` (`comb rm editor:put`)
-exposes `:persist` again, while `comb rm editor` (or `comb rm editor:persist`) removes the persisted entry.
-`comb get editor:cache.theme.persist` is `true` while the answering layer is `:persist`.
+Providers expose their storage layers as [facets](../concepts/facets.md) using `:` syntax (`<provider>:<facet>`). An
+ephemeral `comb put` writes to `:put`, which shadows `:persist` without deleting it; removing the `:put` layer
+(`comb rm editor:put`) exposes `:persist` again, while `comb rm editor` (or `comb rm editor:persist`) removes the
+persisted entry. `comb get editor:cache.theme.persist` is `true` while the answering layer is `:persist`.
 
 This is best effort, not a guarantee. The default database lives in the cache directory, which the system or you may
 clear at any time, so use it for convenience rather than data you cannot recreate.
 
 ## Lifetime
 
-Puts live in the daemon's memory. They last until they expire or are removed, or the daemon stops; one made with
-`--persist` is put again when the daemon starts. Write them from the program that owns the value each time it changes,
+Puts live in the daemon's memory. They last until they expire or are removed, or the daemon stops; entries written with
+`comb persist` are replayed when the daemon starts. Write them from the program that owns the value each time it changes,
 not once at login.
 
 From code, the SDKs have the same operation (`put`); see [Libraries and SDKs](../ecosystem/overview.md). Every flag is
-under `comb p` in [CLI Commands](../reference/cli-commands.md).
+under [`comb p`](../reference/cli-commands.md#comb-put-p), [`comb persist`](../reference/cli-commands.md#comb-persist), and
+[`comb rm`](../reference/cli-commands.md#comb-rm) in [CLI Commands](../reference/cli-commands.md).

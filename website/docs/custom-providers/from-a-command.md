@@ -101,7 +101,7 @@ comb get greeting.text
 ```
 
 ```
-hello  world lang=en
+hello=world lang=en
 ```
 
 ## Running the command
@@ -110,8 +110,8 @@ hello  world lang=en
 - A **list** is the argument vector with no shell: `_.exec(['echo', 'hello=world'])`. Each element is one argument and
   nothing in it is expanded.
 - The command's environment is the daemon's, including the [env file](./from-an-http-api.md#keep-secrets-in-the-env-file).
-  Write a variable into the line (`_.exec('tool --region ' ~ env.REGION)`) rather than as `$REGION` in the string, so the
-  value the command gets is visible in the line.
+  Interpolate variables in the template (`_.exec('tool --region ' ~ env.REGION)`) rather than passing `$REGION` to the
+  shell, so the resolved value is explicit in the template and works with list-form commands too.
 - `timeout=` cuts the command off (default `'10s'`): `_.exec('slow-tool', timeout='30s')`.
 - A Source with a `root` runs its command in that directory (below).
 

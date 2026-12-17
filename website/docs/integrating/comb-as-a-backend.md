@@ -5,7 +5,7 @@ title: Using comb as a Backend
 
 # Using comb as a Backend
 
-Apps and terminal UIs — scanlines, telemetry dashboards, status bars, editor plugins, and CLI companions — often end up reimplementing the same plumbing: polling loops, file watchers, TTL caches, SQLite history stores, and terminal formatting. You can delegate all of that to `comb` and keep your app thin.
+Apps and terminal UIs — statuslines, TUI dashboards, status bars, editor plugins, and CLI companions — often end up reimplementing the same plumbing: polling loops, file watchers, TTL caches, SQLite history stores, and terminal formatting. You can delegate all of that to `comb` and keep your app thin.
 
 Under this model, the beachcomber daemon owns collection, caching, invalidation, persistence, and template rendering. Your app only reads rendered values, subscribes to changes, and pushes the small slice of state that it owns itself.
 
@@ -15,7 +15,7 @@ Under this model, the beachcomber daemon owns collection, caching, invalidation,
 |---|---|---|
 | Polling & backoff | Sources (`poll`, `failback`, `decay`) | — |
 | File watching | Source `watch` and template `\| watch(...)` | — |
-| Caching & memoisation | Daemon cache and `<p>:memo` facets | — |
+| Caching & memoisation | Daemon cache and `<p>:eval:memo` facets | — |
 | Persistence & history | Bundled SQLite stores (`default`, `history`, custom) | — |
 | Formatting & colour | MiniJinja templates, `_.bar()`, `_.spark()`, ANSI depth | Layout, chrome, user input |
 | App-specific state | Stored via `comb put` / `comb persist` | Producing the state |
@@ -151,7 +151,7 @@ Readers must pass the exact same path coordinate. Because `project#pane-1` is a 
 When multiple apps or terminal panes display the same derived widget — a formatted gauge, a parsed config file, or an aggregated summary — put the rendering logic in a `[client.providers.<name>]` template and gate it with `watch()`, `ttl()`, and `cache()`:
 
 ```toml
-[client.providers.scanline]
+[client.providers.dashboard]
 template.summary = '''{{
   _.bar(24,
     {'value': (battery.percent | default(0)) / 100,
@@ -169,7 +169,7 @@ template.kube_badge = '''{{ 'kubectl config current-context 2>/dev/null || true'
 
 How cross-process memoisation works ([Caching a template](../reference/template-library.md#caching-a-template)):
 
-- **One render per change.** The first reader evaluates the expression and stores the final output in the daemon's `<provider>:memo` facet along with an FNV-1a hash of its `cache()` inputs and watched file stamps. Every subsequent reader — `comb get`, `comb watch`, or any SDK — receives the stored memo without re-running the pipeline.
+- **One render per change.** The first reader evaluates the expression and stores the final output in the daemon's `<provider>:eval:memo` facet along with an FNV-1a hash of its `cache()` inputs and watched file stamps. Every subsequent reader — `comb get`, `comb watch`, or any SDK — receives the stored memo without re-running the pipeline.
 - **Directory cascade.** A memo stored at a directory serves that directory and all directories beneath it.
 - **Shared sub-computations.** Put expensive shared lookups in a cached `var.<name>` so several template fields read one memoised result instead of running the command per field.
 - **Zero-wait hot paths.** Pass `--wait 0` (or `wait="0"` in an SDK) in latency-sensitive UIs so a stale memo is served immediately rather than blocking the frame.
@@ -177,4 +177,4 @@ How cross-process memoisation works ([Caching a template](../reference/template-
 
 ## Graceful degradation
 
-If your app is distributed to users who may not have beachcomber installed, follow the [For Integrators](./overview.md) guidance: do not bundle the `comb` binary (the daemon is shared per-user state). Instead, detect `comb` at runtime, handle exit code `1` (miss) separately from `2` (daemon unavailable), or pair shell integrations with the [Polyfill](./polyfill.md).
+If your app is distributed to users who may not have beachcomber installed, follow the [For Integrators](./overview.md) guidance: do not bundle the `comb` binary (the daemon is shared per-user state). Instead, detect `comb` at runtime, pass `-S` (`--strict`) if you need to handle exit code `1` (miss) separately from `2` (daemon unavailable), or pair shell integrations with the [Polyfill](./polyfill.md).
