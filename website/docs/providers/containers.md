@@ -31,7 +31,9 @@ A `ps` that hangs past the limit fails the read of `count` and `running`, as any
 
 The same fields (including `compose.*`), from `podman`, using only its own CLI. `context` is `$CONTAINER_CONNECTION`, else the default of
 `podman system connection list` (a Podman machine on macOS has one); absent when there is none, as with the local
-socket on Linux. Written from Podman's documentation and not run against a real install.
+socket on Linux.
+
+> **Note:** Podman support is implemented against Podman's CLI documentation and has not yet been tested against a live Podman install; please report an issue if your Podman version formats output differently.
 
 ## containers
 

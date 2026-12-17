@@ -16,9 +16,9 @@ when you save it, so there's nothing to restart.
 As it grows, you can split it into files in `~/.config/beachcomber/conf.d/`. They're read in name order after
 `config.toml`, so `50-work.toml` can change something `config.toml` set.
 
-A project can carry configuration of its own: a `.comb.toml` in its directory changes what comb shows there and
-below, and nowhere else. What in it would run a program waits until you've reviewed it with `comb trust`. See
-[Project files and trust](./trust.md).
+A project can also include a `.comb.toml` file to customize comb for that directory and its subdirectories without
+affecting anything else. Any line that runs a command, makes a network request, or loads a plugin stays disabled until
+you review and approve it with `comb trust`. See [Project files and trust](./trust.md).
 
 ## Name a template
 

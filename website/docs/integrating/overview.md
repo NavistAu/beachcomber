@@ -32,18 +32,18 @@ command -v comb >/dev/null 2>&1
 The typical pattern for optional usage:
 
 ```sh
-comb g git.branch . 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null
+comb g -S git.branch . 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null
 ```
 
 Exit codes are stable and documented:
 
 | Code | Meaning |
 |------|---------|
-| 0 | Success — value printed to stdout |
-| 1 | Cache miss or key not found |
-| 2 | Error (daemon not running, socket problem) |
+| 0 | Success — value printed to stdout (or empty on a miss without `-S`/`--strict`) |
+| 1 | Miss or key not found when `-S` (`--strict`) is passed |
+| 2 | Error (daemon not running, socket problem, bad arguments) |
 
-Use exit code 1 to distinguish "no value" from "comb not working" when you need to differentiate those cases.
+Pass `-S` (`--strict`) when you need exit code `1` to distinguish "no value" from "comb not working", or to trigger a `||` fallback on a miss.
 
 ## What to tell your users
 
@@ -79,10 +79,10 @@ The CLI is the stable interface. Treat these as guaranteed:
 
 - `comb g <key> [path]` — get a value as plain text, one line, no trailing newline
 - `comb g.j <key> [path]` — get a value as JSON
-- Exit codes 0 / 1 / 2 as described above
+- Exit codes: `0` on hit (and on miss by default), `1` on miss with `-S`/`--strict`, `2` on error
 - Key format: `provider.field` (e.g., `git.branch`, `battery.percent`)
 
-The Unix socket protocol and JSON wire format are stable for SDK authors. See the [Ecosystem Overview](/docs/ecosystem/overview) for available SDKs if you need deeper integration (watch subscriptions, bulk gets, or access from non-shell languages).
+The Unix socket protocol and JSON wire format are stable for SDK authors. See the [Ecosystem Overview](../ecosystem/overview.md) for available SDKs if you need deeper integration (watch subscriptions, bulk gets, or access from non-shell languages).
 
 ## Examples of integrations
 
@@ -94,7 +94,7 @@ command = "comb g git.branch ."
 when = "command -v comb"
 ```
 
-The built-in git module can be disabled when beachcomber is present to avoid double work. See the [Starship integration](/docs/integrations/starship) page for a complete setup.
+The built-in git module can be disabled when beachcomber is present to avoid double work. See the [Starship integration](../integrations/starship.md) page for a complete setup.
 
 **tmux** — format strings in `tmux.conf`:
 
@@ -102,14 +102,14 @@ The built-in git module can be disabled when beachcomber is present to avoid dou
 set -g status-right "#(comb g battery.percent)%"
 ```
 
-tmux runs the command on each status refresh. With beachcomber, every refresh is a cache read. See the [tmux integration](/docs/integrations/tmux) page for a full status bar example.
+tmux runs the command on each status refresh. With beachcomber, every refresh is a cache read. See the [tmux integration](../integrations/tmux.md) page for a full status bar example.
 
 **oh-my-zsh** — theme functions calling comb directly:
 
 ```sh
 function _ohmyzsh_git_branch() {
-  comb g git.branch . 2>/dev/null || git_current_branch
+  comb g -S git.branch . 2>/dev/null || git_current_branch
 }
 ```
 
-Drop this into a custom theme or plugin. The fallback keeps it working for users without beachcomber. See the [oh-my-zsh integration](/docs/integrations/oh-my-zsh) page for a complete theme example.
+Drop this into a custom theme or plugin. The fallback keeps it working for users without beachcomber. See the [oh-my-zsh integration](../integrations/oh-my-zsh.md) page for a complete theme example.

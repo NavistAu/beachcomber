@@ -8,7 +8,7 @@ Common issues when integrating beachcomber with shells, editors, and status bars
 
 ## Daemon not running
 
-The daemon is socket-activated — it starts automatically on the first `comb` call. If `comb s` exits with a connection error and `comb --version` works, the binary is likely not on the `PATH` that your tool (starship, tmux, a bar program) is running under. See [comb not found in non-interactive shells](#comb-not-found-in-non-interactive-shells) below.
+The daemon is socket-activated — it starts automatically on the first `comb` call. If `comb status` (shorthand: `comb s`) exits with a connection error while `comb --version` works, the binary is likely not on the `PATH` that your tool (starship, tmux, a bar program) is running under. See [comb not found in non-interactive shells](#comb-not-found-in-non-interactive-shells) below.
 
 For deeper investigation (log location, log level, foreground mode), see the [Debugging](../about/debugging.md) page.
 
@@ -25,11 +25,11 @@ comb g git.branch .
 comb g battery.percent
 ```
 
-If the command returns nothing, the provider has no data for the current context. This is normal — for example, `git.branch` returns empty outside a git repository, and `kubecontext.context` is empty when no kubectl context is set or `kubectl` is not installed. A template that shells out fails only when its command fails for a reason the template does not expect: `comb g` then prints the error to stderr and exits `2`.
+If the command returns nothing, the provider has no data for the current context. This is normal — for example, `git.branch` returns empty outside a git repository, and `kubecontext.context` is empty when no kubectl context is set or `kubectl` is not installed. If a template runs an external command and that command fails unexpectedly, `comb g` prints the error to stderr and exits with code `2`.
 
 ## Rooted providers return empty or wrong data
 
-Providers like `git`, `terraform`, `python`, `direnv`, `mise`, and `asdf` have a root: they walk up from a directory to find their project. With no directory argument a read addresses the current directory, so a tool that runs from somewhere else must name the project.
+Directory-scoped ("rooted") providers — such as `git`, `terraform`, `python`, `direnv`, `mise`, and `asdf` — walk up from a directory to find a project root. With no directory argument, a read uses the current working directory, so a tool running from somewhere else must pass the project path explicitly.
 
 In shells, pass `.` and the shell's working directory is used:
 
@@ -49,7 +49,7 @@ In bar programs (polybar, waybar, sketchybar), `.` resolves to wherever the bar 
 comb g git.branch /home/yourname/myproject
 ```
 
-Providers with no root (battery, load, network, hostname, uptime, user, sudo, uname) answer the same from any directory and need no path argument, and neither do the template-backed namespaces that read only the shell's environment or such a provider (`aws`, `gcloud`, `conda`, `op`, `kubecontext`, `talos`).
+Global providers with no project root (battery, load, network, hostname, uptime, user, sudo, uname) return the same values from any directory and need no path argument. The same is true for client-side template namespaces (`aws`, `gcloud`, `conda`, `op`, `kubecontext`, `talos`), which read directly from your shell's environment or local CLI config.
 
 ## Stale data
 
@@ -79,7 +79,7 @@ If this returns nothing, either:
 
 If a key always returns empty, the provider may be switched off (`enabled = false` under `[daemon.providers.<name>]`) or not supported on your platform:
 
-Check your `~/.config/beachcomber/config.toml` if a provider you expect is missing. See the [built-in providers reference](../providers/built-in-providers.md) for every provider and its fields, and [platform notes](../providers/built-in-providers.md) for fields a platform may not give (e.g. `network.ssid` on macOS 14.4 and later).
+Check your `~/.config/beachcomber/config.toml` if a provider you expect is missing. See the [built-in providers reference](../providers/built-in-providers.md) for every provider and its fields, and the [system provider notes](../providers/system.md#network) for platform-specific limitations (such as `network.ssid` on macOS 14.4 and later).
 
 ## First query is slow
 

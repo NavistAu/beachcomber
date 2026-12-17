@@ -1,5 +1,5 @@
 ---
-sidebar_position: 3
+sidebar_position: 11
 title: Tuning for speed
 ---
 
@@ -70,7 +70,7 @@ comb let seg g prompt.git .
 
 ### Request only the fields you display
 
-`comb` lazy-loads Sources per field and decays idle ones automatically. Querying bare `comb g git .` on every prompt keeps **all 6** `git` Sources active (including `diff`, `branches`, and `lineage`), even if you only display `branch` and `dirty`. Ask for `'git.{branch, dirty}'` (or use a `conf.d/` template) so unused Sources stay unhydrated.
+`comb` lazy-loads Sources per field and decays idle ones automatically. Querying bare `comb g git .` on every prompt keeps **all 6** `git` Sources active (including `diff`, `branches`, and `lineage`), even if you only display `branch` and `dirty`. Ask for `'git.{branch, dirty}'` (or use a `conf.d/` template) so unused Sources are never started or cached.
 
 ### Keep `--fresh` and `--force` off prompt hot paths
 
@@ -101,11 +101,11 @@ For local services, background helpers, and dashboards using `comb` as a reactiv
 - **Keep one `Session` open** per worker/client — opening a new Unix socket per request throws away most of the 36 µs speed advantage.
 - **Batch keys in one request** (`session.get(["a.x", "a.y", "b.z"], path)`) rather than issuing sequential single-key reads.
 - **Subscribe with `watch`** instead of polling in a loop — the daemon pushes only when a key actually changes.
-- **Persist history selectively:** `comb persist --store history` writes to bundled SQLite (WAL mode) cleanly, and `_.history()` reads SQLite on demand — gate expensive rollups behind `| cache()` with a TTL so warm reads never hit SQLite (see the `github` opt-in provider in `defaults/github.toml`).
+- **Persist history selectively:** `comb persist --store history` writes to bundled SQLite (WAL mode) cleanly, and [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) reads SQLite on demand — gate expensive rollups behind `| cache()` with a TTL so warm reads never hit SQLite (see the `github` opt-in provider in `defaults/github.toml`).
 
 ---
 
 ## Custom Sources
 
-- **Prefer `read`, `_.lup()`, and `stat` over `_.exec()`:** every `_.exec()` spawns a subprocess (2–6 ms minimum). Pure-file Sources refresh in microseconds and also qualify for the **client-local fast path** (evaluated in-process with zero daemon IPC when no overlay exists).
+- **Prefer `read`, `_.lup()`, and `stat` over `_.exec()`:** every `_.exec()` spawns a subprocess (2–6 ms minimum). Pure-file Sources refresh in microseconds and also qualify for the **client-local fast path** — evaluated directly inside the client process with no daemon round-trip when no `put` or `persist` override exists.
 - **Use `watch(...)` over tight `poll(...)`:** let FSEvents/inotify wake the Source on actual file changes instead of burning CPU on short poll timers.

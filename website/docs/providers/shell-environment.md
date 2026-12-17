@@ -21,7 +21,7 @@ title: Shell environment
 
 Your shell's ssh agent, from `ssh-add -l`, run once per read. Rendered in your shell, so it asks the agent at your
 `$SSH_AUTH_SOCK`. The answer is remembered for 30 seconds per socket. The provider is on only where `ssh-add` is on the daemon's `PATH`, and a
-read runs a command, so it renders where `kubecontext` does (see above).
+read runs a command, so it renders where [`kubecontext`](./cloud.md#kubecontext) does.
 
 | Field | Meaning | Example |
 |---|---|---|

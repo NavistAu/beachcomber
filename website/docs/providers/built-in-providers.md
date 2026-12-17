@@ -5,7 +5,7 @@ title: Overview
 
 # Built-in Providers
 
-beachcomber ships 33 providers organised by category. Pick a category from the sidebar or jump straight to a provider below.
+beachcomber ships 35 providers organised by category. Pick a category from the sidebar or jump straight to a provider below.
 
 ## Reading this page
 
@@ -34,6 +34,8 @@ beachcomber ships 33 providers organised by category. Pick a category from the s
 | [`git`](./git.md) | Branch, status, divergence | directory | `git` |
 | [`python`](./development-tools.md#python) | Virtualenv and interpreter version | directory | — |
 | [`mise`](./development-tools.md#mise) | Tool versions mise has in effect | directory | `mise` |
+| [`tools`](./development-tools.md#tools) | Project languages, tool versions, and optional freshness/EOL/CVE info | directory | — (uses `mise`/version files/`PATH`) |
+| [`deps`](./development-tools.md#deps) *(opt-in)* | Outdated dependencies and CVE counts across project ecosystems | directory | ecosystem CLIs (`npm`, `cargo-outdated`, etc.) |
 | [`asdf`](./development-tools.md#asdf) | Tool versions from `.tool-versions` | directory | — |
 | [`direnv`](./development-tools.md#direnv) | Whether the `.envrc` is allowed | directory | — |
 | [`terraform`](./development-tools.md#terraform) | Selected workspace | directory | — |
@@ -49,6 +51,7 @@ beachcomber ships 33 providers organised by category. Pick a category from the s
 | [`ssh`](./shell-environment.md#ssh) | Whether your ssh agent answers, and the keys it holds | global | `ssh-add` |
 | [`gpg`](./shell-environment.md#gpg) | Whether gpg-agent runs, and how many keys have a cached passphrase | global | `gpg-connect-agent` |
 | [`kerberos`](./shell-environment.md#kerberos) | Whether you hold a valid Kerberos ticket | global | `klist` |
+| [`github`](./opt-in.md#github) *(opt-in)* | Repository star count and 1d/7d/30d deltas | directory | network (`api.github.com`) |
 
 "Needs" is what must be installed for the namespace to have values. A tool the daemon runs (`git`, `mise`) must be on
 the daemon's `PATH`, which is the `PATH` of the shell that started it. A tool a template runs (`kubectl`, `talosctl`)

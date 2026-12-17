@@ -5,7 +5,7 @@ title: Command Tour
 
 # Command Tour
 
-A tour of the commands you will use day to day, each with a real run and its output. [Getting Started](../concepts/values-and-names.md)
+A tour of the commands you will use day to day, each with a real run and its output. [One tree of values](../concepts/values-and-names.md)
 covers your first query; this page goes further. Every flag is listed in the
 [CLI reference](../reference/cli-commands.md).
 
@@ -298,5 +298,5 @@ Daemon is not running.
 ## Next
 
 - [Built-in Providers](../providers/built-in-providers.md): every namespace and field that ships.
-- [The Tree](../concepts/values-and-names.md): namespaces, facets, and cached against computed values.
+- [One tree of values](../concepts/values-and-names.md): namespaces, facets, and cached against computed values.
 - [CLI reference](../reference/cli-commands.md): every command and flag.

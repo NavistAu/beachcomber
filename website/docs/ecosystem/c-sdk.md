@@ -1,5 +1,5 @@
 ---
-sidebar_position: 8
+sidebar_position: 9
 ---
 
 # C SDK
@@ -22,15 +22,15 @@ library and the C standard library.
 ### Debian/Ubuntu
 
 ```sh
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/libbeachcomber-dev_0.13.0_amd64.deb
-sudo dpkg -i libbeachcomber-dev_0.13.0_amd64.deb
+curl -L -o libbeachcomber-dev.deb https://github.com/NavistAu/beachcomber/releases/download/v0.13.0/libbeachcomber-dev_0.13.0_amd64.deb
+sudo dpkg -i libbeachcomber-dev.deb
 ```
 
 ### Fedora/RHEL
 
 ```sh
-curl -LO https://github.com/NavistAu/beachcomber/releases/latest/download/libbeachcomber-devel-0.13.0-1.x86_64.rpm
-sudo dnf install ./libbeachcomber-devel-0.13.0-1.x86_64.rpm
+curl -L -o libbeachcomber-devel.rpm https://github.com/NavistAu/beachcomber/releases/download/v0.13.0/libbeachcomber-devel-0.13.0-1.x86_64.rpm
+sudo dnf install ./libbeachcomber-devel.rpm
 ```
 
 ### Arch Linux (AUR)
@@ -155,7 +155,7 @@ so a binding can tell the cases apart without string matching:
 | Function | Description |
 |---|---|
 | `char *bc_put(BcClient *c, const char *key, const char *json_data, const char *ttl, const char *path, bool persist)` | Write a value into the cache as static data. `json_data` must parse as JSON; the JSON value `"null"` removes the node. `ttl` and `path` are nullable. `persist`: keep the put across a daemon restart, best effort. |
-| `char *bc_io(BcClient *c, const char *put_key, const char *get_key, const char *json_input, const char *cwd, const char *env_json, const char *options_json)` | `comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `options_json` takes `force`, `wait`, `ttl` and `persist`. Answers what `bc_get` answers. |
+| `char *bc_io(BcClient *c, const char *put_key, const char *get_key, const char *json_input, const char *cwd, const char *env_json, const char *options_json)` | Put `json_input` (a JSON object) at `put_key`, then read `get_key` on the same connection with the input bound as `input` in templates (the C ABI equivalent of `comb io`). Any `{field}` placeholder in either key is substituted from top-level string or number fields; a missing field returns a `parse_error` envelope without storing anything, while non-object input skips the put and proceeds with the read. `cwd` applies to both the put and the read; `options_json` accepts `force`, `wait`, `ttl`, and `persist`. Returns the same envelope shape as `bc_get`. |
 | `char *bc_refresh(BcClient *c, const char *key, const char *path)` | Re-execute the Sources `key` demands, each at the instance that answers for `path`. `path` is nullable. A key naming no Source (a static namespace, a facet, an unknown name, a field no Source owns) errors: `nothing to refresh: <key> has no sources`. |
 | `char *bc_status(BcClient *c)` | List all cache entries currently held by the daemon. |
 | `char *bc_introspect(BcClient *c, const char *subject, const char *options_json)` | Inspect a daemon subsystem. `options_json`'s only recognised key, `duration_secs`, is consulted by the `procs` subject only. |
@@ -202,7 +202,7 @@ internal mutex: a concurrent caller gets `kind: "busy"` rather than blocking.
 BcSession *s = bc_session_open(c);
 char *r = bc_session_set_context(s, "/path/to/repo");
 bc_string_free(r);
-r = bc_session_get(s, "git.branch", NULL, NULL, 0);   /* reads at the context path */
+r = bc_session_get(s, "git.branch", NULL, NULL, NULL);   /* reads at the context path */
 bc_string_free(r);
 bc_session_close(s);
 ```
@@ -244,8 +244,8 @@ bc_watch_free(w);
 
 ## Key format
 
-- `"git"` — full provider, `data.data` is an object with all fields
-- `"git.branch"` — single field, `data.data` is a scalar string
+- `"git"` — full provider, `data` is an object with all fields
+- `"git.branch"` — single field, `data` is a scalar string
 
 ## Wire protocol reference
 

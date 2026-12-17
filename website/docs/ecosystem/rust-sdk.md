@@ -1,5 +1,5 @@
 ---
-sidebar_position: 2
+sidebar_position: 3
 ---
 
 # Rust SDK (`libbeachcomber`)
@@ -7,13 +7,6 @@ sidebar_position: 2
 The `libbeachcomber` crate provides a typed, synchronous Rust API with no tokio dependency. Published on [crates.io](https://crates.io/crates/libbeachcomber).
 
 ## Installation
-
-```toml
-[dependencies]
-libbeachcomber = "0.8"
-```
-
-Or with cargo-add:
 
 ```sh
 cargo add libbeachcomber
@@ -101,7 +94,7 @@ Write a JSON value into the cache as static data. `ttl` and `path` are `Option<&
 
 #### `io::io(&mut session, text, put_key, get_key, put, &inputs)`
 
-`comb io` for one key: puts `text` (a JSON object) at `put_key`, then reads `get_key` on the session's connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is `IoError::Prepare` and stores nothing, and text that is not a JSON object stores nothing and the read goes on. `put` is `io::Put { ttl, persist, path }`, `inputs` the `resolve::Inputs` of a read; returns `Option<serde_json::Value>`, what `resolve::resolve` returns. This is what the C ABI's `bc_io` and every SDK's `io` call.
+Implements `comb io` for a single key: puts `text` (a JSON object) at `put_key`, then reads `get_key` on the session's connection with the input bound as `input` in templates. Any `{field}` placeholder in either key is substituted from the input's top-level string or number fields; a missing field returns `IoError::Prepare` without storing anything, while non-object input skips the put and proceeds with the read. `put` is `io::Put { ttl, persist, path }` and `inputs` is `resolve::Inputs`. Returns `Option<serde_json::Value>` (the same as `resolve::resolve`). This is the backing implementation for `bc_io` and every SDK's `io` method.
 
 #### `client.introspect(subject, duration_secs)`
 
@@ -109,7 +102,7 @@ Inspect a daemon subsystem. `subject` is an `IntrospectSubject` enum variant: `D
 
 #### `client.watch(key, path)`
 
-Subscribe to live cache updates. Returns a `WatchStream`; call `next_event()` in a loop and drop the stream when done. The first event is always the current cached value.
+Subscribe to raw daemon cache updates for a single key. Returns a `WatchStream`; call `next_event()` in a loop and drop the stream when done. The first event is always the current cached value, and each `WatchEvent` includes the cache entry's `age_ms`. (To watch a fully resolved value across templates and multiple keys — matching `comb watch` and the other SDKs, where events have no single `age_ms` — use `libbeachcomber::watch::ResolvedWatch`.)
 
 ```rust
 let mut stream = client.watch("git.branch", Some("/path/to/repo"))?;
@@ -154,7 +147,7 @@ let value = resolve("python.version", &inputs, &mut &client)?;
 // Option<serde_json::Value> — the same value `comb get python.version` prints here
 ```
 
-`resolve::eval(template_str, &inputs, &mut fetch)` renders a template that is stored nowhere, the same way `comb eval` does. The library reads no ambient state: every input is in `Inputs`. The `Fetch` is a `&Client` (one connection per node) or a `Session` (one connection for the whole resolution). A failure classifies with `kind()` — `CombError`, `ResolveError` and `WatchError` alike — into the slugs the C ABI's `error.kind` carries; a read or write that runs out the client's timeout is `CombError::Timeout` on every op, on a client and a session alike.
+`resolve::eval(template_str, &inputs, &mut fetch)` renders a template that is stored nowhere, the same way `comb eval` does. The library reads no ambient state: every input is in `Inputs`. The `Fetch` is a `&Client` (one connection per node) or a `Session` (one connection for the whole resolution). A failure classifies with `kind()` — `CombError`, `ResolveError` and `WatchError` alike — into the slugs the C ABI's `error.kind` carries; a read or write that exceeds the client's timeout is `CombError::Timeout` on every op, on a client and a session alike.
 
 ## Socket discovery
 

@@ -11,16 +11,18 @@ Each guide here solves one job, with a complete example you can paste in and ada
 
 ## Pick the guide for your value
 
-| I want to show… | Guide |
+| I want to… | Guide |
 |---|---|
-| text shaped, coloured or worked out with comb's own functions | [Template functions](./template-functions.md) |
-| the output of a command or script | [From a command](./from-a-command.md) |
-| something from a file, like a version in `package.json` | [From files](./from-files.md) |
-| something from a web API | [From an HTTP API](./from-an-http-api.md) |
-| something another program knows, like a deploy status | [Data you push](./data-you-push.md) |
-| a fixed value, or one built from other values | [Template namespaces](./template-namespaces.md) |
-| a built-in value, but checked more often, shown differently, or not at all | [Change a built-in provider](./change-a-shipped-provider.md) |
-| something only native code can get cheaply | [Shared-library plugins](./plugins.md) |
+| learn the everyday CLI commands (`get`, `status`, `watch`, `put`) | [Command Tour](./common-commands.md) |
+| shape, colour, or compute text with comb's own functions | [Template functions](./template-functions.md) |
+| show the output of a command or script | [From a command](./from-a-command.md) |
+| read something from a file, like a version in `package.json` | [From files](./from-files.md) |
+| fetch something from a web API | [From an HTTP API](./from-an-http-api.md) |
+| push data another program already knows, like a deploy status | [Data you push](./data-you-push.md) |
+| define a fixed value, or one composed from other values | [Template namespaces](./template-namespaces.md) |
+| retune, override, or disable a built-in provider | [Change a built-in provider](./change-a-shipped-provider.md) |
+| call native code cheaply inside the daemon | [Shared-library plugins](./plugins.md) |
+| squeeze latency out of shell prompts, TUIs, or custom Sources | [Tuning for speed](./tuning-for-speed.md) |
 
 ## The cheapest way first
 

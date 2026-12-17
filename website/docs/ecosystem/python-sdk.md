@@ -1,5 +1,5 @@
 ---
-sidebar_position: 3
+sidebar_position: 4
 ---
 
 # Python SDK
@@ -147,7 +147,7 @@ Write a value into the cache as static data. `data=None` clears the entry. `pers
 
 #### `client.io(put_key, get_key, input, cwd=None, env=None, force=False, wait=None, ttl=None, persist=False)`
 
-`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a dict or JSON text; `ttl` and `persist` are `put`'s, `force` and `wait` `get`'s. Returns what `get` returns. `session.io` is the same on the session's connection.
+Put `input` (a `dict` or JSON text) at `put_key`, then read `get_key` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Any `{field}` placeholder in either key is substituted from the input's top-level string or number fields; a missing field raises `ParseError` without storing anything, while non-object input skips the put and proceeds with the read. `cwd` applies to both the put and the read; `ttl` and `persist` behave as in `put`, and `force` and `wait` behave as in `get`. Returns the same value shape as `get`. `session.io` runs the same operation on the session's persistent connection.
 
 #### `client.introspect(subject, duration_secs=None)`
 
@@ -176,7 +176,7 @@ One `CombError` subclass per error kind of the [SDK API table](https://github.co
 | `IoError` | `io_error` | A read or write on the socket failed |
 | `ParseError` | `parse_error` | A request, a response or a template could not be read |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render |
-| `TimeoutError` | `timeout` | A read or write ran out `timeout_ms`, or `next_event` ran out its `timeout_ms` |
+| `TimeoutError` | `timeout` | A read or write exceeded `timeout_ms`, or `next_event` exceeded its `timeout_ms` |
 | `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library |
 | `BusyError` | `busy` | A session or watch is in use by another caller |
 | `PanicError` | `panic` | The library panicked |

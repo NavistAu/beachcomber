@@ -5,7 +5,7 @@ title: Progress Bars and Sparklines
 
 # Progress Bars and Sparklines
 
-beachcomber ships template primitives for terminal gauges (`_.bar()`, `ramp()`, `clamp()`) and rolling timeseries (`| persist()`, `_.history()`, `values`, `avg`, `delta`, `rate()`, `_.spark()`). You can build scanline-style dashboards, battery/quota meters, and sparkline trends directly in config templates and consume them from any CLI or SDK caller.
+beachcomber ships template primitives for terminal gauges (`_.bar()`, `ramp()`, `clamp()`) and rolling timeseries (`| persist()`, `_.history()`, `values`, `avg`, `delta`, `rate()`, `_.spark()`). You can build statusline and TUI dashboards, battery/quota meters, and sparkline trends directly in config templates and consume them from any CLI or SDK caller.
 
 All filter and function signatures below match the [Template Library](../reference/template-library.md).
 
@@ -45,7 +45,7 @@ Pass a list of `[fraction, colour]` pairs as `value` to stack multiple segments 
 
 Each segment `i` ends at `min(round((f0 + ... + fi) * track_width), track_width)`.
 
-### Dual-track scanlines with markers and right-aligned fills
+### Dual-track gauges with markers and right-aligned fills
 
 Tracks support `from_right` (fill grows from the right edge) and `marker` (a `0..1` fraction placing a 1-column indicator, defaulting to `'▏'`). You can also share common bar options via `**style`:
 
