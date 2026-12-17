@@ -2,6 +2,9 @@
 sidebar_position: 5
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Oh My Zsh
 
 ## Introduction
@@ -22,65 +25,96 @@ The cleanest approach — create a custom theme that uses beachcomber for all dy
 
 ```zsh
 # beachcomber.zsh-theme — oh-my-zsh theme backed by beachcomber
-# comb g returns plain text by default. g = get, no suffix needed.
 
-_bc_git_info() {
-    local branch=$(comb g git.branch . 2>/dev/null)
-    [[ -z "$branch" ]] && return
-    local dirty=$(comb g git.dirty . 2>/dev/null)
+_comb_git_info() {
+    local branch dirty
+    eval "$(comb g.s 'git.{branch, dirty}' 2>/dev/null)"
+    [[ -n $branch ]] || return
     local info="%F{blue}${branch}%f"
-    [[ "$dirty" == "true" ]] && info+="%F{red}*%f"
+    [[ $dirty == true ]] && info+="%F{red}*%f"
     echo " ${info}"
 }
 
-_bc_kube_info() {
-    local ctx=$(comb g kubecontext.context 2>/dev/null)
-    [[ -n "$ctx" ]] && echo " %F{cyan}☸ ${ctx}%f"
+_comb_kube_info() {
+    local ctx=$(comb g -S kubecontext.context 2>/dev/null) && echo " %F{cyan}☸ ${ctx}%f"
 }
 
-_bc_battery_info() {
-    local pct=$(comb g battery.percent 2>/dev/null)
-    [[ -n "$pct" ]] && echo " %F{green}${pct}%%%f"
+_comb_battery_info() {
+    local pct=$(comb g -S battery.percent 2>/dev/null) && echo " %F{green}${pct}%%%f"
 }
 
-PROMPT='%F{green}%~%f$(_bc_git_info) %# '
-RPROMPT='$(_bc_kube_info)$(_bc_battery_info)'
+PROMPT='%F{green}%~%f$(_comb_git_info) %# '
+RPROMPT='$(_comb_kube_info)$(_comb_battery_info)'
 ```
 
 3. Set the theme in `~/.zshrc`: `ZSH_THEME="beachcomber"`
 4. Reload: `source ~/.zshrc`
 
-## Option 2: Custom plugin
+*(To eliminate the ~4.4 ms process spawn per segment, source `${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh` and use `comb let` — see [Faster shell calls](./shell/fast-shell.md) and [Tuning for speed](../custom-providers/tuning-for-speed.md).)*
 
-If you want to keep your existing theme but add beachcomber-backed functions that other themes/plugins can call.
+## Option 2: Plugin (Oh My Zsh, Znap, Zinit, Antidote, Sheldon)
 
-1. Create `~/.oh-my-zsh/custom/plugins/beachcomber/beachcomber.plugin.zsh` with the following content:
+The repository ships [`beachcomber.plugin.zsh`](https://github.com/NavistAu/beachcomber/blob/main/beachcomber.plugin.zsh) at its root, so any zsh plugin manager can install it directly. Loading the plugin:
 
-```zsh
-# beachcomber oh-my-zsh plugin
-# Provides functions that themes and other plugins can call
+1. Sources `${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh` for zero-fork `comb` and `comb let` calls (falling back to `comb init zsh` if the cache file has not been written yet).
+2. Exposes shorthand helpers (`comb_git_branch`, `comb_git_dirty`, `comb_kube_context`, `comb_battery_percent`, `comb_network_ssid`, `comb_load`, `comb_gcloud_project`, `comb_aws_profile`) — and because step 1 loads the zero-fork `comb` wrapper, **any** other [built-in](../providers/built-in-providers.md) or [custom provider](../custom-providers/overview.md) key (e.g. `comb g terraform.workspace` or `comb let ctx g claude_code.context_pct`) is just as fast.
 
-bc_git_branch() { comb g git.branch . 2>/dev/null; }
-bc_git_dirty() { comb g git.dirty . 2>/dev/null; }
-bc_kube_context() { comb g kubecontext.context 2>/dev/null; }
-bc_battery_percent() { comb g battery.percent 2>/dev/null; }
-bc_network_ssid() { comb g network.ssid 2>/dev/null; }
-bc_load() { comb g load.one 2>/dev/null; }
-bc_gcloud_project() { comb g gcloud.project 2>/dev/null; }
-bc_aws_profile() { comb g aws.profile 2>/dev/null; }
+<Tabs groupId="zsh-plugin-manager">
+<TabItem value="omz" label="Oh My Zsh" default>
+
+```sh
+git clone https://github.com/NavistAu/beachcomber.git \
+  "${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}/plugins/beachcomber"
 ```
 
-2. Enable in `~/.zshrc`: `plugins=(... beachcomber)`
-3. Use the functions in your theme or prompt customization
+Then enable it in `~/.zshrc` (before `source $ZSH/oh-my-zsh.sh`):
+
+```zsh
+plugins=(... beachcomber)
+```
+
+</TabItem>
+<TabItem value="znap" label="Znap">
+
+```zsh
+# ~/.zshrc
+znap source NavistAu/beachcomber
+```
+
+</TabItem>
+<TabItem value="zinit" label="Zinit">
+
+```zsh
+# ~/.zshrc
+zinit light NavistAu/beachcomber
+```
+
+</TabItem>
+<TabItem value="antidote" label="Antidote">
+
+```text
+# ~/.zsh_plugins.txt
+NavistAu/beachcomber
+```
+
+</TabItem>
+<TabItem value="sheldon" label="Sheldon">
+
+```toml
+# ~/.config/sheldon/plugins.toml
+[plugins.beachcomber]
+github = "NavistAu/beachcomber"
+```
+
+</TabItem>
+</Tabs>
 
 ## Testing
 
 ```sh
 # Verify beachcomber is returning data
-comb g git.branch .
+comb g git.branch
 comb s
-
-# Open a new zsh session and check the prompt shows git info
 ```
 
 ## Troubleshooting

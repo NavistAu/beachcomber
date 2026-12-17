@@ -2,6 +2,9 @@
 sidebar_position: 10
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Neovim
 
 ## Introduction
@@ -10,16 +13,69 @@ Neovim statuslines re-evaluate on every redraw. Traditional approaches — runni
 
 The Lua SDK has two transports. Under LuaJIT — which neovim always ships — it uses `ffi` to call straight into the shared `libbeachcomber` C library (~0.3 ms per call), so no external dependencies are required inside neovim. Under PUC Lua 5.1–5.4, which has no `ffi`, it falls back to shelling out to the `comb` binary (~5 ms per call). `client:transport()` reports which one is active.
 
+## Install as a Neovim plugin (recommended)
+
+The repository ships a Neovim plugin entrypoint (`plugin/beachcomber.lua`) and the bundled `beachcomber.status` helper module backed by the LuaJIT FFI SDK (~0.3 ms per read, no LuaRocks required).
+
+<Tabs groupId="nvim-plugin-manager">
+<TabItem value="lazy" label="lazy.nvim" default>
+
+```lua
+{ "NavistAu/beachcomber" }
+```
+
+</TabItem>
+<TabItem value="mini" label="mini.deps">
+
+```lua
+MiniDeps.add("NavistAu/beachcomber")
+```
+
+</TabItem>
+<TabItem value="vimpack" label="vim.pack">
+
+```lua
+vim.pack.add({ "https://github.com/NavistAu/beachcomber" })
+```
+
+</TabItem>
+<TabItem value="packer" label="packer.nvim">
+
+```lua
+use("NavistAu/beachcomber")
+```
+
+</TabItem>
+<TabItem value="vimplug" label="vim-plug">
+
+```vim
+Plug 'NavistAu/beachcomber'
+```
+
+</TabItem>
+</Tabs>
+
+Once installed, `require("beachcomber.status")` exposes ready-to-use helpers (`git_branch`, `git_dirty`, `kube`, `battery`, `load`, `statusline`) **plus `component(key, opts)` for any built-in provider, custom provider, or `conf.d` template key** — all backed by one lazily connected FFI client:
+
+```lua
+local comb_status = require("beachcomber.status")
+
+-- Built-in statusline (one line):
+vim.o.statusline = '%!v:lua.require("beachcomber.status").statusline()'
+
+-- Any other built-in or custom provider key (returns a zero-arg function for lualine/heirline):
+local claude_ctx = comb_status.component("claude_code.context_pct", { prefix = "ctx ", suffix = "%" })
+local tf_ws      = comb_status.component("terraform.workspace", { prefix = "tf:" })
+local gh_stars   = comb_status.component("github.stars", { prefix = "★ " })
+```
+
+Pass `comb_status` helpers or `comb_status.component(...)` directly into [lualine.nvim](#lualinenvim) or [heirline.nvim](#heirlinenvim) below.
+
+*(Prefer LuaRocks instead of a Neovim plugin manager? Run `luarocks install libbeachcomber` — both `beachcomber` and `beachcomber.status` are included in the rock.)*
+
 ## Prerequisites
 
 - The beachcomber daemon must be running. Verify with `comb s` from a terminal.
-- The Lua SDK must be available in neovim's Lua path. Install via LuaRocks:
-
-```sh
-luarocks install libbeachcomber
-```
-
-Or place the SDK's `beachcomber.lua` (or `beachcomber/` directory) somewhere on `package.path` that neovim can find — for example, inside your Neovim config under `lua/`.
 
 ## Without the SDK
 
@@ -32,10 +88,10 @@ local M = {}
 
 local function comb_get(key, path)
     local cmd = path
-        and string.format('comb g %s %s', key, vim.fn.shellescape(path))
-        or  string.format('comb g %s', key)
+        and string.format('comb g -S %s %s', key, vim.fn.shellescape(path))
+        or  string.format('comb g -S %s', key)
     local result = vim.fn.system(cmd)
-    if vim.v.shell_error ~= 0 or result == '' then
+    if vim.v.shell_error ~= 0 then
         return ''
     end
     return vim.trim(result)
@@ -102,13 +158,13 @@ To use it with the built-in statusline, set `vim.o.statusline` to call your modu
 
 ```lua
 -- In init.lua or a status module
-local bc = require('beachcomber-status')
+local comb_status = require('beachcomber-status')
 
 local function build_statusline()
-    local branch = bc.git_branch()
-    local dirty = bc.git_dirty()
-    local kube = bc.kube()
-    local bat = bc.battery()
+    local branch = comb_status.git_branch()
+    local dirty = comb_status.git_dirty()
+    local kube = comb_status.kube()
+    local bat = comb_status.battery()
 
     local left = ''
     if branch ~= '' then
@@ -122,11 +178,9 @@ local function build_statusline()
     return left .. '%=' .. right
 end
 
-vim.o.statusline = '%!v:lua.require("beachcomber-status").statusline()'
-
 -- Expose the function at a module level so %! can reach it
-local bc = require('beachcomber-status')
-bc.statusline = build_statusline
+comb_status.statusline = build_statusline
+vim.o.statusline = '%!v:lua.require("beachcomber-status").statusline()'
 ```
 
 ## lualine.nvim
@@ -134,22 +188,22 @@ bc.statusline = build_statusline
 lualine accepts plain Lua functions as components. Any function that returns a string can be used directly. Pass the helper module functions as component values:
 
 ```lua
-local bc = require('beachcomber-status')
+local comb_status = require('beachcomber.status')
 
 require('lualine').setup({
     sections = {
         lualine_a = { 'mode' },
         lualine_b = {
-            { bc.git_branch, icon = '' },
-            { bc.git_dirty, color = { fg = '#ff6666' } },
+            { comb_status.git_branch, icon = '' },
+            { comb_status.git_dirty, color = { fg = '#ff6666' } },
         },
         lualine_c = { 'filename' },
         lualine_x = {
-            { bc.kube, icon = '☸', cond = function() return bc.kube() ~= '' end },
+            { comb_status.kube, icon = '☸', cond = function() return comb_status.kube() ~= '' end },
         },
         lualine_y = { 'filetype' },
         lualine_z = {
-            { bc.battery, icon = '', cond = function() return bc.battery() ~= '' end },
+            { comb_status.battery, icon = '', cond = function() return comb_status.battery() ~= '' end },
         },
     },
 })
@@ -164,23 +218,23 @@ The `cond` field suppresses a component entirely when its value is empty, which 
 heirline is lower-level than lualine. Components are Lua tables with `provider`, `condition`, and `hl` fields. The `provider` function returns the string to render; `condition` controls whether the component is included at all.
 
 ```lua
-local bc = require('beachcomber-status')
+local comb_status = require('beachcomber.status')
 
 local GitBranch = {
-    condition = function() return bc.git_branch() ~= '' end,
-    provider = function() return ' ' .. bc.git_branch() .. bc.git_dirty() .. ' ' end,
+    condition = function() return comb_status.git_branch() ~= '' end,
+    provider = function() return ' ' .. comb_status.git_branch() .. comb_status.git_dirty() .. ' ' end,
     hl = { fg = '#7aa2f7', bold = true },
 }
 
 local KubeContext = {
-    condition = function() return bc.kube() ~= '' end,
-    provider = function() return '☸ ' .. bc.kube() .. ' ' end,
+    condition = function() return comb_status.kube() ~= '' end,
+    provider = function() return '☸ ' .. comb_status.kube() .. ' ' end,
     hl = { fg = '#7dcfff' },
 }
 
 local Battery = {
-    condition = function() return bc.battery() ~= '' end,
-    provider = function() return ' ' .. bc.battery() .. ' ' end,
+    condition = function() return comb_status.battery() ~= '' end,
+    provider = function() return ' ' .. comb_status.battery() .. ' ' end,
     hl = { fg = '#9ece6a' },
 }
 
@@ -194,15 +248,15 @@ require('heirline').setup({
 })
 ```
 
-Note that `condition` and `provider` are both called on each redraw cycle. Calling `bc.git_branch()` twice per component (once in `condition`, once in `provider`) is fine — the SDK returns cached data from memory on the second call within the same redraw.
+Note that `condition` and `provider` are both called on each redraw cycle. Calling `comb_status.git_branch()` twice per component (once in `condition`, once in `provider`) is fine — the SDK returns cached data from memory on the second call within the same redraw.
 
 If you want to avoid the double call, cache the value locally inside a surrounding component table using heirline's `init` hook:
 
 ```lua
 local GitBranch = {
     init = function(self)
-        self.branch = bc.git_branch()
-        self.dirty = bc.git_dirty()
+        self.branch = comb_status.git_branch()
+        self.dirty = comb_status.git_dirty()
     end,
     condition = function(self) return self.branch ~= '' end,
     provider = function(self) return ' ' .. self.branch .. self.dirty .. ' ' end,
