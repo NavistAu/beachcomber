@@ -229,7 +229,55 @@ pre.prism-code {
 }
 
 .theme-doc-markdown table {
-  font-size: 0.95em;
+  width: 100%;
+  display: table;
+  border-collapse: collapse;
+  border: 1px solid var(--ifm-color-emphasis-200);
+  border-radius: 6px;
+  font-size: 0.94rem;
+}
+
+.theme-doc-markdown table thead tr {
+  background-color: var(--ifm-background-surface-color);
+  border-bottom: 2px solid var(--ifm-color-emphasis-300);
+}
+
+.theme-doc-markdown table th {
+  font-family: var(--ifm-heading-font-family);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ifm-font-color-secondary);
+  padding: 0.5rem 0.75rem;
+  border: none;
+  text-align: left;
+}
+
+.theme-doc-markdown table tbody tr {
+  border-bottom: 1px solid var(--ifm-color-emphasis-200);
+}
+
+.theme-doc-markdown table tbody tr:nth-of-type(odd) {
+  background-color: rgba(44, 36, 22, 0.035);
+}
+
+.theme-doc-markdown table tbody tr:nth-of-type(even) {
+  background-color: transparent;
+}
+
+[data-theme='dark'] .theme-doc-markdown table tbody tr:nth-of-type(odd) {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+[data-theme='dark'] .theme-doc-markdown table tbody tr:nth-of-type(even) {
+  background-color: transparent;
+}
+
+.theme-doc-markdown table td {
+  border: none;
+  padding: 0.5rem 0.75rem;
+  vertical-align: top;
 }
 
 .menu {
