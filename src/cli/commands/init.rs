@@ -409,6 +409,11 @@ _comb_call() {
   _comb_code=${__comb_f[1]} _comb_out=${__comb_f[2]} _comb_err=${__comb_f[3]}
 }
 comb() {
+  if [[ ${1-} == let && $# -ge 3 ]]; then
+    shift
+    comb_into "$@"
+    return
+  fi
   if _comb_call - "$@"; then
     printf '%s' "$_comb_out"
     printf '%s' "$_comb_err" >&2
@@ -416,8 +421,9 @@ comb() {
   fi
   command comb "$@"
 }
-# `comb_into VAR ARGS…` is `VAR=$(comb ARGS…)` without the subshell: the
-# same value (trailing newlines dropped), stderr and status.
+# `comb let VAR ARGS…` (and its alias `comb_into VAR ARGS…`) is
+# `VAR=$(comb ARGS…)` without the subshell: the same value (trailing newlines
+# dropped), stderr and status.
 comb_into() {
   local __comb_v=$1 __comb_o
   shift
@@ -589,6 +595,11 @@ _comb_call() {
   _comb_code=$__comb_f[2] _comb_out=$__comb_f[3] _comb_err=$__comb_f[4]
 }
 comb() {
+  if [[ ${1-} == let && $# -ge 3 ]]; then
+    shift
+    comb_into "$@"
+    return
+  fi
   if _comb_call - "$@"; then
     printf '%s' "$_comb_out"
     printf '%s' "$_comb_err" >&2
@@ -596,8 +607,9 @@ comb() {
   fi
   command comb "$@"
 }
-# `comb_into VAR ARGS…` is `VAR=$(comb ARGS…)` without the subshell: the
-# same value (trailing newlines dropped), stderr and status.
+# `comb let VAR ARGS…` (and its alias `comb_into VAR ARGS…`) is
+# `VAR=$(comb ARGS…)` without the subshell: the same value (trailing newlines
+# dropped), stderr and status.
 comb_into() {
   local __comb_v=$1 __comb_o
   shift

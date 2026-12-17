@@ -463,6 +463,12 @@ enum Commands {
         #[arg(value_name = "PATH")]
         path: PathBuf,
     },
+    /// Assign a query result to a shell variable without a subshell (requires the shell wrapper)
+    Let {
+        /// Target variable name followed by the comb command (e.g. `comb let branch g git.branch`)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        _args: Vec<String>,
+    },
     /// Stop the running daemon (it will socket-activate on the next query)
     #[command(visible_alias = "k")]
     Kill {
@@ -944,6 +950,13 @@ fn run(cli: Cli) -> Outcome {
             list,
             no_trunc,
         } => beachcomber::cli::commands::trust::run_trust(path, list, no_trunc, load(), style),
+        Commands::Let { .. } => {
+            beachcomber::cli::report::error(
+                "let",
+                "requires the shell wrapper — source \"${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh\" (or init.bash)",
+            );
+            Outcome::Error
+        }
         Commands::Untrust { path } => beachcomber::cli::commands::trust::run_untrust(&path),
         Commands::Migrate { .. } => unreachable!("run before the config is loaded"),
     }
