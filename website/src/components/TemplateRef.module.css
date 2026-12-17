@@ -1,32 +1,14 @@
 .tableWrap {
   overflow-x: auto;
-  margin: 0.75rem 0 1.5rem;
+  margin-bottom: var(--ifm-spacing-vertical);
 }
 
+/* Inherits Infima's native doc table typography, borders, and stripe tokens */
 .refTable {
   width: 100%;
   display: table;
   border-collapse: collapse;
-  border: 1px solid var(--ifm-color-emphasis-200);
-  border-radius: 6px;
-  font-size: 0.94rem;
   margin: 0;
-}
-
-.refTable thead tr {
-  background-color: var(--ifm-background-surface-color);
-  border-bottom: 2px solid var(--ifm-color-emphasis-300);
-}
-
-.refTable th {
-  font-family: var(--ifm-heading-font-family);
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--ifm-font-color-secondary);
-  padding: 0.5rem 0.75rem;
-  border: none;
 }
 
 .sigHeader {
@@ -39,50 +21,40 @@
   white-space: nowrap;
 }
 
-/* Each Item is its own tbody so odd/even striping covers both signature + description */
+/* Group each 2-row item in its own tbody so Infima's stripe applies per item */
 .itemGroup {
-  border-bottom: 1px solid var(--ifm-color-emphasis-200);
+  border-bottom: var(--ifm-table-border-width) solid var(--ifm-table-border-color);
 }
 
 .refTable tbody:nth-of-type(odd) tr {
-  background-color: rgba(44, 36, 22, 0.035);
+  background-color: var(--ifm-table-stripe-background);
 }
 
 .refTable tbody:nth-of-type(even) tr {
-  background-color: transparent;
-}
-
-[data-theme='dark'] .refTable tbody:nth-of-type(odd) tr {
-  background-color: rgba(255, 255, 255, 0.03);
-}
-
-[data-theme='dark'] .refTable tbody:nth-of-type(even) tr {
-  background-color: transparent;
+  background-color: var(--ifm-table-background);
 }
 
 .sigRow td,
 .descRow td {
-  border: none;
+  border-top: none;
+  border-bottom: none;
 }
 
 .sigCell {
-  padding: 0.55rem 0.75rem 0.15rem;
+  padding-bottom: 0.2rem;
   vertical-align: middle;
 }
 
 .sigCell code {
-  font-size: 0.88em;
   font-weight: 600;
   background: transparent;
   padding: 0;
-  border: none;
-  color: var(--ifm-font-color-base);
 }
 
 .availCell {
   text-align: center;
   vertical-align: middle;
-  padding: 0.55rem 0.5rem 0.15rem;
+  padding-bottom: 0.2rem;
   white-space: nowrap;
 }
 
@@ -98,17 +70,17 @@
 .note {
   display: inline-block;
   font-family: var(--ifm-font-family-monospace);
-  font-size: 0.74rem;
-  padding: 0.05rem 0.35rem;
+  font-size: 0.78em;
+  padding: 0.05em 0.35em;
   border-radius: 4px;
   background-color: var(--ifm-code-background);
   color: var(--ifm-font-color-secondary);
 }
 
 .descCell {
-  padding: 0.1rem 0.9rem 0.65rem 1.75rem;
+  padding-top: 0.1rem;
+  padding-left: 1.75rem;
   color: var(--ifm-font-color-secondary);
-  line-height: 1.55;
 }
 
 .descCell p {
@@ -123,81 +95,39 @@
   margin-bottom: 0;
 }
 
-/* Nested / companion sub-table (e.g. _.bar track keys) matching refTable styling */
+/* Nested sub-table (e.g. _.bar track keys) using the same native Infima table tokens */
 .subTableWrap {
   overflow-x: auto;
-  margin: 0.75rem 0 0.5rem;
+  margin: 0.75rem 0 0.25rem;
 }
 
 .subTable {
   width: 100%;
   display: table;
   border-collapse: collapse;
-  border: 1px solid var(--ifm-color-emphasis-200);
-  border-radius: 6px;
-  font-size: 0.88rem;
   margin: 0;
 }
 
-.subTable thead tr {
-  background-color: var(--ifm-background-surface-color);
-  border-bottom: 2px solid var(--ifm-color-emphasis-300);
-}
-
-.subTable th {
-  font-family: var(--ifm-heading-font-family);
-  font-size: 0.74rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--ifm-font-color-secondary);
-  padding: 0.45rem 0.65rem;
-  border: none;
-  text-align: left;
-}
-
 .subKeyHeader {
+  text-align: left;
   width: 9rem;
   white-space: nowrap;
 }
 
+.subDescHeader {
+  text-align: left;
+}
+
 .subDefHeader {
+  text-align: left;
   width: 10rem;
   white-space: nowrap;
-}
-
-.subTable tbody tr {
-  border-bottom: 1px solid var(--ifm-color-emphasis-200);
-}
-
-.subTable tbody tr:nth-of-type(odd) {
-  background-color: rgba(44, 36, 22, 0.035);
-}
-
-.subTable tbody tr:nth-of-type(even) {
-  background-color: transparent;
-}
-
-[data-theme='dark'] .subTable tbody tr:nth-of-type(odd) {
-  background-color: rgba(255, 255, 255, 0.03);
-}
-
-[data-theme='dark'] .subTable tbody tr:nth-of-type(even) {
-  background-color: transparent;
-}
-
-.subTable td {
-  border: none;
-  padding: 0.45rem 0.65rem;
-  vertical-align: top;
 }
 
 .subKey code {
   font-weight: 600;
   background: transparent;
   padding: 0;
-  border: none;
-  color: var(--ifm-font-color-base);
 }
 
 .subDesc {
@@ -205,6 +135,5 @@
 }
 
 .subDef code {
-  font-size: 0.84em;
   color: var(--ifm-font-color-secondary);
 }
