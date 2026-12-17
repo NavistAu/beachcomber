@@ -88,6 +88,7 @@ fn status_after_help() -> String {
 struct Cli {
     /// A read that finds nothing exits 1 rather than 0 (`get`, `eval`)
     #[arg(
+        short = 'S',
         long,
         global = true,
         env = "BEACHCOMBER_STRICT",
@@ -97,7 +98,7 @@ struct Cli {
     strict: bool,
     /// Colour: auto (a terminal, unless NO_COLOR is set), always or never.
     /// Wins over NO_COLOR, for comb's own output and the template filters alike
-    #[arg(long, global = true, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
+    #[arg(short = 'c', long, global = true, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
     color: ColorChoice,
     /// Render templates with `_.exec()` off: a template that calls it fails,
     /// naming why, and nothing is spawned
@@ -166,14 +167,17 @@ enum Commands {
         /// Synchronously validate input files, walked root directories, and tree-watch barriers before answering (default serves warm cache directly from memory)
         #[arg(long)]
         fresh: bool,
+        /// Shorthand: `-F` = `--fresh`, `-FF` = `--force`
+        #[arg(short = 'F', action = clap::ArgAction::Count)]
+        freshness: u8,
         /// How long to wait for a run the read needs before answering what is stored: a duration
         /// (`0` answers at once) or `forever`. Without it, a stored record waits its Source's
         /// budget, and a cold read or --force waits for the run
-        #[arg(long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
+        #[arg(short = 'w', long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
         wait: Option<beachcomber::protocol::Wait>,
         /// Read stdin as a JSON object, put it at PUT_KEY, then read: `comb io PUT_KEY KEY`
         /// spelled as a get. Global unless --path names a directory
-        #[arg(long, value_name = "PUT_KEY")]
+        #[arg(short = 'I', long, value_name = "PUT_KEY")]
         stdin: Option<String>,
         #[command(flatten)]
         opts: PutOpts,
@@ -201,8 +205,11 @@ enum Commands {
         /// Synchronously validate input files, walked root directories, and tree-watch barriers, as `comb get --fresh`
         #[arg(long)]
         fresh: bool,
+        /// Shorthand: `-F` = `--fresh`, `-FF` = `--force`
+        #[arg(short = 'F', action = clap::ArgAction::Count)]
+        freshness: u8,
         /// How long to wait for a run the read needs, as `comb get --wait`
-        #[arg(long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
+        #[arg(short = 'w', long, value_name = "DURATION|forever", value_parser = str::parse::<beachcomber::protocol::Wait>)]
         wait: Option<beachcomber::protocol::Wait>,
         #[command(flatten)]
         opts: PutOpts,
@@ -212,19 +219,22 @@ enum Commands {
     Status {
         #[arg(long, short = 'f', default_value = "human", value_parser = status_format, help = STATUS.help())]
         format: Format,
-        /// Filter rows: KEY=VALUE or KEY!=VALUE, repeatable, all must match. Keys: provider (base
+        /// Include rows matching KEY=VALUE (or KEY!=VALUE), repeatable, all must match. Keys: provider (base
         /// name), facet, path, field, source, value, shadowed, lifecycle;
         /// `*` globs, and `-` means none for facet, path and value. Without a
         /// filter on that key, facet=-, value!=- and shadowed=false apply: facet rows, absent values
         /// and records a read here does not take are hidden.
-        #[arg(long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
-        filter: Vec<String>,
+        #[arg(short = 'i', long, visible_alias = "filter", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        include: Vec<String>,
+        /// Exclude rows matching KEY=VALUE (shorthand for `--include KEY!=VALUE`), repeatable
+        #[arg(short = 'e', long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        exclude: Vec<String>,
         /// Show every row: drop the default facet=-, value!=- and shadowed=false filters
         #[arg(long, short = 'a')]
         all: bool,
         /// Sort by column: default (provider, then its facets, field, path), provider, path, field,
         /// value, age, lifecycle, poll_interval
-        #[arg(long, default_value = "default")]
+        #[arg(short = 's', long, default_value = "default")]
         sort: String,
         /// Disable value truncation
         #[arg(long)]
@@ -234,12 +244,12 @@ enum Commands {
         max_width: Option<String>,
         /// Object destructuring depth: 0 unlimited, 1 top-level fields only, 2 one level down.
         /// Default: 2 for human/table, 1 for json/tsv/csv/sh; 0 with --tree.
-        #[arg(long)]
+        #[arg(short = 'd', long)]
         depth: Option<usize>,
         /// Under each value, the layers a read from here consults — templates, then put,
         /// config and Source records, nearest directory first — the one that answered drawn
         /// plainly and the rest dimmed. human, table and json only.
-        #[arg(long)]
+        #[arg(short = 'r', long)]
         tree: bool,
     },
     /// Show everything visible for a directory (shorthand for `comb status --tree` scoped to PATH)
@@ -248,9 +258,12 @@ enum Commands {
         path: Option<String>,
         #[arg(long, short = 'f', default_value = "human", value_parser = status_format, help = STATUS.help())]
         format: Format,
-        /// Additional `comb status --filter` predicates
-        #[arg(long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
-        filter: Vec<String>,
+        /// Include rows matching KEY=VALUE (same as `comb status --include`)
+        #[arg(short = 'i', long, visible_alias = "filter", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        include: Vec<String>,
+        /// Exclude rows matching KEY=VALUE (same as `comb status --exclude`)
+        #[arg(short = 'e', long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        exclude: Vec<String>,
         /// Show every row (drop the default facet=-, value!=- and shadowed=false filters)
         #[arg(long, short = 'a')]
         all: bool,
@@ -270,7 +283,7 @@ enum Commands {
         )]
         at: Option<String>,
         /// Expire the node: current for this long (e.g., "30s", "5m"), then kept as long again, then removed
-        #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
+        #[arg(short = 't', long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
         ttl: Option<std::time::Duration>,
         #[command(flatten)]
         path: PathArgs,
@@ -289,10 +302,10 @@ enum Commands {
         )]
         at: Option<String>,
         /// Expire the persisted node after this duration (e.g., "30m", "24h")
-        #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
+        #[arg(short = 't', long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
         ttl: Option<std::time::Duration>,
         /// Target a named persist store (e.g., "history") instead of the default store
-        #[arg(long, value_name = "NAME")]
+        #[arg(short = 'P', long, value_name = "NAME")]
         store: Option<String>,
         #[command(flatten)]
         path: PathArgs,
@@ -309,7 +322,7 @@ enum Commands {
         )]
         at: Option<String>,
         /// Target a named persist store (e.g., "history") when removing persisted data
-        #[arg(long, value_name = "NAME")]
+        #[arg(short = 'P', long, value_name = "NAME")]
         store: Option<String>,
         #[command(flatten)]
         path: PathArgs,
@@ -326,8 +339,8 @@ enum Commands {
         )]
         at: Option<String>,
         /// Maximum number of samples to return (default: 50)
-        #[arg(long, value_name = "N")]
-        limit: Option<u64>,
+        #[arg(short = 'm', long, visible_alias = "limit", value_name = "N")]
+        max: Option<u64>,
         /// Only include samples at or after this bound: a duration relative to now (e.g., "1h", "7d"), ISO-8601 timestamp, or Unix epoch s/ms
         #[arg(long, value_name = "DURATION")]
         since: Option<String>,
@@ -335,10 +348,10 @@ enum Commands {
         #[arg(long, value_name = "DURATION")]
         until: Option<String>,
         /// Query a specific named persist store (e.g., "history")
-        #[arg(long, value_name = "NAME")]
+        #[arg(short = 'P', long, value_name = "NAME")]
         store: Option<String>,
         /// Filter by layer (e.g., "comb:source", "comb:persist", "eval:memo")
-        #[arg(long, value_name = "LAYER")]
+        #[arg(short = 'l', long, value_name = "LAYER")]
         layer: Option<String>,
         #[command(flatten)]
         path: PathArgs,
@@ -394,7 +407,7 @@ enum Commands {
         #[arg(short, long, default_value = "text", value_parser = eval_format, help = EVAL.help())]
         format: Format,
         /// Synchronously validate input files, walked root directories, and tree-watch barriers, as `comb get --fresh`
-        #[arg(long)]
+        #[arg(short = 'F', long)]
         fresh: bool,
     },
     /// Detect installed tools and show integration snippets; with a shell,
@@ -435,7 +448,7 @@ enum Commands {
         #[arg(value_name = "FILE")]
         files: Vec<PathBuf>,
         /// Print the diffs and write nothing
-        #[arg(long)]
+        #[arg(short = 'n', long)]
         dry_run: bool,
     },
     /// Review a project file (.comb.toml) or a plugin library and approve it by its content.
@@ -443,11 +456,11 @@ enum Commands {
     /// plugin does not load. Asks on a terminal; refuses without one
     Trust {
         /// The file to review
-        #[arg(value_name = "PATH", required_unless_present = "list")]
+        #[arg(value_name = "PATH", required_unless_present = "all")]
         path: Option<PathBuf>,
         /// List every approval and whether it still holds
-        #[arg(long, conflicts_with = "path")]
-        list: bool,
+        #[arg(short = 'a', long, visible_alias = "list", conflicts_with = "path")]
+        all: bool,
         /// Show a plugin's sha256 whole
         #[arg(long)]
         no_trunc: bool,
@@ -469,6 +482,7 @@ enum Commands {
     Kill {
         /// How long to wait for the daemon to exit, e.g. `5s` or `500ms`
         #[arg(
+            short = 'W',
             long,
             value_name = "DURATION",
             default_value = "5s",
@@ -528,10 +542,10 @@ fn trailing_dir(arg: &str) -> Result<String, String> {
 #[derive(clap::Args, Clone)]
 struct PutOpts {
     /// Expire the node: current for this long (e.g., "30s", "5m"), then kept as long again, then removed; reads do not renew it, the next put does. Whole seconds, at least 1s; not with null data
-    #[arg(long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
+    #[arg(short = 't', long, value_name = "DURATION", value_parser = beachcomber::config::duration_arg)]
     ttl: Option<std::time::Duration>,
     /// Keep the put across a daemon restart, best effort: in the cache directory, which may be cleared
-    #[arg(long)]
+    #[arg(short = 'P', long)]
     persist: bool,
 }
 
@@ -541,7 +555,7 @@ struct PathArgs {
     #[arg(short = 'p', long, value_name = "PATH")]
     path: Option<String>,
     /// Address the global entry ($HOME) instead of a directory
-    #[arg(long, conflicts_with = "path")]
+    #[arg(short = 'g', long, conflicts_with = "path")]
     global: bool,
 }
 
@@ -693,24 +707,29 @@ fn run(cli: Cli) -> Outcome {
             format,
             force,
             fresh,
+            freshness,
             wait,
             stdin,
             opts,
-        } => read(
-            &daemon(),
-            stdin.as_deref(),
-            opts,
-            keys,
-            path,
-            format,
-            force,
-            fresh,
-            wait,
-            style,
-            cli_verbose,
-            cli_color,
-            cli_ascii,
-        ),
+        } => {
+            let force = force || freshness >= 2;
+            let fresh = fresh || freshness == 1;
+            read(
+                &daemon(),
+                stdin.as_deref(),
+                opts,
+                keys,
+                path,
+                format,
+                force,
+                fresh,
+                wait,
+                style,
+                cli_verbose,
+                cli_color,
+                cli_ascii,
+            )
+        }
         Commands::Io {
             put_key,
             key,
@@ -718,48 +737,58 @@ fn run(cli: Cli) -> Outcome {
             format,
             force,
             fresh,
+            freshness,
             wait,
             opts,
-        } => read(
-            &daemon(),
-            Some(&put_key),
-            opts,
-            vec![key],
-            path,
-            format,
-            force,
-            fresh,
-            wait,
-            style,
-            cli_verbose,
-            cli_color,
-            cli_ascii,
-        ),
+        } => {
+            let force = force || freshness >= 2;
+            let fresh = fresh || freshness == 1;
+            read(
+                &daemon(),
+                Some(&put_key),
+                opts,
+                vec![key],
+                path,
+                format,
+                force,
+                fresh,
+                wait,
+                style,
+                cli_verbose,
+                cli_color,
+                cli_ascii,
+            )
+        }
         Commands::Status {
             format,
-            filter,
+            include,
+            exclude,
             all,
             sort,
             no_trunc,
             max_width,
             depth,
             tree,
-        } => beachcomber::cli::commands::status::run_status(
-            &daemon(),
-            &format,
-            &filter,
-            all,
-            &sort,
-            no_trunc,
-            max_width.as_deref(),
-            style,
-            depth,
-            tree,
-        ),
+        } => {
+            let filters = merge_include_exclude(include, exclude);
+            beachcomber::cli::commands::status::run_status(
+                &daemon(),
+                &format,
+                &filters,
+                all,
+                &sort,
+                no_trunc,
+                max_width.as_deref(),
+                style,
+                depth,
+                tree,
+            )
+        }
         Commands::Inspect {
             path,
             format,
-            filter,
+            include,
+            exclude,
             all,
         } => {
             let resolved = match path {
@@ -769,11 +798,12 @@ fn run(cli: Cli) -> Outcome {
                 },
                 None => None,
             };
+            let filters = merge_include_exclude(include, exclude);
             beachcomber::cli::commands::status::run_inspect(
                 &daemon(),
                 resolved.as_deref(),
                 &format,
-                &filter,
+                &filters,
                 all,
                 style,
             )
@@ -836,7 +866,7 @@ fn run(cli: Cli) -> Outcome {
         Commands::History {
             key,
             at,
-            limit,
+            max,
             since,
             until,
             store,
@@ -855,7 +885,7 @@ fn run(cli: Cli) -> Outcome {
                     path: effective_path.as_deref(),
                     layer: layer.as_deref(),
                     store: store.as_deref(),
-                    limit,
+                    limit: max,
                     since: since.as_deref(),
                     until: until.as_deref(),
                     format: &format,
@@ -936,9 +966,9 @@ fn run(cli: Cli) -> Outcome {
         Commands::Kill { timeout } => run_kill(&daemon().socket.0, timeout),
         Commands::Trust {
             path,
-            list,
+            all,
             no_trunc,
-        } => beachcomber::cli::commands::trust::run_trust(path, list, no_trunc, load(), style),
+        } => beachcomber::cli::commands::trust::run_trust(path, all, no_trunc, load(), style),
         Commands::Let { .. } => {
             beachcomber::cli::report::error(
                 "let",
@@ -949,6 +979,25 @@ fn run(cli: Cli) -> Outcome {
         Commands::Untrust { path } => beachcomber::cli::commands::trust::run_untrust(&path),
         Commands::Migrate { .. } => unreachable!("run before the config is loaded"),
     }
+}
+
+/// Combine `--include` predicates with negated `--exclude` predicates.
+///
+/// `--exclude key=value` becomes `key!=value` (and `key!=value` flips to `key=value`),
+/// so both flow through the same `apply_filters` and `provider_could_pass` logic.
+fn merge_include_exclude(mut include: Vec<String>, exclude: Vec<String>) -> Vec<String> {
+    for expr in exclude {
+        if let Some(eq) = expr.find('=') {
+            if let Some(key) = expr[..eq].strip_suffix('!') {
+                include.push(format!("{key}={}", &expr[eq + 1..]));
+            } else {
+                include.push(format!("{}!={}", &expr[..eq], &expr[eq + 1..]));
+            }
+        } else {
+            include.push(expr);
+        }
+    }
+    include
 }
 
 /// `comb get` and `comb io`: the path rules both share, then the read.
@@ -1009,4 +1058,116 @@ fn read(
         )
         .color,
     )
+}
+
+#[cfg(test)]
+mod cli_flag_tests {
+    use super::{Cli, Commands, merge_include_exclude};
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn clap_command_tree_has_no_flag_collisions() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn short_flags_parse_across_subcommands() {
+        let cli = Cli::try_parse_from([
+            "comb",
+            "-S",
+            "-c",
+            "never",
+            "g",
+            "-g",
+            "-FF",
+            "-w",
+            "0",
+            "git.branch",
+        ])
+        .unwrap();
+        assert!(cli.strict);
+        match cli.command {
+            Commands::Get {
+                path, freshness, ..
+            } => {
+                assert!(path.global);
+                assert_eq!(freshness, 2);
+            }
+            _ => panic!("expected Get"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "comb",
+            "s",
+            "-i",
+            "provider=git",
+            "-e",
+            "lifecycle=static",
+            "-s",
+            "age",
+            "-r",
+            "-d",
+            "2",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Status {
+                include,
+                exclude,
+                sort,
+                tree,
+                depth,
+                ..
+            } => {
+                assert_eq!(include, vec!["provider=git"]);
+                assert_eq!(exclude, vec!["lifecycle=static"]);
+                assert_eq!(sort, "age");
+                assert!(tree);
+                assert_eq!(depth, Some(2));
+            }
+            _ => panic!("expected Status"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "comb",
+            "history",
+            "battery.percent",
+            "-m",
+            "10",
+            "-P",
+            "history",
+            "-l",
+            "comb:source",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::History {
+                max, store, layer, ..
+            } => {
+                assert_eq!(max, Some(10));
+                assert_eq!(store.as_deref(), Some("history"));
+                assert_eq!(layer.as_deref(), Some("comb:source"));
+            }
+            _ => panic!("expected History"),
+        }
+
+        let cli = Cli::try_parse_from(["comb", "trust", "-a"]).unwrap();
+        assert!(matches!(cli.command, Commands::Trust { all: true, .. }));
+        let cli = Cli::try_parse_from(["comb", "migrate", "-n"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Migrate { dry_run: true, .. }
+        ));
+        let cli = Cli::try_parse_from(["comb", "kill", "-W", "2s"]).unwrap();
+        assert!(matches!(cli.command, Commands::Kill { .. }));
+    }
+
+    #[test]
+    fn exclude_negates_predicates_cleanly() {
+        let merged = merge_include_exclude(
+            vec!["provider=git".into()],
+            vec!["lifecycle=static".into(), "value!=-".into()],
+        );
+        assert_eq!(merged, vec!["provider=git", "lifecycle!=static", "value=-"]);
+    }
 }
