@@ -24,9 +24,12 @@ While a value is actively queried, the daemon keeps it fresh in one of two ways:
 
 ### 3. Evicted when nobody queries it
 
-A value only stays warm while someone is querying it. When queries stop for a polled Source, the daemon backs off exponentially: `battery`'s 30-second timer becomes 1 minute, then 2 minutes, 4 minutes, and 8 minutes. After four backoff steps with no queries, the entry is evicted from memory, and the next query starts its life again at stage 1.
+A polled Source only stays at full speed while someone is querying it. When queries stop, it goes through two phases:
 
-This is why comb can serve every project you have ever opened without background work piling up: only what is actively queried stays warm.
+1. **Unread grace window** — the Source keeps polling on its normal timer for a set number of unread runs (`battery` allows 4 unread runs at 30 seconds, or 2 minutes).
+2. **Exponential decay** — once the grace window passes with no queries, the interval doubles on each step: 1 minute, then 2 minutes, 4 minutes, and 8 minutes. After four decay steps with no queries, the entry is evicted from memory, and the next query starts its life again at stage 1.
+
+A query at any point resets the Source back to its normal timer immediately. This is why comb can serve every project you have ever opened without background work piling up: only what is actively queried stays warm.
 
 ## Watching the lifecycle with `comb status`
 
