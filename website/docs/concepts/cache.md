@@ -133,6 +133,14 @@ $ STAGE=dev REGION=au comb get time.per_place
 06:20:47
 ```
 
+### Surviving daemon restarts: `persist()`
+
+By default, a memo lives in daemon memory (`:eval:memo`) and clears when the daemon restarts. Add `| persist()` alongside `cache()` to also store the memo in SQLite (`:eval:memo:persist`) so it survives restarts:
+
+```toml
+template.durable = "{{ 'date +%T' | ttl('1h') | persist() | cache() | exec() | trim }}"
+```
+
 ## Putting all three together
 
 A simplified version of the built-in `kubecontext.context` combines `watch()`, `ttl()`, and `cache(env.KUBECONFIG)`:
