@@ -97,7 +97,7 @@ Approvals are bound to the exact SHA-256 hash of the file and every file it incl
 
 Approvals are stored in `${XDG_STATE_HOME:-~/.local/state}/beachcomber/trust.json`, readable only by your user, alongside an append-only audit log.
 
-## Native plugin libraries
+## Native plugin libraries \{#plugin-libraries\}
 
 A native plugin (`.so` or `.dylib`) runs inside the daemon process as your user. Because of that, a plugin only loads after you explicitly trust its exact binary — even if it lives in your own `plugins/` directory. Rebuilding or updating a library changes its hash and requires re-approval.
 

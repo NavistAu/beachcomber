@@ -145,7 +145,7 @@ $ comb status --filter provider=clock
   slow   timed out after 1s    -    0s  ⚠ #05
 ```
 
-### Backing off on errors: `failback()`
+### Backing off on errors: `failback()` \{#when-a-run-fails-failback\}
 
 When a Source fails — either because a command exits non-zero or because it hits `timeout()` — the daemon keeps the last good value and retries on the next tick. `failback(wait, count)` backs off exponentially after `count` consecutive failures:
 
