@@ -11,7 +11,29 @@ const section = (label: string, dirName: string) => ({
 const sidebars: SidebarsConfig = {
   docsSidebar: [
     section('Getting Started', 'getting-started'),
-    section('How comb works', 'concepts'),
+    {
+      type: 'category',
+      label: 'How comb works',
+      items: [
+        'concepts/one-tree-of-values',
+        'concepts/cascade',
+        'concepts/flow',
+        'concepts/a-values-life',
+        'concepts/templates',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Configuring comb',
+      items: [
+        'concepts/configuration',
+        'concepts/trust',
+        'concepts/your-own-provider',
+        'concepts/keeping-a-source-current',
+        'concepts/cache',
+        'concepts/facets',
+      ],
+    },
     section('Built-in Providers', 'providers'),
     section('Guides', 'custom-providers'),
     section('Integrations', 'integrations'),

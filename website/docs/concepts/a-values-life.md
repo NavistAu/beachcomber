@@ -1,5 +1,5 @@
 ---
-sidebar_position: 7
+sidebar_position: 4
 title: A value's life
 ---
 
@@ -52,4 +52,4 @@ $ comb status
 Client templates that run expensive work can also cache their product as a memo — covered in [Caching templates](./cache.md).
 :::
 
-**Next:** [Keeping a Source current](./keeping-a-source-current.md)
+**Next:** [Templates](./templates.md)

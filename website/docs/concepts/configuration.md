@@ -1,5 +1,5 @@
 ---
-sidebar_position: 5
+sidebar_position: 6
 title: Configuration
 ---
 
@@ -95,4 +95,4 @@ When multiple layers set the same key, run `comb check config --origins` to see 
 This page introduces how configuration is organized. For every daemon setting, provider option, and schema key, see the full [Configuration reference](../reference/configuration-reference.md).
 :::
 
-**Next:** [Your own provider](./your-own-provider.md)
+**Next:** [Project files and trust](./trust.md)

@@ -1,5 +1,5 @@
 ---
-sidebar_position: 10
+sidebar_position: 11
 title: Facets
 ---
 
@@ -128,4 +128,11 @@ When debugging a key, two commands show the whole picture at once:
 - **`comb inspect [path]`** (shorthand for path-scoped `comb status --tree`) shows every warm provider and rendered
   template visible at a directory, with all layers stacked in resolution order.
 
-**Next:** [Trusting project config](./trust.md)
+## Where next
+
+You've covered all of comb's core concepts: one tree of values resolved across paths (the cascade) and layers (the flow), caching, configuration, trust, custom providers, and facets.
+
+- [Built-in Providers](../providers/built-in-providers.md): every provider that ships out of the box.
+- [Custom Providers](../custom-providers/overview.md): recipes for building your own Sources and templates.
+- [Template library](../reference/template-library.md): every filter and helper function.
+- [Command reference](../reference/cli-commands.md): every CLI command and flag.

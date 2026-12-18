@@ -118,4 +118,4 @@ terraform  workspace     rendered       DEBUG                                   
 To read any individual layer directly (for example `terraform:put.workspace`, `terraform:persist.workspace`, or `terraform:source.workspace`) — or to override a product with a static value — see [Facets](./facets.md).
 :::
 
-**Next:** [Templates](./templates.md)
+**Next:** [A value's life](./a-values-life.md)
