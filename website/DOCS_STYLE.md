@@ -31,7 +31,10 @@
 - Give every section an `##` heading, including the opening section under `# Title`.
 - Ensure every term in a heading is already introduced earlier or defined in that section's body.
 - Match each file's filename to its page title (dropping leading articles like `the-` is allowed; `index.md` is exempt).
-- Use Docusaurus callouts (`:::note`, `:::tip`, `:::warning`) for side-notes and forward pointers.
+- Use `:::info` for forward pointers and brief introductions to concepts covered on later pages.
+- Use `:::note` for clarifications, edge cases, and syntax details about the current section.
+- Use `:::tip` for optional shortcuts, best practices, and performance advice.
+- Use `:::warning` for gotchas, destructive actions, and behaviour that can surprise or break callers.
 - Place every callout at the end of the exact section whose concept it extends.
 - Write complete grammatical sentences.
 - Limit each paragraph or bullet to one idea.
