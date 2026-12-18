@@ -5,39 +5,37 @@ title: One tree of values
 
 # One tree of values
 
-Everything comb knows is stored as a single JSON-like tree of values. Top-level entries are **namespaces** (`git`, `battery`, `team`). Under each namespace are **fields**, which can be nested **nodes** (like `links`) or **leaves** (single values like `"main"` or `80`).
+Everything comb knows is stored as a single JSON-like tree of values. Top-level entries are **namespaces** (`git`, `battery`, `docker`). Under each namespace are **fields**, which can be nested **nodes** (like `compose`) or **leaves** (single values like `"main"` or `80`).
 
 ```json
 {
   "git":     { "branch": "main", "dirty": false, "staged": 0, … },
-  "battery": { "percent": 80, "charging": false, … },
-  "team":    { "name": "checkout", "links": { "chat": "#ops", "board": "https://example.com/board" } }
+  "battery": { "percent": 80, "charging": false, "status": "discharging" },
+  "docker":  { "running": true, "compose": { "running": 3, "unhealthy": 0 } }
 }
 ```
 
-You read from the tree by **key** — a bare namespace (`battery`), a nested node (`team.links`), or a leaf (`git.branch`, `team.links.chat`):
+You read from the tree by **key** — a bare namespace (`battery`), a nested node (`docker.compose`), or a leaf (`git.branch`, `docker.compose.running`):
 
 ```shell-session
 $ comb get git.branch
 main
-$ comb get team.links.chat
-#ops
+$ comb get docker.compose.running
+3
 $ comb get battery
 charging  false
 percent   80
-status    unknown
+status    discharging
 ```
 
-A leaf prints as its value. A node or namespace prints as aligned `name  value` rows (nested nodes print as a tree). Add `-f json` for JSON output, or `-f sh` for shell assignments:
+A leaf prints as its value. A node or namespace prints as aligned `name  value` rows (nested nodes print as a tree). Add `-f json` to get the same key as JSON, or `-f sh` for shell assignments:
 
 ```shell-session
-$ comb get team -f json
+$ comb get battery -f json
 {
-  "links": {
-    "board": "https://example.com/board",
-    "chat": "#ops"
-  },
-  "name": "checkout"
+  "charging": false,
+  "percent": 80,
+  "status": "discharging"
 }
 ```
 
