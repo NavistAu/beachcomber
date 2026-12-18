@@ -5,7 +5,7 @@ title: One tree of values
 
 # One tree of values
 
-Everything comb knows is stored as a single JSON-like tree of values. Top-level entries are **namespaces** (`git`, `battery`, `docker`). Under each namespace are **fields**, which can be nested **nodes** (like `compose`) or **leaves** (single values like `"main"` or `80`).
+Everything comb knows lives in its **state** — a JSON-like dataset of values. Top-level entries are **namespaces** (`git`, `battery`, `docker`). Under each namespace are **fields**, which can be nested **nodes** (like `compose`) or **leaves** (single values like `"main"` or `80`).
 
 ```json
 {
@@ -27,6 +27,8 @@ charging  false
 percent   80
 status    discharging
 ```
+
+*(Keys can also include a `:facet` qualifier to inspect metadata or storage layers — covered later in [Facets](./facets.md) and the [Glossary](../reference/glossary.md).)*
 
 A leaf prints as its value. A node or namespace prints as aligned `name  value` rows (nested nodes print as a tree). Add `-f json` to get the same key as JSON, or `-f sh` for shell assignments:
 
@@ -53,7 +55,7 @@ Outside a repository there is no branch. A prompt asking for it simply shows not
 
 ## Where you are matters
 
-The tree you see depends on your current directory (**path**). `battery.percent` is **global** — the same everywhere — while `git.branch` belongs to the repository directory you are standing in.
+From any directory (**path**), comb resolves its state into a single **tree** for where you are standing — combining **global** values (`battery.percent`, the same everywhere) with values that belong to your current directory (`git.branch`).
 
 How comb resolves values across directories is the next page. See the [Glossary](../reference/glossary.md) for the full terminology reference.
 

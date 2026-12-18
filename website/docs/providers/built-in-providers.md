@@ -14,7 +14,7 @@ beachcomber ships 35 providers organised by category. Pick a category from the s
   project, …), so `comb g git.branch` gives a different answer in each repository and nothing outside one.
 - **Cached or rendered.** Most namespaces are computed by the daemon and cached. A few are templates your own shell
   renders on each read, from its environment, so they follow `export AWS_PROFILE=…` at once. See
-  [The Tree](../concepts/values-and-names.md).
+  [One tree of values](../concepts/one-tree-of-values.md).
 - **Absent fields.** A field with no value is left out, never `""`. `comb g` prints nothing for it and `comb g.j`
   prints `null`.
 
