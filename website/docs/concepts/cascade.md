@@ -19,18 +19,16 @@ This page covers how comb resolves across paths. How comb resolves across facets
 
 ## See it with a custom namespace
 
-`comb put` stores a JSON value in a custom namespace of your own (here, `team`). Because values are JSON, strings are wrapped in both single and double quotes (`'"platform"'`).
-
-Start by storing a global default:
+`comb put` stores a value in a custom namespace of your own (here, `team`). Start by storing a global default:
 
 ```shell-session
-$ comb put team.name '"platform"' --global
+$ comb put team.name platform --global
 ```
 
 Now override `team.name` for one specific path:
 
 ```shell-session
-$ comb put team.name '"checkout"' --path ~/code/shop
+$ comb put team.name checkout --path ~/code/shop
 ```
 
 Querying `team.name` from `~/code/shop/web` checks `~/code/shop/web`, walks up to `~/code/shop`, and returns `checkout`:
@@ -78,8 +76,8 @@ It only fills in when no nearer path sets that key, making the global layer idea
 The cascade resolves one field at a time. Set `team.channel` on the global layer and `team.name` on `~/code/shop`:
 
 ```shell-session
-$ comb put team.channel '"#ops"' --global
-$ comb put team.name '"checkout"' --path ~/code/shop
+$ comb put team.channel '#ops' --global
+$ comb put team.name checkout --path ~/code/shop
 ```
 
 Querying `team` from `~/code/shop` merges both layers into one tree:
