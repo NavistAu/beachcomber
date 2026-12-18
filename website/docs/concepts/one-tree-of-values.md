@@ -57,8 +57,8 @@ Outside a repository there is no branch. A prompt asking for it simply shows not
 
 ## Where you are matters
 
-From any directory (**path**), comb resolves its **state** into a single **tree** for where you are standing — combining **global** values (`battery.percent`, the same everywhere) with directory **layers** (`git.branch` for the repository you're in).
+From any **path**, comb resolves its **state** into a single **tree** for where you are standing — combining **global** values (`battery.percent`, the same everywhere) with **path** **layers** (`git.branch` for the repository you're in).
 
-How comb resolves values across directories is the next page.
+How comb resolves values across paths is the next page.
 
 **Next:** [The cascade](./cascade.md)
