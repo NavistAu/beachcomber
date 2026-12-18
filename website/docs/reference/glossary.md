@@ -9,6 +9,8 @@ Canonical terms used across Beachcomber's documentation, CLI, and SDKs.
 
 ## Anatomy of a key
 
+A **key** is any lookup string you pass to `comb` — from a bare namespace (`battery`) to a nested leaf (`team.links.chat`) or a faceted lookup. Below is a fully qualified key showing every optional part:
+
 ```text
 team:comb:source:persist.links.chat
 │    │    └────┬───────┘ │     │
@@ -24,7 +26,7 @@ team:comb:source:persist.links.chat
 
 | Term | Meaning | Example |
 |---|---|---|
-| **key** | The full lookup string passed to `comb get`, `comb put`, `comb watch`, or an SDK. | `git.branch`, `team.links.chat`, `git:cache.branch` |
+| **key** | Any lookup string passed to `comb get`, `comb put`, `comb watch`, or an SDK — a bare namespace, a node, or a leaf, with an optional facet. | `battery`, `team.links`, `git.branch`, `git:cache.branch` |
 | **namespace** | The top-level root of a subtree (everything before `:` or `.`). Usually populated by a **provider**, or created on the fly with `comb put` / `comb persist`. | `git`, `battery`, `team` |
 | **facet** | Optional `:`-separated view on a namespace selecting metadata or a specific storage layer (such as `:cache`, `:stats`, `:template`, `:put`, `:persist`, `:history`). Chained qualifiers (`:comb:source:persist`) are **sub-facets**. | `:cache`, `:comb:source:persist` |
 | **field** | Everything below the namespace after `.` (or `[index]`). | `branch`, `links.chat`, `items[0]` |

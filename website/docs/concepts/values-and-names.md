@@ -15,7 +15,7 @@ Everything comb knows is stored as a single JSON-like tree of values. Top-level 
 }
 ```
 
-You read from the tree by **key**: the namespace and field names joined with dots (`namespace.field`). You can read at any depth to get a single leaf, a nested node, or an entire namespace:
+You read from the tree by **key** — a bare namespace (`battery`), a nested node (`team.links`), or a leaf (`git.branch`, `team.links.chat`):
 
 ```shell-session
 $ comb get git.branch
