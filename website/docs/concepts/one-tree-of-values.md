@@ -40,7 +40,7 @@ $ comb get battery -f json
 ```
 
 :::note
-Keys can also inspect metadata about a value by adding a **facet**, like `git:cache.branch`. See [Facets](./facets.md) and the [Glossary](../reference/glossary.md) for the full key syntax.
+A key also has a fully qualified form, such as `comb get battery:final.percent`. Beachcomber calls the `:final` part a **facet**, and it always comes right after the namespace. Facets hold state layers and metadata — we'll cover them in [Where did this value come from?](./facets.md).
 :::
 
 ## A missing key is empty
