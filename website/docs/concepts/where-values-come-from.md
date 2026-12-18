@@ -7,27 +7,27 @@ title: Where values come from
 
 ## Three ways values enter state
 
-Every value in state comes from one of three mechanisms. From the outside you query them all the same way with `comb get`, but they differ in who computes the value and when:
+Every value in state comes from one of three mechanisms. You query them all the same way with `comb get`, but they differ in where the value is computed and when:
 
-| Mechanism | Computed by | When | Example |
-|---|---|---|---|
-| Source | The comb daemon | In the background, kept fresh automatically | `git.branch` |
-| Put | You, a script, or a hook | When you run `comb put` | `team.name` *(custom)* |
-| Client template | The calling client (`comb` or an SDK) | On every query, using your shell's env and path | `aws.profile` |
+| Mechanism | Computed by | When |
+|---|---|---|
+| Source | The comb daemon | In the background, kept fresh automatically |
+| Put | CLI (`comb put` / `comb persist`) or SDK | When written |
+| Template | CLI or SDK | On every query, using your shell's env and path |
 
 ## Sources: computed in the background
 
 The first `comb` command you run starts a lightweight background process called the **daemon**.
 
-A provider is a TOML configuration that populates a namespace (such as `git` or `battery`), and each background fetcher inside a provider is a Source.
+A provider is a TOML configuration that populates a namespace (such as `git` or `battery`).
 
-The daemon only runs a Source when someone queries one of its fields. After that first query, the daemon keeps the value fresh in memory in one of three ways:
+A provider's fields come from one or more Sources (or from provider-level templates that compute fields from those Sources). Splitting a provider into multiple Sources lets fast and slow fields refresh on independent schedules.
 
-- **Watched** — re-runs automatically when underlying files change (for example, `git.branch` watches `.git/HEAD`, so `git switch` updates it immediately).
-- **Polled** — re-runs on a timer when there is no file to watch (such as `battery.percent`).
-- **TTL** — stays live for a fixed duration without background polling, then refreshes on the next query after it expires.
+The daemon only runs a Source when someone queries one of its fields, then keeps it fresh in one of two ways:
 
-When nobody queries a Source for a while, the daemon checks it less often and eventually evicts it until the next query.
+- **Watched** — re-runs automatically when underlying files change (for example, `direnv` watches `.envrc` and `mise` watches `mise.toml`).
+- **Polled** — re-runs on a timer (such as `battery.percent`). When nobody queries a polled Source for a while, its interval decays exponentially until the daemon evicts it.
+  - **TTL** — shorthand for a one-shot timer that stays live for a fixed duration with no background polling, then refreshes on the next query after it expires.
 
 :::tip
 Run `comb status` to see every cached field the daemon holds, its age, and when it will next refresh.
@@ -35,38 +35,42 @@ Run `comb status` to see every cached field the daemon holds, its age, and when 
 
 ## Puts: values you push
 
-As you saw in [The cascade](./cascade.md), `comb put` writes a value directly into state from a script, hook, or app. Puts live in the daemon's memory and clear when the daemon restarts.
+As you saw in [The cascade](./cascade.md), `comb put` writes a value directly into state from the CLI or an SDK. Puts live in the daemon's memory and clear when the daemon restarts.
 
-To keep a value across daemon restarts, use `comb persist` instead of `comb put`.
+To keep a pushed value across daemon restarts, use `comb persist` instead of `comb put`.
 
 :::info
-For expiring puts (`--ttl`) and persistent stores, see [Store your own values](../custom-providers/data-you-push.md).
+See [Store your own values](../custom-providers/data-you-push.md) for expiring puts and custom persistence stores.
 :::
 
-## Client templates: computed on query
+## Templates: computed on query
 
 A client template is a Jinja expression that computes a value from other keys or environment variables (for example, `aws.profile` reads `$AWS_PROFILE`).
 
-The daemon stores the template text and hands it to the calling client (`comb` or an SDK), which renders it locally using your current path and shell environment. That makes client templates the right tool whenever a value depends on your shell's environment variables.
+The daemon stores the template text and hands it to the CLI or SDK, which renders it locally using your current path and shell environment. That makes templates the right tool whenever a value depends on your shell's environment.
 
 :::info
-We'll walk through writing template expressions on the next page, [Templates](./templates.md).
+We'll walk through writing templates on the next page, [Templates](./templates.md).
 :::
 
-## When multiple mechanisms set the same key
+## Precedence when multiple mechanisms set the same key
 
-More than one mechanism can supply the same key. Stored values (Sources and puts) follow [the cascade](./cascade.md), with a put winning over a Source at the same path.
+More than one mechanism can supply the same key. At any given path, precedence runs from highest to lowest:
 
-A client template always runs on top of stored values, wherever the template was defined, because it renders locally at your current path.
+1. **Template** — always runs on top of stored values because it renders locally on every query.
+2. **Put** — overrides a Source at the same path.
+3. **Source** — provides the baseline cached value at its path.
 
-For example, inside a repository at `~/code/shop` where `git`'s Source sets `git.branch` to `main`:
+Because Sources and puts are stored values, they still follow [the cascade](./cascade.md) — a Source at a nearer path beats a put on the global layer.
 
-| What is set | Query result in `~/code/shop` |
+For example, inside a repository at `~/code/shop` where `git` sets `git.branch` to `main`:
+
+| What is set | Result in `~/code/shop` |
 |---|---|
-| Only `git`'s Source (`main`) | `main` |
-| Plus a global put (`from-a-put`) | `main` |
-| Plus a put on `~/code/shop` (`put-here`) | `put-here` |
-| Plus a global client template that uppercases the stored branch | `PUT-HERE` |
+| `git` Source at `~/code/shop` (`main`) | `main` |
+| + global put (`from-a-put`) | `main` *(nearer path wins)* |
+| + put at `~/code/shop` (`put-here`) | `put-here` *(put beats Source at same path)* |
+| + template that uppercases `git.branch` | `PUT-HERE` *(template runs on top)* |
 
 :::info
 To inspect each layer separately (for example `git:put.branch` vs `git:source.branch`), see [Facets](./facets.md).
