@@ -5,7 +5,7 @@ title: One tree of values
 
 # One tree of values
 
-Everything comb knows is stored as a single JSON-like tree of values. Top-level entries are **namespaces** (`git`, `battery`, `team`). Under each namespace are **fields**, which can be nested **nodes** (like `links`) or terminal **leaves** (like `"main"` or `80`).
+Everything comb knows is stored as a single JSON-like tree of values. Top-level entries are **namespaces** (`git`, `battery`, `team`). Under each namespace are **fields**, which can be nested **nodes** (like `links`) or **leaves** (single values like `"main"` or `80`).
 
 ```json
 {

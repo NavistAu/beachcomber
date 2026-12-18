@@ -31,7 +31,7 @@ team:comb:source:persist.links.chat
 | **facet** | Optional `:`-separated view on a namespace selecting metadata or a specific storage layer (such as `:cache`, `:stats`, `:template`, `:put`, `:persist`, `:history`). Chained qualifiers (`:comb:source:persist`) are **sub-facets**. | `:cache`, `:comb:source:persist` |
 | **field** | Everything below the namespace after `.` (or `[index]`). | `branch`, `links.chat`, `items[0]` |
 | **node** | An intermediate nested object inside a field. | `links` in `team.links.chat` |
-| **leaf** | A terminal value inside a field (scalar or array; array elements can be read with `[index]`). | `chat` in `team.links.chat` |
+| **leaf** | A single value at the end of a key (a string, number, boolean, or array; array elements can be read with `[index]`). | `chat` in `team.links.chat` |
 | **path** | A filesystem directory or file — never a key. | `~/code/shop`, `/etc/hosts`, `.` |
 
 ## Configuration and runtime terms
