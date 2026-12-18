@@ -7,35 +7,37 @@ title: One tree of values
 
 ## State and the tree
 
-Everything comb knows lives in its **state** — a JSON-like dataset of values. When you query comb, it presents that state as a single **tree**: top-level entries are **namespaces** (`git`, `battery`, `docker`), and under each namespace are **fields** made up of nested **nodes** (like `compose`) and **leaves** (single scalar values like `"main"` or `80`).
+Everything comb knows lives in its **state** — a JSON-like dataset of values. When you query comb, it presents that state as a single **tree**: top-level **nodes** are called **namespaces** (`git`, `battery`, `docker`), and under each namespace are **fields** made up of nested **nodes** (like `compose`) and **leaves** (single scalar values like `"main"` or `80`).
 
 ```json
 {
   "git":     { "branch": "main", "dirty": false, "staged": 0, … },
   "battery": { "percent": 80, "charging": false, "status": "discharging" },
-  "docker":  { "running": true, "compose": { "running": 3, "unhealthy": 0 } }
+  "docker":  { "running": true, "compose": { "project": "shop", "count": 3 } }
 }
 ```
 
 ## Reading by key
 
-You read from the tree by **key** — a leaf (`git.branch`, `docker.compose.running`), a nested node (`docker.compose`), or a whole namespace (`battery`):
+You read from the tree by **key** — the path of names down the tree, joined with dots.
+
+Start with a single leaf:
 
 ```shell-session
-$ comb get git.branch
-main
-$ comb get docker.compose.running
-3
-$ comb get docker.compose
-running    3
-unhealthy  0
+$ comb get battery.percent
+80
+```
+
+Read a node (including a top-level namespace) and comb prints its children as aligned `name  value` rows:
+
+```shell-session
 $ comb get battery
 charging  false
 percent   80
 status    discharging
 ```
 
-A leaf prints as its value. A node or namespace prints as aligned `name  value` rows (nested nodes print as a tree). Add `-f json` to get the same key as JSON, or `-f sh` for shell assignments:
+Add `-f json` to format the same node as JSON (or `-f sh` for shell assignments):
 
 ```shell-session
 $ comb get battery -f json
