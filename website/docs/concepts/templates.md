@@ -5,27 +5,23 @@ title: Templates
 
 # Templates
 
-A template is text with values dropped in. Templates are written in [Jinja](https://jinja.palletsprojects.com/en/stable/templates/),
-the template language used by Ansible, Flask and many others, so anything you know from Jinja works here: `{{ }}`
-for values, `{% if %}` and `{% for %}`, filters with `|`. comb runs it with
-[MiniJinja](https://docs.rs/minijinja/latest/minijinja/syntax/index.html) and adds
-[its own filters and functions](../reference/template-library.md) for prompts and status bars.
+## Evaluating templates with `comb eval`
 
-Anything inside `{{ }}` is worked out; everything else is printed as it is. `comb eval` renders a template, so you
-can try them out:
+A template is a [Jinja](https://jinja.palletsprojects.com/en/stable/templates/) expression that produces a value — called a product — from keys, filters, and your shell environment. Beachcomber evaluates templates with [MiniJinja](https://docs.rs/minijinja/latest/minijinja/syntax/index.html) and adds [its own filters and functions](../reference/template-library.md) for prompts and status bars.
+
+Anything inside `{{ }}` is evaluated; text outside `{{ }}` is printed as-is. Use `comb eval` to test a template directly from your shell:
 
 ```shell-session
 $ cd ~/code/shop
-$ comb eval '{{ git.branch }} · {{ team.name }}'
-main · checkout
+$ comb eval '{{ git.branch }} on {{ hostname.short }}'
+main on laptop
 ```
 
-## Reading other values
+## Reading keys and stored values
 
-A template reads any value by its full name, `git.branch` or `team.name`, from the directory you're in, with the
-cascade working as usual. It gets the same answer `comb get` would, templates included.
+Inside a template, you read any key by its full name (`git.branch`, `battery.percent`) at your current path, using the normal cascade and flow — including products from other templates.
 
-`comb.` in front of a name reads only what the daemon has stored: values from sources and puts, without templates.
+Prefix a key with `comb.` to skip templates and read only what the daemon has stored (Sources, persists, and puts):
 
 ```shell-session
 $ comb eval '{{ aws.profile }}'
@@ -34,45 +30,46 @@ $ comb eval '{{ comb.aws.profile }}'
 
 ```
 
-`aws.profile` is a template, so it's not stored, and `comb.aws.profile` is empty. `comb.` is for a template that
-wants the stored value underneath itself, such as a put or a source's value it overrides.
+Because `aws.profile` is a built-in client template with no Source or put underneath it, `comb.aws.profile` is empty. Prefixing with `comb.` is how a template transforms the stored value underneath itself (just like `comb.terraform.workspace` in [The flow](./flow.md)) without looping on itself.
 
-[Sources](./your-own-provider.md#reading-other-values) read other values the same way.
+:::info
+Daemon Sources read other keys the same way — see [Your own provider](./your-own-provider.md#reading-other-values).
+:::
 
-## Decide what to show
+## Conditionals and fallbacks
 
-`if` shows something only when a condition holds, and `or` gives a fallback for a value that's missing:
+Use `if` to include text only when a condition holds, and `or` to supply a fallback when a key is missing.
 
 ```shell-session
 $ comb eval '{{ battery.percent }}%{{ " charging" if battery.charging }}'
 80%
+```
+
+A missing key evaluates to empty, so `or` lets you provide a default:
+
+```shell-session
 $ comb eval '{{ kubecontext.context or "no cluster" }}'
 no cluster
 ```
 
-A missing value is empty, so `or` is how you say what to show instead.
+## Transforming values with filters
 
-## Change how a value looks
-
-A `|` passes a value through a **filter**, which changes it:
+A pipe (`|`) passes a value through a **filter** to transform it:
 
 ```shell-session
-$ comb eval '{{ hostname.short | lower }}'
-laptop
-$ comb eval '{{ "~/code/shop/web/src" | shorten_path }}'
-~/c/s/w/src
+$ comb eval '{{ hostname.short | upper }}'
+LAPTOP
 ```
 
-Colour filters print the escape codes your terminal turns into colour:
+Filters can also be chained from left to right. Colour and style filters emit terminal ANSI escape codes:
 
 <pre className="terminal"><span className="terminal-prompt">$ </span>comb eval '&#123;&#123; git.branch | fg("cyan") &#125;&#125; &#123;&#123; "dirty" | fg("red") | bold &#125;&#125;'{'\n'}<span className="terminal-cyan">main</span> <b className="terminal-red">dirty</b></pre>
 
-There are filters for colour, dates and durations, paths, numbers, JSON and more; the
-[template library](../reference/template-library.md) lists them all.
+Beachcomber ships filters for colour, dates and durations, paths (such as `shorten_path`), numbers, JSON, and more — see the [template library](../reference/template-library.md).
 
-## Your shell's environment
+## Reading your shell's environment
 
-`env.NAME` reads an environment variable from the shell that's reading:
+`env.NAME` reads an environment variable from the shell running the query:
 
 ```shell-session
 $ comb eval '{{ env.AWS_PROFILE or "default" }}'
@@ -81,13 +78,20 @@ $ AWS_PROFILE=staging comb eval '{{ env.AWS_PROFILE or "default" }}'
 staging
 ```
 
-This works because a template is worked out by `comb` itself, in your shell, as you read. Two terminals with
-different `AWS_PROFILE`s each get their own answer.
+Because client templates evaluate locally in the CLI or SDK, two terminals with different environment variables each get their own product.
 
-## Where templates go
+## Where templates can live
 
-You've already used templates in two places: `comb eval`, and `-f` on `comb get`, where a namespace's values can be
-used by their short names (`comb get git -f '{{ branch }}'`). The next page shows the third: giving a template a
-name in your configuration, so it becomes a value anyone can read.
+You can use templates in three places:
+
+- **`comb eval`** — ad-hoc expressions from the command line, as shown above.
+- **`comb get -f`** — in addition to format presets like `-f json`, `-f` accepts a template string where the queried node's fields are in scope by short name:
+
+  ```shell-session
+  $ comb get battery -f '{{ percent }}%'
+  80%
+  ```
+
+- **Named templates** — saved in your configuration (or pushed to `:template` with `comb put`) so any tool can query them by key.
 
 **Next:** [Configuration](./configuration.md)
