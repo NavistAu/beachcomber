@@ -11,10 +11,10 @@ When you query a key, comb starts at your current path and walks upward through 
 
 Above every path sits the global layer, which answers when no nearer path has a value.
 
-The nearest path layer wins. Beachcomber calls this upward path lookup the **cascade**, and every query follows it.
+The nearest path layer wins. comb calls this upward path lookup the cascade, and every query follows it.
 
 :::note
-This page covers how comb resolves across paths. How comb resolves across storage layers and facets is covered later in [Where did this value come from?](./facets.md).
+This page covers how comb resolves across paths. How comb resolves across facets is covered later in [Where did this value come from?](./facets.md).
 :::
 
 ## See it with a custom namespace
