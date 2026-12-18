@@ -5,6 +5,8 @@ title: One tree of values
 
 # One tree of values
 
+## State and the tree
+
 Everything comb knows lives in its **state** — a JSON-like dataset of values. Top-level entries are **namespaces** (`git`, `battery`, `docker`). Under each namespace are **fields**, which can be nested **nodes** (like `compose`) or **leaves** (single values like `"main"` or `80`).
 
 ```json
