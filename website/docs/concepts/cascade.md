@@ -13,13 +13,15 @@ Above every path sits the global layer, which answers when no nearer path has a 
 
 The nearest path layer wins. comb calls this upward path lookup the cascade, and every query follows it.
 
-:::note
+:::info
 This page covers how comb resolves across paths. How comb resolves across facets is covered later in [Where did this value come from?](./facets.md).
 :::
 
 ## See it with a custom namespace
 
-`comb put` stores a value in a custom namespace of your own (here, `team`). Start by storing a global default:
+`comb put` stores a JSON value in a custom namespace of your own (here, `team`). Because values are JSON, strings are wrapped in both single and double quotes (`'"platform"'`).
+
+Start by storing a global default:
 
 ```shell-session
 $ comb put team.name '"platform"' --global
@@ -31,30 +33,38 @@ Now override `team.name` for one specific path:
 $ comb put team.name '"checkout"' --path ~/code/shop
 ```
 
-Reading `team.name` now depends on your current path:
+Querying `team.name` from `~/code/shop/web` checks `~/code/shop/web`, walks up to `~/code/shop`, and returns `checkout`:
 
 ```shell-session
 $ cd ~/code/shop/web
 $ comb get team.name
 checkout
+```
+
+Querying `team.name` from `~/notes` finds no nearer path layer, walks up to the global layer, and returns `platform`:
+
+```shell-session
 $ cd ~/notes
 $ comb get team.name
 platform
 ```
 
-From `~/code/shop/web`, comb checks `web`, walks up to `~/code/shop`, and returns `checkout`. From `~/notes`, it walks all the way up to the global layer and returns `platform`.
-
-Remove the override with `comb rm`, and the global layer shows through again:
+Remove the path override with `comb rm`:
 
 ```shell-session
 $ comb rm team.name --path ~/code/shop
+```
+
+Querying from `~/code/shop/web` now falls through to the global layer again:
+
+```shell-session
 $ cd ~/code/shop/web
 $ comb get team.name
 platform
 ```
 
-:::note
-`comb put` expects JSON values, which is why strings are wrapped in both single and double quotes (`'"platform"'`).
+:::info
+`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — covered in [Where values come from](./where-values-come-from.md) and [Where did this value come from?](./facets.md).
 :::
 
 ## Globals are defaults
@@ -72,7 +82,7 @@ $ comb put team.channel '"#ops"' --global
 $ comb put team.name '"checkout"' --path ~/code/shop
 ```
 
-Reading `team` from `~/code/shop` merges both layers into one tree:
+Querying `team` from `~/code/shop` merges both layers into one tree:
 
 ```shell-session
 $ cd ~/code/shop
@@ -83,6 +93,6 @@ name     checkout
 
 ## Built-in namespaces cascade too
 
-Built-in namespaces like `git` follow the exact same rule. `git` stores its fields at the repository's root path, so reading `git.branch` from `~/code/shop/web/src` walks up to `~/code/shop` and returns the same branch.
+Built-in namespaces like `git` follow the exact same rule. `git` stores its fields at the repository's root path, so querying `git.branch` from `~/code/shop/web/src` walks up to `~/code/shop` and returns the same branch.
 
 **Next:** [Where values come from](./where-values-come-from.md)
