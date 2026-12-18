@@ -40,7 +40,7 @@ $ comb get battery -f json
 ```
 
 :::note
-Keys can also include a `:facet` qualifier to inspect metadata or storage layers (for example `git:cache.branch`). That's covered later in [Facets](./facets.md) and the [Glossary](../reference/glossary.md).
+Keys can also inspect metadata about a value by adding a **facet**, like `git:cache.branch`. See [Facets](./facets.md) and the [Glossary](../reference/glossary.md) for the full key syntax.
 :::
 
 ## A missing key is empty
