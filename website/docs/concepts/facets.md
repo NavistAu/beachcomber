@@ -51,7 +51,11 @@ flowchart LR
   subgraph eval[":eval (product)"]
     direction TB
     em[":memo"] --> emp[":memo:persist"] --> el[":live"]
-    el -.->|evaluates| tpl[":template<br/>:put → :put:persist → :config"]
+    subgraph template[":template (code)"]
+      direction TB
+      tp[":put"] --> tpp[":put:persist"] --> tc[":config"]
+    end
+    el -.->|evaluates| template
   end
 
   subgraph comb[":comb (daemon state)"]
@@ -92,7 +96,9 @@ flowchart LR
 Each stage has a distinct job in the chain:
 
 - **`:final` comes first** so you can pin any key to a static value (`comb put terraform:final.workspace pinned`) and bypass client templates altogether without editing or deleting the template.
-- **`:eval` comes second** so client templates can reshape or style the stored value underneath them — checking the cached `:memo` before falling back to a fresh `:live` evaluation. If no template is defined (or it evaluates empty), resolution falls through cleanly.
+- **`:eval` comes second** so client templates can reshape or style the stored value underneath them. If no template is defined (or it evaluates empty), resolution falls through cleanly to `:comb`:
+  - **Cached vs. live:** `:eval` checks the in-memory `:memo` first, then the SQLite `:memo:persist` fallback, and only evaluates `:live` on a miss.
+  - **Template lookup:** `:live` loads the template text from `:template`, which has its own `:put` → `:put:persist` → `:config` chain so you can override a configured template at runtime without editing TOML.
 - **`:comb` comes third** as the daemon's stored baseline: ephemeral `:put` overrides durable `:persist`, both override the live `:source`, and `:source:persist` provides a cold-start fallback after a daemon restart or eviction.
 - **`:put` sits above `:persist` in every writable stage** so temporary overrides are non-destructive — removing or expiring a put exposes the persisted value underneath again.
 
