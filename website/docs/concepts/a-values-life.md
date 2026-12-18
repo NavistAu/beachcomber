@@ -24,7 +24,7 @@ While a value is actively queried, the daemon keeps it fresh in one of two ways:
 
 ### 3. Evicted when nobody queries it
 
-A value only stays warm while someone is querying it. When queries stop for a polled Source, the daemon backs off exponentially: `battery`'s 30-second timer becomes 1 minute, then 2, then 4, then 8. After four backoff steps with no queries, the entry is evicted from memory, and the next query starts its life again at stage 1.
+A value only stays warm while someone is querying it. When queries stop for a polled Source, the daemon backs off exponentially: `battery`'s 30-second timer becomes 1 minute, then 2 minutes, 4 minutes, and 8 minutes. After four backoff steps with no queries, the entry is evicted from memory, and the next query starts its life again at stage 1.
 
 This is why comb can serve every project you have ever opened without background work piling up: only what is actively queried stays warm.
 
