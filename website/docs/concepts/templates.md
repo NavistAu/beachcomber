@@ -124,7 +124,7 @@ We'll explore the full set of facets and how to inspect each one directly in [Fa
 You can use client templates in four places:
 
 - **`comb eval`** — ad-hoc expressions from the command line, as shown above.
-- **`comb get -f`** — in addition to format presets like `-f json`, `-f` accepts a template string where the queried node's fields are in scope by short name:
+- **`-f` / `--format` on CLI commands** — commands that print values (such as `comb get`, `comb status`, and `comb inspect`) accept a template string in addition to format presets like `-f json`, with each item's fields in scope by short name:
 
   ```shell-session
   $ comb get battery -f '{{ percent }}%'
