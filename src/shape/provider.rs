@@ -52,21 +52,24 @@ use crate::provider::source_call::{CallOutcome, Called, CalledRecord, called_in}
 use crate::shape::decorators::named_decorators;
 use crate::shape::prototype::{Kind, Link, chain, super_chain};
 use dashmap::DashSet;
-use libbeachcomber::engine::{op_error, with_ctx};
+use libbeachcomber::engine::with_ctx;
 use libbeachcomber::eval::{
     Known, Line, Probe, Use, evaluate, lint, single_tag_expression, undeclared_names, used_names,
 };
 use libbeachcomber::library::{Surface, first_refused};
-use minijinja::value::{Object, ObjectRepr, Serde, Value as MjValue};
-use minijinja::{Environment, Error};
+use minijinja::value::{Serde, Value as MjValue};
+use minijinja::Environment;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::time::Instant;
 
-/// The `result` of a provider whose chain has no line: the merge of its
-/// Sources. The one line the code supplies; every other comes from a file.
-pub const DEFAULT_RESULT: &str = "{{ _.merge(sources) }}";
+/// The `data` of a provider whose chain has no line: the merge of its Sources.
+pub const DEFAULT_DATA: &str = "{{ _.merge(sources) }}";
+
+/// The `result` of a provider whose chain has no line: the merge of `data` and
+/// any provider-level `result.<field>` entries.
+pub const DEFAULT_RESULT: &str = "{{ _.merge(data, result) }}";
 
 /// The shipped abstract provider's `template` line (`defaults/00-comb.toml`):
 /// the layer's own `[client.providers.<p>.template]`. Read natively where it
@@ -115,18 +118,20 @@ const MAX_LOGGED: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Template,
+    Data,
     Result,
     Return,
 }
 
 impl Key {
-    /// The three keys, in the order a file lists them.
-    pub const ALL: [Key; 3] = [Key::Template, Key::Result, Key::Return];
+    /// The four keys, in the order a file lists them.
+    pub const ALL: [Key; 4] = [Key::Template, Key::Data, Key::Result, Key::Return];
 
     /// The key as the file spells it.
     pub fn name(self) -> &'static str {
         match self {
             Key::Template => "template",
+            Key::Data => "data",
             Key::Result => "result",
             Key::Return => "return",
         }
@@ -135,18 +140,17 @@ impl Key {
     fn index(self) -> usize {
         match self {
             Key::Template => 0,
-            Key::Result => 1,
-            Key::Return => 2,
+            Key::Data => 1,
+            Key::Result => 2,
+            Key::Return => 3,
         }
     }
 
-    /// The names a line of this key may read; any other is a load error.
-    /// On `return`, `result` is also the value piped in by a nearer line's
-    /// `| super`.
     /// What kind of line it is, for the names it sees ([`Line::sees`]).
     fn line(self) -> Line {
         match self {
             Key::Template => Line::ProviderTemplate,
+            Key::Data => Line::ProviderData,
             Key::Result => Line::ProviderResult,
             Key::Return => Line::ProviderReturn,
         }
@@ -172,25 +176,27 @@ struct Level {
     line: String,
 }
 
-/// The lines a provider's `template`, `result` and `return` resolve to, each
-/// nearest first: its own, then the abstract provider's. `| super` on a
-/// `return` steps down this list.
+/// The lines a provider's `template`, `data`, `result` and `return` resolve to,
+/// nearest first: its own, then the abstract provider's.
 #[derive(Debug, Default)]
 pub struct Chains {
-    levels: [Vec<Level>; 3],
-    /// What the renderer is handed per key: the whole chain for `return`, the
-    /// nearest line alone for the others.
-    lines: [Arc<Vec<String>>; 3],
+    levels: [Vec<Level>; 4],
+    /// What the renderer is handed per key: the effective line.
+    lines: [Arc<Vec<String>>; 4],
+    /// Per-field `result.<field>` lines when a provider sets `result` as a table.
+    result_fields: Vec<(String, String)>,
+    result_fields_path: String,
     return_kind: ReturnKind,
+    data_default: bool,
     result_default: bool,
     /// `enabled = false`: `result` is the empty one, `return` carries no
     /// template, and no Source is selected, called or run.
     disabled: bool,
-    /// Whether any line of the `return` chain reads `result` / `template`.
+    /// Whether the `return` line reads `result` / `template`.
     return_reads_result: bool,
     return_reads_template: bool,
-    /// The other providers' Sources the `result` and `return` lines call,
-    /// as `(provider, source)`, each once: together, and by line.
+    /// The other providers' Sources the `data`, `result`, and `return` lines call,
+    /// as `(provider, source)`, each once: together, and by stage.
     calls: Vec<(String, String)>,
     /// Whether `calls` is not empty: the one flag a read of a provider that
     /// calls nothing looks at.
@@ -267,6 +273,19 @@ fn has_own_lines(providers: &toml::Table, name: &str) -> bool {
 /// `enabled.template`.
 fn chains(probe: &Probe<'_>, providers: &toml::Table, name: &str, disabled: bool) -> Chains {
     let links = links(providers, name);
+    let mut result_fields = Vec::new();
+    let mut result_fields_path = String::new();
+    if !disabled
+        && let Some(first_link) = links.first()
+        && let Some(toml::Value::Table(tbl)) = first_link.table.get("result")
+    {
+        result_fields_path = first_link.path.clone();
+        for (field, val) in tbl {
+            if let Some(s) = val.as_str() {
+                result_fields.push((field.clone(), s.to_string()));
+            }
+        }
+    }
     let levels = |key: Key| -> Vec<Level> {
         let mut found: Vec<Level> = super_chain(&links, key.name())
             .into_iter()
@@ -293,6 +312,12 @@ fn chains(probe: &Probe<'_>, providers: &toml::Table, name: &str, disabled: bool
                 },
             );
         }
+        if found.is_empty() && key == Key::Data {
+            found.push(Level {
+                path: "(built in)".into(),
+                line: DEFAULT_DATA.into(),
+            });
+        }
         if found.is_empty() && key == Key::Result {
             found.push(Level {
                 path: "(built in)".into(),
@@ -303,19 +328,22 @@ fn chains(probe: &Probe<'_>, providers: &toml::Table, name: &str, disabled: bool
     };
     let levels = [
         levels(Key::Template),
+        levels(Key::Data),
         levels(Key::Result),
         levels(Key::Return),
     ];
     let lines_of = |key: Key| -> Arc<Vec<String>> {
-        let all = levels[key.index()].iter().map(|l| l.line.clone());
-        Arc::new(if key == Key::Return {
-            all.collect()
-        } else {
-            all.take(1).collect()
-        })
+        Arc::new(
+            levels[key.index()]
+                .iter()
+                .map(|l| l.line.clone())
+                .take(1)
+                .collect(),
+        )
     };
     let lines = [
         lines_of(Key::Template),
+        lines_of(Key::Data),
         lines_of(Key::Result),
         lines_of(Key::Return),
     ];
@@ -324,8 +352,8 @@ fn chains(probe: &Probe<'_>, providers: &toml::Table, name: &str, disabled: bool
         .filter_map(|line| undeclared_names(probe, line, false).ok())
         .flatten()
         .collect();
-    let calls_of = |key: Key| -> Vec<(String, String)> {
-        let found: BTreeSet<(String, String)> = lines[key.index()]
+    let calls_in_lines = |src_lines: &[&str]| -> Vec<(String, String)> {
+        let found: BTreeSet<(String, String)> = src_lines
             .iter()
             .flat_map(|line| called_in(probe, line).unwrap_or_default())
             .filter_map(|called| match called {
@@ -335,8 +363,18 @@ fn chains(probe: &Probe<'_>, providers: &toml::Table, name: &str, disabled: bool
             .collect();
         found.into_iter().collect()
     };
-    let result_calls = calls_of(Key::Result);
-    let return_calls = calls_of(Key::Return);
+    let result_src: Vec<&str> = lines[Key::Data.index()]
+        .iter()
+        .chain(lines[Key::Result.index()].iter())
+        .chain(result_fields.iter().map(|(_, l)| l))
+        .map(String::as_str)
+        .collect();
+    let return_src: Vec<&str> = lines[Key::Return.index()]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let result_calls = calls_in_lines(&result_src);
+    let return_calls = calls_in_lines(&return_src);
     let calls: Vec<(String, String)> = result_calls
         .iter()
         .chain(&return_calls)
@@ -348,14 +386,23 @@ fn chains(probe: &Probe<'_>, providers: &toml::Table, name: &str, disabled: bool
         None => ReturnKind::Identity,
         Some(line) => return_kind_of(line),
     };
+    let data_default = !disabled
+        && lines[Key::Data.index()]
+            .first()
+            .is_some_and(|l| is_default_data(l));
     let result_default = !disabled
+        && data_default
+        && result_fields.is_empty()
         && lines[Key::Result.index()]
             .first()
             .is_some_and(|l| is_default_result(l));
     Chains {
         levels,
         lines,
+        result_fields,
+        result_fields_path,
         return_kind,
+        data_default,
         result_default,
         disabled,
         return_reads_result: reads.contains("result"),
@@ -376,15 +423,20 @@ fn squeezed(line: &str) -> String {
         .collect()
 }
 
-/// Whether `line` is the default `result`: `{{ _.merge(sources) }}`, whitespace
-/// aside. Only then do two Sources of a provider owe each other distinct field
-/// names; an author who writes the merge has chosen an order.
-///
-/// A text test, because minijinja exposes no syntax tree to ask "is this
-/// exactly `_.merge(sources)`"; the single tag is told from the text around it
-/// by the same rule every other line is.
-pub fn is_default_result(line: &str) -> bool {
+/// Whether `line` is the default `data`: `{{ _.merge(sources) }}`.
+pub fn is_default_data(line: &str) -> bool {
     single_tag_expression(line).is_some_and(|expr| squeezed(expr) == "_.merge(sources)")
+}
+
+/// Whether `line` is the default `result`: `{{ _.merge(data, result) }}` (or
+/// the legacy `{{ _.merge(sources) }}`).
+pub fn is_default_result(line: &str) -> bool {
+    single_tag_expression(line).is_some_and(|expr| {
+        matches!(
+            squeezed(expr).as_str(),
+            "_.merge(data,result)" | "_.merge(sources)"
+        )
+    })
 }
 
 /// The two `return` lines that hand the data on as it is (the second also
@@ -458,8 +510,7 @@ impl ProviderLines {
     /// a call that does IO, a `| super` where it means nothing, a name the line
     /// may not read, or text that does not compile is a load error.
     pub fn new(providers: &toml::Table) -> Result<Self, Vec<String>> {
-        let mut env = provider_engine_env();
-        env.add_filter("super", step_up);
+        let env = provider_engine_env();
         let probe = Probe::new(env);
         let own: HashMap<String, Arc<Chains>> = providers
             .keys()
@@ -506,79 +557,85 @@ impl ProviderLines {
 
     fn lint(&self) -> Vec<String> {
         let mut errors = BTreeSet::new();
+        let mut check_line = |path: &str, stage: &str, kind: Line, line: &str| {
+            let at = format!("{path} {stage}");
+            if let Some(decorator) = named_decorators(line).first() {
+                errors.insert(format!(
+                    "{at}: {decorator}() is a schedule decorator: it belongs on a \
+                     Source's return, not a provider's line"
+                ));
+                return;
+            }
+            let used = used_names(line);
+            if let Some(item) = first_refused(Surface::Provider, |n| used.contains_key(n)) {
+                let name = item.name;
+                errors.insert(format!(
+                    "{at}: {name} is not available in a provider's line: these lines \
+                     run on every read and do no IO"
+                ));
+                return;
+            }
+            if used.get("super") == Some(&Use::Filter) {
+                errors.insert(format!(
+                    "{at}: | super is not available on a provider's line: it belongs on a \
+                     Source's return (use data and result.<field> on a provider instead)"
+                ));
+                return;
+            }
+            if let Some(message) = literal_facet_names(line)
+                .into_iter()
+                .find_map(facet_name_error)
+            {
+                errors.insert(format!("{at}: {message}"));
+                return;
+            }
+            match called_in(&self.probe, line) {
+                Err(e) => {
+                    errors.insert(format!("{at}: {e}"));
+                    return;
+                }
+                Ok(called) if path == "[daemon.providers._]" => {
+                    if let Some(Called::Sibling(source)) =
+                        called.iter().find(|c| matches!(c, Called::Sibling(_)))
+                    {
+                        errors.insert(format!(
+                            "{at}: sources.{source}(): the abstract provider applies to \
+                             every provider, so it cannot name one of their Sources: use \
+                             _.merge(sources)"
+                        ));
+                        return;
+                    }
+                }
+                Ok(_) => {}
+            }
+            for finding in lint(&self.probe, line, kind, &Known::default()) {
+                errors.insert(format!("{at}: {finding}"));
+            }
+        };
         for chains in self.own.values().chain(std::iter::once(&self.shared)) {
             for key in Key::ALL {
                 for Level { path, line } in chains.of(key) {
-                    let at = format!("{path} {}", key.name());
-                    if let Some(decorator) = named_decorators(line).first() {
-                        errors.insert(format!(
-                            "{at}: {decorator}() is a schedule decorator: it belongs on a \
-                             Source's return, not a provider's line"
-                        ));
-                        continue;
-                    }
-                    let used = used_names(line);
-                    if let Some(item) = first_refused(Surface::Provider, |n| used.contains_key(n)) {
-                        let name = item.name;
-                        errors.insert(format!(
-                            "{at}: {name} is not available in a provider's line: these lines \
-                             run on every read and do no IO"
-                        ));
-                        continue;
-                    }
-                    if key != Key::Return && used.get("super") == Some(&Use::Filter) {
-                        errors.insert(format!(
-                            "{at}: | super means nothing on a provider's {} line, which is the \
-                             whole value and takes nothing piped in: write the whole line, or \
-                             pipe into a `return`",
-                            key.name()
-                        ));
-                        continue;
-                    }
-                    if let Some(message) = literal_facet_names(line)
-                        .into_iter()
-                        .find_map(facet_name_error)
-                    {
-                        errors.insert(format!("{at}: {message}"));
-                        continue;
-                    }
-                    match called_in(&self.probe, line) {
-                        Err(e) => {
-                            errors.insert(format!("{at}: {e}"));
-                            continue;
-                        }
-                        Ok(called) if *path == "[daemon.providers._]" => {
-                            if let Some(Called::Sibling(source)) =
-                                called.iter().find(|c| matches!(c, Called::Sibling(_)))
-                            {
-                                errors.insert(format!(
-                                    "{at}: sources.{source}(): the abstract provider applies to \
-                                     every provider, so it cannot name one of their Sources: use \
-                                     _.merge(sources)"
-                                ));
-                                continue;
-                            }
-                        }
-                        Ok(_) => {}
-                    }
-                    for finding in lint(&self.probe, line, key.line(), &Known::default()) {
-                        errors.insert(format!("{at}: {finding}"));
-                    }
+                    check_line(path, key.name(), key.line(), line);
                 }
+            }
+            for (field, line) in &chains.result_fields {
+                check_line(
+                    &chains.result_fields_path,
+                    &format!("result.{field}"),
+                    Line::ProviderResult,
+                    line,
+                );
             }
         }
         errors.into_iter().collect()
     }
 
-    /// Every Source a `result` or `return` line calls, with the line's place
-    /// (`[daemon.providers.p] result`) and, for a call to `sources.<s>()`, the
-    /// provider whose own table the line is in: for the load to check against
-    /// the Sources that exist.
+    /// Every Source a `data`, `result`, `result.<field>`, or `return` line calls.
     pub fn calls(&self) -> Vec<(String, Option<String>, Called)> {
         let mut found = BTreeSet::new();
         let owned = self.own.iter().map(|(n, c)| (Some(n.as_str()), c));
         for (name, chains) in owned.chain(std::iter::once((None, &self.shared))) {
-            for key in [Key::Result, Key::Return] {
+            for key in [Key::Data, Key::Result, Key::Return] {
                 for Level { path, line } in chains.of(key) {
                     let owner = name
                         .filter(|n| *n != "_" && *path == format!("[daemon.providers.{n}]"))
@@ -586,6 +643,20 @@ impl ProviderLines {
                     for called in called_in(&self.probe, line).unwrap_or_default() {
                         found.insert((format!("{path} {}", key.name()), owner.clone(), called));
                     }
+                }
+            }
+            for (field, line) in &chains.result_fields {
+                let owner = name
+                    .filter(|n| {
+                        *n != "_" && chains.result_fields_path == format!("[daemon.providers.{n}]")
+                    })
+                    .map(str::to_string);
+                for called in called_in(&self.probe, line).unwrap_or_default() {
+                    found.insert((
+                        format!("{} result.{field}", chains.result_fields_path),
+                        owner.clone(),
+                        called,
+                    ));
                 }
             }
         }
@@ -671,9 +742,8 @@ impl ProviderLines {
         self.pick(provider).clone()
     }
 
-    /// Render `provider`'s `key` line against `vars`, plus `_.name`. On a
-    /// `return`, a `| super` renders the line one step up with its input as
-    /// `result`. An absent line gives none.
+    /// Render `provider`'s `key` line against `vars`, plus `_.name`. An absent
+    /// line gives none.
     pub fn eval(
         &self,
         provider: &str,
@@ -681,9 +751,19 @@ impl ProviderLines {
         vars: Vec<(&'static str, MjValue)>,
     ) -> Result<Evaluated, String> {
         let lines = self.chains_for(provider).lines[key.index()].clone();
-        if lines.is_empty() {
+        let Some(line) = lines.first() else {
             return Ok(Evaluated::default());
-        }
+        };
+        self.eval_expr(provider, key.name(), line, vars)
+    }
+
+    fn eval_expr(
+        &self,
+        provider: &str,
+        stage: &str,
+        line: &str,
+        vars: Vec<(&'static str, MjValue)>,
+    ) -> Result<Evaluated, String> {
         let mut vars: Vec<(String, MjValue)> =
             vars.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         vars.push((
@@ -694,8 +774,8 @@ impl ProviderLines {
             ),
         ));
         let sink = MjValue::from_object(FacetSink::default());
-        let value = render_level(self.probe.env(), &lines, 0, &Arc::new(vars), &sink)
-            .map_err(|e| format!("{provider} {}: {e}", key.name()))?;
+        let value = render_line(self.probe.env(), line, &vars, &sink)
+            .map_err(|e| format!("{provider} {stage}: {e}"))?;
         let facets = sink
             .downcast_object_ref::<FacetSink>()
             .map(FacetSink::take)
@@ -792,7 +872,8 @@ impl ProviderLines {
         call: &dyn Fn(&str, &str) -> CallOutcome,
         out: &mut MergedRead,
     ) -> Result<bool, String> {
-        if self.chains_for(provider).result_default {
+        let chains = self.chains_for(provider);
+        if chains.result_default {
             let mut any = false;
             for (fields, fresh) in bound.iter().filter_map(|b| b.held.as_ref()) {
                 merge_layer(&mut out.fields, &mut out.records, fields, fresh, "");
@@ -812,11 +893,68 @@ impl ProviderLines {
             })
             .collect();
         let sources = MjValue::from_object(crate::engine::Sources::new(calls));
-        let mut vars = vec![("sources", sources)];
         let called = self.result_calls(provider);
         let used = Used::default();
-        if !called.is_empty() {
-            vars.push(("daemon", daemon_of(called, call, &used)));
+        let daemon = (!called.is_empty()).then(|| daemon_of(called, call, &used));
+
+        // 1. Evaluate `data` (default: native merge of Sources).
+        let data_val = if chains.data_default {
+            let mut merged = serde_json::Map::new();
+            for (fields, _) in bound.iter().filter_map(|b| b.held.as_ref()) {
+                if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(fields) {
+                    for (k, v) in map {
+                        merged.insert(k, v);
+                    }
+                }
+            }
+            MjValue::from(Serde(&merged))
+        } else {
+            let mut data_vars = vec![("sources", sources.clone())];
+            if let Some(d) = &daemon {
+                data_vars.push(("daemon", d.clone()));
+            }
+            self.eval(provider, Key::Data, data_vars)?
+                .value
+                .unwrap_or_else(|| MjValue::from(()))
+        };
+
+        // 2. Evaluate any provider-level `result.<field>` entries against `data`.
+        let mut field_map = serde_json::Map::new();
+        for (field, line) in &chains.result_fields {
+            let mut field_vars = vec![
+                ("data", data_val.clone()),
+                ("sources", sources.clone()),
+            ];
+            if let Some(d) = &daemon {
+                field_vars.push(("daemon", d.clone()));
+            }
+            let evaluated = self.eval_expr(
+                provider,
+                &format!("result.{field}"),
+                line,
+                field_vars,
+            )?;
+            if let Some(v) = evaluated.value
+                && let Ok(json_v) = serde_json::to_value(&v)
+                && !json_v.is_null()
+            {
+                field_map.insert(field.clone(), json_v);
+            }
+        }
+        let result_fields_val = if field_map.is_empty() {
+            MjValue::from(())
+        } else {
+            MjValue::from(Serde(&field_map))
+        };
+
+        // 3. Evaluate `result` (default: `_.merge(data, result)`).
+        let mut vars = vec![
+            ("data", data_val),
+            ("result", result_fields_val),
+            ("sources", sources),
+        ];
+        if let Some(d) = daemon {
+            vars.push(("daemon", d));
         }
         let evaluated = self.eval(provider, Key::Result, vars)?;
         let Some(value) = evaluated.value else {
@@ -1139,76 +1277,19 @@ fn check_tree(value: &serde_json::Value, at: &str) -> Result<(), String> {
     }
 }
 
-/// The line one step up the chain, bound by `| super`.
-#[derive(Debug)]
-struct Above {
-    lines: Arc<Vec<String>>,
-    level: usize,
-    vars: Arc<Vec<(String, MjValue)>>,
-    sink: MjValue,
-}
-
-impl Object for Above {
-    fn repr(self: &Arc<Self>) -> ObjectRepr {
-        ObjectRepr::Plain
-    }
-}
-
-/// The context name the line above is bound to.
-const ABOVE: &str = "super__";
-
-/// `value | super`: render the line above with `value` as its `result`.
-fn step_up(state: &minijinja::State, input: MjValue) -> Result<MjValue, Error> {
-    let above = state.lookup(ABOVE);
-    let Some(above) = above
-        .as_ref()
-        .and_then(|a| a.downcast_object_ref::<Above>())
-    else {
-        return Err(op_error("`| super` has nothing above it"));
-    };
-    let mut vars: Vec<(String, MjValue)> = above
-        .vars
-        .iter()
-        .filter(|(name, _)| name != "result")
-        .cloned()
-        .collect();
-    vars.push(("result".into(), input));
-    let rendered = render_level(
-        state.env(),
-        &above.lines,
-        above.level,
-        &Arc::new(vars),
-        &above.sink,
-    )
-    .map_err(op_error)?;
-    Ok(rendered.unwrap_or_else(|| MjValue::from(())))
-}
-
-/// Render `lines[level]` over `vars`; `None` when it gives none.
-fn render_level(
+/// Render `line` over `vars`; `None` when it gives none.
+fn render_line(
     env: &Environment<'_>,
-    lines: &Arc<Vec<String>>,
-    level: usize,
-    vars: &Arc<Vec<(String, MjValue)>>,
+    line: &str,
+    vars: &[(String, MjValue)],
     sink: &MjValue,
 ) -> Result<Option<MjValue>, String> {
-    let mut context: Vec<(String, MjValue)> = vars.iter().cloned().collect();
+    let mut context: Vec<(String, MjValue)> = vars.to_vec();
     context.push((FACET_SINK.into(), sink.clone()));
-    if level + 1 < lines.len() {
-        context.push((
-            ABOVE.into(),
-            MjValue::from_object(Above {
-                lines: lines.clone(),
-                level: level + 1,
-                vars: vars.clone(),
-                sink: sink.clone(),
-            }),
-        ));
-    }
     // A provider's line knows nothing of where it runs: not the context of a
     // Source run whose `comb` read reached it.
     with_ctx(Arc::default(), || {
-        evaluate(env, &lines[level], MjValue::from_pairs(context))
+        evaluate(env, line, MjValue::from_pairs(context))
     })
     .map_err(|e| e.message().to_string())
 }
@@ -1257,8 +1338,21 @@ mod tests {
     }
 
     fn result(lines: &ProviderLines, provider: &str, records: MjValue) -> serde_json::Value {
+        let data = lines
+            .eval(provider, Key::Data, vec![("sources", records.clone())])
+            .unwrap()
+            .value
+            .unwrap_or_else(|| MjValue::from(()));
         let value = lines
-            .eval(provider, Key::Result, vec![("sources", records)])
+            .eval(
+                provider,
+                Key::Result,
+                vec![
+                    ("data", data),
+                    ("result", MjValue::from(())),
+                    ("sources", records),
+                ],
+            )
             .unwrap()
             .value;
         value.map_or(serde_json::Value::Null, |v| {
@@ -1273,9 +1367,10 @@ mod tests {
             chains.effective(Key::Template),
             Some("{{ client.providers[_.name].template }}")
         );
+        assert_eq!(chains.effective(Key::Data), Some("{{ _.merge(sources) }}"));
         assert_eq!(
             chains.effective(Key::Result),
-            Some("{{ _.merge(sources) }}")
+            Some("{{ _.merge(data, result) }}")
         );
         assert_eq!(
             chains.effective(Key::Return),
@@ -1287,8 +1382,11 @@ mod tests {
     fn an_own_line_is_the_whole_value_and_an_absent_one_is_the_abstracts() {
         let git = lines("[git]\nreturn = \"{{ result }}\"").chains_for("git");
         assert_eq!(git.effective(Key::Return), Some("{{ result }}"));
-        assert_eq!(git.effective(Key::Result), Some("{{ _.merge(sources) }}"));
-        assert_eq!(git.of(Key::Return).len(), 2, "super reaches the abstract");
+        assert_eq!(git.effective(Key::Data), Some("{{ _.merge(sources) }}"));
+        assert_eq!(
+            git.effective(Key::Result),
+            Some("{{ _.merge(data, result) }}")
+        );
     }
 
     #[test]
@@ -1464,21 +1562,46 @@ mod tests {
     }
 
     #[test]
-    fn super_pipes_the_value_into_the_line_above() {
-        let lines =
-            lines("[demo]\nreturn = \"{{ result | facet('template', {'own': 'x'}) | super }}\"");
-        let got = returned(&lines, "demo");
+    fn provider_result_fields_merge_onto_data_without_super() {
+        let lines = lines(
+            "[pkg]\nresult.label = \"{{ data.name ~ '@' ~ data.version }}\"\n",
+        );
+        let held = HashMap::from([
+            ("name".to_string(), Value::String("shop".into())),
+            ("version".to_string(), Value::String("1.4.0".into())),
+        ]);
+        let fresh = RecordFreshness {
+            source: Origin::Source(Arc::from("main")),
+            entry: None,
+            last_refreshed: Instant::now(),
+            expected_interval_secs: None,
+        };
+        let bound = [Bound {
+            name: "main",
+            held: Some((&held, fresh)),
+        }];
+        let mut out = MergedRead {
+            fields: HashMap::new(),
+            records: HashMap::new(),
+        };
+        assert!(
+            lines
+                .assemble("pkg", None, &bound, &|_, _| Ok(None), &mut out)
+                .unwrap()
+        );
+        assert_eq!(out.fields.get("name"), Some(&Value::String("shop".into())));
         assert_eq!(
-            got.facets,
-            vec![
-                ("template".to_string(), json!({"own": "x"})),
-                ("template".to_string(), json!({"t": "x"})),
-            ],
-            "the abstract's runs after"
+            out.fields.get("version"),
+            Some(&Value::String("1.4.0".into()))
         );
         assert_eq!(
-            serde_json::to_value(got.value.unwrap()).unwrap(),
-            json!({"a": 1})
+            out.fields.get("label"),
+            Some(&Value::String("shop@1.4.0".into()))
+        );
+        assert_eq!(
+            lines.chains_for("pkg").return_kind(),
+            ReturnKind::IdentityWithTemplate,
+            "return still attaches :template automatically"
         );
     }
 
@@ -1531,15 +1654,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(got.value.unwrap().to_string(), "\x1b[1mx\x1b[0m");
-    }
-
-    #[test]
-    fn super_with_nothing_above_is_a_render_error() {
-        let lines = lines("[_]\nreturn = \"{{ result | super }}\"");
-        let err = lines
-            .eval("demo", Key::Return, vec![("result", MjValue::from(1))])
-            .unwrap_err();
-        assert!(err.contains("nothing above"), "{err}");
     }
 
     #[test]
@@ -1613,31 +1727,28 @@ mod tests {
     }
 
     #[test]
-    fn super_on_a_template_or_result_line_is_a_load_error() {
+    fn super_is_rejected_on_every_provider_line() {
         for (key, line) in [
-            ("result", "{{ {'extra': 1} | super }}"),
             ("template", "{{ {'extra': 'x'} | super }}"),
+            ("data", "{{ _.merge(sources) | super }}"),
+            ("result", "{{ {'extra': 1} | super }}"),
+            ("result.label", "{{ data.name | super }}"),
+            ("return", "{{ result | super }}"),
         ] {
             let errs = errors(&format!("[demo]\n{key} = \"{line}\""));
-            assert_eq!(errs.len(), 1, "{line}: {errs:?}");
+            assert_eq!(errs.len(), 1, "{key} {line}: {errs:?}");
             assert!(
-                errs[0].starts_with(&format!(
-                    "[daemon.providers.demo] {key}: | super means nothing"
-                )) && errs[0].contains("write the whole line"),
-                "{errs:?}"
+                errs[0].contains("| super is not available on a provider's line"),
+                "{key}: {errs:?}"
             );
         }
-        assert!(
-            errors("[demo]\nreturn = \"{{ result | super }}\"").is_empty(),
-            "on a return it pipes into the line above"
-        );
     }
 
     #[test]
-    fn a_template_or_result_line_cannot_read_a_piped_in_result() {
+    fn a_template_or_data_line_cannot_read_result() {
         let errs = errors("[demo]\ntemplate = \"{{ result }}\"");
         assert!(errs[0].contains("unknown name 'result'"), "{errs:?}");
-        let errs = errors("[demo]\nresult = \"{{ result }}\"");
+        let errs = errors("[demo]\ndata = \"{{ result }}\"");
         assert!(errs[0].contains("unknown name 'result'"), "{errs:?}");
     }
 

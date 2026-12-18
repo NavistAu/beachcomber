@@ -121,7 +121,7 @@ impl Unit {
                 "daemon",
                 "providers",
                 p,
-                line @ ("template" | "result" | "return"),
+                line @ ("template" | "data" | "result" | "return"),
             ] => {
                 format!("the {line} line of provider {p}")
             }

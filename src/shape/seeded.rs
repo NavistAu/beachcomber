@@ -595,12 +595,38 @@ impl Reader {
                 self.enabled(&format!("[daemon.providers.{name}]"), abstract_of, sub);
                 continue;
             }
-            if matches!(key.as_str(), "template" | "result" | "return") {
+            if matches!(key.as_str(), "template" | "data" | "return") {
                 if !sub.is_str() {
                     self.err(format!(
                         "[daemon.providers.{name}] {key} must be a string (a jinja line), not {}",
                         sub.type_str()
                     ));
+                }
+                continue;
+            }
+            if key == "result" {
+                match sub {
+                    toml::Value::String(_) => {}
+                    toml::Value::Table(fields) => {
+                        for (field, val) in fields {
+                            if let Some(reason) = libbeachcomber::key::field_error(field) {
+                                self.err(format!(
+                                    "[daemon.providers.{name}] result.{field}: field name: {reason}"
+                                ));
+                            } else if !val.is_str() {
+                                self.err(format!(
+                                    "[daemon.providers.{name}] result.{field} must be a string (a jinja line), not {}",
+                                    val.type_str()
+                                ));
+                            }
+                        }
+                    }
+                    other => {
+                        self.err(format!(
+                            "[daemon.providers.{name}] result must be a string or table of jinja lines, not {}",
+                            other.type_str()
+                        ));
+                    }
                 }
                 continue;
             }

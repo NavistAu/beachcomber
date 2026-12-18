@@ -1204,7 +1204,7 @@ fn a_schedule_decorator_on_a_provider_line_is_a_load_error() {
 
 #[test]
 fn a_provider_line_must_be_a_string() {
-    for key in ["template", "result", "return"] {
+    for key in ["template", "data", "return"] {
         assert_eq!(
             seeded_errors(&format!("[daemon.providers.demo]\n{key} = 3\n")),
             vec![format!(
@@ -1212,6 +1212,13 @@ fn a_provider_line_must_be_a_string() {
             )]
         );
     }
+    assert_eq!(
+        seeded_errors("[daemon.providers.demo]\nresult = 3\n"),
+        vec![
+            "[daemon.providers.demo] result must be a string or table of jinja lines, not integer"
+                .to_string()
+        ]
+    );
 }
 
 #[test]
