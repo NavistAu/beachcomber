@@ -72,6 +72,12 @@
     "summary": "The upward path lookup comb uses to resolve a query: current path, then parent paths, then global."
   },
   {
+    "id": "flow",
+    "term": "flow",
+    "matches": ["flow"],
+    "summary": "The per-path precedence order across mechanisms and facets (Source → persist → put → product, or :final → :eval → :comb)."
+  },
+  {
     "id": "provider",
     "term": "provider",
     "matches": ["provider", "providers"],

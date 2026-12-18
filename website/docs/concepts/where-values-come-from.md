@@ -50,45 +50,49 @@ A client template is a Jinja expression that computes a value from other keys or
 
 The daemon stores the template text and hands it to the CLI or SDK, which evaluates it locally using your current path and shell environment. The resulting value is called a product.
 
-## Precedence when multiple mechanisms set the same key
+## The flow: when multiple mechanisms set the same key
 
-More than one mechanism can supply the same key. At any given path, precedence runs from highest to lowest:
+More than one mechanism can supply the same key. While [the cascade](./cascade.md) resolves across paths, the flow resolves across mechanisms at a single path — each step below overrides the one above it.
 
-1. **Product** — a template's evaluated output runs on top of stored values because it computes locally on every query.
-2. **Put** — overrides a persist or a Source at the same path.
-3. **Persist** — overrides a Source at the same path.
-4. **Source** — provides the baseline cached value at its path.
+Starting inside a Terraform project at `~/infra/shop` whose built-in `terraform` Source reads `staging` from `.terraform/environment`:
 
-Because Sources, persists, and puts are stored values, they still follow [the cascade](./cascade.md) — a Source at a nearer path beats a put or persist on the global layer.
+1. **Source** — provides the baseline cached value at its path. Because Sources, persists, and puts are stored values, they still follow the cascade, so a Source at a nearer path beats a put on the global layer:
 
-For example, inside a Terraform project at `~/infra/shop` whose built-in `terraform` Source reads `staging` from `.terraform/environment`:
+   ```shell-session
+   $ cd ~/infra/shop
+   $ comb get terraform.workspace
+   staging
 
-```shell-session
-$ cd ~/infra/shop
+   # A global put does not beat a nearer path's Source
+   $ comb put --global terraform.workspace sandbox
+   $ comb get terraform.workspace
+   staging
+   ```
 
-# Baseline from the terraform Source
-$ comb get terraform.workspace
-staging
+2. **Persist** — overrides a Source at the same path:
 
-# A global put does not beat a nearer path's Source
-$ comb put --global terraform.workspace sandbox
-$ comb get terraform.workspace
-staging
+   ```shell-session
+   $ comb persist terraform.workspace prod-ro
+   $ comb get terraform.workspace
+   prod-ro
+   ```
 
-# A persist at this path overrides the Source
-$ comb persist terraform.workspace prod-ro
-$ comb get terraform.workspace
-prod-ro
+3. **Put** — overrides a persist or a Source at the same path:
 
-# A put at this path overrides the persist
-$ comb put terraform.workspace debug
-$ comb get terraform.workspace
-debug
+   ```shell-session
+   $ comb put terraform.workspace debug
+   $ comb get terraform.workspace
+   debug
+   ```
 
-# A template's product runs on top (terraform reads $TF_WORKSPACE)
-$ TF_WORKSPACE=canary comb get terraform.workspace
-canary
-```
+4. **Product** — a template's evaluated output runs on top of stored values because it computes locally on every query:
+
+   ```shell-session
+   # Don't worry about the :template or {{ }} syntax yet — templates are up next
+   $ comb put terraform:template.workspace '"{{ comb.terraform.workspace | upper }}"'
+   $ comb get terraform.workspace
+   DEBUG
+   ```
 
 :::info
 To inspect each layer separately (for example `terraform:put.workspace`, `terraform:persist.workspace`, or `terraform:source.workspace`) — or to override a product directly with a static value — see [Facets](./facets.md).

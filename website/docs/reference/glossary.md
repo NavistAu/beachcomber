@@ -60,6 +60,9 @@ A read request for a key at a path (for example `comb get git.branch` or an SDK 
 ### cascade \{#cascade\}
 The upward path lookup comb uses to resolve a query: checking your current path, then each parent path, then the global layer.
 
+### flow \{#flow\}
+The precedence order comb uses to resolve competing mechanisms and facets at a single path (for example, Source → persist → put → product, and the full `:final` → `:eval` → `:comb` chain). Together with the cascade across paths, flow is the second axis of query resolution.
+
 ## Configuration and runtime terms
 
 ### provider \{#provider\}
