@@ -52,7 +52,7 @@ pub fn run_put(
 
     let client = crate::client::Client::new(socket_path);
 
-    let data: serde_json::Value = match serde_json::from_str(data_str) {
+    let data: serde_json::Value = match parse_put_value(data_str) {
         Ok(v) => v,
         Err(e) => {
             crate::cli::report::error(key, format_args!("invalid JSON: {e}"));
@@ -242,5 +242,66 @@ fn stacks<'v>(
             }
         }
         _ => {}
+    }
+}
+
+/// Parse a CLI `comb put` / `comb persist` value argument.
+///
+/// Valid JSON (`true`, `false`, `null`, numbers, `"quoted strings"`, `{...}`,
+/// `[...]`) keeps its parsed JSON type. Non-JSON text falls back to a JSON
+/// string unless it starts with `{`, `[`, or `"`, in which case the JSON syntax
+/// error is surfaced so malformed objects, arrays, and strings fail loudly.
+fn parse_put_value(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
+    match serde_json::from_str(raw) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            let trimmed = raw.trim_start();
+            if trimmed.starts_with(['{', '[', '"']) {
+                Err(e)
+            } else {
+                Ok(serde_json::Value::String(raw.to_string()))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_put_value;
+    use serde_json::json;
+
+    #[test]
+    fn parses_json_primitives_and_containers() {
+        assert_eq!(parse_put_value("true").unwrap(), json!(true));
+        assert_eq!(parse_put_value("false").unwrap(), json!(false));
+        assert_eq!(parse_put_value("null").unwrap(), json!(null));
+        assert_eq!(parse_put_value("42").unwrap(), json!(42));
+        assert_eq!(parse_put_value("3.5").unwrap(), json!(3.5));
+        assert_eq!(parse_put_value(r#"{"a":1}"#).unwrap(), json!({"a": 1}));
+        assert_eq!(parse_put_value("[1,2]").unwrap(), json!([1, 2]));
+    }
+
+    #[test]
+    fn explicit_json_quotes_force_string_type() {
+        assert_eq!(parse_put_value(r#""true""#).unwrap(), json!("true"));
+        assert_eq!(parse_put_value(r#""42""#).unwrap(), json!("42"));
+        assert_eq!(parse_put_value(r#""null""#).unwrap(), json!("null"));
+        assert_eq!(parse_put_value(r#""platform""#).unwrap(), json!("platform"));
+    }
+
+    #[test]
+    fn bare_words_fall_back_to_string() {
+        assert_eq!(parse_put_value("platform").unwrap(), json!("platform"));
+        assert_eq!(parse_put_value("#ops").unwrap(), json!("#ops"));
+        assert_eq!(parse_put_value("hello world").unwrap(), json!("hello world"));
+        assert_eq!(parse_put_value("v1.2.3").unwrap(), json!("v1.2.3"));
+    }
+
+    #[test]
+    fn malformed_json_containers_and_strings_still_error() {
+        assert!(parse_put_value("{bad").is_err());
+        assert!(parse_put_value(r#"{"a":1,}"#).is_err());
+        assert!(parse_put_value("[1, 2").is_err());
+        assert!(parse_put_value(r#""unterminated"#).is_err());
     }
 }
