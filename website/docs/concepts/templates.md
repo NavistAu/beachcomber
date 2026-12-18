@@ -100,9 +100,11 @@ Beachcomber ships filters for colour, dates and durations, paths, numbers, JSON,
 
 ### Layering a template over a stored value
 
-Because of [the flow](./flow.md), a key can hold a stored value (from a Source, persist, or put) and a client template at the same time. The template sits over the stored value, and its product is what queries return — letting you reshape or style a provider's field in place without inventing a separate key.
+A namespace does not just hold one flat value per key — it separates roles into facets. The `:comb` facet holds stored values (from a Source, persist, or put), while the `:template` facet holds client template text.
 
-Inside a template sitting over its own key, reading the bare key (`terraform.workspace`) would refer to the template itself. Prefixing with `comb.` reads the stored value underneath so the template can transform it:
+Because those facets are separate, a Source can keep a key up to date in `:comb` while a client template at `:template` controls how that key renders when queried. You get to reshape, annotate, or style a provider's field in place without overwriting the Source or inventing a second key.
+
+Inside a template sitting over its own key, reading the bare key (`terraform.workspace`) would refer to the template itself. Prefixing with `comb.` reads the `:comb` facet underneath so the template can transform it:
 
 ```shell-session
 $ cd ~/infra/shop
@@ -112,6 +114,10 @@ $ comb put terraform:template.workspace '"{{ comb.terraform.workspace | upper }}
 $ comb get terraform.workspace
 STAGING
 ```
+
+:::info
+We'll explore the full set of facets and how to inspect each one directly in [Facets](./facets.md).
+:::
 
 ## Where client templates can live
 
