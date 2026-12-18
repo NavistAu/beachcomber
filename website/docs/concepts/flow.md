@@ -12,8 +12,8 @@ Every value in state comes from one of four mechanisms. You query them all the s
 | Mechanism | Computed by | When |
 |---|---|---|
 | Source | The comb daemon | In the background, kept fresh automatically |
-| Put | CLI (`comb put`) or SDK | When written (in memory, clears on daemon restart) |
 | Persist | CLI (`comb persist`) or SDK | When written (durable across daemon restarts) |
+| Put | CLI (`comb put`) or SDK | When written (in memory, clears on daemon restart) |
 | Template | CLI or SDK | On every query, using your shell's env and path |
 
 ## Sources: computed in the background
