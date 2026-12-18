@@ -14,7 +14,7 @@ At the bottom sits the global layer (stored at `~`, your home path), which answe
 Put another way, resolving a tree is a deep merge from global down to your current path (`~ → ~/code → ~/code/shop → ~/code/shop/web`), where each layer overrides only the fields it sets. comb calls this lookup the cascade, and every query follows it.
 
 :::info
-This page covers how comb resolves across paths. How comb resolves across facets is covered later in [Where did this value come from?](./facets.md).
+This page covers how comb resolves across paths. How comb resolves across facets is covered later in [Facets](./facets.md).
 :::
 
 ## See it with a custom namespace
@@ -66,7 +66,7 @@ Because the nearest layer wins, the global layer never overrides a path's own va
 :::
 
 :::info
-`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — see [Facets](./facets.md).
+`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — covered in [Where values come from](./where-values-come-from.md) and [Facets](./facets.md).
 :::
 
 ## Each field resolves on its own

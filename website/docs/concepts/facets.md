@@ -1,9 +1,9 @@
 ---
 sidebar_position: 10
-title: Where did this value come from?
+title: Facets
 ---
 
-# Where did this value come from?
+# Facets
 
 A value in comb can come from a source, a `comb put`, a persisted override (`comb persist`), or a template — and the
 cascade can pick it up from any directory above you. When a value surprises you, **facets** let you inspect any layer
