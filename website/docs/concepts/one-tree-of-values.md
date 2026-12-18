@@ -40,7 +40,7 @@ $ comb get battery -f json
 ```
 
 :::note
-A key also has a fully qualified form, such as `comb get battery:final.percent`. Beachcomber calls the `:final` part a **facet**, and it always comes right after the namespace. Facets hold state layers and metadata — we'll cover them in [Where did this value come from?](./facets.md).
+A key also has a fully qualified form, such as `comb get battery:final.percent`. Beachcomber calls the `:final` part a **facet**, and it always comes right after the namespace. Facets hold **state** **layers** and metadata — we'll cover them in [Where did this value come from?](./facets.md).
 :::
 
 ## A missing key is empty
@@ -57,7 +57,7 @@ Outside a repository there is no branch. A prompt asking for it simply shows not
 
 ## Where you are matters
 
-From any directory (**path**), comb resolves its state into a single **tree** for where you are standing — combining **global** values (`battery.percent`, the same everywhere) with values that belong to your current directory (`git.branch`).
+From any directory (**path**), comb resolves its **state** into a single **tree** for where you are standing — combining **global** values (`battery.percent`, the same everywhere) with directory **layers** (`git.branch` for the repository you're in).
 
 How comb resolves values across directories is the next page.
 
