@@ -36,10 +36,10 @@ platform
 In `~/code/shop/web`, comb finds nothing in `web`, goes up to `~/code/shop`, and finds `checkout`. In `~/notes`, it
 goes all the way up and finds the global value.
 
-Remove the project's value by putting `null`, and the global one shows through again:
+Remove the project's value with `comb rm` (or by putting `null`), and the global value shows through again:
 
 ```shell-session
-$ comb put team.name null --path ~/code/shop
+$ comb rm team.name --path ~/code/shop
 $ cd ~/code/shop/web
 $ comb get team.name
 platform
@@ -50,10 +50,10 @@ platform
 Because the nearest answer wins, a global value never overrides a directory's own. It only fills in where nothing
 nearer has an answer. Set things globally as sensible defaults, and per project where a project differs.
 
-## Each value on its own
+## Each field on its own
 
-The cascade works one value at a time. If `~/code/shop` sets `team.name` and the global level sets `team.channel`,
-a read of `team` in the shop gets both: the shop's name and the global channel.
+The cascade resolves one **field** at a time. If `~/code/shop` sets `team.name` and the global level sets `team.channel`,
+a read of `team` in `~/code/shop` gets both: the shop's `name` and the global `channel`.
 
 ```shell-session
 $ comb put team.channel '"#ops"' --global

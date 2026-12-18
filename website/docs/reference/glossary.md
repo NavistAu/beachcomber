@@ -26,6 +26,8 @@ team:comb:source:persist.links.chat
 
 | Term | Meaning | Example |
 |---|---|---|
+| **state** | Everything the daemon holds across all directories, global entries, and facets. | — |
+| **tree** | The resolved JSON-like view of **state** as seen from a specific directory (after cascading up to global). | — |
 | **key** | Any lookup string passed to `comb get`, `comb put`, `comb watch`, or an SDK — a bare namespace, a node, or a leaf, with an optional facet. | `battery`, `team.links`, `git.branch`, `git:cache.branch` |
 | **namespace** | The top-level root of a subtree (everything before `:` or `.`). Usually populated by a **provider**, or created on the fly with `comb put` / `comb persist`. | `git`, `battery`, `team` |
 | **facet** | Optional `:`-separated view on a namespace selecting metadata or a specific storage layer (such as `:cache`, `:stats`, `:template`, `:put`, `:persist`, `:history`). Chained qualifiers (`:comb:source:persist`) are **sub-facets**. | `:cache`, `:comb:source:persist` |
