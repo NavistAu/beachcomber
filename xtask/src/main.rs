@@ -304,7 +304,7 @@ fn recipes(record: Option<&String>) -> Result<(), String> {
     // The C ABI library the SDK recipes (deploy-confidence's servo.py) load.
     let built = std::process::Command::new("cargo")
         .current_dir(&root)
-        .args(["build", "-p", "libbeachcomber-ffi"])
+        .args(["build", "--locked", "-p", "libbeachcomber-ffi"])
         .status()
         .map_err(|e| format!("cargo build: {e}"))?;
     if !built.success() {
@@ -314,6 +314,7 @@ fn recipes(record: Option<&String>) -> Result<(), String> {
     cmd.current_dir(&root).args([
         "nextest",
         "run",
+        "--locked",
         "--profile",
         "recipes",
         "--features",

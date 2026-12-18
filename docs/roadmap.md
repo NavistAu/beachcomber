@@ -8,7 +8,10 @@ Open work and the current release target. What shipped in prior releases is in `
 
 ### Target: 0.13?.?
 
-*(Move items selected for the next release here and tick `[x]` as completed.)*
+- [x] **CI supply-chain hardening.** Rather than stripping core deps into a `comb-paranoid` build, harden the build
+      pipeline: enforce `--locked` across all Cargo invocations, pin GitHub Actions to full commit SHAs, add
+      `cargo-deny` (advisories, licenses, allowed sources), cache/vendor locked dependencies in CI, and configure
+      release-age cooldowns on automated dependency updates.
 
 ---
 
@@ -68,9 +71,5 @@ Open work and the current release target. What shipped in prior releases is in `
 
 ### Project Quality
 
-- [ ] **CI supply-chain hardening.** Rather than stripping core deps into a `comb-paranoid` build, harden the build
-      pipeline: enforce `--locked` across all Cargo invocations, pin GitHub Actions to full commit SHAs, add
-      `cargo-deny` (advisories, licenses, allowed sources), cache/vendor locked dependencies in CI, and configure
-      release-age cooldowns on automated dependency updates.
 - [ ] Publish the LuaRocks rock under a `navist` account (LuaRocks has no orgs) instead of `jhogendorn`; then point the
       website (`Hero.tsx`) and README links at `luarocks.org/modules/navist/libbeachcomber`.

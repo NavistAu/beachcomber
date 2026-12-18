@@ -14,23 +14,42 @@ permissions:
   contents: read
 
 jobs:
-  cargo-audit:
-    name: cargo audit
+  cargo-deny:
+    name: cargo deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          tool: cargo-audit
-      # Vulnerabilities fail the job; unmaintained/unsound notices are warnings only.
-      - name: Audit Cargo.lock
-        run: cargo audit
+          persist-credentials: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3
+      # Enforces advisories (RustSec DB), SPDX license allowlist, crate bans,
+      # and crates.io-only sources per deny.toml.
+      - name: Check dependencies with cargo-deny
+        run: cargo deny --locked check
+
+  workflow-pins:
+    name: Workflow SHA pins
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify all GitHub Actions are pinned to full commit SHAs
+        run: |
+          if grep -rnE '^\s*-?\s*uses:\s*[^#]+@' .github/workflows/ | grep -vE '@[0-9a-f]{40}(\s+#.*)?$'; then
+            echo "::error::Unpinned GitHub Action reference(s) found above. Pin all actions to a 40-char commit SHA."
+            exit 1
+          fi
 
   npm-audit:
     name: npm audit (advisory)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Audit npm lockfiles
         # Advisory: never fails the build; results go to the step summary.
         continue-on-error: true
