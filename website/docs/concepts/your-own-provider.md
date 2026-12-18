@@ -26,16 +26,23 @@ Suppose you want a custom provider `pkg` that exposes a project's name and versi
 {"name": "shop", "version": "1.4.0"}
 ```
 
-To locate the project root, use comb's built-in helper namespace `_.` and its `_.lup()` ("look up") function, which walks upward from your current path looking for a file or directory. If no `package.json` exists in any parent path, `_.lup('package.json')` returns empty and the Source does not run.
+To locate the project root, use comb's built-in helper namespace `_.` and its `_.lup()` ("look up", powered by [`liblup`](https://crates.io/crates/liblup)) function, which walks upward from your current path looking for a file or directory. If no `package.json` exists in any parent path, `_.lup('package.json')` returns empty and the Source does not run.
 
 Add the Source under `[daemon.providers.pkg.sources.main]` in your configuration:
 
 ```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
 [daemon.providers.pkg.sources.main]
+# _.lup() returns the file path; | dirname strips it to the containing project path
 root = "{{ _.lup('package.json') | dirname }}"
+
+# read loads the raw file text (relative to root); fromjson parses it into an object
 data = "{{ 'package.json' | read | fromjson }}"
+
+# Each result.<name> picks one field off data to expose as pkg.<name>
 result.name = "{{ data.name }}"
 result.version = "{{ data.version }}"
+
+# watch() makes this a file-watched Source (re-runs on file change) instead of polled
 return = "{{ result | watch('package.json') }}"
 ```
 
