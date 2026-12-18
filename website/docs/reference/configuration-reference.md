@@ -336,8 +336,9 @@ One table per provider. A provider exists as soon as either `[daemon.providers.<
 | `enabled` | bool, or table (`template`, `poll`) | `true` | Turns the provider off (`false`) or toggles it dynamically via a polled check ([`enabled`](#enabled)) |
 | `enabled.poll` | duration, whole seconds, ≥ 1s | `30s` | How often `enabled.template` re-runs |
 | `template` | Jinja expression | from `_` | Selects which client templates attach to this provider (advanced; see [Provider lines](#provider-lines)) |
-| `result` | Jinja expression | from `_` | Merges this provider's Sources into one data object on read (advanced; see [Provider lines](#provider-lines)) |
-| `return` | Jinja expression | from `_` | Post-processes the merged data before returning it to the reader (advanced; see [Provider lines](#provider-lines)) |
+| `data` | Jinja expression | from `_` | Merges this provider's Sources into one `data` object on read (default `{{ _.merge(sources) }}`) |
+| `result` / `result.<f>` | Jinja expression or table of expressions | from `_` | Adds/overrides fields on `data` (`result.<f>`) or replaces the whole merged object (`result = "..."`) |
+| `return` | Jinja expression | from `_` | Final step that attaches `:template` to `result` before returning to the caller |
 
 ### Cache decay
 
@@ -350,12 +351,13 @@ decay = 2
 
 ### Provider lines
 
-Most providers never need to set `template`, `result`, or `return` — they inherit the shipped defaults from `defaults/00-comb.toml`:
+Most providers never need to override `template`, `data`, or `return` — they inherit the shipped defaults from `defaults/00-comb.toml`:
 
 ```toml
 [daemon.providers._]
 template = "{{ client.providers[_.name].template }}"
-result   = "{{ _.merge(sources) }}"
+data     = "{{ _.merge(sources) }}"
+result   = "{{ _.merge(data, result) }}"
 return   = "{{ result | facet('template', template) }}"
 ```
 
@@ -363,17 +365,18 @@ Each line handles one step of turning raw Sources and client templates into the 
 
 | Line | When it runs | Variables in scope | What it does |
 |---|---|---|---|
-| `template` | Once on config load | `client` (that file's `[client]` block), `_` | Plumbing that connects a daemon provider to its client-side templates (defined under [`[client.providers.<p>]`](#clientprovidersp)). The default (`client.providers[_.name].template`) matches by provider name. You only override this if you want a provider to borrow templates from a different `[client.providers.*]` table, merge shared templates, or strip client templates (`"{{ none }}"`). |
-| `result` | On every read | `sources`, `daemon`, `_` | Combines this provider's cached Source outputs into a single object (by default, merges all Sources together). Override to control merge order, e.g. `_.merge(sources.a(), sources.b())`. |
-| `return` | On every read | `result`, `template`, `daemon`, `_` | Final post-processing step on `result` — e.g. injecting a computed field (`result \| merge({'label': 'kv'}) \| super`) — and attaching the provider's client templates so the client can render them. |
+| `template` | Once on config load | `client` (that file's `[client]` block), `_` | Maps `[client.providers.<p>.template]` onto this provider's `:template` facet. |
+| `data` | On every read | `sources`, `daemon`, `_` | Combines this provider's cached Source outputs into one `data` object (default: merges all Sources). Override to control merge order, e.g. `_.merge(sources.a(), sources.b())`. |
+| `result` / `result.<f>` | On every read | `data`, `result`, `sources`, `daemon`, `_` | Per-field `result.<f>` lines compute extra fields from `data` and merge automatically onto `data`. Setting `result` as a single string replaces the whole merged object. |
+| `return` | On every read | `result`, `template`, `daemon`, `_` | Attaches the `:template` facet to `result` before returning to the caller. |
 
 ```toml
 [daemon.providers.kv]
-return = "{{ result | merge({'label': 'kv'}) | super }}"
+result.label = "{{ 'kv' }}"
 ```
 
 - `_.name` is the current provider's name.
-- Use `| super` on `return` to run the default `[daemon.providers._] return` after your expression (`| super` is only valid on `return`).
+- `| super` is for Source `return` lines, not provider lines.
 - **Pure only:** `result` and `return` run synchronously on every read, so IO, `exec`, `url`, `plugin`, and schedule decorators are load errors here.
 - **Multi-Source merging:** with the default `result`, two Sources in the same provider cannot output the same field name; override `result` with an explicit `_.merge(sources.a(), sources.b())` to pick a winner (last wins). Overriding `result` or `return` causes a read to evaluate all Sources of that provider.
 - If a provider line errors at runtime, the read returns a miss and logs the error once.

@@ -133,12 +133,11 @@ error: battery: nothing to refresh: battery is disabled
 
 ## Add to a provider's answer
 
-A provider's own `return` line shapes everything it answers. `| super` hands the value on to the shipped default line,
-so this adds a field and keeps the rest:
+Add a `result.<field>` line on `[daemon.providers.<p>]` to compute an extra field over the provider's merged Sources (`data`). It merges automatically onto `data` while keeping all existing fields and client templates:
 
 ```toml
 [daemon.providers.kv]
-return = "{{ result | merge({'label': 'kv'}) | super }}"
+result.label = "{{ 'kv' }}"
 ```
 
 ```sh
