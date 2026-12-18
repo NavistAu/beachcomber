@@ -19,7 +19,7 @@ Everything comb knows lives in its **state** — a JSON-like dataset of values. 
 
 ## Reading by key
 
-You read from the tree by **key** — the path of names down the tree, joined with dots.
+You read from the tree by **key** — names joined with dots.
 
 Start with a single leaf:
 
