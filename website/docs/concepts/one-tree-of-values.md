@@ -7,13 +7,12 @@ title: One tree of values
 
 ## State and the tree
 
-Everything comb knows lives in its **state** — a JSON-like dataset of values. When you query comb, it presents that state as a single **tree**: top-level **nodes** are called **namespaces** (`git`, `battery`, `docker`), and under each namespace are **fields** made up of nested **nodes** (like `compose`) and **leaves** (single scalar values like `"main"` or `80`).
+Everything comb knows lives in its **state** — a JSON-like dataset of values. When you query comb, it presents that state as a single **tree**: top-level **nodes** are called **namespaces** (`git`, `battery`), and under each namespace are **fields** made up of nested **nodes** and **leaves** (single scalar values like `"main"` or `80`).
 
 ```json
 {
   "git":     { "branch": "main", "dirty": false, "staged": 0, … },
-  "battery": { "percent": 80, "charging": false, "status": "discharging" },
-  "docker":  { "running": true, "compose": { "project": "shop", "count": 3 } }
+  "battery": { "percent": 80, "charging": false, "status": "discharging" }
 }
 ```
 
