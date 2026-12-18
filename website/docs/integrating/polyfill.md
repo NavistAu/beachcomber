@@ -52,7 +52,7 @@ source <(curl -fsSL https://beachcomber.sh/scripts/polyfill.sh)
 ```toml
 [custom.git_branch]
 command = "comb g git.branch ."
-when = "comb g -S git.branch ."
+when = "test -n \"$(comb g git.branch .)\""
 format = "[$output]($style) "
 style = "bold blue"
 ```

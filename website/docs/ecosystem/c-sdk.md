@@ -207,6 +207,7 @@ Template rules and facets:
 | `char *bc_session_get(BcSession *s, const char *key, const char *cwd, const char *env_json, const char *options_json)` | Same as `bc_get` on the session's persistent connection; a `NULL` `cwd` uses the session's context directory. |
 | `char *bc_session_put(BcSession *s, const char *key, const char *json_data, const char *ttl, const char *path, bool persist)` | Same as `bc_put` on the session's persistent connection. |
 | `char *bc_session_io(BcSession *s, const char *put_key, const char *get_key, const char *json_input, const char *cwd, const char *env_json, const char *options_json)` | Same as `bc_io` on the session's persistent connection; a `NULL` `cwd` uses the session's context directory. |
+| `char *bc_session_refresh(BcSession *s, const char *key, const char *path)` | Trigger a background refresh for `key` on the session's persistent connection. |
 | `char *bc_session_set_context(BcSession *s, const char *path)` | Set a default context directory so later queries on this session do not need an explicit `path`. |
 
 ```c

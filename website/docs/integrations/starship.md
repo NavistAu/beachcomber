@@ -63,7 +63,7 @@ Expected output: the current branch name, e.g. `main`.
 Then check that starship renders the module:
 
 ```sh
-starship module custom.git_branch
+starship module custom.git
 ```
 
 If the module is configured correctly and `comb g` returns data, this prints the formatted module output. If it prints nothing, the `when` check exited non-zero — see the Troubleshooting section.
@@ -87,9 +87,9 @@ style = "bold blue"
 description = "Git branch, dirty state, and stash count via beachcomber"
 ```
 
-If you want separate styles per indicator (e.g. a red `*` or yellow stash count), put the styled template in `~/.config/beachcomber/conf.d/prompt.toml` under `[client.providers.prompt]` (`template.git = ...`) using `| fg(...)` and read it with `command = "comb g prompt.git"`.
+If you want separate styles per indicator (e.g. a red `*` or yellow stash count), put the styled template in `${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/prompt.toml` under `[client.providers.prompt]` (`template.git = ...`) using `| fg(...)` and read it with `command = "comb g prompt.git"`.
 
-Rooted providers (git, terraform, mise, asdf) answer for a directory. The `.` shown above names the directory starship runs the command in; with no path argument `comb` addresses the same directory.
+Rooted providers (`git`, `terraform`, `mise`, `asdf`) answer for the current path; with no path argument `comb` addresses the directory starship runs the command in.
 
 ## System modules
 
@@ -299,6 +299,6 @@ Modules that have no data for the current context are suppressed automatically. 
 
 - **Modules hidden when they should show:** starship runs `command` and `when` in a non-interactive shell. If `comb` is only on your interactive shell's PATH, starship will not find it. See [comb not found in non-interactive shells](../getting-started/troubleshooting.md#comb-not-found-in-non-interactive-shells).
 - **Module shows empty outside a repo:** this is correct. A rooted provider returns nothing when the directory is not a relevant context. The `when` field hides the module automatically.
-- **Testing a module in isolation:** `starship module custom.git_branch` renders just that module using your current config and directory.
+- **Testing a module in isolation:** `starship module custom.git` renders just that module using your current config and directory.
 
 See the [Troubleshooting](../getting-started/troubleshooting.md) guide for general diagnostics.

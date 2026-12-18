@@ -15,7 +15,7 @@ Each table marks where an item can run across three columns:
 
 - **Client** — `[client.providers.*]` template leaves, `comb get -f`, `comb eval`, `comb status` rows, and SDK `get`/`eval` calls.
 - **Source** — `[daemon.providers.<p>.sources.<s>]` (`root`, `data`, `result`, and `enabled`). Runs in the background on a poll/watch schedule, so IO, processes, clock/randomness, HTTP, SQL, secrets, and plugins are allowed.
-- **Provider** — `[daemon.providers.<p>]` combining expressions (`template`, `result`, `return` lines and decorators) that shape already-cached Source values synchronously on every read. Restricted to pure items so reads stay in the tens of microseconds.
+- **Provider** — `[daemon.providers.<p>]` combining expressions (`template`, `data`, `result` / `result.<field>`, and `return`) that shape already-cached Source values synchronously on every read. Restricted to pure items so reads stay in the tens of microseconds.
 
 `✓` means available, `—` means unavailable (load error or refusal), and a short label (`exec`, `leaf`, `loopback`) notes a condition.
 

@@ -7,7 +7,7 @@ title: Using comb as a Backend
 
 Apps and terminal UIs — statuslines, TUI dashboards, status bars, editor plugins, and CLI companions — often end up reimplementing the same plumbing: polling loops, file watchers, TTL caches, SQLite history stores, and terminal formatting. You can delegate all of that to `comb` and keep your app thin.
 
-Under this model, the beachcomber daemon owns collection, caching, invalidation, persistence, and template rendering. Your app only reads rendered values, subscribes to changes, and pushes the small slice of state that it owns itself.
+Under this model, the beachcomber daemon owns collection, caching, invalidation, and persistence, while `libbeachcomber` handles template rendering in the calling client. Your app only reads resolved values, subscribes to changes, and pushes the small slice of state that it owns itself.
 
 ## Architecture: thin client, shared daemon
 
@@ -62,11 +62,14 @@ When an app reads many keys, updates on a tight loop, or runs inside a long-live
 ```python
 from libbeachcomber import Client
 
-with Client() as comb:
-    session = comb.session()
-    session.set_context("/path/to/project")
-    branch = session.get("git.branch")
-    line = comb.eval("{{ git.branch }} {{ battery.percent }}%", path="/path/to/project")
+comb = Client()
+try:
+    with comb.session() as session:
+        session.set_context("/path/to/project")
+        branch = session.get("git.branch")
+    line = comb.eval("{{ git.branch }} {{ battery.percent }}%", cwd="/path/to/project")
+finally:
+    comb.close()
 ```
 
 Note that `exec` is disabled by default on SDK clients so untrusted templates cannot spawn commands unless you explicitly opt in ([How the Libraries Work](../ecosystem/how-the-libraries-work.md#_exec-is-off-on-a-client)).
@@ -85,10 +88,13 @@ comb w.j dashboard.row /path/to/project
 From an SDK, open a watch stream and iterate `next_event`:
 
 ```python
-with Client() as comb:
-    stream = comb.watch("dashboard.row", path="/path/to/project")
-    for event in stream:
-        render_row(event.value)
+comb = Client()
+try:
+    with comb.watch("dashboard.row", cwd="/path/to/project") as stream:
+        for event in stream:
+            render_row(event.data)
+finally:
+    comb.close()
 ```
 
 `watch` subscribes across every reference a template reads:

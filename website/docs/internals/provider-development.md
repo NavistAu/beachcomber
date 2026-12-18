@@ -15,7 +15,7 @@ Every provider that `comb` ships is defined as configuration in `defaults/<name>
 
 - **Provider** — a namespace addressed by `comb get <name>.<field>`. It holds one or more Sources and is configured under `[daemon.providers.<name>]`.
 - **Source** — the unit of execution, with one schedule, one lifecycle, and one set of fields. It is configured under `[daemon.providers.<name>.sources.<source>]`.
-- **Field** — a value belonging to one Source, unless the provider's `result` merges multiple Sources in a custom order.
+- **Field** — a value belonging to one Source, unless the provider's `data` or `result.<field>` merges or adds fields across Sources.
 
 A Source is defined by up to four Jinja lines:
 
@@ -23,7 +23,7 @@ A Source is defined by up to four Jinja lines:
 |---|---|---|
 | `root` | Directory an instance answers for (omitted: one instance at `~`) | `env`, `_` |
 | `data` | Body rendered on a blocking thread with `root` as cwd (may run commands) | `env`, `comb`, `sources`, `daemon`, `_`, and each provider by plain name (stored value, same as `comb.<p>`) |
-| `result` | Fields as per-field lines (`result.<field>`) or one object for the node | `data`, `_` |
+| `result` | Fields as per-field lines (`result.<field>`) or one object for the node | `data`, `comb`, `_` |
 | `return` | Schedule decorators: `poll`, `watch`, `failback`, `budget`, `timeout`, `nearest` | — |
 
 How execution outcomes are stored:

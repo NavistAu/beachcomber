@@ -311,7 +311,7 @@ Whenever you want to set a default that applies across multiple providers or Sou
 
 | Prototype table | Applies defaults to |
 |---|---|
-| `[daemon.providers._]` | Every daemon provider (`enabled.poll`, `template`, `result`, `return`, `cache._.decay`) |
+| `[daemon.providers._]` | Every daemon provider (`enabled.poll`, `template`, `data`, `result`, `return`, `cache._.decay`) |
 | `[daemon.providers.<p>.sources._]` | Every Source inside provider `<p>` |
 | `[daemon.providers._.sources._]` | Every Source in every provider |
 | `[client.providers._]` | Every client provider (`var.*` only) |
@@ -377,8 +377,8 @@ result.label = "{{ 'kv' }}"
 
 - `_.name` is the current provider's name.
 - `| super` is for Source `return` lines, not provider lines.
-- **Pure only:** `result` and `return` run synchronously on every read, so IO, `exec`, `url`, `plugin`, and schedule decorators are load errors here.
-- **Multi-Source merging:** with the default `result`, two Sources in the same provider cannot output the same field name; override `result` with an explicit `_.merge(sources.a(), sources.b())` to pick a winner (last wins). Overriding `result` or `return` causes a read to evaluate all Sources of that provider.
+- **Pure only:** `data`, `result` / `result.<f>`, and `return` run synchronously on every read, so IO, `exec`, `url`, `plugin`, and schedule decorators are load errors here.
+- **Multi-Source merging:** with the default `data`, two Sources in the same provider cannot output the same field name; override `data` with an explicit `_.merge(sources.a(), sources.b())` to pick a winner (last wins). Overriding `data`, `result`, or `return` causes a read to evaluate all Sources of that provider.
 - If a provider line errors at runtime, the read returns a miss and logs the error once.
 
 ### `enabled`
@@ -449,7 +449,7 @@ Defines a background Source. Use `_` as `<s>` to define a **prototype** (`<p>.so
 |---|---|---|---|---|
 | `root` | Jinja line | No | `env`, `_` | Working directory for an instance, usually `{{ _.lup('<marker>') \| dirname }}`. Empty/`none` creates one global instance at `~` (or no instance under `nearest`). Prefer `_.lup()` over `exec`/`url`/`plugin` (which trigger a warning since `root` runs on directory resolution) |
 | `data` | Jinja line | Yes | `env`, `comb`, `sources`, `daemon`, `_`, and provider names | Main body run in the daemon with `root` as cwd. Supports all engine functions including `_.exec`, `_.url`, `_.sql`, `_.secret`, and `_.plugin` |
-| `result` | Jinja line or table | Yes | `data`, `_` | `result = "{{ data }}"` sets the provider node directly; `result.<field> = "..."` declares individual fields |
+| `result` | Jinja line or table | Yes | `data`, `comb`, `_` | `result = "{{ data }}"` sets the provider node directly; `result.<field> = "..."` declares individual fields (may read other providers via `comb.<p>`) |
 | `return` | Jinja line | No | `result`, `_` | Schedule and lifecycle: `result` piped through [`return` decorators](#return-decorators) |
 | `enabled` | bool or table | No (`true`) | `env`, `_` | Disables the Source or toggles it via `enabled.template` ([A Source's `enabled`](#a-sources-enabled)) |
 | `stats` | table | No | — | Per-Source `slow_ms`, `history`, `store`, and retention overrides over [`[daemon.stats]`](#daemonstats) |

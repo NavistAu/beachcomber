@@ -9,7 +9,7 @@ A macro is a named, reusable template fragment that accepts parameters. Macros a
 
 ## Inline macros
 
-`{% macro %}` defines a macro and `{% call %}` invokes one with a body block. Inline macros work in every template expression beachcomber evaluates: client templates (`[client.providers.<p>] template.*`), Source expressions (`root`, `data`, `result`, and `return`), and [provider lines](./configuration-reference.md#provider-lines) (`template`, `result`, and `return` on `[daemon.providers.<p>]`).
+`{% macro %}` defines a macro and `{% call %}` invokes one with a body block. Inline macros work in every template expression beachcomber evaluates: client templates (`[client.providers.<p>] template.*`), Source expressions (`root`, `data`, `result`, and `return`), and [provider lines](./configuration-reference.md#provider-lines) (`template`, `data`, `result` / `result.<field>`, and `return` on `[daemon.providers.<p>]`).
 
 ```jinja
 {%- macro badge(text, colour) -%}

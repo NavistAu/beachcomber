@@ -18,8 +18,8 @@ beachcomber ships a cache-warming hook that fires on directory changes. It is no
 ### Install
 
 ```sh
-mkdir -p ~/.config/beachcomber
-curl -fsSL https://beachcomber.sh/scripts/chpwd.sh -o ~/.config/beachcomber/chpwd.sh
+mkdir -p "${XDG_CONFIG_HOME:-~/.config}/beachcomber"
+curl -fsSL https://beachcomber.sh/scripts/chpwd.sh -o "${XDG_CONFIG_HOME:-~/.config}/beachcomber/chpwd.sh"
 ```
 
 ### Shell setup
@@ -27,33 +27,35 @@ curl -fsSL https://beachcomber.sh/scripts/chpwd.sh -o ~/.config/beachcomber/chpw
 <Tabs groupId="shell">
 <TabItem value="zsh" label="zsh" default>
 
-Add to `~/.zshrc`:
+Add to `~/.zshrc` (sourcing `chpwd.sh` registers the zsh `chpwd` hook automatically):
 
 ```zsh
-source ~/.config/beachcomber/chpwd.sh
-autoload -Uz add-zsh-hook
-add-zsh-hook chpwd _beachcomber_chpwd
+source "${XDG_CONFIG_HOME:-~/.config}/beachcomber/chpwd.sh"
 ```
 
 </TabItem>
 <TabItem value="bash" label="bash">
 
-Add to `~/.bashrc`:
+Add to `~/.bashrc` (sourcing `chpwd.sh` appends to `PROMPT_COMMAND` automatically):
 
 ```bash
-source ~/.config/beachcomber/chpwd.sh
-PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }_beachcomber_chpwd"
+source "${XDG_CONFIG_HOME:-~/.config}/beachcomber/chpwd.sh"
 ```
 
 </TabItem>
 <TabItem value="fish" label="fish">
 
-Create `~/.config/fish/conf.d/beachcomber.fish`:
+Create `${XDG_CONFIG_HOME:-~/.config}/fish/conf.d/beachcomber-chpwd.fish`:
 
 ```fish
-source ~/.config/beachcomber/chpwd.sh
-function _beachcomber_chpwd_hook --on-variable PWD
-    _beachcomber_chpwd
+function _beachcomber_chpwd --on-variable PWD
+    command -q comb; or return
+    comb r git $PWD &>/dev/null &
+    comb r mise $PWD &>/dev/null &
+    comb r terraform $PWD &>/dev/null &
+    comb r python $PWD &>/dev/null &
+    comb r direnv $PWD &>/dev/null &
+    comb r asdf $PWD &>/dev/null &
 end
 ```
 

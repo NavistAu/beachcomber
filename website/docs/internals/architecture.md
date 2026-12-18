@@ -113,7 +113,7 @@ Configuration has two top-level roots: `[daemon]` holds daemon settings and `pro
 
 - Each config Source is a Jinja definition (`root`, `data`, `result`, `return`) whose `_` prototypes and `| super` chains are resolved at load time.
 - Its `return` decorators (`poll`, `watch`, `ttl`, `failback`, `budget`, `timeout`, `nearest`) compile into the Source's `Schedule`.
-- Provider-level `template`, `result`, and `return` lines are validated at load time (with no I/O).
+- Provider-level `template`, `data`, `result` / `result.<field>`, and `return` lines are validated at load time (with no I/O).
 - Setting `enabled = false` causes the registry to treat the provider as having no Sources.
 
 A Source's lines may call other Sources via `sources.<s>()` or `daemon.providers.<p>.sources.<s>()`:
