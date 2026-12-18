@@ -89,8 +89,8 @@ channel  #ops
 name     checkout
 ```
 
-## Built-in namespaces cascade too
-
-Built-in namespaces like `git` follow the exact same rule. `git` stores its fields at the repository's root path, so querying `git.branch` from `~/code/shop/web/src` walks up to `~/code/shop` and returns the same branch.
+:::note
+The `git` namespace is a practical example of the cascade in action. Your repository stores its `git` fields at its root path (`~/code/shop`), so querying `git.branch` from `~/code/shop/web/src` walks up and finds it. Inside a git submodule at `~/code/shop/vendor/lib`, the submodule stores its own `git` fields at `~/code/shop/vendor/lib`, so queries inside the submodule resolve to the submodule's branch instead of the parent repo's.
+:::
 
 **Next:** [Where values come from](./where-values-come-from.md)
