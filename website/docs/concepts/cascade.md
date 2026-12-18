@@ -66,7 +66,7 @@ Because the nearest layer wins, the global layer never overrides a path's own va
 :::
 
 :::info
-`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — covered in [Where values come from](./where-values-come-from.md) and [Facets](./facets.md).
+`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — covered in [The flow](./flow.md) and [Facets](./facets.md).
 :::
 
 ## Each field resolves on its own
@@ -91,4 +91,4 @@ name     checkout
 In some cases, deep merging per field does not make sense. comb provides `| nearest` in config to let a section of the tree fully override parent paths. The built-in `git` namespace is a good example of this, so you don't get values from a parent repository when you're inside a submodule.
 :::
 
-**Next:** [Where values come from](./where-values-come-from.md)
+**Next:** [The flow](./flow.md)

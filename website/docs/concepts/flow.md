@@ -1,9 +1,9 @@
 ---
 sidebar_position: 3
-title: Where values come from
+title: The flow
 ---
 
-# Where values come from
+# The flow
 
 ## Four ways values enter state
 
@@ -50,7 +50,7 @@ A client template is a Jinja expression that computes a value from other keys or
 
 The daemon stores the template text and hands it to the CLI or SDK, which evaluates it locally using your current path and shell environment. The resulting value is called a product.
 
-## The flow: when multiple mechanisms set the same key
+## How mechanisms override each other
 
 More than one mechanism can supply the same key. While [the cascade](./cascade.md) resolves across paths, the flow resolves across mechanisms at a single path — each step below overrides the one above it.
 
