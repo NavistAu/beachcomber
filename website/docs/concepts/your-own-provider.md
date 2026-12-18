@@ -93,32 +93,17 @@ All of `git`'s Sources use `| nearest` so a submodule never inherits the outer r
 
 ## Reading other values in a Source
 
-A Source's `data` line can read other keys by name, just like a client template:
+A Source's `data` and `result.*` lines can read other keys using `comb.` (or by bare name as shorthand):
 
 ```toml
-data = "{{ git.branch }}"
+data = "{{ comb.git.branch }}"
 ```
 
-Because Sources run inside the daemon, they only see stored daemon state (Sources, persists, and puts) — not client templates. Inside a Source, `git.branch` and `comb.git.branch` mean the same thing, and `comb check config` warns if a Source references a template-only key such as `aws.profile`.
+Because Sources run inside the daemon, they only see stored daemon state (Sources, persists, and puts) — not client templates. Inside a Source, `comb.git.branch` and `git.branch` mean the same thing, and `comb check config` warns if a Source references a template-only key such as `aws.profile`.
 
-## Multiple Sources and provider templates
+## Multiple Sources in one provider
 
-A single provider can own several Sources (`[daemon.providers.<p>.sources.a]`, `[daemon.providers.<p>.sources.b]`), and by default the daemon merges their fields into one namespace. `git` splits its fields across multiple Sources so switching branches does not force a slow diff recount.
-
-In addition to Sources, a daemon provider itself has provider-level `result` and `return` templates on `[daemon.providers.<p>]`. Most providers never touch them — they inherit defaults from the built-in prototype (`[daemon.providers._]`) that merge all Sources and attach any `[client.providers.<p>]` templates.
-
-When you want the daemon itself to compute an extra field from the merged Sources (or control merge order across Sources), override `return` on `[daemon.providers.<p>]` and pipe through `| super` to keep the default plumbing:
-
-```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
-[daemon.providers.pkg]
-return = "{{ result | merge({'label': result.name ~ '@' ~ result.version}) | super }}"
-```
-
-```shell-session
-$ cd ~/code/shop/web
-$ comb get pkg.label
-shop@1.4.0
-```
+A single provider can own several Sources (`[daemon.providers.<p>.sources.a]`, `[daemon.providers.<p>.sources.b]`), and the daemon merges their fields into one namespace. `git` splits its fields across multiple Sources so switching branches does not force a slow diff recount — each Source refreshes only when its own inputs change.
 
 ## What a Source can fetch
 
