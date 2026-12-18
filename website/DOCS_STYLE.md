@@ -29,8 +29,10 @@
 
 ### Structure and prose
 - Give every section an `##` heading, including the opening section under `# Title`.
+- Bridge a page's opening `##` heading from terms the reader already knows rather than a new term introduced on that page.
 - Ensure every term in a heading is already introduced earlier or defined in that section's body.
 - Match each file's filename to its page title (dropping leading articles like `the-` is allowed; `index.md` is exempt).
+- Fold short reinforcing examples or clarifications into a callout instead of creating a standalone `##` section.
 - Use `:::info` for forward pointers and brief introductions to concepts covered on later pages.
 - Use `:::note` for clarifications, edge cases, and syntax details about the current section.
 - Use `:::tip` for optional shortcuts, best practices, and performance advice.
