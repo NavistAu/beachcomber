@@ -93,9 +93,9 @@ Three rules to keep in mind:
 - **Non-destructive puts:** At every writable stage, `:put` shadows `:persist` without deleting it — removing or expiring a put exposes `:persist` again.
 - **Pinning over a template:** Writing directly to `:final` (`comb put terraform:final.workspace pinned`) overrides even a client template without evaluating Jinja.
 
-## Inspecting metadata: `:cache` and `:stats`
+## Read-only inspection facets
 
-Two read-only facets let you inspect how a value is cached and how fast it runs.
+Three read-only suffix facets let you inspect cache metadata, execution timing, and persisted history without changing state.
 
 ### Cache metadata (`:cache`) \{#what-the-daemon-knows\}
 
@@ -120,20 +120,18 @@ $ comb get git:comb:source:stats.branch
 
 For a walkthrough on tracking down slow providers, see [Finding a slow Source](../about/debugging.md#finding-a-slow-source).
 
-## Persisted fallbacks and history \{#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history\}
+### Past samples (`:history`) \{#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history\}
 
-When persistence is enabled, three SQLite-backed facets let you read durable fallbacks and past samples on demand (warm queries never touch disk):
-
-| Facet | What it reads |
-|---|---|
-| `:source:persist` | Last persisted Source value (used automatically on a cold miss after daemon restart or eviction) |
-| `:memo:persist` | Last persisted memo product from a template using `\| persist() \| cache()` |
-| `:history` | Newest-first JSON array of `{"at": <unix_ms>, "value": <v>}` samples (also works on specific layers like `:comb:source:history`) |
+When a Source or memo persists samples to SQLite (such as `battery.percent`), `:history` queries those records on demand without holding them in memory. It returns a newest-first JSON array of `{"at": <unix_ms>, "value": <v>}` entries, so subscripts work directly:
 
 ```shell-session
 $ comb get battery:history.percent[0]
 {"at": 1766100000000, "value": 87}
 ```
+
+`:history` works on a whole namespace (`battery:history.percent`) or on a specific persisted layer (such as `:comb:source:history` or `:eval:memo:history`). For windowed queries (`--since`, `--until`, `--limit`), use `comb history` or `_.history()`.
+
+To read just the single latest persisted fallback directly, query `:source:persist` (for Sources) or `:memo:persist` (for memos).
 
 :::info[Protocol reference]
 For the complete facet grammar, sub-facet chaining rules, and wire protocol details, see the [Protocol Reference](../reference/protocol-reference.md).
