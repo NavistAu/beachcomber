@@ -13,9 +13,7 @@ import usage from '!!raw-loader!@site/../examples/recipes/rust-target-whales/usa
 0.3.1  3.2M t of target/, 21k blue whales 🐳
 ```
 
-Count each byte as a kilogram and a blue whale as 150 tonnes. A modest `target/` of three gigabytes is then 21 thousand
-whales, which is about what it feels like to wait for `cargo clean`. The idea under it: the Source reruns when `target/`
-changes, so it recounts after a build and does nothing in between.
+This recipe reports the size of a Cargo workspace's `target/` directory from any member crate, formatted in blue whales (treating 1 byte as 1 kg and a blue whale as 150 tonnes). It demonstrates workspace root discovery with `_.lup()` and directory-triggered invalidation with `watch('target')`, so the Source recounts after builds and stays idle in between.
 
 ## The config
 
@@ -27,16 +25,16 @@ changes, so it recounts after a build and does nothing in between.
 
 ## How it works
 
-- `root` is [`_.lup('Cargo.lock')`](../reference/template-library.md#files-and-parsing). The lock file sits at the
-  workspace root, next to `target/`, so from inside any member crate the Source finds the root rather than the crate's
+- `root` uses [`_.lup('Cargo.lock')`](../reference/template-library.md#files-and-parsing) to locate the workspace root
+  next to `target/`, ensuring that reads from inside any member crate resolve to the workspace root rather than the crate's
   own `Cargo.toml`.
-- `data` reads the root `Cargo.toml` with [`fromtoml`](../reference/template-library.md#files-and-parsing) and picks
-  `package.version` out of it with `pluck`, then asks `du -sk target` for the size. A virtual workspace has no
-  `[package]`, so its version is empty.
-- `return` is `watch('target')`: a build touches `target/`, and the next read runs the Source again. There is no timer,
-  so a project nobody builds costs nothing. [`nearest`](../concepts/keeping-a-source-current.md) keeps a nested
-  workspace from borrowing its parent's numbers.
-- The `line` template turns tonnes and whales into `3.2M` and `21k` with
+- `data` parses the root `Cargo.toml` with [`fromtoml`](../reference/template-library.md#files-and-parsing), extracts
+  `package.version` with `pluck`, and runs `du -sk target` for the directory size. Virtual workspaces have no `[package]`
+  table, so their version is empty.
+- `return` uses `watch('target')` so a build touching `target/` invalidates the cache and triggers a recount on the next
+  read, with no polling timer. [`nearest`](../concepts/keeping-a-source-current.md) prevents a nested workspace from
+  inheriting its parent's measurements.
+- The `line` template formats tonnes and whale counts (such as `3.2M` and `21k`) using
   [`compact`](../reference/template-library.md#text-and-terminal).
 
 `CARGO_TARGET_DIR` is not honoured. The Source measures the `target/` beside `Cargo.lock`; if you build somewhere else,

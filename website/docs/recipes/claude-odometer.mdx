@@ -13,13 +13,13 @@ import usage from '!!raw-loader!@site/../examples/recipes/claude-odometer/usage.
 $12.50 today · 2.0M tokens · 160k tokens/$ · $3.5/h · $5.00 this hour last week
 ```
 
-A dashboard light for a habit. The first three figures are today's; the burn is the last three hours of readings; the
-last is the cost at the same hour a week ago, which only means something because comb kept it. The idea under it:
-a Source that records what it reads, and a template that asks the record questions.
+Displays today's Claude Code spend, token count, token efficiency, three-hour burn rate, and the cost from the same
+hour a week ago. This recipe demonstrates persisting Source readings to the `history` store and querying time windows
+and rates from client templates.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/claude-odometer.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/claude-odometer.toml">{config}</CodeBlock>
 
 ## Using it
 
@@ -27,23 +27,22 @@ a Source that records what it reads, and a template that asks the record questio
 
 ## How it works
 
-- `data` runs `ccusage daily --json`, which reads Claude Code's own usage logs, and
-  [`fromjson`](../reference/template-library.md#files-and-parsing) parses it. `daily` lists the days you used Claude Code, so today's entry is picked by its date (`selectattr` against
-  [`strftime('%F')`](../reference/template-library.md#time-and-durations)): before your first use of the day there is
-  none, the fields stay empty and the line prints nothing.
-- `| persist('history', max_age='8d', max_rows=0)` on `result.tokens` and `result.cost` writes each reading that changed
-  to the `history` store. The store keeps seven days and a thousand rows by default, so the config asks for eight days
-  and no row cap (`0` is unlimited): a week of five-minute readings is more than a thousand rows, and the same hour
-  last week must still be there.
-- `var.burn` is [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) over the last
-  three hours, through `rate(per='1h')`: the slope of those readings in dollars an hour.
-- `var.then` is a window: `since='7d', until='6d23h'` is the hour that began a week ago, and `first` takes its newest
-  reading. A day with no reading in that hour, or a first week of use, shows nothing and the line drops the part.
-- Both are [vars](../reference/configuration-reference.md#vars), so each is worked out once per read and only when the
-  line uses it. The source polls every five minutes while something reads it.
+- `data` runs `ccusage daily --json` to read Claude Code's local usage logs and parses the output with
+  [`fromjson`](../reference/template-library.md#files-and-parsing). Today's entry is selected by matching the date
+  against [`strftime('%F')`](../reference/template-library.md#time-and-durations) with `selectattr`; before your first
+  session of the day, the fields remain empty and the status line renders nothing.
+- `| persist('history', max_age='8d', max_rows=0)` on `result.tokens` and `result.cost` records each changed reading in
+  the `history` store. The defaults (7 days and 1,000 rows) are overridden to 8 days with no row cap (`0` is unlimited)
+  so five-minute samples from the same hour a week ago are retained.
+- `var.burn` queries [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) over the
+  last three hours and pipes the series through `rate(per='1h')` to compute the hourly burn rate in dollars.
+- `var.then` queries a one-hour historical window (`since='7d', until='6d23h'`) and takes its newest sample with
+  `first`. If no reading exists for that hour (such as during the first week), the segment is omitted.
+- Both calculations are defined as [vars](../reference/configuration-reference.md#vars), so each is evaluated at most
+  once per read and only when referenced. The Source polls every five minutes while actively read.
 
-The `claude` provider that ships with the comb plugin tracks live sessions rather than spend, so this recipe does not
-need it; the two read side by side.
+The `claude` provider that ships with the comb plugin tracks live sessions rather than spend, so this recipe works
+independently alongside it.
 
 ## Shows
 

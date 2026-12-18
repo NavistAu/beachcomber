@@ -15,13 +15,13 @@ import usage from '!!raw-loader!@site/../examples/recipes/coffee-shop/usage.sh';
 🔒☕    anywhere else, with a VPN up
 ```
 
-Your laptop can tell where it is without asking anyone: the gateway it talks to and the resolvers it uses are the
-same at home every day, and nowhere else. This recipe turns that into one glyph for your prompt, and puts a lock in
-front of it when a VPN interface is up.
+Displays a home or away icon in your prompt based on your machine's default gateway and DNS resolvers, prefixing a lock
+icon when a VPN interface is active. This recipe demonstrates reading live network state via `_.net` in Source-free
+client templates and overriding template leaves on the `:template` layer.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/coffee-shop.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/coffee-shop.toml">{config}</CodeBlock>
 
 Change `192.168.1.1` to your own router's address (`comb eval '{{ _.net.route.gateway }}'` prints it).
 
@@ -31,16 +31,19 @@ Change `192.168.1.1` to your own router's address (`comb eval '{{ _.net.route.ga
 
 ## How it works
 
-- [`_.net`](../reference/template-library.md#checks) is the network's settings, read when first used in a render:
-  `route.gateway` is the IPv4 default route's gateway, `dns` the list of resolvers (each `{servers, domains}`) and
-  `interfaces` a map of every interface to `{up, addrs}`. Nothing is cached; the prompt asks the machine each time.
-- `net` is a provider of three small leaves over those readings, and `coffee` is a second one that decides. Keeping
-  the raw readings in their own leaves is what lets you [put](../reference/cli-commands.md#comb-put-p)
-  a value over one and see the rest follow: `comb put net:template.gateway '"172.20.10.1"'`.
-- A VPN is an up interface called `utun*`, `wg*`, `tun*` or `tailscale*` that holds an IPv4 address. macOS keeps idle
-  `utun` interfaces up with only IPv6 on them, so the address is the part that says it is in use.
-- A plain `comb put net.gateway ...` would not change anything: a template that answers at a name is read before a
-  put at it, and comb warns you so. Writing to the `:template` layer (`net:template.gateway`) replaces the template.
+- [`_.net`](../reference/template-library.md#checks) inspects the machine's current network configuration on demand:
+  `route.gateway` returns the IPv4 default gateway, `dns` returns the list of resolvers (`{servers, domains}`), and
+  `interfaces` maps each interface name to `{up, addrs}`. Because there is no Source, values are evaluated fresh on each
+  read without caching.
+- The `net` provider exposes three raw leaves (`gateway`, `dns`, `vpn`), and the `coffee` provider derives the display
+  icon from them. Keeping raw readings in separate leaves lets you test overrides with
+  [`comb put`](../reference/cli-commands.md#comb-put-p): `comb put net:template.gateway '"172.20.10.1"'`.
+- A VPN is detected as an active interface matching `utun*`, `wg*`, `tun*`, or `tailscale*` with an assigned IPv4
+  address. Checking for IPv4 avoids false positives on macOS, where idle `utun` interfaces stay up with only IPv6
+  addresses.
+- A plain `comb put net.gateway ...` has no effect because template leaves take precedence over pushed values at the
+  same key (comb warns when this happens). Targeting the `:template` layer (`net:template.gateway`) overrides the
+  template directly.
 
 ## Shows
 
