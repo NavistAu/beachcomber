@@ -55,7 +55,9 @@
 
 ### Concepts (`concepts/`)
 - Teach one mental-model layer per page in `sidebar_position` order.
+- Cover the full breadth of the page's topic with representative examples rather than making it an extension of the previous page's feature.
 - Isolate mid-page forward pointers to later concept pages inside a callout (end-of-page `**Next:**` transitions stay in main prose).
+- When a concept page introduces a broad surface area, end with a `:::info` callout pointing to its full reference page.
 
 ### Guides and Integrations (`custom-providers/`, `integrations/`)
 - Scope each page to one concrete task or tool integration.

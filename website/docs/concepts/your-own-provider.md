@@ -5,18 +5,19 @@ title: Your own provider
 
 # Your own provider
 
-A template is worked out every time it's read, so it has to be quick. Running a command or reading and parsing a
-file is too slow to do on every prompt. That work belongs in a **source**, which the daemon runs once and keeps up to
-date, as it does for git.
+## Writing a daemon Source
 
-A namespace whose values come from sources is called a **provider**. Here's one that reads the version from a
-project's `package.json`:
+A client template evaluates on every query, so it needs to stay fast. Reading and parsing files, running external commands, or querying an API belongs in a daemon Source, which the daemon runs once in the background and keeps fresh automatically.
+
+Suppose you want a custom provider `pkg` that exposes a project's name and version from its `package.json`:
 
 ```json title="~/code/shop/package.json"
 {"name": "shop", "version": "1.4.0"}
 ```
 
-```toml title="~/.config/beachcomber/config.toml"
+Add a Source under `[daemon.providers.pkg.sources.main]` in your configuration:
+
+```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
 [daemon.providers.pkg.sources.main]
 root = "{{ _.lup('package.json') | dirname }}"
 data = "{{ 'package.json' | read | fromjson }}"
@@ -25,27 +26,7 @@ result.version = "{{ data.version }}"
 return = "{{ result | watch('package.json') }}"
 ```
 
-This is a provider called `pkg` with one source, `main`. Functions prefixed with `_.` are comb's built-in template
-helpers; here, `_.lup('package.json')` ("look up") walks upward from the current directory to find the nearest
-`package.json`. A source is a table with four keys, and their names are fixed: anything else is an error. Each is a
-template, run by the daemon rather than `comb`:
-
-| key | says | required |
-|---|---|---|
-| `root` | which directory the values belong to: here, the nearest one with a `package.json`, going up. Without it, the values are global | no |
-| `data` | the work: here, read `package.json` and parse it | yes |
-| `result.<name>` | a value, picked out of what `data` found. You choose the names: `result.version` is read as `pkg.version` | yes |
-| `return` | when to run the source again: here, when `package.json` changes. Without it, every minute while it's being read. [Keeping a source current](./keeping-a-source-current.md) covers it | no |
-
-`data` and `result` are separate so that the work runs once and any number of values come out of it. git's `status`
-source runs `git status` once and gives `staged`, `unstaged`, `untracked` and more from it. It also lets a later file
-change one `result` line, or just the `data`, without repeating the rest. `_.url()` and `_.plugin()` run only in a
-daemon source's lines, while `_.exec()` runs in sources and in client templates (when exec is enabled). In a source,
-put them in `data` so the work runs once and every `result` shares it. In `root` they work, but comb warns, since
-`root` runs again for each new directory: use `_.lup()` there instead.
-
-`root` is how a provider takes part in [the cascade](./cascade.md), the same way git's values belong to the
-repository.
+Save the file and query the new custom namespace from anywhere inside that project:
 
 ```shell-session
 $ cd ~/code/shop/web
@@ -54,13 +35,28 @@ name     shop
 version  1.4.0
 ```
 
-Edit the version in `package.json` and read it again: you get the new one. The daemon notices when a file a source
-read has changed, and runs it again.
+Edit `version` in `package.json` and run `comb get pkg` again — the daemon sees the watched file change and updates the cached value automatically.
+
+### The four lines of a Source
+
+Every Source table uses up to four fixed keys, each evaluated as a Jinja template inside the daemon (functions prefixed with `_.` are comb's built-in helpers — here `_.lup('package.json')` walks upward to find the nearest `package.json`):
+
+| Key | Purpose | Required |
+|---|---|---|
+| `root` | Which path the cached values belong to (here, the nearest parent holding `package.json`). Omit it for a global Source. | No |
+| `data` | Fetches and parses the raw input once (here, reading and parsing `package.json`). | Yes |
+| `result.<name>` | Picks individual fields out of `data` (`result.version` becomes `pkg.version`). | Yes |
+| `return` | Controls how the daemon keeps the Source fresh (here, re-running when `package.json` changes). Defaults to polling every minute while queried. | No |
+
+Splitting `data` from `result` means expensive work runs once and produces as many fields as you need — for example, `git`'s `status` Source runs `git status` once and extracts `staged`, `unstaged`, `untracked`, and more. It also lets a later config layer override a single `result` field without duplicating `data`.
+
+:::info
+We cover all refresh options (`watch`, `poll`, `ttl`, and failure backoff) in [Keeping a Source current](./keeping-a-source-current.md).
+:::
 
 ## Projects inside projects: `nearest`
 
-A repository can hold packages with `package.json` files of their own. Each one is its own root, and the cascade
-works across them: a value the inner package doesn't have falls up to the outer one.
+A monorepo can contain nested packages, each with its own `package.json`. Each one becomes its own `root`, and [the cascade](./cascade.md) merges them — so a field missing from the inner package falls up to the outer one:
 
 ```json title="~/code/mono/package.json"
 {"name": "mono", "version": "2.0.0"}
@@ -77,36 +73,56 @@ name     ui
 version  2.0.0
 ```
 
-`ui` has no version, so `pkg.version` came from `mono`. Sometimes that's what you want. When it isn't, add `nearest`
-to the `return` line: the nearest root answers alone, and nothing falls up from the ones above it.
+Here `ui` has no `version`, so `pkg.version` cascaded down from `mono`. When you want the nearest root to answer alone — with nothing cascading from roots above it — pipe `return` through `| nearest`:
 
-```toml
+```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
+[daemon.providers.pkg.sources.main]
 return = "{{ result | watch('package.json') | nearest }}"
 ```
 
 ```shell-session
+$ cd ~/code/mono/packages/ui
 $ comb get pkg
 name  ui
 ```
 
-git's sources all use `nearest`, so a repository inside another one never shows the outer repository's branch.
+All of `git`'s Sources use `| nearest` so a submodule never inherits the outer repository's branch.
 
-## Reading other values
+## Reading other values in a Source
 
-A source's `data` line reads other values by name, as a template does: `data = "{{ git.branch }}"`. A source runs in
-the daemon, which only stores values from sources and puts, so it sees those and not templates. There, `git.branch`
-and `comb.git.branch` mean the same thing. `comb check config` warns if a source reads a value only a template
-gives, such as `aws.profile`, since it would always be empty.
+A Source's `data` line can read other keys by name, just like a client template:
 
-## Several sources in one provider
+```toml
+data = "{{ git.branch }}"
+```
 
-A provider can have more than one source, and their values merge into one namespace. git has several, so that
-switching branch doesn't recount every changed line: each source is run again only when its own inputs change.
+Because Sources run inside the daemon, they only see stored daemon state (Sources, persists, and puts) — not client templates. Inside a Source, `git.branch` and `comb.git.branch` mean the same thing, and `comb check config` warns if a Source references a template-only key such as `aws.profile`.
 
-## What a source can do
+## Multiple Sources and provider templates
 
-`data` can read files, run commands with `exec`, and fetch from web APIs with `url`. The
-[Custom Providers](../custom-providers/overview.md) guides have a recipe for each, plus how to say how often a source
-runs again.
+A single provider can own several Sources (`[daemon.providers.<p>.sources.a]`, `[daemon.providers.<p>.sources.b]`), and by default the daemon merges their fields into one namespace. `git` splits its fields across multiple Sources so switching branches does not force a slow diff recount.
+
+In addition to Sources, a daemon provider itself has provider-level `result` and `return` templates on `[daemon.providers.<p>]`. Most providers never touch them — they inherit defaults from the built-in prototype (`[daemon.providers._]`) that merge all Sources and attach any `[client.providers.<p>]` templates.
+
+When you want the daemon itself to compute an extra field from the merged Sources (or control merge order across Sources), override `return` on `[daemon.providers.<p>]` and pipe through `| super` to keep the default plumbing:
+
+```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
+[daemon.providers.pkg]
+return = "{{ result | merge({'label': result.name ~ '@' ~ result.version}) | super }}"
+```
+
+```shell-session
+$ cd ~/code/shop/web
+$ comb get pkg.label
+shop@1.4.0
+```
+
+## What a Source can fetch
+
+Beyond reading files with `read`, a Source's `data` line can run commands (`_.exec()`), query HTTP APIs (`_.url()`), and call compiled plugins (`_.plugin()`).
+
+:::info[Custom provider guides]
+For runnable recipes covering files, commands, HTTP APIs, and plugins, see the [Custom Providers](../custom-providers/overview.md) guides and the [Configuration reference](../reference/configuration-reference.md#daemonprovidersp).
+:::
 
 **Next:** [A value's life](./a-values-life.md)
