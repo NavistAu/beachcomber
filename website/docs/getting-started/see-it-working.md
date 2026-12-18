@@ -40,4 +40,4 @@ You don't need to start, stop or look after comb. It starts itself on the first 
 reads are dropped after a while. If something looks wrong, [Troubleshooting](./troubleshooting.md) covers the
 usual causes.
 
-**Next:** to make comb show more, or show it your way, learn [how comb works](../concepts/values-and-names.md).
+**Next:** to make comb show more, or show it your way, learn [how comb works](../concepts/one-tree-of-values.md).

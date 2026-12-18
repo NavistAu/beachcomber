@@ -57,7 +57,7 @@ function that does it. `comb get`, `comb eval`, the C ABI's `bc_get` and `bc_eva
 
 A read fetches what it needs from the daemon (cached values, templates, memos), renders any templated leaves against
 the caller's environment, and returns the plain value. A miss is null, not an error. See
-[Templates](../concepts/templates.md) for the template language and [The Tree](../concepts/values-and-names.md) for what a key
+[Templates](../concepts/templates.md) for the template language and [One tree of values](../concepts/one-tree-of-values.md) for what a key
 addresses.
 
 ### Clients and sessions
