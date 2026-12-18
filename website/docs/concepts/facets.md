@@ -36,25 +36,24 @@ Every facet keeps the same tree shape as its namespace, so you can query either 
 Every bare key is shorthand for `<namespace>:final.<field>`. At each path, comb resolves a query through three stages — **`:final`**, **`:eval`**, and **`:comb`** — falling through on a miss:
 
 ```mermaid
-flowchart TD
-  subgraph final[":final (default query)"]
-    direction LR
-    fp[":final:put"] -->|miss| fpp[":final:put:persist"]
+flowchart LR
+  subgraph final[":final"]
+    direction TB
+    fp[":put"] --> fpp[":put:persist"]
   end
 
-  subgraph eval[":eval (template product)"]
-    direction LR
-    em[":eval:memo"] -->|miss| emp[":eval:memo:persist"] -->|miss| el[":eval:live"]
-    el -.->|evaluates| tpl[":template:put > :put:persist > :config"]
+  subgraph eval[":eval (product)"]
+    direction TB
+    em[":memo"] --> emp[":memo:persist"] --> el[":live"]
+    el -.->|evaluates| tpl[":template"]
   end
 
   subgraph comb[":comb (daemon state)"]
-    direction LR
-    cp[":comb:put"] -->|miss| cpp[":comb:put:persist"] -->|miss| cs[":comb:source"] -->|miss| csp[":comb:source:persist"]
+    direction TB
+    cp[":put"] --> cpp[":put:persist"] --> cs[":source"] --> csp[":source:persist"]
   end
 
-  fpp -->|miss| em
-  el -->|no template / empty| cp
+  final -->|miss| eval -->|miss| comb
 ```
 
 Three rules to keep in mind:
