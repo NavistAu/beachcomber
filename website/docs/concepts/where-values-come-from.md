@@ -61,18 +61,37 @@ More than one mechanism can supply the same key. At any given path, precedence r
 
 Because Sources, persists, and puts are stored values, they still follow [the cascade](./cascade.md) — a Source at a nearer path beats a put or persist on the global layer.
 
-For example, inside a repository at `~/code/shop` where `git` sets `git.branch` to `main`:
+For example, inside a Terraform project at `~/infra/shop` whose built-in `terraform` Source reads `staging` from `.terraform/environment`:
 
-| What is set | Result in `~/code/shop` |
-|---|---|
-| `git` Source at `~/code/shop` (`main`) | `main` |
-| + global put (`from-global`) | `main` *(nearer path wins)* |
-| + persist at `~/code/shop` (`persisted`) | `persisted` *(persist beats Source at same path)* |
-| + put at `~/code/shop` (`put-here`) | `put-here` *(put beats persist at same path)* |
-| + template that uppercases `git.branch` | `PUT-HERE` *(product runs on top)* |
+```shell-session
+$ cd ~/infra/shop
+
+# Baseline from the terraform Source
+$ comb get terraform.workspace
+staging
+
+# A global put does not beat a nearer path's Source
+$ comb put --global terraform.workspace sandbox
+$ comb get terraform.workspace
+staging
+
+# A persist at this path overrides the Source
+$ comb persist terraform.workspace prod-ro
+$ comb get terraform.workspace
+prod-ro
+
+# A put at this path overrides the persist
+$ comb put terraform.workspace debug
+$ comb get terraform.workspace
+debug
+
+# A template's product runs on top (terraform reads $TF_WORKSPACE)
+$ TF_WORKSPACE=canary comb get terraform.workspace
+canary
+```
 
 :::info
-To inspect each layer separately (for example `git:put.branch`, `git:persist.branch`, or `git:source.branch`) — or to override a template directly with a static value — see [Facets](./facets.md).
+To inspect each layer separately (for example `terraform:put.workspace`, `terraform:persist.workspace`, or `terraform:source.workspace`) — or to override a product directly with a static value — see [Facets](./facets.md).
 :::
 
 **Next:** [Templates](./templates.md)
