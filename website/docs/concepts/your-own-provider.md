@@ -13,7 +13,7 @@ Every Source table is a small pipeline of up to four fixed keys, each evaluated 
 
 | Key | Purpose | Required |
 |---|---|---|
-| `root` | Which path the cached values belong to. Omit it for a global Source. | No |
+| `root` | Finds the path where this Source applies. If `root` returns empty, the Source does not fire; omit it for a global Source. | No |
 | `data` | Fetches and parses the raw input once. | Yes |
 | `result.<name>` | Picks individual fields out of `data` (`result.version` becomes `<provider>.version`). | Yes |
 | `return` | Controls how the daemon keeps the Source fresh. Defaults to polling every minute while queried. | No |
@@ -26,7 +26,9 @@ Suppose you want a custom provider `pkg` that exposes a project's name and versi
 {"name": "shop", "version": "1.4.0"}
 ```
 
-Add a Source under `[daemon.providers.pkg.sources.main]` in your configuration (functions prefixed with `_.` are comb's built-in helpers; `_.lup('package.json')` walks upward from your current path to find the nearest `package.json`):
+To locate the project root, use comb's built-in helper namespace `_.` and its `_.lup()` ("look up") function, which walks upward from your current path looking for a file or directory. If no `package.json` exists in any parent path, `_.lup('package.json')` returns empty and the Source does not run.
+
+Add the Source under `[daemon.providers.pkg.sources.main]` in your configuration:
 
 ```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
 [daemon.providers.pkg.sources.main]
