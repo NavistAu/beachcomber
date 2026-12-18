@@ -68,11 +68,23 @@ A configured TOML definition (`[daemon.providers.<p>]` and/or `[client.providers
 ### Source \{#source\}
 A background fetcher inside a daemon provider (`[daemon.providers.<p>.sources.<s>]`) that gathers data on a `watch`, `poll`, or `ttl` schedule. A single provider can own multiple Sources.
 
+### put \{#put\}
+An ephemeral value written into state via `comb put` or an SDK. It lives in daemon memory and clears when the daemon restarts.
+
+### persist \{#persist\}
+A durable value written into state via `comb persist` or an SDK. It is stored in SQLite so it survives daemon restarts, and is shadowed by any `put` at the same key.
+
+### template \{#template\}
+A Jinja expression that computes a value from other keys, functions, or environment variables.
+
 ### client template \{#client-template\}
-A Jinja expression under `[client.providers.<p>.template]` stored by the daemon and rendered inside the calling client (shell or SDK) with the caller's environment and path.
+A Jinja expression under `[client.providers.<p>.template]` stored by the daemon and evaluated inside the calling client (shell or SDK) with the caller's environment and path.
+
+### product \{#product\}
+The value produced by evaluating a template (as distinct from the template source text itself).
 
 ### memo \{#memo\}
-The cached output of a client template piped through `cache()`, stored in the daemon so subsequent reads skip re-running expensive work (such as `_.exec()`).
+The cached product of a client template piped through `cache()`, stored in the daemon so subsequent reads skip re-running expensive work (such as `_.exec()`).
 
 ### layer \{#layer\}
 A precedence level in configuration (`defaults/` → `config.toml` → `conf.d/` → `.comb.toml`) or in the path cascade (current path → parent paths → global).

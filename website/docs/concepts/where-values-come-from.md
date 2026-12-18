@@ -22,7 +22,7 @@ The first `comb` command you run starts a lightweight background process called 
 
 A provider is a TOML configuration that populates a namespace (such as `git` or `battery`).
 
-A provider's fields come from one or more Sources (or from provider-level templates that compute fields from those Sources). Splitting a provider into multiple Sources lets fast and slow fields refresh on independent schedules.
+A provider's fields come from one or more Sources. Splitting a provider into multiple Sources lets fast and slow fields refresh on independent schedules.
 
 The daemon only runs a Source when someone queries one of its fields, then keeps it fresh in one of two ways:
 
@@ -48,17 +48,13 @@ See [Store your own values](../custom-providers/data-you-push.md) for expiring p
 
 A client template is a Jinja expression that computes a value from other keys or environment variables (for example, `aws.profile` reads `$AWS_PROFILE`).
 
-The daemon stores the template text and hands it to the CLI or SDK, which renders it locally using your current path and shell environment. That makes templates the right tool whenever a value depends on your shell's environment.
-
-:::info
-We'll walk through writing templates on the next page, [Templates](./templates.md).
-:::
+The daemon stores the template text and hands it to the CLI or SDK, which evaluates it locally using your current path and shell environment. The resulting value is called a product.
 
 ## Precedence when multiple mechanisms set the same key
 
 More than one mechanism can supply the same key. At any given path, precedence runs from highest to lowest:
 
-1. **Template** — runs on top of stored values because it renders locally on every query.
+1. **Product** — a template's evaluated output runs on top of stored values because it computes locally on every query.
 2. **Put** — overrides a persist or a Source at the same path.
 3. **Persist** — overrides a Source at the same path.
 4. **Source** — provides the baseline cached value at its path.
@@ -73,7 +69,7 @@ For example, inside a repository at `~/code/shop` where `git` sets `git.branch` 
 | + global put (`from-global`) | `main` *(nearer path wins)* |
 | + persist at `~/code/shop` (`persisted`) | `persisted` *(persist beats Source at same path)* |
 | + put at `~/code/shop` (`put-here`) | `put-here` *(put beats persist at same path)* |
-| + template that uppercases `git.branch` | `PUT-HERE` *(template runs on top)* |
+| + template that uppercases `git.branch` | `PUT-HERE` *(product runs on top)* |
 
 :::info
 To inspect each layer separately (for example `git:put.branch`, `git:persist.branch`, or `git:source.branch`) — or to override a template directly with a static value — see [Facets](./facets.md).
