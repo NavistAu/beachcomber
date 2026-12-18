@@ -51,11 +51,7 @@ flowchart LR
   subgraph eval[":eval (product)"]
     direction TB
     em[":memo"] --> emp[":memo:persist"] --> el[":live"]
-  end
-
-  subgraph template[":template (code)"]
-    direction TB
-    tp[":put"] --> tpp[":put:persist"] --> tc[":config"]
+    el -.->|evaluates| tpl[":template<br/>:put → :put:persist → :config"]
   end
 
   subgraph comb[":comb (daemon state)"]
@@ -64,7 +60,6 @@ flowchart LR
   end
 
   final -->|miss| eval -->|miss| comb
-  el -.->|evaluates| template
 ```
 
   </TabItem>
