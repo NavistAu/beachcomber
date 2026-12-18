@@ -5,11 +5,13 @@ title: Templates
 
 # Templates
 
-## Evaluating templates with `comb eval`
+## Evaluating client templates with `comb eval`
 
-A template is a [Jinja](https://jinja.palletsprojects.com/en/stable/templates/) expression that produces a value — called a product — from keys and your shell environment. Beachcomber evaluates templates with [MiniJinja](https://docs.rs/minijinja/latest/minijinja/syntax/index.html) and adds [its own library](../reference/template-library.md) of helpers for prompts and status bars.
+Beachcomber uses [Jinja](https://jinja.palletsprojects.com/en/stable/templates/) template syntax in several places across configuration and the CLI. This page focuses on client templates — expressions evaluated in your shell or SDK to produce a product — and introduces the template basics you will reuse everywhere else in comb.
 
-Anything inside `{{ }}` is evaluated; text outside `{{ }}` is printed as-is. Use `comb eval` to test a template directly from your shell:
+Templates run on [MiniJinja](https://docs.rs/minijinja/latest/minijinja/syntax/index.html), extended with [Beachcomber's own library](../reference/template-library.md) of helpers for prompts and status bars. Anything inside `{{ }}` is evaluated; text outside `{{ }}` is printed as-is.
+
+Use `comb eval` to test an expression directly from your shell:
 
 ```shell-session
 $ cd ~/code/shop
@@ -19,24 +21,38 @@ main on laptop
 
 ## Reading keys and stored values
 
-Inside a template, you read any key by its full name (`git.branch`, `battery.percent`) at your current path, using the normal cascade and flow — including products from other templates.
+Inside a client template, you read any key by its full name (`git.branch`, `terraform.workspace`) at your current path. Resolution follows the normal cascade and flow, including products from other templates.
 
-Prefix a key with `comb.` to skip templates and read only what the daemon has stored (Sources, persists, and puts):
+Sometimes in a template you want to explicitly reference the value the daemon holds in state — skipping any client template on that key. To do this, prefix the key with `comb.`.
+
+For example, in a Terraform project at `~/infra/shop` where the `terraform` Source holds `staging` and `$TF_WORKSPACE` overrides it via the built-in client template:
+
+```shell-session
+$ cd ~/infra/shop
+$ TF_WORKSPACE=canary comb eval '{{ terraform.workspace }}'
+canary
+$ TF_WORKSPACE=canary comb eval '{{ comb.terraform.workspace }}'
+staging
+```
+
+`terraform.workspace` returns the template's product (`canary`), while `comb.terraform.workspace` reads the daemon's stored value (`staging`) directly.
+
+### When there is no stored value
+
+If a key is defined purely as a client template with no Source, persist, or put underneath it, `comb.` returns nothing:
 
 ```shell-session
 $ comb eval '{{ aws.profile }}'
 default
 $ comb eval '{{ comb.aws.profile }}'
-
+$
 ```
 
-Because `aws.profile` is a built-in client template with no Source or put underneath it, `comb.aws.profile` is empty. Prefixing with `comb.` is how a template transforms the stored value underneath itself (just like `comb.terraform.workspace` in [The flow](./flow.md)) without looping on itself.
+`aws.profile` is a built-in client template that reads environment variables and defaults to `default`, so the daemon holds no stored value for it.
 
-:::info
-Daemon Sources read other keys the same way — see [Your own provider](./your-own-provider.md#reading-other-values).
-:::
+## Common template patterns
 
-## Conditionals and fallbacks
+### Conditionals and fallbacks
 
 Use `if` to include text only when a condition holds:
 
@@ -52,7 +68,7 @@ $ comb eval '{{ kubecontext.context or "no cluster" }}'
 no cluster
 ```
 
-## Transforming values with filters
+### Transforming values with filters
 
 A pipe (`|`) passes a value through a **filter** to transform it:
 
@@ -65,9 +81,20 @@ Filters can also be chained from left to right. Colour and style filters emit te
 
 <pre className="terminal"><span className="terminal-prompt">$ </span>comb eval '&#123;&#123; git.branch | fg("cyan") &#125;&#125; &#123;&#123; "dirty" | fg("red") | bold &#125;&#125;'{'\n'}<span className="terminal-cyan">main</span> <b className="terminal-red">dirty</b></pre>
 
+Combining filters with `comb.` lets a client template transform the stored value underneath its own key. If a template attached to `terraform.workspace` referenced `{{ terraform.workspace | upper }}`, it would refer to itself; referencing `comb.terraform.workspace` reads the stored layer underneath instead:
+
+```shell-session
+$ cd ~/infra/shop
+$ comb get terraform.workspace
+staging
+$ comb put terraform:template.workspace '"{{ comb.terraform.workspace | upper }}"'
+$ comb get terraform.workspace
+STAGING
+```
+
 Beachcomber ships filters for colour, dates and durations, paths, numbers, JSON, and more — see the [template library](../reference/template-library.md).
 
-## Reading your shell's environment
+### Reading your shell's environment
 
 `env.NAME` reads an environment variable from the shell running the query:
 
@@ -80,9 +107,9 @@ staging
 
 Because client templates evaluate locally in the CLI or SDK, two terminals with different environment variables each get their own product.
 
-## Where templates can live
+## Where client templates can live
 
-You can use templates in three places:
+You can use client templates in three places:
 
 - **`comb eval`** — ad-hoc expressions from the command line, as shown above.
 - **`comb get -f`** — in addition to format presets like `-f json`, `-f` accepts a template string where the queried node's fields are in scope by short name:
@@ -92,6 +119,6 @@ You can use templates in three places:
   80%
   ```
 
-- **Named templates** — saved in your configuration (or pushed to `:template` with `comb put`) so any tool can query them by key.
+- **Named client templates** — saved in your configuration (or pushed to `:template` with `comb put`) so any tool can query their product by key.
 
 **Next:** [Configuration](./configuration.md)
