@@ -54,6 +54,12 @@ A filesystem directory or file (for example `~/code/shop`, `/etc/hosts`, `.`) â€
 ### global \{#global\}
 The fallback layer above every path, used when no nearer path sets a field (`comb put ... --global`).
 
+### query \{#query\}
+A read request for a key at a path (for example `comb get git.branch` or an SDK `get` call).
+
+### cascade \{#cascade\}
+The upward path lookup comb uses to resolve a query: checking your current path, then each parent path, then the global layer.
+
 ## Configuration and runtime terms
 
 ### provider \{#provider\}
