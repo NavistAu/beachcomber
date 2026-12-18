@@ -5,14 +5,15 @@ title: Where values come from
 
 # Where values come from
 
-## Three ways values enter state
+## Four ways values enter state
 
-Every value in state comes from one of three mechanisms. You query them all the same way with `comb get`, but they differ in where the value is computed and when:
+Every value in state comes from one of four mechanisms. You query them all the same way with `comb get`, but they differ in where the value is computed and when:
 
 | Mechanism | Computed by | When |
 |---|---|---|
 | Source | The comb daemon | In the background, kept fresh automatically |
-| Put | CLI (`comb put` / `comb persist`) or SDK | When written |
+| Put | CLI (`comb put`) or SDK | When written (in memory, clears on daemon restart) |
+| Persist | CLI (`comb persist`) or SDK | When written (durable across daemon restarts) |
 | Template | CLI or SDK | On every query, using your shell's env and path |
 
 ## Sources: computed in the background
@@ -33,11 +34,11 @@ The daemon only runs a Source when someone queries one of its fields, then keeps
 Run `comb status` to see every cached field the daemon holds, its age, and when it will next refresh.
 :::
 
-## Puts: values you push
+## Puts and persists: values you push
 
-As you saw in [The cascade](./cascade.md), `comb put` writes a value directly into state from the CLI or an SDK. Puts live in the daemon's memory and clear when the daemon restarts.
+As you saw in [The cascade](./cascade.md), `comb put` writes an ephemeral value directly into state from the CLI or an SDK. It lives in the daemon's memory and clears when the daemon restarts.
 
-To keep a pushed value across daemon restarts, use `comb persist` instead of `comb put`.
+To keep a pushed value across daemon restarts, use `comb persist` instead. A `comb put` at the same key shadows `comb persist` without deleting it — removing or expiring the put exposes the persisted value again.
 
 :::info
 See [Store your own values](../custom-providers/data-you-push.md) for expiring puts and custom persistence stores.
@@ -57,23 +58,25 @@ We'll walk through writing templates on the next page, [Templates](./templates.m
 
 More than one mechanism can supply the same key. At any given path, precedence runs from highest to lowest:
 
-1. **Template** — always runs on top of stored values because it renders locally on every query.
-2. **Put** — overrides a Source at the same path.
-3. **Source** — provides the baseline cached value at its path.
+1. **Template** — runs on top of stored values because it renders locally on every query.
+2. **Put** — overrides a persist or a Source at the same path.
+3. **Persist** — overrides a Source at the same path.
+4. **Source** — provides the baseline cached value at its path.
 
-Because Sources and puts are stored values, they still follow [the cascade](./cascade.md) — a Source at a nearer path beats a put on the global layer.
+Because Sources, persists, and puts are stored values, they still follow [the cascade](./cascade.md) — a Source at a nearer path beats a put or persist on the global layer.
 
 For example, inside a repository at `~/code/shop` where `git` sets `git.branch` to `main`:
 
 | What is set | Result in `~/code/shop` |
 |---|---|
 | `git` Source at `~/code/shop` (`main`) | `main` |
-| + global put (`from-a-put`) | `main` *(nearer path wins)* |
-| + put at `~/code/shop` (`put-here`) | `put-here` *(put beats Source at same path)* |
+| + global put (`from-global`) | `main` *(nearer path wins)* |
+| + persist at `~/code/shop` (`persisted`) | `persisted` *(persist beats Source at same path)* |
+| + put at `~/code/shop` (`put-here`) | `put-here` *(put beats persist at same path)* |
 | + template that uppercases `git.branch` | `PUT-HERE` *(template runs on top)* |
 
 :::info
-To inspect each layer separately (for example `git:put.branch` vs `git:source.branch`), see [Facets](./facets.md).
+To inspect each layer separately (for example `git:put.branch`, `git:persist.branch`, or `git:source.branch`) — or to override a template directly with a static value — see [Facets](./facets.md).
 :::
 
 **Next:** [Templates](./templates.md)
