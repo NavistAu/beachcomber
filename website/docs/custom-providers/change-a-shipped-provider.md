@@ -5,7 +5,7 @@ title: Change a built-in provider
 
 # Retune or switch off a shipped provider
 
-Every provider comb ships is a file the daemon writes into `~/.config/beachcomber/defaults/` (`git.toml`,
+Every provider comb ships is written by the daemon into `${XDG_CONFIG_HOME:-~/.config}/beachcomber/defaults/` (`git.toml`,
 `battery.toml`, ...). Those files are the lowest layer of configuration, and the daemon rewrites them when comb is
 upgraded, so do not edit them. Set the same key in `config.toml` or a `conf.d/` file instead: your line replaces that one
 line, and the rest of the shipped file still applies.
@@ -13,7 +13,7 @@ line, and the rest of the shipped file still applies.
 Read the shipped file first to see the line you are replacing:
 
 ```sh
-cat ~/.config/beachcomber/defaults/git.toml
+cat "${XDG_CONFIG_HOME:-$HOME/.config}/beachcomber/defaults/git.toml"
 ```
 
 ## Change how often a Source runs
@@ -22,7 +22,7 @@ A Source's schedule is its `return` line. Copy the shipped line and change what 
 every 15 seconds instead of 30, eight times while read:
 
 ```toml
-# ~/.config/beachcomber/conf.d/git.toml
+# ${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/git.toml
 [daemon.providers.git.sources.diff]
 return = '''{{ result
   | watch('.', '!.git')

@@ -1,16 +1,13 @@
 ---
 sidebar_position: 8
-title: Template namespaces
+title: Template providers
 ---
 
-# Template namespaces: constants and composed values
+# Template providers: constants and composed values
 
-A provider can be made of **templates** alone: no Source, nothing for the daemon to run. A template is a jinja
-expression stored under `[client.providers.<p>] template`; the daemon keeps it, and the client (`comb get`, `comb eval`,
-every SDK) renders it on each read with the caller's environment and directory. Use one for constants, for a value
-from the environment, and for a value composed from other providers.
+When you want to combine fields from several existing providers (like `git` + `kubecontext` into a single `prompt.git` string), share theme constants across scripts, or expose an environment variable without writing a background Source, you can define a **template-only provider** under `[client.providers.<p>]`.
 
-[Templates](../concepts/templates.md) explains the language; this page shows the common uses.
+The daemon stores the template expressions and serves them to clients (`comb get`, `comb eval`, and every SDK), which render them on read using the caller's environment and working directory. See [Templates](../concepts/templates.md) for the syntax basics; this guide shows the main patterns.
 
 ## Constants
 

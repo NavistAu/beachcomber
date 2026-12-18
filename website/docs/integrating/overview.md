@@ -9,15 +9,16 @@ If you maintain a shell framework, prompt theme, status bar config, or terminal 
 
 ## The polyfill approach (recommended)
 
-`scripts/polyfill.sh` defines a `comb()` shell function that stands in for the real binary. If `comb` is already installed, it does nothing — the real binary takes precedence. If `comb` is not installed, the function handles `comb g <key>` calls by falling back to native tools for known keys.
+`scripts/polyfill.sh` defines a `comb()` shell function that stands in for the real binary. If `comb` is installed, the script is a no-op and the real binary takes precedence. If `comb` is missing, the function handles `comb g <key>` by falling back to native commands (`git`, `hostname`, `uptime`, etc.).
 
-Your integration code calls `comb g git.branch .` everywhere. Users who have beachcomber installed get cached, microsecond-latency results. Users who do not get the native fallback transparently. Neither group needs to change your integration code.
-
-Tell your users to source the polyfill once in their shell rc:
+Vendor `polyfill.sh` inside your plugin, theme, or framework and source it from your own init script (do not ask your users to install it themselves):
 
 ```sh
-source <(curl -fsSL https://beachcomber.sh/scripts/polyfill.sh)
+# Inside your theme or plugin init:
+source "${YOUR_PLUGIN_DIR}/vendor/beachcomber-polyfill.sh"
 ```
+
+Your integration code can then call `comb g git.branch .` everywhere. Users with beachcomber installed get cached reads automatically; everyone else gets the native fallback with zero setup.
 
 See the [Polyfill](./polyfill.md) page for the full list of covered keys and fallback implementations.
 

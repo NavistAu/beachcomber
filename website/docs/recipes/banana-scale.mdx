@@ -13,10 +13,7 @@ import usage from '!!raw-loader!@site/../examples/recipes/banana-scale/usage.sh'
 🍌🍌🍌🍌🍌
 ```
 
-Two hundred unpushed lines, printed at 60 lines to an A4 page, is 3.3 pages. Laid end to end that is 99 cm, and a
-banana is 17.78 cm, so your prompt shows five. Push, and they are gone. The idea under it is a command worth running
-once per change rather than once per prompt: `git diff` runs when the shipped `git` provider's `status` Source runs again,
-and every other read is answered from memory.
+Converts your unpushed `git diff` line count into a row of bananas for your prompt (60 lines per A4 page, 29.7 cm per page, 17.78 cm per banana). The underlying pattern is running an expensive command (`git diff --shortstat @{u}..`) only when the repo actually changes — by depending on the built-in `git` provider's `status` Source — instead of on every prompt redraw.
 
 ## The config
 

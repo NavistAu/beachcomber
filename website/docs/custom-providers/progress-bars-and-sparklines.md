@@ -1,5 +1,5 @@
 ---
-sidebar_position: 4
+sidebar_position: 12
 title: Progress Bars and Sparklines
 ---
 

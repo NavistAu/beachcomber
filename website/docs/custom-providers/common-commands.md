@@ -5,28 +5,22 @@ title: Command Tour
 
 # Command Tour
 
-A tour of the commands you will use day to day, each with a real run and its output. [One tree of values](../concepts/values-and-names.md)
-covers your first query; this page goes further. Every flag is listed in the
-[CLI reference](../reference/cli-commands.md).
-
-The examples run in a git repository at `~/proj`, on a branch `feature/login` with uncommitted changes.
+Everyday `comb` workflows with real output, run inside a git repository at `~/proj` on branch `feature/login` with uncommitted changes. For every flag and exit code, see the [CLI reference](../reference/cli-commands.md).
 
 ## Read a value: `comb get`
 
-`comb get <key>` prints one value. A key is `namespace.field`: `git` is the namespace, `branch` the field.
-Every command has a one-letter short form, so `comb g` is `comb get`.
+`comb get <provider>.<field>` reads one cached value (`git` is the provider, `branch` is the field). Every subcommand also has a one-letter shorthand (`comb g` = `comb get`):
 
 ```shell-session
 $ comb g git.branch
 feature/login
 ```
 
-A read of a value nothing has computed yet runs whatever provides it and waits for the answer, so the first read of a
-key can take a moment; later reads come from the cache.
+The first read of an uncached key runs its provider and waits for the result; subsequent reads return from memory.
 
-### A whole namespace
+### Read a whole provider
 
-Leave off the field to read every field in the namespace, one aligned `field  value` row each:
+Omit `.field` to print every field of a provider as aligned `field  value` rows:
 
 ```shell-session
 $ comb g hostname
@@ -48,8 +42,7 @@ tell "empty" from "missing".
 
 ### Which directory
 
-Some namespaces answer for a directory (`git` answers for the repository around it); others are the same everywhere
-(`hostname`, `battery`). A read addresses the current directory unless you say otherwise:
+Some providers are directory-scoped (`git` answers for the nearest repository root); others are global (`hostname`, `battery`). Reads target the current directory unless you specify a path:
 
 | You write | It reads |
 |---|---|
@@ -99,7 +92,7 @@ laptop.local	laptop
 
 ### A template
 
-Anything passed to `-f` that holds `{{` or `{%` is a template. Reading a namespace binds its fields by name:
+Anything passed to `-f` that holds `{{` or `{%` is a template. Reading a whole provider binds its fields by name:
 
 ```shell-session
 $ comb g -f '{{ branch }}{% if dirty %}*{% endif %}' git
@@ -133,19 +126,19 @@ $ comb s
 | POLL | Time until the next poll |
 | TTL | `★` while the value is being read; a number counts down the idle steps left before eviction. `60s×02` is the poll rate and count, `(2m)` the time to eviction, `∙` that it watches files |
 
-`comb status --help` prints the same legend. Filter with `--filter key=value` (repeatable; `!=` negates):
+`comb status --help` prints the same legend. Filter rows with `-i` / `--include` and `-e` / `--exclude` (repeatable):
 
 ```shell-session
-$ comb s --filter provider=git --filter field=branch
+$ comb s -i provider=git -i field=branch
   PROVIDER  FIELD   SOURCE        VALUE          PATH     AGE  POLL  TTL
   git       branch  source(head)  feature/login  ~/proj   25s     -  ★           ∙
-$ comb s --filter value=main
+$ comb s -i value=main
   PROVIDER  FIELD           SOURCE            VALUE  PATH     AGE  POLL  TTL
   git       branch_default  source(branches)  main   ~/proj   24s     -  ★           ∙
   git       branch_parent   source(branches)  main   ~/proj   24s     -  ★           ∙
 ```
 
-`-a` shows every row, including facets and absent values; `--tree` shows the layers behind each value; `-f json` or
+`-a` shows every row, including facets and absent values; `-r` (`--tree`) shows the layers behind each value; `-f json` or
 `-f tsv` give machine-readable rows. See [`comb s`](../reference/cli-commands.md#comb-status-s).
 
 ## Follow a value: `comb watch`
@@ -201,7 +194,7 @@ $ comb g deploy.status
 passing
 ```
 
-A put replaces what it addresses. Put a field to change only that field; put the namespace to replace all of it:
+A put replaces what it addresses. Put a field to change only that field; put the provider to replace all of it:
 
 ```shell-session
 $ comb p deploy.status '"failing"'
@@ -229,25 +222,24 @@ $ comb g build.eta
 
 See [`comb p`](../reference/cli-commands.md#comb-put-p), [`comb persist`](../reference/cli-commands.md#comb-persist), and [`comb rm`](../reference/cli-commands.md#comb-rm).
 
-## Get a fresh value: `refresh`, `--force`, `--wait`
+## Get a fresh value: `refresh`, `--fresh`, `--force`, `--wait`
 
-Providers keep themselves current by watching files and polling, so you rarely need these. They are for when you know
-something changed that the provider cannot see.
+Providers stay current via file watchers and pollers, so default `comb get` reads serve straight from memory. When you need stricter freshness or control over waiting, pick the flag that matches what you need:
 
-| Command | Use it when |
+| Command | What it does |
 |---|---|
-| `comb r git` | A hook or script should recompute a value, and needs no answer. `comb r git.commit` reruns only the Source that owns `commit` |
-| `comb g --force git.lines_added` | You want the recomputed value back now |
-| `comb g --wait forever git.commit` | You want a read to wait for a run in progress, however long it takes |
-| `comb g --wait 0 git.commit` | You want whatever is stored, at once, even if stale |
+| `comb g -F git.branch` (`--fresh`) | Checks input file timestamps (`stat`) before answering; re-runs the Source only if an input actually changed. Best for scripts that just wrote a file and need read-your-writes consistency. |
+| `comb g -FF git.lines_added` (`--force`) | Unconditionally re-runs the Source now (even if inputs look unchanged) and returns the new value. |
+| `comb r git` (`comb refresh`) | Triggers a recomputation without printing a value (`comb r git.commit` refreshes only the Source owning `commit`). |
+| `comb g -w forever git.commit` (`--wait`) | Controls how long a read waits for an in-flight or triggered run (`-w forever` waits until done; `-w 0` returns immediately with whatever is cached, even if stale). Does not force a re-run on its own. |
 
 ```shell-session
 $ comb r git
-$ comb g --force git.lines_added
+$ comb g -FF git.lines_added
 1
 ```
 
-`refresh` prints nothing on success. A namespace you made with `put` has nothing to recompute:
+`refresh` prints nothing on success. A provider created purely with `put` has no Sources to recompute:
 
 ```shell-session
 $ comb r deploy
@@ -297,6 +289,5 @@ Daemon is not running.
 
 ## Next
 
-- [Built-in Providers](../providers/built-in-providers.md): every namespace and field that ships.
-- [One tree of values](../concepts/values-and-names.md): namespaces, facets, and cached against computed values.
-- [CLI reference](../reference/cli-commands.md): every command and flag.
+- [Built-in Providers](../providers/built-in-providers.md): every provider and field that ships out of the box.
+- [CLI reference](../reference/cli-commands.md): every command, flag, and exit code.

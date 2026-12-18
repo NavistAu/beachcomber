@@ -14,10 +14,7 @@ import servo from '!!raw-loader!@site/../examples/recipes/deploy-confidence/serv
 pushing at 10% confidence. Ballsy.
 ```
 
-One number from what comb already knows: a dirty tree, commits ahead of the remote, a commit from ten minutes ago, a
-busy machine, a nearly flat battery, a heatwave. It lands in a zone, **YOLO**, **Maybe** or **Safe**, and on a Friday the
-zone is **It's Friday Don't**. The hook never refuses. It only tells you the number as you push. The servo script points a
-needle at it.
+Combines signals from multiple providers (`git`, `load`, `battery`, and `weather`) into a 0–100 deploy-confidence score mapped to a label via `ramp()`. A `pre-push` hook prints the score as a non-blocking warning, and a Python script streams live changes over `watch` to drive a physical USB servo gauge.
 
 ## The config
 

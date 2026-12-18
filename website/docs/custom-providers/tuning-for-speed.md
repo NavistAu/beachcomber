@@ -12,7 +12,7 @@ title: Tuning for speed
 | Rust / C / Python SDK (persistent `Session`) | **36–39 µs** | Unix socket round-trip |
 | zsh / bash `comb let x g …` | **0.18–0.24 ms** | Pipe round-trip to shared resolver |
 | fish `set x (comb g …)` | **0.50 ms** | Per-call FIFO open to resolver |
-| zsh / bash `x=$(comb g …)` (with `comb init`) | **0.92–1.17 ms** | Subshell `fork()` for `$(…)` |
+| zsh / bash `x=$(comb g …)` (with `init.zsh`/`init.bash` sourced) | **0.92–1.17 ms** | Subshell `fork()` for `$(…)` |
 | `x=$(command comb g …)` (binary spawn) | **4.4–5.0 ms** | Process `fork()` + `exec()` |
 
 Full benchmarks and methodology: [Performance](../internals/performance.md).
@@ -35,15 +35,15 @@ comb let branch g git.branch .
 
 *(fish doesn't need `comb let` — `set x (comb g …)` already runs functions in-process. `comb_into` remains as an alias.)*
 
-### Source the cached init file instead of `eval "$(comb init zsh)"`
+### Source the daemon-managed `init` file
 
-`eval "$(comb init zsh)"` spawns `comb` once per new shell (~4 ms). The daemon keeps `$XDG_CACHE_HOME/beachcomber/init.{zsh,bash,fish}` fresh automatically on startup and after upgrades, so you can source it directly with zero startup forks:
+The daemon writes and updates `$XDG_CACHE_HOME/beachcomber/init.{zsh,bash,fish}` automatically on startup and after upgrades. Source it directly in your rc file for zero startup forks (unlike `eval "$(comb init zsh)"`, which spawns `comb` once per new shell):
 
 ```zsh
 source "${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh" 2>/dev/null
 ```
 
-*(Silent no-op on machines without `comb`; see [Faster shell calls](../integrations/shell/fast-shell.md) for bash and fish.)*
+*(Silent no-op on machines without `comb`; zsh plugin-manager users can load `NavistAu/beachcomber` directly. See [Faster shell calls](../integrations/shell/fast-shell.md).)*
 
 ### Batch reads — or move formatting into `conf.d/`
 

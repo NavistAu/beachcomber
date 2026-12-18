@@ -13,7 +13,7 @@ import usage from '!!raw-loader!@site/../examples/recipes/business-pulse/usage.s
 📈 3 signups · 2 orders today
 ```
 
-The business, one glance at the bottom of the terminal, without a dashboard tab. This is beachcomber as a small service: one read-only query a minute against the production database, shared by every terminal, tmux pane and bar that wants the number, with the database password nowhere in your config.
+Polls a read-only SQL query once a minute for today's signups and orders, sharing the cached count across every terminal, tmux pane, and status bar while keeping database credentials out of your config files.
 
 ## The config
 
