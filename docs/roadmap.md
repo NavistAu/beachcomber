@@ -12,6 +12,8 @@ Open work and the current release target. What shipped in prior releases is in `
       pipeline: enforce `--locked` across all Cargo invocations, pin GitHub Actions to full commit SHAs, add
       `cargo-deny` (advisories, licenses, allowed sources), cache/vendor locked dependencies in CI, and configure
       release-age cooldowns on automated dependency updates.
+- [x] Publish the LuaRocks rock under a `navistau` account (LuaRocks has no orgs) instead of `jhogendorn`; point the
+      website (`Hero.tsx`, Lua SDK docs), `release.yml`, and README links at `luarocks.org/modules/navistau/libbeachcomber`.
 
 ---
 
@@ -71,5 +73,4 @@ Open work and the current release target. What shipped in prior releases is in `
 
 ### Project Quality
 
-- [ ] Publish the LuaRocks rock under a `navist` account (LuaRocks has no orgs) instead of `jhogendorn`; then point the
-      website (`Hero.tsx`) and README links at `luarocks.org/modules/navist/libbeachcomber`.
+*(All current items moved to Target.)*

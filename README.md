@@ -127,7 +127,7 @@ Agents can also index the full docs via [`https://beachcomber.sh/llms.txt`](http
   <a href="https://www.npmjs.com/package/libbeachcomber"><img alt="npm" src="https://img.shields.io/npm/v/libbeachcomber?label=npm"></a>
   <a href="https://pypi.org/project/libbeachcomber/"><img alt="PyPI" src="https://img.shields.io/pypi/v/libbeachcomber"></a>
   <a href="https://rubygems.org/gems/libbeachcomber"><img alt="RubyGems" src="https://img.shields.io/gem/v/libbeachcomber"></a>
-  <a href="https://luarocks.org/modules/jhogendorn/libbeachcomber"><img alt="LuaRocks" src="https://img.shields.io/luarocks/v/jhogendorn/libbeachcomber"></a>
+  <a href="https://luarocks.org/modules/navistau/libbeachcomber"><img alt="LuaRocks" src="https://img.shields.io/luarocks/v/navistau/libbeachcomber"></a>
   <a href="https://pkg.go.dev/github.com/NavistAu/beachcomber/sdks/go"><img alt="Go Reference" src="https://pkg.go.dev/badge/github.com/NavistAu/beachcomber/sdks/go.svg"></a>
 </p>
 
