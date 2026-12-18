@@ -249,14 +249,18 @@ fn stacks<'v>(
 ///
 /// Valid JSON (`true`, `false`, `null`, numbers, `"quoted strings"`, `{...}`,
 /// `[...]`) keeps its parsed JSON type. Non-JSON text falls back to a JSON
-/// string unless it starts with `{`, `[`, or `"`, in which case the JSON syntax
-/// error is surfaced so malformed objects, arrays, and strings fail loudly.
+/// string — including Jinja expressions (`{{`, `{%`, `{#`) — unless it starts
+/// with `{`, `[`, or `"`, in which case the JSON syntax error is surfaced so
+/// malformed objects, arrays, and strings fail loudly.
 fn parse_put_value(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
     match serde_json::from_str(raw) {
         Ok(v) => Ok(v),
         Err(e) => {
             let trimmed = raw.trim_start();
-            if trimmed.starts_with(['{', '[', '"']) {
+            let is_jinja = trimmed.starts_with("{{")
+                || trimmed.starts_with("{%")
+                || trimmed.starts_with("{#");
+            if !is_jinja && trimmed.starts_with(['{', '[', '"']) {
                 Err(e)
             } else {
                 Ok(serde_json::Value::String(raw.to_string()))
@@ -295,6 +299,22 @@ mod tests {
         assert_eq!(parse_put_value("#ops").unwrap(), json!("#ops"));
         assert_eq!(parse_put_value("hello world").unwrap(), json!("hello world"));
         assert_eq!(parse_put_value("v1.2.3").unwrap(), json!("v1.2.3"));
+    }
+
+    #[test]
+    fn bare_jinja_templates_fall_back_to_string() {
+        assert_eq!(
+            parse_put_value("{{ comb.terraform.workspace | upper }}").unwrap(),
+            json!("{{ comb.terraform.workspace | upper }}")
+        );
+        assert_eq!(
+            parse_put_value("{% if git.branch %}{{ git.branch }}{% endif %}").unwrap(),
+            json!("{% if git.branch %}{{ git.branch }}{% endif %}")
+        );
+        assert_eq!(
+            parse_put_value("{# comment #}{{ git.branch }}").unwrap(),
+            json!("{# comment #}{{ git.branch }}")
+        );
     }
 
     #[test]
