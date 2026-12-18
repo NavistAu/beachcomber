@@ -122,12 +122,8 @@ shop@1.4.0
 
 Any `result.<field>` lines merge automatically onto `data`, so all existing Source fields (`pkg.name`, `pkg.version`) and any client templates stay intact.
 
-## What a Source can fetch
-
-Beyond reading files with `read`, a Source's `data` line can run commands (`_.exec()`), query HTTP APIs (`_.url()`), and call compiled plugins (`_.plugin()`).
-
 :::info[Custom provider guides]
-For runnable recipes covering files, commands, HTTP APIs, and plugins, see the [Custom Providers](../custom-providers/overview.md) guides and the [Configuration reference](../reference/configuration-reference.md#daemonprovidersp).
+For runnable recipes covering files, commands, HTTP APIs, and plugins — plus the full table of what is available on each line — see the [Custom Providers](../custom-providers/overview.md) guides and the [Configuration reference](../reference/configuration-reference.md#daemonprovidersp).
 :::
 
 **Next:** [A value's life](./a-values-life.md)

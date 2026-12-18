@@ -5,54 +5,46 @@ title: A value's life
 
 # A value's life
 
-comb caches values so it doesn't have to compute them on every read. A cached value can go out of date, so every value
-has a life: how it starts, how it's kept current, and when it's let go. This page follows two built-in values through
-theirs: `git.branch`, which changes when a file changes, and `battery.percent`, which changes with time.
+## The three stages of a value's life
 
-## 1. Born on the first read
+The comb daemon caches Source values so it does not have to recompute them on every query. Because cached values can go stale, every cached entry follows a lifecycle: how it starts, how it stays current, and when it is evicted.
 
-Nothing is worked out until someone asks. The first `comb get git.branch` in a repository runs git's source, caches
-the result, and returns it. Every read after that gets the cached value.
+This page follows two built-in values through that lifecycle: `terraform.workspace`, which updates when a file changes, and `battery.percent`, which updates on a timer.
 
-## 2. Kept current while it's being read
+### 1. Born on the first query
 
-While a value is being read, comb keeps it current in one of two ways.
+Nothing runs until someone queries it. The first `comb get terraform.workspace` inside a Terraform project runs the `terraform` Source, caches its fields at that root path, and returns the answer. Every query after that reads from the cache.
 
-**When a file changes.** `git.branch` comes from `.git/HEAD`. comb watches that file, and runs the source again when
-it changes. A `git switch` updates the branch at once, with no waiting.
+### 2. Kept current while queried
 
-**On a timer.** The battery has no file to watch, so comb runs its source every 30 seconds instead.
+While a value is actively queried, the daemon keeps it fresh in one of two ways:
 
-## 3. Let go when nobody reads it
+- **Watched** — `terraform.workspace` watches `.terraform/environment`. Switching workspaces updates the cached value as soon as the file changes, with no polling delay.
+- **Polled** — `battery.percent` changes over time, so the daemon polls the `battery` Source every 30 seconds while it is being queried.
 
-A value only stays current while it's being read. When the reads stop, comb slows down: the battery's 30-second
-check becomes a minute, then two, then four, then eight. After four steps the value is dropped. The next read starts
-its life again at step 1.
+### 3. Evicted when nobody queries it
 
-This is why comb can serve every repository you've ever opened without the work piling up: only what's being read is
-kept current.
+A value only stays warm while someone is querying it. When queries stop for a polled Source, the daemon backs off exponentially: `battery`'s 30-second timer becomes 1 minute, then 2, then 4, then 8. After four backoff steps with no queries, the entry is evicted from memory, and the next query starts its life again at stage 1.
 
-## Watching it happen
+This is why comb can serve every project you have ever opened without background work piling up: only what is actively queried stays warm.
 
-`comb status` shows where each value is in its life (some columns left out here):
+## Watching the lifecycle with `comb status`
+
+Run `comb status` to see where every cached value sits in its lifecycle (some columns omitted here for brevity):
 
 ```shell-session
 $ comb status
-  PROVIDER  FIELD    VALUE  AGE    POLL  TTL
-  battery   percent  80     12s×1   18s  ★  30s×04 (2m)
-  git       branch   main   41s       -  ★               ∙
+  PROVIDER   FIELD      VALUE    AGE    POLL  TTL
+  battery    percent    80       12s×1   18s  ★  30s×04 (2m)
+  terraform  workspace  staging  41s       -  ★               ∙
 ```
 
-- **AGE** is how long ago the answer was worked out. `×1` counts the checks since anyone last read it.
-- **POLL** is the time until the next check on a timer. git's branch has none: it waits for its file.
-- **TTL** is the stage. `★` means it's being read and kept current. `30s×04` is the schedule: every 30 seconds, and
-  after 4 checks with no read it starts slowing down. A number in place of `★` counts the slowing-down steps left.
-  `∙` means it's watching a file.
+- **AGE** is how long ago the Source last ran. The `×1` suffix counts how many refreshes have happened since anyone last queried the value.
+- **POLL** is the countdown to the next timer run. `terraform.workspace` shows `-` because it waits on a file watch rather than a timer.
+- **TTL** shows the lifecycle state. `★` means the entry is actively queried and kept current. `30s×04 (2m)` is the poll schedule: every 30 seconds, beginning decay after 4 unread runs. A number in place of `★` counts the remaining decay steps before eviction, and `∙` marks a file watch.
 
-## Setting it yourself
+:::info
+Client templates that run expensive work can also cache their product as a memo — covered in [Caching templates](./cache.md).
+:::
 
-A source's `return` line sets how it's kept current: `watch()` for a file, `poll()` for a timer, `ttl()` to expire.
-A template that runs a command can keep its answer too, with `cache()`. The next two pages build each one up with an
-example.
-
-**Next:** [Keeping a source current](./keeping-a-source-current.md)
+**Next:** [Keeping a Source current](./keeping-a-source-current.md)
