@@ -60,6 +60,18 @@
     "summary": "The fallback layer above every path, used when no nearer path sets a field."
   },
   {
+    "id": "query",
+    "term": "query",
+    "matches": ["query", "queries"],
+    "summary": "A read request for a key at a path (for example comb get git.branch or an SDK get call)."
+  },
+  {
+    "id": "cascade",
+    "term": "cascade",
+    "matches": ["cascade", "cascades", "cascading"],
+    "summary": "The upward path lookup comb uses to resolve a query: current path, then parent paths, then global."
+  },
+  {
     "id": "provider",
     "term": "provider",
     "matches": ["provider", "providers"],

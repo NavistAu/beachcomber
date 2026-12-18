@@ -5,13 +5,17 @@ title: The cascade
 
 # The cascade
 
-## How the cascade works
+## How comb resolves a query
 
 When you query a key, comb starts at your current path and walks upward through each parent path until it finds a value.
 
 Above every path sits the global layer, which answers when no nearer path has a value.
 
-The nearest layer wins — this upward lookup is the **cascade**, and every read in comb follows it.
+The nearest path layer wins. Beachcomber calls this upward path lookup the **cascade**, and every query follows it.
+
+:::note
+This page covers how comb resolves across paths. How comb resolves across storage layers and facets is covered later in [Where did this value come from?](./facets.md).
+:::
 
 ## See it with a custom namespace
 
