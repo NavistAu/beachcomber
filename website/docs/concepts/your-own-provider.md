@@ -65,15 +65,11 @@ We cover all refresh options (`watch`, `poll`, `ttl`, and failure backoff) in [K
 
 A monorepo can contain nested packages, each with its own `package.json`. Each one becomes its own `root`, and [the cascade](./cascade.md) merges them — so a field missing from the inner package falls up to the outer one:
 
-```json title="~/code/mono/package.json"
-{"name": "mono", "version": "2.0.0"}
-```
-
-```json title="~/code/mono/packages/ui/package.json"
-{"name": "ui"}
-```
-
 ```shell-session
+$ cat ~/code/mono/package.json
+{"name": "mono", "version": "2.0.0"}
+$ cat ~/code/mono/packages/ui/package.json
+{"name": "ui"}
 $ cd ~/code/mono/packages/ui
 $ comb get pkg
 name     ui
