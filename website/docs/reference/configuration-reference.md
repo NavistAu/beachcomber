@@ -361,9 +361,9 @@ return   = "{{ result | facet('template', template) }}"
 
 Each line handles one step of turning raw Sources and client templates into the value `comb get <p>` returns:
 
-| Line | When it runs | Variables in scope | Plain-English job |
+| Line | When it runs | Variables in scope | What it does |
 |---|---|---|---|
-| `template` | Once on config load | `client` (that file's `[client]` block), `_` | Looks up the client template definitions for this provider (by default, everything under `[client.providers.<p>.template]`). |
+| `template` | Once on config load | `client` (that file's `[client]` block), `_` | Plumbing that connects a daemon provider to its client-side templates (defined under [`[client.providers.<p>]`](#clientprovidersp)). The default (`client.providers[_.name].template`) matches by provider name. You only override this if you want a provider to borrow templates from a different `[client.providers.*]` table, merge shared templates, or strip client templates (`"{{ none }}"`). |
 | `result` | On every read | `sources`, `daemon`, `_` | Combines this provider's cached Source outputs into a single object (by default, merges all Sources together). Override to control merge order, e.g. `_.merge(sources.a(), sources.b())`. |
 | `return` | On every read | `result`, `template`, `daemon`, `_` | Final post-processing step on `result` — e.g. injecting a computed field (`result \| merge({'label': 'kv'}) \| super`) — and attaching the provider's client templates so the client can render them. |
 
