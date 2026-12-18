@@ -39,6 +39,10 @@ $ comb get battery -f json
 }
 ```
 
+:::note
+Keys can also include a `:facet` qualifier to inspect metadata or storage layers (for example `git:cache.branch`). That's covered later in [Facets](./facets.md) and the [Glossary](../reference/glossary.md).
+:::
+
 ## A missing key is empty
 
 Ask for a key that isn't in the tree and `comb get` prints nothing and exits `0` (pass `-S` / `--strict` if a script needs exit code `1` on a miss):
@@ -56,9 +60,5 @@ Outside a repository there is no branch. A prompt asking for it simply shows not
 From any directory (**path**), comb resolves its state into a single **tree** for where you are standing — combining **global** values (`battery.percent`, the same everywhere) with values that belong to your current directory (`git.branch`).
 
 How comb resolves values across directories is the next page.
-
-:::note
-Keys can also include a `:facet` qualifier to inspect metadata or storage layers (for example `git:cache.branch`). That's covered later in [Facets](./facets.md) and the [Glossary](../reference/glossary.md).
-:::
 
 **Next:** [The cascade](./cascade.md)
