@@ -5,69 +5,66 @@ title: Where values come from
 
 # Where values come from
 
-Every value in comb is made in one of three ways. From the outside they look the same: you ask for a name and get a
-value. What differs is who makes it and when.
+## Three ways values enter state
 
-| | made by | when | example |
+Every value in state comes from one of three mechanisms. From the outside you query them all the same way with `comb get`, but they differ in who computes the value and when:
+
+| Mechanism | Computed by | When | Example |
 |---|---|---|---|
-| a **source** | the comb daemon | once, then kept up to date | `git.branch` |
-| a **put** | you, or a script | when you run `comb put` | `team.name` |
-| a **template** | `comb` itself, as you read | every time it's read | `prompt.where` |
+| **Source** | The comb daemon | In the background, kept fresh automatically | `git.branch` |
+| **Put** | You, a script, or a hook | When you run `comb put` or `comb persist` | `team.name` |
+| **Client template** | The calling client (`comb` or an SDK) | On every query, using your shell's env and path | `prompt.git` |
 
-## Sources: worked out once, kept fresh
+## Sources: computed in the background
 
-The first `comb` command you run starts a small background program, the **daemon**. It does the slow work, like
-asking git or reading the battery, and keeps the answers in memory. A **source** is one piece of that work.
+The first `comb` command you run starts a lightweight background process called the **daemon**. A provider is a TOML configuration that populates a namespace (such as `git` or `battery`), and each background fetcher inside a provider is a Source.
 
-The daemon only does work someone needs. The first read of a value runs its source; after that, the daemon keeps
-the answer up to date in one of two ways:
+The daemon only runs a Source when someone queries one of its fields. After that first query, the daemon keeps the value fresh in memory in one of two ways:
 
-- **Watched**: it runs the source again when the files behind it change. `git.branch` comes from `.git/HEAD`, so a
-  `git switch` updates it at once.
-- **Polled**: things with no file to watch, like the battery, are checked again on a timer.
+- **Watched** — re-runs automatically when underlying files change (for example, `git.branch` watches `.git/HEAD`, so `git switch` updates it immediately).
+- **Polled** — re-runs on a timer when there is no file to watch (such as `battery.percent`).
 
-A value nobody reads for a while is checked less and less often, then dropped. The next read works it out again.
+When nobody queries a Source for a while, the daemon checks it less often and eventually evicts it until the next query.
 
-`comb status` shows every value the daemon holds, how old it is, and when it will next be checked.
+:::tip
+Run `comb status` to see every cached field the daemon holds, its age, and when it will next refresh.
+:::
 
-## Puts: values you store
+## Puts: values you push
 
-`comb put` stores a value, as you saw in [the cascade](./cascade.md). It's how scripts and hooks publish things for
-your other tools to read: a deploy status, a timer, the result of a slow check. `--ttl 5m` makes one expire on its
-own.
+As you saw in [The cascade](./cascade.md), `comb put` writes a value directly into state from a script, hook, or app. Puts live in the daemon's memory and clear when the daemon restarts.
 
-A put lives in the daemon's memory, so if the daemon restarts, it's gone. A script that publishes a value should
-put it each time it runs. Use `comb persist` to keep a value across daemon restarts:
-[Keeping a value across a restart](../custom-providers/data-you-push.md#keeping-a-value-across-a-restart).
+To keep a value across daemon restarts, use `comb persist` instead of `comb put`.
 
-## Templates: worked out when read
+:::info
+For expiring puts (`--ttl`) and persistent stores, see [Store your own values](../custom-providers/data-you-push.md).
+:::
 
-A template is a value made from other values, like "the branch, then the team name". `comb` works it out at the
-moment you read it, in your directory and with your shell's environment, and doesn't keep it. That makes templates
-the right tool for anything that depends on your current shell, like `$AWS_PROFILE`.
+## Client templates: computed on query
 
-The next page shows how to write one.
+A client template is a Jinja expression that computes a value from other keys or environment variables (for example, combining `git.branch` with `$AWS_PROFILE`).
 
-## When more than one gives the same name
+The daemon stores the template text and hands it to the calling client (`comb` or an SDK), which renders it locally using your current path and shell environment. That makes client templates the right tool whenever a value depends on your shell's environment variables.
 
-A name can get a value from more than one of these at once. git's source gives `git.branch`, and you could also put
-a `git.branch` of your own, or write a template for it. Here's how comb picks, for a read of `git.branch` in
-`~/code/shop`, where git says `main`:
+The next page walks through writing templates.
 
-| what's set | answer |
+## When multiple mechanisms set the same key
+
+More than one mechanism can supply the same key. For example, inside a repository at `~/code/shop` where `git`'s Source sets `git.branch` to `main`, you might also have a put or a client template for `git.branch`:
+
+| What is set | Query result in `~/code/shop` |
 |---|---|
-| only git's source | `main` |
-| also a global put of `from-a-put` | `main` |
-| also a put of `put-here` in `~/code/shop` | `put-here` |
-| also a global template `{{ comb.git.branch \| upper }}` | `PUT-HERE` |
+| Only `git`'s Source (`main`) | `main` |
+| Plus a global put (`from-a-put`) | `main` |
+| Plus a put on `~/code/shop` (`put-here`) | `put-here` |
+| Plus a global client template (`{{ comb.git.branch \| upper }}`) | `PUT-HERE` |
 
-**Stored values follow the cascade.** Sources and puts are both stored answers, so comb goes up from your directory
-and takes the nearest one. The repository's own `main` beats a global put, because the global put is only a default.
-Where a source and a put are at the same directory, the put wins.
+Stored values (Sources and puts) follow [the cascade](./cascade.md): comb walks up from your current path and takes the nearest layer. That is why the repository's `main` beats a global put, while a put at the same path (`~/code/shop`) beats the Source.
 
-**A template beats any stored value, wherever it was set.** A template isn't an answer kept somewhere; it's a recipe,
-worked out as you read, in your directory. So even a global one is worked out in `~/code/shop`, and the stored values
-it reads are the ones that apply there. Read the stored value with `comb.` to build on it instead of replacing it,
-as this one does: `comb.git.branch` is the put, `put-here`, which the template turns to upper case.
+A client template always runs on top of stored values, wherever the template was defined, because it renders locally at your current path. Prefixing a key with `comb.` inside a template reads the underlying stored value (`comb.git.branch` → `put-here`) instead of recursing into the template itself.
+
+:::info
+To inspect each layer separately (for example `git:put.branch` vs `git:source.branch`), see [Where did this value come from?](./facets.md).
+:::
 
 **Next:** [Templates](./templates.md)
