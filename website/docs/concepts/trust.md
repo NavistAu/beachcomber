@@ -33,7 +33,7 @@ $ cd ~/ws/shop/src && comb get prompt.tools
 
 How `.comb.toml` behaves:
 
-- **Scope and precedence:** comb discovers every `.comb.toml` from your current path up to `$HOME`. Nearer files override farther ones, and any project file overrides your user config. Outside the project, nothing changes.
+- **Scope and precedence:** comb walks upward from your current path to `$HOME` (via [`liblup`](https://crates.io/crates/liblup)) to discover every `.comb.toml`. Nearer files override farther ones, and any project file overrides your user config. Outside the project, nothing changes.
 - **Project-scoped Sources:** A Source defined in `.comb.toml` only applies to that path and below; outside the project, your own definition (if any) runs as usual.
 - **Live reloads:** comb watches `.comb.toml` just like `config.toml`. Editing reloads it, deleting drops its layer, and an idle project file with no queries for 30 minutes is unloaded.
 - **Restricted settings:** Global daemon settings (`[daemon]` and `[daemon.plugin]`) and provider-wide flags (`enabled`, `cache`) are ignored with a warning because a single repository should not alter daemon-wide behaviour.
