@@ -51,7 +51,7 @@ prompt.tools  rendered  ▸ ⬢ 22.22.1  🐍 …   ~/ws/shop     -
 
 ## Untrusted files can read, but not act \{#an-untrusted-file-may-read-but-not-act\}
 
-Because someone else may have written a `.comb.toml` in a repository you clone, comb splits template helpers into **reads** and **acting calls**. An unapproved `.comb.toml` takes effect immediately for read-only expressions, while anything that executes a program, reaches the network, or loads native code stays disabled until you approve it:
+Because someone else may have written a `.comb.toml` in a repository you clone, comb splits template helpers into **reads** and **acting calls** (functions prefixed with `_.` are Beachcomber's built-in helper namespace, available in both client templates and daemon Sources). An unapproved `.comb.toml` takes effect immediately for read-only expressions, while anything that executes a program, reaches the network, or loads native code stays disabled until you approve it:
 
 | Acts (requires trust) | Reads (works untrusted) |
 |---|---|

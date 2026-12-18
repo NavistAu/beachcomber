@@ -77,7 +77,7 @@ A relative path resolves against the Source's `root` — for example, `terraform
 
 ## On-demand expiry: `ttl()`
 
-When a Source is cheap to compute on demand and not worth polling in the background, use `ttl(duration)`. The daemon holds the cached value as live for `duration`, then stale for `duration` again with no background polling. Querying while stale returns the held value immediately and triggers a background refresh for the next query; after roughly twice `duration` with no queries, the entry is evicted:
+When a Source is cheap to compute on demand and not worth polling in the background, use `ttl(duration)`. The daemon holds the cached value as live for `duration`, then stale for `duration` again with no background polling. Querying while stale starts a background refresh (waiting up to `budget` — 50 ms by default — before returning the held value), and after roughly twice `duration` with no queries, the entry is evicted:
 
 ```toml
 return = "{{ result | ttl('5s') }}"

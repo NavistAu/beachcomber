@@ -104,13 +104,13 @@ A namespace does not just hold one flat value per key — it separates roles int
 
 Because those facets are separate, a Source can keep a key up to date in daemon state while a client template in `:template` controls how that key renders — with [the flow](./flow.md) resolving the template's product on top of the stored value. You get to reshape, annotate, or style a provider's field in place without overwriting the Source or inventing a second key.
 
-Inside a template sitting over its own key, reading the bare key (`terraform.workspace`) would refer to the template itself. Prefixing with `comb.` reads the stored value held by the daemon underneath so the template can transform it:
+Inside a template sitting over its own key, reading the bare key (`terraform.workspace`) would create a self-reference cycle, which comb blocks. Prefixing with `comb.` reads the stored value held by the daemon underneath so the template can transform it:
 
 ```shell-session
 $ cd ~/infra/shop
 $ comb get terraform.workspace
 staging
-$ comb put terraform:template.workspace '"{{ comb.terraform.workspace | upper }}"'
+$ comb put terraform:template.workspace '{{ comb.terraform.workspace | upper }}'
 $ comb get terraform.workspace
 STAGING
 ```

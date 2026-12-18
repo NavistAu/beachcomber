@@ -32,7 +32,7 @@ $ comb get terraform:source.workspace
 staging
 ```
 
-Every facet keeps the same tree shape as its namespace, so you can query either a whole facet node (`comb get terraform:put`) or a single field (`comb get terraform:put.workspace`).
+Every facet keeps the same tree shape as its namespace, so you can query either a whole facet node (`comb get terraform:put`) or a single field (`comb get terraform:put.workspace`). Short forms like `:put`, `:persist`, and `:source` are aliases for their canonical layers (`:comb:put`, `:comb:put:persist`, `:comb:source`).
 
 ## The full flow \{#the-facet-resolution-cascade\}
 
@@ -97,7 +97,7 @@ Each stage has a distinct job in the chain:
 
 - **`:final` comes first** so you can pin any key to a static value (`comb put terraform:final.workspace pinned`) and bypass client templates altogether without editing or deleting the template.
 - **`:eval` comes second** so client templates can reshape or style the stored value underneath them. If no template is defined (or it evaluates empty), resolution falls through cleanly to `:comb`:
-  - **Cached vs. live:** `:eval` checks the in-memory `:memo` first, then the SQLite `:memo:persist` fallback, and only evaluates `:live` on a miss.
+  - **Cached vs. live:** `:eval` checks the in-memory `:memo` first (running the template's pre-`cache()` prefix to validate `ttl()`, `watch()`, and hash inputs), then falls back to the SQLite `:memo:persist`, and only evaluates `:live` on a miss.
   - **Template lookup:** `:live` loads the template text from `:template`, which has its own `:put` → `:put:persist` → `:config` chain so you can override a configured template at runtime without editing TOML.
 - **`:comb` comes third** as the daemon's stored baseline: ephemeral `:put` overrides durable `:persist`, both override the live `:source`, and `:source:persist` provides a cold-start fallback after a daemon restart or eviction.
 - **`:put` sits above `:persist` in every writable stage** so temporary overrides are non-destructive — removing or expiring a put exposes the persisted value underneath again.
@@ -152,7 +152,7 @@ You can feed `:history` or `_.history()` into time-series helpers like `avg`, `d
 
 When debugging why a key returned a specific value, two commands show the whole stack at once:
 
-- **`comb get -vv <key>`** prints the provenance tree for one key — every layer that could answer, which one won, and the exact facet key you can pass to `comb get` or `comb rm`.
+- **`comb get -vv <key>`** prints the full provenance tree for one key — every layer that could answer, which one won, and the exact facet key you can pass to `comb get` or `comb rm` (while `-v` prints a compact summary and warnings).
 - **`comb inspect [path]`** shows every warm provider and template visible at a path, with all layers stacked in resolution order.
 
 :::info[Protocol reference]

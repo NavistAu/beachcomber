@@ -13,7 +13,7 @@ Piping through `cache()` stores the template's product in the daemon as a memo, 
 
 ## Without `cache()`
 
-To see the difference, create a custom `time` namespace whose template runs `date +%T`:
+To see the difference, create a custom `time` namespace whose template runs `date +%T` (built-in helpers like `exec()` can be called either as `_.exec('cmd')` or as a pipe filter `'cmd' | exec()`, which lets `cache()` sit directly upstream):
 
 ```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
 [client.providers.time]

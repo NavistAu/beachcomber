@@ -95,7 +95,7 @@ Starting inside a Terraform project at `~/infra/shop` whose built-in `terraform`
    $ comb get terraform.workspace
    debug
    # Don't worry about the :template or {{ }} syntax yet — templates are up next
-   $ comb put terraform:template.workspace '"{{ comb.terraform.workspace | upper }}"'
+   $ comb put terraform:template.workspace '{{ comb.terraform.workspace | upper }}'
    $ comb get terraform.workspace
    DEBUG
    ```
