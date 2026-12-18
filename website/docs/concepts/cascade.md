@@ -66,7 +66,7 @@ Because the nearest layer wins, the global layer never overrides a path's own va
 :::
 
 :::info
-`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — covered in [Where values come from](./where-values-come-from.md) and [Where did this value come from?](./facets.md).
+`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — see [Facets](./facets.md).
 :::
 
 ## Each field resolves on its own
