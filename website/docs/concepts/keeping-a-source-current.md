@@ -112,8 +112,8 @@ Four additional decorators can be piped onto any `return` line in any order:
 
 | Decorator | Effect | Default |
 |---|---|---|
-| `failback('1m', 3)` | After 3 consecutive failures, wait 1 minute before retrying, doubling each time (keeps the last good value) | `failback('1s', 3)` |
 | `timeout('5s')` | Stops a run after 5 seconds and counts it as a failure | `10s` |
+| `failback('1m', 3)` | After 3 consecutive failures, wait 1 minute before retrying, doubling each time (keeps the last good value) | `failback('1s', 3)` |
 | `budget('100ms')` | A query hitting a stale entry waits up to 100 ms for the refresh before returning the previous value | `50ms` |
 | `nearest` | Nearest root answers alone; nothing cascades from parent roots ([Projects inside projects](./your-own-provider.md#projects-inside-projects-nearest)) | off |
 
@@ -123,14 +123,33 @@ You can combine them freely on one `return` line:
 return = '''{{ result
   | watch('~/flag')
   | poll('30s', 4)
-  | failback('1m', 3)
   | timeout('5s')
+  | failback('1m', 3)
   | budget('100ms') }}'''
+```
+
+### Stopping hung runs: `timeout()`
+
+`timeout(duration)` cancels a run that takes too long and counts it as a failure:
+
+```toml
+[daemon.providers.clock.sources.slow]
+data = "{{ _.exec('sleep 3; date +%T') | trim }}"
+result.slow = "{{ data }}"
+return = "{{ result | poll('2s', 30) | timeout('1s') }}"
+```
+
+```shell-session
+$ comb status --filter provider=clock
+  FIELD  VALUE               AGE  POLL  TTL
+  slow   timed out after 1s    -    0s  ⚠ #05
 ```
 
 ### Backing off on errors: `failback()`
 
-When a Source fails (for example, a command exits non-zero), the daemon keeps the last good value and retries on the next tick. `failback(wait, count)` backs off exponentially after `count` consecutive failures:
+When a Source fails — either because a command exits non-zero or because it hits `timeout()` — the daemon keeps the last good value and retries on the next tick. `failback(wait, count)` backs off exponentially after `count` consecutive failures:
+
+Unlike normal poll decay (which slows down an idle Source that nobody is querying), `failback()` slows down retries on an actively queried Source that keeps failing, so a broken command or unreachable API does not hammer the system.
 
 ```toml
 [daemon.providers.clock.sources.flaky]
@@ -151,23 +170,6 @@ $ comb status --filter provider=clock
 ```
 
 `⚠ #02` indicates two consecutive failures, while `POLL` counts down to the next retry 10 seconds after the second failure.
-
-### Stopping hung runs: `timeout()`
-
-`timeout(duration)` cancels a run that takes too long and counts it as a failure:
-
-```toml
-[daemon.providers.clock.sources.slow]
-data = "{{ _.exec('sleep 3; date +%T') | trim }}"
-result.slow = "{{ data }}"
-return = "{{ result | poll('2s', 30) | timeout('1s') }}"
-```
-
-```shell-session
-$ comb status --filter provider=clock
-  FIELD  VALUE               AGE  POLL  TTL
-  slow   timed out after 1s    -    0s  ⚠ #05
-```
 
 ### Controlling query wait time: `budget()`
 
