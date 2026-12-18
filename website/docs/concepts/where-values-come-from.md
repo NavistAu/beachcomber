@@ -69,7 +69,7 @@ For example, inside a repository at `~/code/shop` where `git`'s Source sets `git
 | Plus a global client template that uppercases the stored branch | `PUT-HERE` |
 
 :::info
-To inspect each layer separately (for example `git:put.branch` vs `git:source.branch`), see [Where did this value come from?](./facets.md).
+To inspect each layer separately (for example `git:put.branch` vs `git:source.branch`), see [Facets](./facets.md).
 :::
 
 **Next:** [Templates](./templates.md)

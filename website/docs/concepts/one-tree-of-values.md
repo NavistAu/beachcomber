@@ -48,7 +48,7 @@ $ comb get battery -f json
 ```
 
 :::note
-A key also has a fully qualified form, such as `comb get battery:final.percent`. Beachcomber calls the `:final` part a **facet**, and it always comes right after the namespace. Facets hold **state** **layers** and metadata — we'll cover them in [Where did this value come from?](./facets.md).
+A key also has a fully qualified form, such as `comb get battery:final.percent`. Beachcomber calls the `:final` part a **facet**, and it always comes right after the namespace. Facets hold **state** **layers** and metadata — we'll cover them in [Facets](./facets.md).
 :::
 
 ## A missing key is empty

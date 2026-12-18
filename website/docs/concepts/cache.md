@@ -191,4 +191,4 @@ source  memo
 The memo lives in the daemon, so every shell in the directory shares it. `comb eval` and `-f` never cache anything: in
 them, `cache()` does nothing.
 
-**Next:** [Where did this value come from?](./facets.md)
+**Next:** [Facets](./facets.md)
