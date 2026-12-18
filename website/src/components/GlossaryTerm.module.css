@@ -5,6 +5,7 @@
 
 .term {
   color: inherit;
+  font-weight: 600;
   text-decoration: none;
   border-bottom: 1px dotted var(--ifm-color-primary);
   cursor: help;
