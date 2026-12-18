@@ -10,9 +10,9 @@ title: Project files and trust
 A repository can ship its own `.comb.toml` file to configure comb for that path and everything below it. It uses the same TOML syntax as `config.toml` and can define:
 
 1. **`[client.providers.<p>]`** — project-scoped client templates.
-2. **`[daemon.providers.<p>.sources.<s>]`** — project-scoped daemon Sources (covered on the next page).
+2. **`[daemon.providers.<p>.sources.<s>]`** — project-scoped daemon Sources.
 
-For example, if your personal prompt lists every active `mise` tool, a repository can override `prompt.tools` to show only the two tools that matter in that project:
+For example, if your custom `prompt` namespace lists every active `mise` tool in your user config, a repository can override `prompt.tools` to show only the two tools that matter in that project:
 
 ```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
 [client.providers.prompt]
@@ -55,7 +55,7 @@ Because someone else may have written a `.comb.toml` in a repository you clone, 
 
 | Acts (requires trust) | Reads (works untrusted) |
 |---|---|
-| `_.exec()`, `_.execa()`: run a program | Keys, `env`, `_.read`, `_.lup`, `_.glob`, `which`, `pgrep` |
+| `_.exec()`, `_.execa()`: run a program | Keys, `env`, `read`, `_.lup()`, `glob`, `which`, `pgrep` |
 | `_.url()`: send a network request | `'5432' \| listening` (local port check) |
 | `_.plugin()`: run native library code | Everything else in the template library |
 | `'host:port' \| listening` to a remote host | |
