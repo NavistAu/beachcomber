@@ -133,8 +133,8 @@ $ comb get battery:history.percent[0]
 
 To read just the single latest persisted fallback directly, query `:source:persist` (for Sources) or `:memo:persist` (for memos).
 
-:::info[Protocol reference]
-For the complete facet grammar, sub-facet chaining rules, and wire protocol details, see the [Protocol Reference](../reference/protocol-reference.md).
+:::tip
+You can feed `:history` or `_.history()` into time-series helpers like `avg`, `delta`, `rate`, and `_.spark()` to build trends, rate-of-change indicators, and sparklines — that's how built-in fields like `battery.trend` and `battery.rate_per_hour` work. See the [Template library](../reference/template-library.md).
 :::
 
 ## Seeing every layer at once
@@ -143,6 +143,10 @@ When debugging why a key returned a specific value, two commands show the whole 
 
 - **`comb get -vv <key>`** prints the provenance tree for one key — every layer that could answer, which one won, and the exact facet key you can pass to `comb get` or `comb rm`.
 - **`comb inspect [path]`** shows every warm provider and template visible at a path, with all layers stacked in resolution order.
+
+:::info[Protocol reference]
+For the complete facet grammar, sub-facet chaining rules, and wire protocol details, see the [Protocol Reference](../reference/protocol-reference.md).
+:::
 
 ## Where next
 
