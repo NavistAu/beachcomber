@@ -19,13 +19,16 @@ Everything comb knows lives in its **state** — a JSON-like dataset of values. 
 
 ## Reading by key
 
-You read from the tree by **key** — a bare namespace (`battery`), a nested node (`docker.compose`), or a leaf (`git.branch`, `docker.compose.running`):
+You read from the tree by **key** — a leaf (`git.branch`, `docker.compose.running`), a nested node (`docker.compose`), or a whole namespace (`battery`):
 
 ```shell-session
 $ comb get git.branch
 main
 $ comb get docker.compose.running
 3
+$ comb get docker.compose
+running    3
+unhealthy  0
 $ comb get battery
 charging  false
 percent   80
