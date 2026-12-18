@@ -3,6 +3,9 @@ sidebar_position: 11
 title: Facets
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Facets
 
 ## Reading a specific layer
@@ -35,6 +38,9 @@ Every facet keeps the same tree shape as its namespace, so you can query either 
 
 Every bare key is shorthand for `<namespace>:final.<field>`. At each path, comb resolves a query through three stages — **`:final`**, **`:eval`**, and **`:comb`** — falling through on a miss:
 
+<Tabs>
+  <TabItem value="diagram" label="Diagram" default>
+
 ```mermaid
 flowchart LR
   subgraph final[":final"]
@@ -55,6 +61,31 @@ flowchart LR
 
   final -->|miss| eval -->|miss| comb
 ```
+
+  </TabItem>
+  <TabItem value="equation" label="Equation">
+
+```lisp
+(:final
+  :put                                    ; ephemeral static override
+  :put:persist                            ; durable static override
+  (:eval                                  ; template product
+    :memo                                 ;   cached product in daemon memory
+    :memo:persist                         ;   persisted cached product in SQLite
+    (:live                                ;   fresh product evaluated on query
+      (:template                          ;     template source text
+        :put                              ;       ephemeral template override
+        :put:persist                      ;       durable template override
+        :config)))                        ;       template from TOML config
+  (:comb                                  ; daemon state
+    :put                                  ;   ephemeral put (comb put)
+    :put:persist                          ;   durable persist (comb persist)
+    :source                               ;   Source value in daemon memory
+    :source:persist))                     ;   persisted Source fallback in SQLite
+```
+
+  </TabItem>
+</Tabs>
 
 Three rules to keep in mind:
 
