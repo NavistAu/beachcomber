@@ -61,15 +61,17 @@ $ comb get team.name
 platform
 ```
 
+:::tip
+Because the nearest layer wins, the global layer never overrides a path's own value — use it for defaults that individual projects can override.
+:::
+
+:::note
+The `git` namespace is a practical example of the cascade in action. Your repository stores its `git` fields at its root path (`~/code/shop`), so querying `git.branch` from `~/code/shop/web/src` walks up and finds it. Inside a git submodule at `~/code/shop/vendor/lib`, the submodule stores its own `git` fields at `~/code/shop/vendor/lib`, so queries inside the submodule resolve to the submodule's branch instead of the parent repo's.
+:::
+
 :::info
 `comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — covered in [Where values come from](./where-values-come-from.md) and [Where did this value come from?](./facets.md).
 :::
-
-## Globals are defaults
-
-Because the nearest layer wins, a global value never overrides a path's own value.
-
-It only fills in when no nearer path sets that key, making the global layer ideal for defaults that individual projects can override.
 
 ## Each field resolves on its own
 
@@ -89,8 +91,8 @@ channel  #ops
 name     checkout
 ```
 
-:::note
-The `git` namespace is a practical example of the cascade in action. Your repository stores its `git` fields at its root path (`~/code/shop`), so querying `git.branch` from `~/code/shop/web/src` walks up and finds it. Inside a git submodule at `~/code/shop/vendor/lib`, the submodule stores its own `git` fields at `~/code/shop/vendor/lib`, so queries inside the submodule resolve to the submodule's branch instead of the parent repo's.
+:::warning
+Some built-in providers opt out of field-by-field merging across parent paths (using `nearest`) so nested projects never inherit stale fields from a parent directory. For example, a `git` submodule never inherits fields from its parent repository.
 :::
 
 **Next:** [Where values come from](./where-values-come-from.md)
