@@ -25,7 +25,7 @@ fn put_dash_takes_the_same_flags_and_judges_json_as_inline_data_is() {
     let out = d
         .comb(&d.home)
         .args(["put", "app", "-", "--global"])
-        .write_stdin("not json")
+        .write_stdin("{not json")
         .assert()
         .failure();
     let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
