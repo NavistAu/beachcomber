@@ -19,7 +19,7 @@ Nothing runs until someone queries it. The first `comb get terraform.workspace` 
 
 While a value is actively queried, the daemon keeps it fresh in one of two ways:
 
-- **Watched** — `terraform.workspace` watches `.terraform/environment`. Switching workspaces updates the cached value as soon as the file changes, with no polling delay.
+- **Watched** — `terraform.workspace` watches `.terraform/environment`. When `terraform workspace select` rewrites that file, the daemon immediately re-runs the Source and updates the cached value with no polling delay.
 - **Polled** — `battery.percent` changes over time, so the daemon polls the `battery` Source every 30 seconds while it is being queried.
 
 ### 3. Evicted when nobody queries it
