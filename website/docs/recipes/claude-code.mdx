@@ -39,42 +39,42 @@ The plugin's SessionStart hook installs this file into `conf.d/` with `@CLAUDE_D
 <CodeBlock language="toml" title="plugin/comb/claude.toml">{provider}</CodeBlock>
 
 - The `sessions` Source enumerates live Claude Code processes with
-  [`pgrep(regex=true)`](../reference/template-library.md#checks) (a Claude Code process is named after its version)
-  and reads each one's registry file. It [`watch()`](../concepts/keeping-a-source-current.md)es the registry directory,
-  so a session that starts or changes status reruns it at once, and a 30-second poll drops one that crashed without
-  touching the directory.
-- The `settings` Source calls the first one, `sources.sessions()`, and joins each live session to the settings file
-  the plugin writes beside it. A [Source call](../concepts/your-own-provider.md) makes the caller go stale with the
-  Source it calls.
-- `[client.providers.claude]` is what every reader asks for. `claude.session` picks the caller's session: from
-  `input.session_id` under `comb io` (the statusline's own input names it), otherwise from
-  `CLAUDE_CODE_SESSION_ID` in the caller's environment. Every other template keys off it. `claude.live` answers only
-  for a session that is in the registry, because a put outlives the process that wrote it.
+  [`pgrep(regex=true)`](../reference/template-library.md#checks) (Claude Code processes are named after their version)
+  and reads each process's registry file. It uses [`watch()`](../concepts/keeping-a-source-current.md) on the registry
+  directory so session starts and status changes trigger an immediate rerun, backed by a 30-second poll to clean up
+  processes that crashed without updating the directory.
+- The `settings` Source calls `sources.sessions()` and joins each live session with the settings file written by the
+  plugin. A [Source call](../concepts/your-own-provider.md) automatically marks the caller stale whenever the
+  referenced Source updates.
+- `[client.providers.claude]` defines the client-facing templates. `claude.session` resolves the active session from
+  `input.session_id` under `comb io` (provided by the statusline input) or falls back to `CLAUDE_CODE_SESSION_ID` in
+  the caller's environment. All other templates derive from it. `claude.live` only resolves for sessions currently in
+  the registry, filtering out stale pushed entries from exited processes.
 
 ## The statusline
 
-Claude Code runs a statusline command with a JSON description of the session on stdin. The plugin's wrapper puts that
-JSON into comb and hands the same input to the real renderer, scanline:
+Claude Code invokes its statusline command with a JSON description of the session on stdin. The plugin's wrapper pushes
+that JSON into comb and forwards the same input to any downstream statusline renderer:
 
 <CodeBlock language="sh" title="plugin/bin/claude-comb-statusline">{wrapper}</CodeBlock>
 
-`comb io --global --ttl 5m 'claude_statusline.{session_id}'` fills `{session_id}` from the input it reads, so one
-command line serves every session. The 5-minute ttl is renewed by every render: while the session is open, the put
-never lapses; once it closes, the put is served stale for one more ttl and then goes. The provider's
-`template.statusline` is a statusline in its own right for anyone who wants one without scanline.
+`comb io --global --ttl 5m 'claude_statusline.{session_id}'` interpolates `{session_id}` directly from the JSON input,
+so a single command handles every session. Each render renews the 5-minute TTL: active sessions stay fresh, and once a
+session closes, its entry is served stale for one additional TTL before eviction. The provider's `template.statusline`
+also provides a standalone statusline if you do not use an external renderer.
 
 ## The sidebar
 
-pulse heartbeats each session's record to `pulse.sessions.<session_id>` every 5 seconds with a 15-second ttl, and
-reads comb's `claude.cache` in the same call. A session whose heartbeats stop is past its ttl after 15 seconds and
-[gone at about 30](../custom-providers/data-you-push.md#values-that-expire): a put is served stale for as long again as its ttl, so a
-consumer that wants live sessions only drops what is past the ttl. The sidebar itself is a `comb watch` consumer: it
-redraws when the tree under `pulse.sessions` changes, and never polls.
+An external monitor or sidebar can heartbeat each session's record to `<tool>.sessions.<session_id>` every 5 seconds
+with a 15-second TTL, while reading comb's `claude.cache` in the same call. When heartbeats stop, the entry passes its
+TTL after 15 seconds and is [evicted after about 30 seconds](../custom-providers/data-you-push.md#values-that-expire)
+(pushed entries are served stale for one additional TTL), so consumers that only want live sessions filter out entries
+past their TTL. A sidebar built on `comb watch` redraws whenever the session tree changes without polling.
 
 ## The test
 
-The recipe test runs the plugin's own files: its installer, a stand-in Claude Code process with its registry file,
-the statusline wrapper, then a heartbeat at a 1-second ttl that a watch hears arrive and that is then removed.
+The recipe test exercises the plugin's own files: its installer, a stand-in Claude Code process with a registry file,
+the statusline wrapper, and a 1-second TTL heartbeat observed by `comb watch` until expiration.
 
 <CodeBlock language="toml" title="examples/recipes/claude-code/test.toml">{test}</CodeBlock>
 

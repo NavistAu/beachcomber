@@ -14,13 +14,13 @@ import usage from '!!raw-loader!@site/../examples/recipes/dev-server/usage.sh';
 ▲ localhost:3000
 ```
 
-The first line is the process starting; the second is the port answering. In between you stop alt-tabbing to the
-terminal to see whether it is ready. There is no Source and no daemon work here: a client template checks the machine
-each time it is read, which is cheap enough to do in a prompt.
+Shows a spinner while a local dev server process is starting and switches to the host and port once it accepts
+connections. This recipe demonstrates a Source-free client template using comb's built-in `listening` and `pgrep`
+checks, evaluated locally on each read without daemon polling.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/dev-server.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/dev-server.toml">{config}</CodeBlock>
 
 ## Using it
 
@@ -31,13 +31,15 @@ when not, so another project only needs a different environment.
 
 ## How it works
 
-- [`3000 | listening`](../reference/template-library.md#checks) connects to the loopback port and closes again, sending
-  nothing, and answers within 200 ms. It is true or absent, so `is defined` turns it into a boolean.
-- [`pgrep(full=true, regex=true)`](../reference/template-library.md#checks) looks at the whole command line, since the
-  process behind `npm run dev` is called `node`, and searches it with a regex: a glob must match the whole line.
-- [`_.spinner()`](../reference/template-library.md#text-and-terminal) takes the frame for the current second (here a
-  tenth of one), so each read of the prompt shows the next frame.
-- Both checks are io items: they read the machine and are allowed in a client template.
+- [`3000 | listening`](../reference/template-library.md#checks) opens and closes a loopback connection on the port
+  (timing out after 200 ms) without sending data. It returns `true` or undefined, so `is defined` normalizes it to a
+  boolean.
+- [`pgrep(full=true, regex=true)`](../reference/template-library.md#checks) matches a regular expression against the
+  full command line, which is needed because processes launched via `npm run dev` have the process name `node` (a glob
+  would have to match the entire line).
+- [`_.spinner()`](../reference/template-library.md#text-and-terminal) selects a frame based on the current time (at
+  100 ms intervals here), so each prompt redraw advances the animation.
+- Both checks are read-only I/O functions that are permitted directly inside client templates.
 
 ## Shows
 

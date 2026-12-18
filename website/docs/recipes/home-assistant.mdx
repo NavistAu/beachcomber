@@ -13,11 +13,13 @@ import usage from '!!raw-loader!@site/../examples/recipes/home-assistant/usage.s
 🔒 2 lights on
 ```
 
-One glyph and a count in your prompt: the door is locked, two lights are on. Home Assistant is a local REST API behind a long-lived token, and the daemon does the talking, once every 30 seconds while something reads it. The second half is the day somebody revokes the token: the prompt keeps its last answer, and one command says why.
+Displays front-door lock state and the count of active lights from a local Home Assistant REST API, polling every 30
+seconds while actively read. This recipe demonstrates scoping API tokens with `_.secret()`, backing off on
+authentication failures with `failback()`, and inspecting stale-fallback errors with `comb get -v`.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/home-assistant.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/home-assistant.toml">{config}</CodeBlock>
 
 ## Using it
 
@@ -25,11 +27,19 @@ One glyph and a count in your prompt: the door is locked, two lights are on. Hom
 
 ## How it works
 
-- The token is [`_.secret('ha_token')`](../reference/configuration-reference.md#daemonsecrets), read from a `0600` file as `COMB_SECRET_HA_HA_TOKEN`: the name is `<PROVIDER>_<NAME>`, so the secret belongs to the `ha` provider and any of its Sources can read it (`COMB_SECRET_HA_MAIN_HA_TOKEN` would scope it to the `main` Source alone). comb refuses to store a Source's output that contains it, and redacts it from logs and errors.
-- [`_.url()`](../custom-providers/from-an-http-api.md) takes the `Authorization` header and `fromjson` parses the list of every entity. `selectattr` picks the lock and counts the lights that are on.
-- A 401 is not 2xx, so `_.url()` fails the run. The last good value stays in the cache, and [`failback('1m', 2)`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback) waits a minute, then two, after two failures in a row, instead of asking Home Assistant again at every 30-second poll.
-- Swap in a revoked token and `comb get -v ha.door` still prints `locked`, with the reasons underneath: `in failback backoff ... after 2 failures in a row`, and `status 401` as the error. The test replays exactly that.
-- The `line` template in `[client.providers.ha]` renders from those two leaves on every read.
+- The API token is loaded via [`_.secret('ha_token')`](../reference/configuration-reference.md#daemonsecrets) from a
+  `0600` secrets file entry named `COMB_SECRET_HA_HA_TOKEN`. The `<PROVIDER>_<NAME>` naming scopes the secret to the
+  `ha` provider and all of its Sources (`COMB_SECRET_HA_MAIN_HA_TOKEN` would restrict it to the `main` Source alone).
+  comb refuses to store Source output containing a secret value and redacts it from logs and errors.
+- [`_.url()`](../custom-providers/from-an-http-api.md) sends the `Authorization` header and `fromjson` parses the
+  entity list; `selectattr` selects the door lock and counts lights in the `on` state.
+- A `401` response is non-2xx, so `_.url()` fails the run. The daemon preserves the last good value in cache, and
+  [`failback('1m', 2)`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback) backs off to 1 minute and
+  then 2 minutes after two consecutive failures instead of retrying every 30 seconds.
+- When a token is revoked, `comb get -v ha.door` continues returning `locked` while printing the diagnostic details
+  underneath (`in failback backoff ... after 2 failures in a row` and `status 401`). The recipe test verifies this
+  exact flow.
+- The `line` template in `[client.providers.ha]` formats those two cached leaves on each read.
 
 ## Shows
 

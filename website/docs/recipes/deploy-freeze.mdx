@@ -14,9 +14,10 @@ import hook from '!!raw-loader!@site/../examples/recipes/deploy-freeze/pre-push'
 Deploy freeze: Holiday freeze. Not pushing to main.
 ```
 
-The sibling of [Don't deploy on Friday](./dont-deploy-on-friday.mdx): the rule is a calendar file, `freeze.txt`, and a
-Source in the repository's `.comb.toml` reads it. A Source runs a program, and a program from a file you cloned is not
-something to run unasked, so it stays off until you `comb trust` the file.
+Blocks pushes to `main` during dates listed in a repository's `freeze.txt` calendar file, extending
+[Don't deploy on Friday](./dont-deploy-on-friday.mdx) with a file-backed Source in `.comb.toml`. Because the Source
+executes an external command (`awk`), comb keeps it disabled until you explicitly approve the project file with
+`comb trust`.
 
 ## The config
 
@@ -37,17 +38,19 @@ freeze  -       null   <repo>  -
   ┆     [warn] project: not trusted, its acting calls are off: comb trust <repo>/.comb.toml
 ```
 
-The hook uses `comb --strict get`, so a missing value is an exit code, not an empty answer, and refuses with a pointer
-to the same command. Run `comb trust .comb.toml` on a terminal, read what it would do, and approve it.
+The hook runs `comb --strict get` so a missing value exits non-zero instead of returning empty output, refusing the push
+and printing the command needed to approve the file. Run `comb trust .comb.toml` in a terminal to review and approve
+what the project file executes.
 
 ## How it works
 
-- The Source runs `awk` through [`_.exec()`](../custom-providers/from-a-command.md) with an argument list, no shell, to
-  find the window that holds today's date. That acting call is what [trust](../concepts/trust.md#an-untrusted-file-may-read-but-not-act)
-  guards; reading a file with `read` would not need it.
-- [`watch('freeze.txt')`](../concepts/keeping-a-source-current.md) runs the Source again when the calendar changes, so an
-  edit to the calendar lifts or lowers the freeze at once.
-- The date is taken in UTC, so the calendar's days are UTC days.
+- The Source invokes `awk` via [`_.exec()`](../custom-providers/from-a-command.md) with an explicit argument list (no
+  shell) to check whether today's date falls within a freeze window. Executing a command is an acting call gated by
+  [trust](../concepts/trust.md#an-untrusted-file-may-read-but-not-act); reading a file with `read` alone does not
+  require trust.
+- [`watch('freeze.txt')`](../concepts/keeping-a-source-current.md) reruns the Source whenever the calendar file changes,
+  so edits take effect immediately.
+- Today's date is formatted in UTC, so all ranges in `freeze.txt` are evaluated as UTC dates.
 
 ## Shows
 

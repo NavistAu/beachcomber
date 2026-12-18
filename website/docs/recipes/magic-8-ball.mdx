@@ -14,13 +14,13 @@ import usage from '!!raw-loader!@site/../examples/recipes/magic-8-ball/usage.sh'
 Outlook not so good
 ```
 
-Ask the status bar and the answer is one of twenty. Ask again a minute later, or from another terminal, and it is the same
-answer: the draw is stored, not repeated. `comb refresh --global eightball` shakes the ball. The `pre-push` hook consults it, and
-refuses on a no.
+Picks a random Magic 8-Ball answer and caches it globally for an hour so every terminal and Git `pre-push` hook sees the
+same result until you invalidate it with `comb refresh --global eightball`. This recipe demonstrates memoizing
+nondeterministic client templates with `ttl() | cache()` and sharing state across directories with `--global`.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/eightball.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/eightball.toml">{config}</CodeBlock>
 
 ## Using it
 
@@ -30,13 +30,14 @@ refuses on a no.
 
 ## How it works
 
-- [`choice`](../reference/template-library.md#numbers-and-chance) picks one member of a list at random. Alone it would pick
-  again on every read.
-- [`ttl('1h') | cache()`](../reference/template-library.md#caching-a-template) in front of it stores the draw as the leaf's
-  memo for an hour. The memo's hash is the list of answers, so editing the answers draws afresh. Every read here is `--global`, so the memo lives at `~` and every terminal, in any directory, shares it and agrees.
-- `comb refresh --global eightball` drops the hash, and the next read draws again.
-- `negative` asks whether the held reading is in the `no` list.
-- Without `--global` a memo belongs to the directory it was read from: each project would hold its own draw.
+- [`choice`](../reference/template-library.md#numbers-and-chance) selects a random element from the list. Without
+  caching, it would draw a new answer on every read.
+- Putting [`ttl('1h') | cache()`](../reference/template-library.md#caching-a-template) in front of `choice` memoizes
+  the selected answer for one hour. The memo key hashes the list of answers, so editing the list immediately triggers a
+  fresh draw. Passing `--global` scopes the memo to `~`, so terminals in any directory share the same answer.
+- `comb refresh --global eightball` clears the cached memo so the next read draws a new answer.
+- `negative` checks whether the cached answer belongs to the list of negative responses.
+- Without `--global`, memos are scoped to the working directory, giving each project its own independent draw.
 
 ## Shows
 

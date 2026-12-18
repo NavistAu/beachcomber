@@ -15,8 +15,7 @@ before:  prod-eks · prod · acme-prod
 after:
 ```
 
-The first line is your prompt's cloud segment. The second is the same prompt, after one command, in front of forty
-people. Everything is still there; nothing shows. A second command brings it back.
+This recipe temporarily hides your Kubernetes context, AWS profile, and GCP project from every shell prompt while screen-sharing, without modifying provider configs or environment variables. It uses global `:final` facet overrides via `comb put` and restores normal output with `comb rm`.
 
 ## The config
 
@@ -30,15 +29,15 @@ people. Everything is still there; nothing shows. A second command brings it bac
 
 ## How it works
 
-- The `kubecontext`, `aws` and `gcloud` providers ship with comb; `cloud.line` only reads them.
-- [`comb put`](../reference/cli-commands.md#comb-put-p) on a
-  `:final` address (`aws:final.profile`) writes above every other layer of that value: the template, a memo, a Source
-  and any ordinary put. `--global` makes it apply in every directory.
-- [`comb rm`](../reference/cli-commands.md#comb-rm) on the same address takes it away, and the
-  value is whatever its provider says, at once.
-- To see what is hiding, `comb get aws:final.profile` reads the override on its own, and
-  [`comb inspect`](../reference/cli-commands.md#comb-inspect) draws the value blank with the real one still listed
-  beneath it, as a row of its own. Use it before the talk, not during.
+- The `kubecontext`, `aws`, and `gcloud` providers ship with comb; `cloud.line` formats their values into a single segment.
+- Running [`comb put`](../reference/cli-commands.md#comb-put-p) against a `:final` address (such as `aws:final.profile`)
+  writes an override above every other layer—templates, memos, Sources, and ordinary puts. Passing `--global` applies the
+  override across all directories.
+- Running [`comb rm`](../reference/cli-commands.md#comb-rm) on the same address removes the override and immediately
+  restores the underlying provider value.
+- To verify the override, `comb get aws:final.profile` reads the `:final` value directly, and
+  [`comb inspect`](../reference/cli-commands.md#comb-inspect) displays both the active blank override and the underlying
+  provider value beneath it.
 
 ## Shows
 

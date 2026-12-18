@@ -13,9 +13,7 @@ import usage from '!!raw-loader!@site/../examples/recipes/now-playing/usage.sh';
 󰝚 Eiffel 65 — Blue
 ```
 
-Your status bar knows what is playing, and Spotify is asked about it once every few seconds, not once for the artist, once
-for the track and once for the state. One command's answer is kept for five seconds and every field reads its share of
-it. While Spotify is closed, nothing is asked at all.
+This recipe displays the current Spotify track in a status bar by querying the player once every five seconds and sharing the result across artist, track, and playback-state fields. It demonstrates cached vars with `ttl()` and `cache()`, plus a `pgrep` gate that skips querying entirely when Spotify is not running.
 
 ## The config
 
@@ -29,17 +27,17 @@ On Linux the same config asks `playerctl`; the macOS branch uses `osascript`.
 
 ## How it works
 
-- `var.np` is a [var](../reference/configuration-reference.md#vars): a named expression the leaves below share. Piped
-  through [`cache()`](../reference/template-library.md#caching-a-template) with a `ttl('5s')`, it is a **cached var**:
-  the command runs once, and every leaf that reads `np` takes the remembered answer until five seconds are up.
-- `if app | pgrep` is the gate. [`pgrep`](../reference/template-library.md#checks) matches the app's process name, so a
-  closed Spotify costs one look at the process table and the line is simply absent. A leaf that answered earlier is not
-  kept past the quit: the gate comes before the cache.
-- `_.os.name` picks the command: `osascript` on Darwin, `playerctl` elsewhere. The leaves do not care which ran.
-- `execa(ok=[0, 1])` returns the exit code with the output, so `parts` can ignore a player that answered nothing
-  instead of failing the whole line.
-- [`_.icon('md-music')`](../reference/template-library.md#text-and-terminal) is a Nerd Fonts glyph, so the line needs a
-  patched font.
+- `var.np` is a [var](../reference/configuration-reference.md#vars): a named expression shared by the leaves below it. Piping it
+  through [`cache()`](../reference/template-library.md#caching-a-template) with `ttl('5s')` makes it a **cached var**:
+  the command runs once, and every leaf that reads `np` reuses the cached output for five seconds.
+- `if app | pgrep` acts as a gate. [`pgrep`](../reference/template-library.md#checks) checks for the player process name, so when
+  Spotify is closed comb only checks the process table and omits the segment. Because the gate runs before the cache, quitting
+  Spotify immediately clears the output instead of serving stale data.
+- `_.os.name` selects the platform command: `osascript` on Darwin and `playerctl` on other platforms. The downstream leaves parse
+  the normalized output without caring which command ran.
+- `execa(ok=[0, 1])` returns both the exit code and stdout, allowing `parts` to ignore an idle player instead of failing the template.
+- [`_.icon('md-music')`](../reference/template-library.md#text-and-terminal) outputs a Nerd Fonts glyph, which requires a
+  patched terminal font.
 
 ## Shows
 

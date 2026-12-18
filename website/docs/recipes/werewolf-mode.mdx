@@ -16,14 +16,13 @@ import usage from '!!raw-loader!@site/../examples/recipes/werewolf-mode/usage.sh
 🌕 full
 ```
 
-The prompt shows the moon. On a full moon the `pre-push` hook refuses, and says why:
+This recipe displays the current lunar phase in your prompt and blocks `git push` during a full moon with a `pre-push` hook:
 
 ```
 🌕 full moon. Nothing leaves this machine tonight.
 ```
 
-The phase is arithmetic, so it is a good size for a **plugin**: a shared library the daemon loads and calls with no process
-started. The page builds a 20-line C one, then runs the same sum through `python3` beside it to show what a plugin is for.
+It demonstrates building, trusting, and calling a native C **plugin** (`_.plugin()`) loaded directly into the daemon without spawning a subprocess, alongside an equivalent `python3` `_.exec()` Source for performance comparison.
 
 ## The config
 
@@ -50,25 +49,25 @@ comb trust ~/.config/beachcomber/plugins/libmoon.dylib   # libmoon.so on Linux
 
 ## How it works
 
-- `moon.main` calls the plugin with [`_.plugin('moon', 'phase', _.now())`](../custom-providers/plugins.md#call-it-from-a-source):
-  the library name, the symbol, then the arguments, which arrive in C as a JSON array (`[1765190000]`). The function
-  returns a JSON object, and `data` is that object parsed.
-- Until the library is [trusted](../concepts/trust.md#plugin-libraries) the call fails with `plugin(): not trusted`, and
-  `comb get -v moon` says so. Rebuild the library and it is a new library: trust it again, then `comb kill` so the next
-  daemon loads it.
-- The `result` lines turn the eighth of the cycle (0 new, 4 full) into a name and an emoji.
-- `moon_py` computes the same age by running `python3` through [`_.exec()`](../custom-providers/from-a-command.md).
-  Time it against the plugin:
+- `moon.main` invokes the plugin via [`_.plugin('moon', 'phase', _.now())`](../custom-providers/plugins.md#call-it-from-a-source):
+  the library name, exported symbol, and arguments serialized as a JSON array (`[1765190000]`). The C function returns a
+  JSON object, which becomes `data`.
+- Until the shared library is [trusted](../concepts/trust.md#plugin-libraries), calls fail with `plugin(): not trusted`
+  (visible via `comb get -v moon`). Rebuilding the binary changes its hash, so you must re-run `comb trust` and restart
+  the daemon with `comb kill` to load the new build.
+- The `result` lines map each eighth of the lunar cycle (`0` for new, `4` for full) to a phase name and emoji.
+- `moon_py` runs the same calculation in `python3` via [`_.exec()`](../custom-providers/from-a-command.md). Benchmark
+  both Sources side by side:
 
   ```sh
   hyperfine 'comb get --force moon_py.age' 'comb get --force moon.age'
   ```
 
-  The plugin starts no process, so expect it to win by a wide margin. That is what a plugin is for: speed, not spawning
-  processes, and logic too involved for a template. It is also why `git` is a plugin inside comb.
-- The hook reads `moon.name` and refuses on `full`. That is an eighth of the cycle centred on the full moon, so the hook
-  refuses for about 3.7 days at a time, not for a night. The phase comes from the mean lunar cycle, so the edges can
-  be off by a few hours.
+  Because the plugin runs in-process without spawning an interpreter, it is significantly faster—the same reason comb's
+  built-in `git` provider is implemented as a plugin.
+- The `pre-push` hook checks `moon.name` and rejects pushes when it equals `full`. Since `full` spans one eighth of the
+  mean lunar cycle centered on the full moon, pushes are blocked for roughly 3.7 days per cycle, with boundaries accurate
+  to within a few hours.
 
 ## Shows
 

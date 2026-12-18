@@ -14,13 +14,13 @@ pre-push: Mercury is in retrograde. Push refused.
           Override for ten minutes: comb put --global mercury.yolo true --ttl 10m
 ```
 
-Your push is refused while Mercury is in retrograde. The astrology is not in question. The point is a hook that reads
-comb: it asks for one value, learns from the exit code whether there was an answer, and takes an override that lapses
-by itself, so nobody has to remember to turn it back off.
+Blocks Git pushes via a `pre-push` hook while Mercury is in retrograde, while allowing a temporary override that
+expires automatically. This recipe demonstrates handling `comb --strict get` exit codes in hooks, setting self-expiring
+overrides with `comb put --ttl`, and verifying freshness with the `:cache` facet.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/mercury.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/mercury.toml">{config}</CodeBlock>
 
 ## Using it
 
@@ -28,14 +28,15 @@ by itself, so nobody has to remember to turn it back off.
 
 ## How it works
 
-- The Source reads `mercuryretrogradeapi.com`, which answers `{"is_retrograde": false}`, and
-  [`poll('6h')`](../concepts/keeping-a-source-current.md) is plenty for a planet.
-- [`comb --strict get`](../reference/cli-commands.md) exits `1` when there is no value, where plain `get` prints
-  nothing and exits `0`. The hook treats that, and a daemon that cannot be reached (`2`), as "no word" and lets the push
-  through, because a hook that blocks you whenever the network is down gets deleted.
-- The override is a [`put`](../reference/cli-commands.md) with a ttl, `--global` so it holds in every repository: `mercury.yolo` is true for ten minutes. The put
-  lapses on its own. In case a lapsed one is still being served, the hook also reads `mercury:cache.yolo.age_ms` and the
-  ttl (`poll.interval`) from the [`:cache` facet](../concepts/facets.md) and treats an override older than its ttl as gone.
+- The Source fetches `mercuryretrogradeapi.com`, which returns `{"is_retrograde": false}`, and refreshes every six
+  hours with [`poll('6h')`](../concepts/keeping-a-source-current.md).
+- [`comb --strict get`](../reference/cli-commands.md) exits `1` when no value is available (whereas plain `comb get`
+  prints nothing and exits `0`), and exits `2` if the daemon is unreachable. The hook treats both exit codes as
+  indeterminate and allows the push so network or daemon outages do not block work.
+- The override uses [`comb put`](../reference/cli-commands.md) with `--ttl` and `--global`, setting `mercury.yolo` to
+  `true` across all repositories for ten minutes. Because expired puts are briefly served stale before eviction, the
+  hook also checks `mercury:cache.yolo.age_ms` against the TTL (`poll.interval`) via the
+  [`:cache` facet](../concepts/facets.md) and ignores any override older than its TTL.
 
 ## Shows
 
