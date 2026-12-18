@@ -17,19 +17,21 @@ Nothing runs until someone queries it. The first `comb get terraform.workspace` 
 
 ### 2. Kept current while queried
 
-While a value is actively queried, the daemon keeps it fresh in one of two ways:
+While a value is actively queried, the daemon keeps it fresh in one of two ways — or both at once:
 
 - **Watched** — `terraform.workspace` watches `.terraform/environment`. When `terraform workspace select` rewrites that file, the daemon immediately re-runs the Source and updates the cached value with no polling delay.
 - **Polled** — `battery.percent` changes over time, so the daemon polls the `battery` Source every 30 seconds while it is being queried.
 
+A Source can also combine a file watch with a poll timer — refreshing immediately when the file changes while polling periodically as a backstop.
+
 ### 3. Evicted when nobody queries it
 
-A polled Source only stays at full speed while someone is querying it. When queries stop, it goes through two phases:
+Nothing is exempt from decay — both polled and watched Sources only stay active while someone is querying them. When queries stop, an entry goes through two phases:
 
-1. **Unread grace window** — the Source keeps polling on its normal timer for a set number of unread runs (`battery` allows 4 unread runs at 30 seconds, or 2 minutes).
-2. **Exponential decay** — once the grace window passes with no queries, the interval doubles on each step: 1 minute, then 2 minutes, 4 minutes, and 8 minutes. After four decay steps with no queries, the entry is evicted from memory, and the next query starts its life again at stage 1.
+1. **Unread grace window** — the Source stays active for a set window (`battery` allows 4 unread runs at 30 seconds, or 2 minutes; a pure watched Source stays active for its idle window).
+2. **Decay and eviction** — once the grace window passes with no queries, a polled Source doubles its interval on each step (`battery` slows from 30 seconds to 1 minute, then 2 minutes, 4 minutes, and 8 minutes) and a watched Source drops its OS file watches so idle paths do not hold watchers open. After four decay steps with no queries, the entry is evicted from memory, and the next query starts its life again at stage 1.
 
-A query at any point resets the Source back to its normal timer immediately. This is why comb can serve every project you have ever opened without background work piling up: only what is actively queried stays warm.
+A query at any point returns the Source to active immediately — resetting its poll timer and re-registering any dropped file watches. This is why comb can serve every project you have ever opened without background work or open watchers piling up.
 
 ## Watching the lifecycle with `comb status`
 
