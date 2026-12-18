@@ -9,9 +9,9 @@ title: The cascade
 
 When you query a key, comb starts at your current path and walks upward through each parent path until it finds a value. Values at each path act like stacked layers, with nearer paths sitting on top of parent paths.
 
-At the bottom sits the global layer, which answers when no path has a value.
+At the bottom sits the global layer (stored at `~`, your home path), which answers when no nearer path has a value.
 
-Put another way, resolving a tree is a deep merge from global down to your current path (`global → ~/code → ~/code/shop → ~/code/shop/web`), where each layer overrides only the fields it sets. comb calls this lookup the cascade, and every query follows it.
+Put another way, resolving a tree is a deep merge from global down to your current path (`~ → ~/code → ~/code/shop → ~/code/shop/web`), where each layer overrides only the fields it sets. comb calls this lookup the cascade, and every query follows it.
 
 :::info
 This page covers how comb resolves across paths. How comb resolves across facets is covered later in [Where did this value come from?](./facets.md).
