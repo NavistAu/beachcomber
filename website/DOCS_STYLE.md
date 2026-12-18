@@ -14,6 +14,7 @@
 - Treat every page as strictly causal from top to bottom: at any line, only concepts already introduced above it or on earlier pages exist.
 - Introduce only one logical step or change at a time across both prose and examples (a single structural anatomy introducing related tree terms together counts as one step).
 - Do not tack unshown flags, features, or alternatives onto a step.
+- Do not introduce syntax, facets, or flags in prose unless the section's examples actually use them.
 - Reuse the same example subject across consecutive steps whenever possible.
 - Do not drop unexplained concepts into parenthetical asides (a form of look-ahead error); either explain them properly or defer them to the page that covers them.
 - Keep ordering consistent across a page: summary tables, prose, lists, and examples should present items in the same order.
@@ -36,6 +37,9 @@
 - Ensure every term in a heading is already introduced earlier or defined in that section's body.
 - Match each file's filename to its page title (dropping leading articles like `the-` is allowed; `index.md` is exempt).
 - Show, don't tell: prefer runnable CLI or config examples over tables or lengthy prose when demonstrating behaviour.
+- Introduce each new feature or syntax by stating the situation where you need it before showing the syntax.
+- Lead with a mainline example where the feature produces a real result; put empty or outlier cases in a follow-up step or `###` subsection.
+- When a shell example returns empty output, follow it with a trailing `$` prompt so the empty result is unambiguous.
 - Omit summary table columns that duplicate what the sections below already show (such as an `Example` column).
 - Fold short reinforcing examples or clarifications into a callout instead of creating a standalone `##` section.
 - Use `:::info` for forward pointers and brief introductions to concepts covered on later pages.
