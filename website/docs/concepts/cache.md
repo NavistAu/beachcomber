@@ -49,7 +49,7 @@ The first query ran `date` and stored the product as a memo in the daemon. The s
 Everything **before** `cache()` decides whether the memo is still valid. Everything **after** `cache()` is the work skipped on a cache hit.
 
 :::note
-`cache()` is an early-exit barrier: on a cache hit, evaluation stops at `cache()` and skips every filter piped after it. Decorators placed before `cache()` (`ttl()`, `watch()`, and `persist()`) are pass-throughs — they attach metadata or retention rules without exiting early.
+`cache()` is an early-exit barrier: on a cache miss, everything after `cache()` runs (`exec()` and `trim`) and the final trimmed product is stored in the memo; on a cache hit, evaluation stops at `cache()` and returns that stored product directly — neither `exec()` nor `trim` runs again. Decorators placed before `cache()` (`ttl()`, `watch()`, and `persist()`) are pass-throughs that configure the cache without exiting early.
 :::
 
 ### How `cache()` knows a memo still fits
