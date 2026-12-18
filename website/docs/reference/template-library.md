@@ -7,7 +7,7 @@ import { ItemTable, Item, SubTable, SubRow } from '@site/src/components/Template
 
 # Template Library
 
-Beachcomber templates use [MiniJinja](https://docs.rs/minijinja/) (Jinja2 syntax). MiniJinja's built-in filters and functions (`default`, `join`, `select`, `round`, `format`, `range`, `dict`, `namespace`, ...) are always available; this page documents the library Beachcomber adds.
+Beachcomber templates use [MiniJinja](https://docs.rs/minijinja/) (Jinja2 syntax). All standard [MiniJinja built-in filters](https://docs.rs/minijinja/latest/minijinja/filters/index.html) (`default`, `join`, `select`, `round`, `format`, ...) and [built-in functions](https://docs.rs/minijinja/latest/minijinja/functions/index.html) (`range`, `dict`, `namespace`, ...) are always available; this page documents the additional library Beachcomber adds.
 
 ## Reading the tables
 

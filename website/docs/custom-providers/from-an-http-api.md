@@ -1,6 +1,6 @@
 ---
 sidebar_position: 5
-title: From an HTTP API
+title: Cache an API response
 ---
 
 # A provider from an HTTP API

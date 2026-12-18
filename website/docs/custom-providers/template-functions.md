@@ -5,26 +5,22 @@ title: Template functions
 
 # Template functions
 
-Templates are Jinja, so they come with Jinja's own filters: `upper`, `default`, `join`, `round` and the rest. comb
-adds its own, for the jobs a prompt or a source actually has. This guide walks through them by job. The
-[template library](../reference/template-library.md) lists every one with all its options.
+Templates use [MiniJinja](https://docs.rs/minijinja/) (Jinja2 syntax), so all standard [MiniJinja built-in filters](https://docs.rs/minijinja/latest/minijinja/filters/index.html) (`upper`, `default`, `join`, `round`, ...) and [built-in functions](https://docs.rs/minijinja/latest/minijinja/functions/index.html) (`range`, `dict`, `namespace`, ...) work out of the box.
 
-`comb eval` renders a template on the spot, so you can try each of these as you read.
+This guide walks through the extra helpers Beachcomber adds by task with runnable `comb eval` examples. For the complete signature and availability reference, see the [Template Library](../reference/template-library.md).
 
-## Where a function can run
+## Where helpers can run
 
-Most functions run anywhere: in a template you read, in `-f`, in `comb eval` and in a source's lines. A few are
-limited, because of what they cost:
+Pure formatting and data helpers run everywhere. Helpers that touch files, spawn commands, hit the network, or cache results are scoped by where they execute:
 
-| function | in a template you read | in a source |
+| Helper group | Client templates (`config.toml`, `-f`, `comb eval`) | Daemon Sources (`[daemon.providers.*.sources.*]`) |
 |---|---|---|
-| reading files: `read`, `lup`, `stat` | yes | yes |
-| running a command: `exec` | yes, with `comb get`; off by default in libraries | yes |
-| fetching a URL: `url`, and calling a plugin: `plugin` | no | yes |
-| keeping an answer: `cache`, `watch`, `ttl` | yes | no: a source keeps its answer already |
+| Files & paths (`read`, `_.lup`, `stat`) | Yes | Yes |
+| Commands (`_.exec`, `_.execa`) | Yes via CLI (opt-in in SDKs) | Yes |
+| Network, SQL, secrets, plugins (`_.url`, `_.sql`, `_.secret`, `_.plugin`) | No | Yes |
+| Client caching (`cache`, `watch`, `ttl`) | Yes (in `[client.providers.*]` leaves) | No (Sources use `return` decorators instead) |
 
-Anything that runs a command or fetches a URL is slow next to everything else. In a source it runs once and is kept;
-in a template it runs on every read unless you [cache it](../concepts/cache.md).
+Anything that spawns a command or fetches a URL is slower than reading memory. In a daemon Source it runs on a background schedule; in a client template it runs on every read unless you [cache it](../concepts/cache.md).
 
 ## Find and read files
 
@@ -139,7 +135,7 @@ kind of file. You need a Nerd Font in your terminal to see them:
 ```
 
 `bar` draws a fixed-width bar, for things like a battery or disk usage (see
-[Progress Bars and Sparklines](../integrating/progress-bars-and-sparklines.md) for stacked tracks, markers, and
+[Progress Bars and Sparklines](./progress-bars-and-sparklines.md) for stacked tracks, markers, and
 sparklines):
 
 ```text

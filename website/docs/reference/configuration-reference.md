@@ -305,33 +305,52 @@ A `.comb.toml` file configures Beachcomber for its directory and subdirectories.
 - **Live updates:** the daemon watches `.comb.toml` directories and re-stats on reads so edits and deletions take effect immediately (including in `comb watch`). Sources modified by `.comb.toml` re-run for subdirectories beneath it. Unused project layers are unloaded after 30 minutes without reads.
 - **Warnings:** ignored keys, unmatched `include` globs, compile errors, and untrusted status appear in `comb get -v` and the daemon log.
 
-## `[daemon.providers.<p>]`
+## Prototypes (`_`)
 
-One table per provider. Use `_` as `<p>` to configure the **abstract provider** whose defaults apply to any provider that does not override them.
+Whenever you want to set a default that applies across multiple providers or Sources, use `_` as the name. Prototype tables never create a runnable provider or Source of their own — they only supply defaults to real entries that omit a key:
 
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `sources.<s>` | table | none | A background [Source](#daemonproviderspsourcess) |
-| `enabled` | bool, or table (`template`, `poll`) | `true` | `false` disables the provider; `enabled.template` toggles it via a polled check ([`enabled`](#enabled)). Not valid on `_` |
-| `enabled.poll` | duration, whole seconds, ≥ 1s | `30s` (from `_`) | Poll interval for `enabled.template` |
-| `template` | Jinja expression | from `_` | Builds the provider's `:template` facet from `[client]` |
-| `result` | Jinja expression | from `_` | Combines the provider's cached Source records at a directory |
-| `return` | Jinja expression | from `_` | Shapes the final read response for the provider |
-| `cache._.decay` | integer (`1`–`16`) | `4` (from `_`) | Exponential backoff steps before an unread entry is evicted (seeded as `<p>:cache._.decay`) |
-
-A provider exists as soon as either `[daemon.providers.<p>]` or `[client.providers.<p>]` names it, even if it has no Sources.
+| Prototype table | Applies defaults to |
+|---|---|
+| `[daemon.providers._]` | Every daemon provider (`enabled.poll`, `template`, `result`, `return`, `cache._.decay`) |
+| `[daemon.providers.<p>.sources._]` | Every Source inside provider `<p>` |
+| `[daemon.providers._.sources._]` | Every Source in every provider |
+| `[client.providers._]` | Every client provider (`var.*` only) |
 
 ```toml
-[daemon.providers.kv]
-return = "{{ result | merge({'label': 'kv'}) | super }}"
+# Apply a 1-minute default poll interval to all enabled.template checks
+[daemon.providers._]
+enabled.poll = "1m"
 
+# Share a default return schedule across all Sources of "myapi"
+[daemon.providers.myapi.sources._]
+return = "{{ result | poll('5m') | failback('30s', 3) }}"
+```
+
+## `[daemon.providers.<p>]`
+
+One table per provider. A provider exists as soon as either `[daemon.providers.<p>]` or `[client.providers.<p>]` names it, even if it has no Sources.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `sources.<s>` | table | none | Defines a background [Source](#daemonproviderspsourcess) that fetches and caches data |
+| `enabled` | bool, or table (`template`, `poll`) | `true` | Turns the provider off (`false`) or toggles it dynamically via a polled check ([`enabled`](#enabled)) |
+| `enabled.poll` | duration, whole seconds, ≥ 1s | `30s` | How often `enabled.template` re-runs |
+| `template` | Jinja expression | from `_` | Selects which client templates attach to this provider (advanced; see [Provider lines](#provider-lines)) |
+| `result` | Jinja expression | from `_` | Merges this provider's Sources into one data object on read (advanced; see [Provider lines](#provider-lines)) |
+| `return` | Jinja expression | from `_` | Post-processes the merged data before returning it to the reader (advanced; see [Provider lines](#provider-lines)) |
+
+### Cache decay
+
+To tune how quickly unread entries are evicted for a provider, set `decay` under `[daemon.providers.<p>.cache._]` (an integer `1`–`16`, default `4` — the number of exponential backoff steps before eviction). Setting it under `[daemon.providers._.cache._]` changes the default for all providers:
+
+```toml
 [daemon.providers.kv.cache._]
 decay = 2
 ```
 
 ### Provider lines
 
-The shipped abstract provider (`defaults/00-comb.toml`):
+Most providers never need to set `template`, `result`, or `return` — they inherit the shipped defaults from `defaults/00-comb.toml`:
 
 ```toml
 [daemon.providers._]
@@ -340,18 +359,24 @@ result   = "{{ _.merge(sources) }}"
 return   = "{{ result | facet('template', template) }}"
 ```
 
-| Line | When it runs | Variables in scope | Output |
-|---|---|---|---|
-| `template` | Once per file when facets are seeded | `client` (that file's `[client]` tree), `_` | Table of template leaves (`:template` facet) |
-| `result` | Synchronously on every read | `sources`, `daemon`, `_` | Combined provider data (`_.merge(sources)` merges all Sources; `sources.<s>()` reads one Source) |
-| `return` | Once per read | `result`, `template`, `daemon`, `_` | Final response (`\| facet('template', template)` attaches client templates) |
+Each line handles one step of turning raw Sources and client templates into the value `comb get <p>` returns:
 
-- `_.name` holds the provider's name.
-- Omitted lines inherit from `[daemon.providers._]`. Use `| super` on `return` to chain into `_`'s `return` (`| super` is an error on `template` or `result`).
-- **Pure only:** provider lines run synchronously on every read, so IO, `exec`, `url`, `plugin`, and schedule decorators are load errors here.
-- **Custom `result`/`return`:** overriding the default `result` or `return` causes a field read to evaluate all Sources of that provider. With the default `result`, two Sources in the same provider cannot declare the same field; a custom `result` such as `_.merge(sources.a(), sources.b())` sets an explicit merge order (last wins).
-- If a provider line fails to render, the read returns a miss and logs the error once.
-- `facet(name, value)` accepts `template`, `macro`, `memo`, `put`, `source`, or `cache` (only `template` is read from `return`).
+| Line | When it runs | Variables in scope | Plain-English job |
+|---|---|---|---|
+| `template` | Once on config load | `client` (that file's `[client]` block), `_` | Looks up the client template definitions for this provider (by default, everything under `[client.providers.<p>.template]`). |
+| `result` | On every read | `sources`, `daemon`, `_` | Combines this provider's cached Source outputs into a single object (by default, merges all Sources together). Override to control merge order, e.g. `_.merge(sources.a(), sources.b())`. |
+| `return` | On every read | `result`, `template`, `daemon`, `_` | Final post-processing step on `result` — e.g. injecting a computed field (`result \| merge({'label': 'kv'}) \| super`) — and attaching the provider's client templates so the client can render them. |
+
+```toml
+[daemon.providers.kv]
+return = "{{ result | merge({'label': 'kv'}) | super }}"
+```
+
+- `_.name` is the current provider's name.
+- Use `| super` on `return` to run the default `[daemon.providers._] return` after your expression (`| super` is only valid on `return`).
+- **Pure only:** `result` and `return` run synchronously on every read, so IO, `exec`, `url`, `plugin`, and schedule decorators are load errors here.
+- **Multi-Source merging:** with the default `result`, two Sources in the same provider cannot output the same field name; override `result` with an explicit `_.merge(sources.a(), sources.b())` to pick a winner (last wins). Overriding `result` or `return` causes a read to evaluate all Sources of that provider.
+- If a provider line errors at runtime, the read returns a miss and logs the error once.
 
 ### `enabled`
 

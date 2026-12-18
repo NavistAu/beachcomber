@@ -1,6 +1,6 @@
 ---
 sidebar_position: 6
-title: From files
+title: Read and parse files
 ---
 
 # A provider from files

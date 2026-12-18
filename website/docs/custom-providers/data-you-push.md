@@ -1,6 +1,6 @@
 ---
 sidebar_position: 7
-title: Data you push
+title: Store your own values
 ---
 
 # Data you push with `comb put`
