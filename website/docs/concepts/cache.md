@@ -20,8 +20,6 @@ To see the difference, create a custom `time` namespace whose template runs `dat
 template.every_query = "{{ 'date +%T' | exec() | trim }}"
 ```
 
-Each example on this page adds another field to this custom `time` namespace, named after what it demonstrates (for example `time.once` runs once, `time.for_5s` expires after 5 seconds):
-
 ```shell-session
 $ comb get time.every_query
 05:26:39
@@ -29,7 +27,7 @@ $ comb get time.every_query
 05:26:41
 ```
 
-`date` ran on both queries.
+`date` ran on both queries. Each section below adds another field to `[client.providers.time]` to show how `cache()` changes this behaviour.
 
 ## Caching a product with `cache()`
 
