@@ -102,7 +102,7 @@ Beachcomber ships filters for colour, dates and durations, paths, numbers, JSON,
 
 A namespace does not just hold one flat value per key — it separates roles into facets. Stored values (from a Source, persist, or put) live in daemon state, while client template text lives in the `:template` facet.
 
-Because those facets are separate, a Source can keep a key up to date in daemon state while a client template in `:template` controls how that key renders when queried. You get to reshape, annotate, or style a provider's field in place without overwriting the Source or inventing a second key.
+Because those facets are separate, a Source can keep a key up to date in daemon state while a client template in `:template` controls how that key renders — with [the flow](./flow.md) resolving the template's product on top of the stored value. You get to reshape, annotate, or style a provider's field in place without overwriting the Source or inventing a second key.
 
 Inside a template sitting over its own key, reading the bare key (`terraform.workspace`) would refer to the template itself. Prefixing with `comb.` reads the stored value held by the daemon underneath so the template can transform it:
 
