@@ -19,9 +19,13 @@ $ comb eval '{{ git.branch }} on {{ hostname.short }}'
 main on laptop
 ```
 
-## Reading keys and stored values
+## Reading keys, stored values, and environment
 
 Inside a client template, you read any key by its full name (`git.branch`, `terraform.workspace`) at your current path. Resolution follows the normal cascade and flow, including products from other templates.
+
+Two prefixes let you reach beyond the normal resolved value: `comb.` for stored daemon state, and `env.` for your shell's environment.
+
+### Stored values with `comb.`
 
 Sometimes in a template you want to explicitly reference the value the daemon holds in state — skipping any client template on that key. To do this, prefix the key with `comb.`.
 
@@ -37,8 +41,6 @@ staging
 
 `terraform.workspace` returns the template's product (`canary`), while `comb.terraform.workspace` reads the daemon's stored value (`staging`) directly.
 
-### When there is no stored value
-
 If a key is defined purely as a client template with no Source, persist, or put underneath it, `comb.` returns nothing:
 
 ```shell-session
@@ -49,6 +51,19 @@ $
 ```
 
 `aws.profile` is a built-in client template that reads environment variables and defaults to `default`, so the daemon holds no stored value for it.
+
+### Shell environment with `env.`
+
+`env.NAME` reads an environment variable from the shell running the query:
+
+```shell-session
+$ comb eval '{{ env.AWS_PROFILE or "default" }}'
+default
+$ AWS_PROFILE=staging comb eval '{{ env.AWS_PROFILE or "default" }}'
+staging
+```
+
+Because client templates evaluate locally in the CLI or SDK, two terminals with different environment variables each get their own product.
 
 ## Common template patterns
 
@@ -81,7 +96,13 @@ Filters can also be chained from left to right. Colour and style filters emit te
 
 <pre className="terminal"><span className="terminal-prompt">$ </span>comb eval '&#123;&#123; git.branch | fg("cyan") &#125;&#125; &#123;&#123; "dirty" | fg("red") | bold &#125;&#125;'{'\n'}<span className="terminal-cyan">main</span> <b className="terminal-red">dirty</b></pre>
 
-Combining filters with `comb.` lets a client template transform the stored value underneath its own key. If a template attached to `terraform.workspace` referenced `{{ terraform.workspace | upper }}`, it would refer to itself; referencing `comb.terraform.workspace` reads the stored layer underneath instead:
+Beachcomber ships filters for colour, dates and durations, paths, numbers, JSON, and more — see the [template library](../reference/template-library.md).
+
+### Layering a template over a stored value
+
+Because of [the flow](./flow.md), a key can hold a stored value (from a Source, persist, or put) and a client template at the same time. The template sits over the stored value, and its product is what queries return — letting you reshape or style a provider's field in place without inventing a separate key.
+
+Inside a template sitting over its own key, reading the bare key (`terraform.workspace`) would refer to the template itself. Prefixing with `comb.` reads the stored value underneath so the template can transform it:
 
 ```shell-session
 $ cd ~/infra/shop
@@ -92,24 +113,9 @@ $ comb get terraform.workspace
 STAGING
 ```
 
-Beachcomber ships filters for colour, dates and durations, paths, numbers, JSON, and more — see the [template library](../reference/template-library.md).
-
-### Reading your shell's environment
-
-`env.NAME` reads an environment variable from the shell running the query:
-
-```shell-session
-$ comb eval '{{ env.AWS_PROFILE or "default" }}'
-default
-$ AWS_PROFILE=staging comb eval '{{ env.AWS_PROFILE or "default" }}'
-staging
-```
-
-Because client templates evaluate locally in the CLI or SDK, two terminals with different environment variables each get their own product.
-
 ## Where client templates can live
 
-You can use client templates in three places:
+You can use client templates in four places:
 
 - **`comb eval`** — ad-hoc expressions from the command line, as shown above.
 - **`comb get -f`** — in addition to format presets like `-f json`, `-f` accepts a template string where the queried node's fields are in scope by short name:
@@ -119,6 +125,7 @@ You can use client templates in three places:
   80%
   ```
 
-- **Named client templates** — saved in your configuration (or pushed to `:template` with `comb put`) so any tool can query their product by key.
+- **Configuration files** — named client templates defined in TOML so any tool can query their product by key.
+- **Pushed to `:template`** — ephemeral or persisted templates written at runtime with `comb put` or `comb persist` (as in the `terraform:template.workspace` example above), overriding configured templates on the fly.
 
 **Next:** [Configuration](./configuration.md)
