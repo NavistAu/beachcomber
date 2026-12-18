@@ -72,6 +72,8 @@ Starting inside a Terraform project at `~/infra/shop` whose built-in `terraform`
 2. **Persist** — overrides a Source at the same path:
 
    ```shell-session
+   $ comb get terraform.workspace
+   staging
    $ comb persist terraform.workspace prod-ro
    $ comb get terraform.workspace
    prod-ro
@@ -80,6 +82,8 @@ Starting inside a Terraform project at `~/infra/shop` whose built-in `terraform`
 3. **Put** — overrides a persist or a Source at the same path:
 
    ```shell-session
+   $ comb get terraform.workspace
+   prod-ro
    $ comb put terraform.workspace debug
    $ comb get terraform.workspace
    debug
@@ -88,6 +92,8 @@ Starting inside a Terraform project at `~/infra/shop` whose built-in `terraform`
 4. **Product** — a template's evaluated output runs on top of stored values because it computes locally on every query:
 
    ```shell-session
+   $ comb get terraform.workspace
+   debug
    # Don't worry about the :template or {{ }} syntax yet — templates are up next
    $ comb put terraform:template.workspace '"{{ comb.terraform.workspace | upper }}"'
    $ comb get terraform.workspace
