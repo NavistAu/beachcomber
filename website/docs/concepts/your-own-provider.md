@@ -9,13 +9,24 @@ title: Your own provider
 
 A client template evaluates on every query, so it needs to stay fast. Reading and parsing files, running external commands, or querying an API belongs in a daemon Source, which the daemon runs once in the background and keeps fresh automatically.
 
+Every Source table is a small pipeline of up to four fixed keys, each evaluated as a Jinja template inside the daemon:
+
+| Key | Purpose | Required |
+|---|---|---|
+| `root` | Which path the cached values belong to. Omit it for a global Source. | No |
+| `data` | Fetches and parses the raw input once. | Yes |
+| `result.<name>` | Picks individual fields out of `data` (`result.version` becomes `<provider>.version`). | Yes |
+| `return` | Controls how the daemon keeps the Source fresh. Defaults to polling every minute while queried. | No |
+
+Splitting `data` from `result` means expensive work runs once and produces as many fields as you need — for example, `git`'s `status` Source runs `git status` once and extracts `staged`, `unstaged`, `untracked`, and more. It also lets a later config layer override a single `result` field without duplicating `data`.
+
 Suppose you want a custom provider `pkg` that exposes a project's name and version from its `package.json`:
 
 ```json title="~/code/shop/package.json"
 {"name": "shop", "version": "1.4.0"}
 ```
 
-Add a Source under `[daemon.providers.pkg.sources.main]` in your configuration:
+Add a Source under `[daemon.providers.pkg.sources.main]` in your configuration (functions prefixed with `_.` are comb's built-in helpers; `_.lup('package.json')` walks upward from your current path to find the nearest `package.json`):
 
 ```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
 [daemon.providers.pkg.sources.main]
@@ -36,19 +47,6 @@ version  1.4.0
 ```
 
 Edit `version` in `package.json` and run `comb get pkg` again — the daemon sees the watched file change and updates the cached value automatically.
-
-### The four lines of a Source
-
-Every Source table uses up to four fixed keys, each evaluated as a Jinja template inside the daemon (functions prefixed with `_.` are comb's built-in helpers — here `_.lup('package.json')` walks upward to find the nearest `package.json`):
-
-| Key | Purpose | Required |
-|---|---|---|
-| `root` | Which path the cached values belong to (here, the nearest parent holding `package.json`). Omit it for a global Source. | No |
-| `data` | Fetches and parses the raw input once (here, reading and parsing `package.json`). | Yes |
-| `result.<name>` | Picks individual fields out of `data` (`result.version` becomes `pkg.version`). | Yes |
-| `return` | Controls how the daemon keeps the Source fresh (here, re-running when `package.json` changes). Defaults to polling every minute while queried. | No |
-
-Splitting `data` from `result` means expensive work runs once and produces as many fields as you need — for example, `git`'s `status` Source runs `git status` once and extracts `staged`, `unstaged`, `untracked`, and more. It also lets a later config layer override a single `result` field without duplicating `data`.
 
 :::info
 We cover all refresh options (`watch`, `poll`, `ttl`, and failure backoff) in [Keeping a Source current](./keeping-a-source-current.md).
