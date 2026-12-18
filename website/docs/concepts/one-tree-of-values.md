@@ -28,8 +28,6 @@ percent   80
 status    discharging
 ```
 
-*(Keys can also include a `:facet` qualifier to inspect metadata or storage layers — covered later in [Facets](./facets.md) and the [Glossary](../reference/glossary.md).)*
-
 A leaf prints as its value. A node or namespace prints as aligned `name  value` rows (nested nodes print as a tree). Add `-f json` to get the same key as JSON, or `-f sh` for shell assignments:
 
 ```shell-session
@@ -57,6 +55,10 @@ Outside a repository there is no branch. A prompt asking for it simply shows not
 
 From any directory (**path**), comb resolves its state into a single **tree** for where you are standing — combining **global** values (`battery.percent`, the same everywhere) with values that belong to your current directory (`git.branch`).
 
-How comb resolves values across directories is the next page. See the [Glossary](../reference/glossary.md) for the full terminology reference.
+How comb resolves values across directories is the next page.
+
+:::note
+Keys can also include a `:facet` qualifier to inspect metadata or storage layers (for example `git:cache.branch`). That's covered later in [Facets](./facets.md) and the [Glossary](../reference/glossary.md).
+:::
 
 **Next:** [The cascade](./cascade.md)
