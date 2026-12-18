@@ -15,6 +15,8 @@ Everything comb knows lives in its **state** — a JSON-like dataset of values. 
 }
 ```
 
+## Reading by key
+
 You read from the tree by **key** — a bare namespace (`battery`), a nested node (`docker.compose`), or a leaf (`git.branch`, `docker.compose.running`):
 
 ```shell-session
