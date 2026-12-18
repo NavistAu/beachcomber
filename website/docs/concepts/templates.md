@@ -7,7 +7,7 @@ title: Templates
 
 ## Evaluating templates with `comb eval`
 
-A template is a [Jinja](https://jinja.palletsprojects.com/en/stable/templates/) expression that produces a value — called a product — from keys, filters, and your shell environment. Beachcomber evaluates templates with [MiniJinja](https://docs.rs/minijinja/latest/minijinja/syntax/index.html) and adds [its own filters and functions](../reference/template-library.md) for prompts and status bars.
+A template is a [Jinja](https://jinja.palletsprojects.com/en/stable/templates/) expression that produces a value — called a product — from keys and your shell environment. Beachcomber evaluates templates with [MiniJinja](https://docs.rs/minijinja/latest/minijinja/syntax/index.html) and adds [its own library](../reference/template-library.md) of helpers for prompts and status bars.
 
 Anything inside `{{ }}` is evaluated; text outside `{{ }}` is printed as-is. Use `comb eval` to test a template directly from your shell:
 
@@ -38,14 +38,14 @@ Daemon Sources read other keys the same way — see [Your own provider](./your-o
 
 ## Conditionals and fallbacks
 
-Use `if` to include text only when a condition holds, and `or` to supply a fallback when a key is missing.
+Use `if` to include text only when a condition holds:
 
 ```shell-session
 $ comb eval '{{ battery.percent }}%{{ " charging" if battery.charging }}'
 80%
 ```
 
-A missing key evaluates to empty, so `or` lets you provide a default:
+A missing key evaluates to empty, so `or` supplies a fallback:
 
 ```shell-session
 $ comb eval '{{ kubecontext.context or "no cluster" }}'
@@ -65,7 +65,7 @@ Filters can also be chained from left to right. Colour and style filters emit te
 
 <pre className="terminal"><span className="terminal-prompt">$ </span>comb eval '&#123;&#123; git.branch | fg("cyan") &#125;&#125; &#123;&#123; "dirty" | fg("red") | bold &#125;&#125;'{'\n'}<span className="terminal-cyan">main</span> <b className="terminal-red">dirty</b></pre>
 
-Beachcomber ships filters for colour, dates and durations, paths (such as `shorten_path`), numbers, JSON, and more — see the [template library](../reference/template-library.md).
+Beachcomber ships filters for colour, dates and durations, paths, numbers, JSON, and more — see the [template library](../reference/template-library.md).
 
 ## Reading your shell's environment
 
