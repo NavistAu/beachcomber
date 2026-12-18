@@ -100,8 +100,22 @@ Starting inside a Terraform project at `~/infra/shop` whose built-in `terraform`
    DEBUG
    ```
 
+To see the full stack at your current path — the winning value on top and every shadowed layer behind it — run `comb inspect`:
+
+```shell-session
+$ comb inspect
+PROVIDER   FIELD         SOURCE         VALUE                                     PATH
+terraform  workspace     rendered       DEBUG                                     ~/infra/shop
+           ├─ :template  put            "{{ comb.terraform.workspace | upper }}"  ~/infra/shop
+           ├─ shadowed   put            debug                                     ~/infra/shop
+           ├─ shadowed   persist        prod-ro                                   ~/infra/shop
+           ├─ shadowed   source(state)  staging                                   ~/infra/shop
+           └─ shadowed   put            sandbox                                   ~
+```
+*(Timing columns like `AGE` and `POLL` are omitted here; `:template` is a facet we'll unpack later.)*
+
 :::info
-To inspect each layer separately (for example `terraform:put.workspace`, `terraform:persist.workspace`, or `terraform:source.workspace`) — or to override a product directly with a static value — see [Facets](./facets.md).
+To read any individual layer directly (for example `terraform:put.workspace`, `terraform:persist.workspace`, or `terraform:source.workspace`) — or to override a product with a static value — see [Facets](./facets.md).
 :::
 
 **Next:** [Templates](./templates.md)
