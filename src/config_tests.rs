@@ -1084,7 +1084,7 @@ fn a_load_error_names_its_file_and_its_table() {
         source_errors("[daemon.providers.p.sources.s]\ndata = \"x\"\nresult.x = \"{{ nope }}\"\n"),
         vec![
             "config(/user.toml): [daemon.providers.p.sources.s] result.x: unknown name 'nope' \
-             (this line sees data, _)"
+             (this line sees data, comb, _)"
                 .to_string()
         ]
     );
