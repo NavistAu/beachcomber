@@ -202,4 +202,4 @@ Prompts want a short budget so they return immediately even if a value is a few 
 When overriding a single decorator on a shipped Source or prototype, pipe through `| super` (for example `return = "{{ result | poll('10s', 4) | super }}"`) to inherit the remaining decorators from the prototype's `return` line.
 :::
 
-**Next:** [Caching templates](./cache.md)
+**Next:** [Caching template products](./cache.md)

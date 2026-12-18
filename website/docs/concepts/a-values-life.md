@@ -49,7 +49,7 @@ $ comb status
 - **TTL** shows the lifecycle state. `★` means the entry is actively queried and kept current. `30s×04 (2m)` is the poll schedule: every 30 seconds, beginning decay after 4 unread runs. A number in place of `★` counts the remaining decay steps before eviction, and `∙` marks a file watch.
 
 :::info
-Client templates that run expensive work can also cache their product as a memo — covered in [Caching templates](./cache.md).
+Client templates that run expensive work can also cache their product as a memo — covered in [Caching template products](./cache.md).
 :::
 
 **Next:** [Templates](./templates.md)

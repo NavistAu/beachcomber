@@ -1,11 +1,11 @@
 ---
 sidebar_position: 10
-title: Caching templates
+title: Caching template products
 ---
 
-# Caching templates
+# Caching template products
 
-## Why cache a client template
+## Why cache a template product
 
 A client template evaluates on every query. If that template runs a shell command (such as `kubectl`), the command would run on every single prompt render.
 
@@ -160,7 +160,7 @@ source  memo
 …
 ```
 
-Pass `--force` (`comb get --force time.once`) to bypass the memo and recompute immediately.
+`comb get --force` bypasses the memo and recomputes the product immediately.
 
 Memos are stored in the daemon so every shell shares them. Ad-hoc templates in `comb eval` and `-f` never cache anything — in those, `cache()` is a no-op.
 
