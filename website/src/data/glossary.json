@@ -1,0 +1,99 @@
+[
+  {
+    "id": "state",
+    "term": "state",
+    "matches": ["state"],
+    "summary": "Everything the comb daemon holds across all paths, global entries, and facets."
+  },
+  {
+    "id": "tree",
+    "term": "tree",
+    "matches": ["tree"],
+    "summary": "The resolved JSON-like view of state as seen from a specific path (after cascading up to global)."
+  },
+  {
+    "id": "key",
+    "term": "key",
+    "matches": ["key", "keys"],
+    "summary": "Any lookup string passed to comb (e.g. battery, battery.percent, battery:final.percent)."
+  },
+  {
+    "id": "namespace",
+    "term": "namespace",
+    "matches": ["namespace", "namespaces"],
+    "summary": "The top-level node of a subtree (everything before : or .), and the only place a facet attaches."
+  },
+  {
+    "id": "facet",
+    "term": "facet",
+    "matches": ["facet", "facets", "sub-facet", "sub-facets"],
+    "summary": "Optional :-separated view on a namespace selecting metadata or a storage layer (e.g. :final, :cache, :stats)."
+  },
+  {
+    "id": "field",
+    "term": "field",
+    "matches": ["field", "fields"],
+    "summary": "Everything below a namespace after . or [index] (e.g. percent, compose.project)."
+  },
+  {
+    "id": "node",
+    "term": "node",
+    "matches": ["node", "nodes"],
+    "summary": "An object in the tree containing child fields (a namespace is a top-level node)."
+  },
+  {
+    "id": "leaf",
+    "term": "leaf",
+    "matches": ["leaf", "leaves"],
+    "summary": "A single scalar value at the end of a key (string, number, boolean, or array)."
+  },
+  {
+    "id": "path",
+    "term": "path",
+    "matches": ["path", "paths"],
+    "summary": "A filesystem directory or file — never a key."
+  },
+  {
+    "id": "global",
+    "term": "global",
+    "matches": ["global"],
+    "summary": "The fallback layer above every path, used when no nearer path sets a field."
+  },
+  {
+    "id": "provider",
+    "term": "provider",
+    "matches": ["provider", "providers"],
+    "summary": "A TOML config definition ([daemon.providers.<p>] / [client.providers.<p>]) that populates a namespace."
+  },
+  {
+    "id": "source",
+    "term": "Source",
+    "caseSensitive": true,
+    "matches": ["Source", "Sources"],
+    "summary": "A background fetcher inside a daemon provider ([daemon.providers.<p>.sources.<s>]) running on a watch, poll, or ttl schedule."
+  },
+  {
+    "id": "client-template",
+    "term": "client template",
+    "matches": ["client template", "client templates"],
+    "summary": "A Jinja expression under [client.providers.<p>.template] rendered in the calling client with its env and path."
+  },
+  {
+    "id": "memo",
+    "term": "memo",
+    "matches": ["memo", "memos"],
+    "summary": "The cached output of a client template piped through cache(), stored in the daemon."
+  },
+  {
+    "id": "layer",
+    "term": "layer",
+    "matches": ["layer", "layers"],
+    "summary": "A precedence level in config (defaults/ → config.toml → conf.d/ → .comb.toml) or in the path cascade."
+  },
+  {
+    "id": "prototype",
+    "term": "prototype",
+    "matches": ["prototype", "prototypes"],
+    "summary": "A _-named config table ([daemon.providers._], sources._) that supplies defaults without creating a runnable entry."
+  }
+]

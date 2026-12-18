@@ -1,48 +1,59 @@
 # Beachcomber Documentation Style Rubric
 
-Every page under `website/docs/` must pass every check below before review.
+## All pages
 
-## 1. Strict terminology (match `reference/glossary.md`)
+### Terminology
+- Use canonical terms from `website/docs/reference/glossary.md` verbatim.
+- Use one term per concept across the entire documentation.
+- Avoid words that collide with another domain meaning in the docs.
 
-- Use the exact canonical terms with zero drift:
-  - **state** — everything the daemon holds across all paths and facets.
-  - **tree** — the resolved JSON-like view of **state** for a given **path**.
-  - **key** — any lookup string passed to `comb` (`battery`, `battery.percent`, `battery:final.percent`). Never call a key a "path" or "address".
-  - **namespace** — a top-level **node** (the only place a `:facet` attaches). Do not treat a namespace as a different kind of object from a node.
-  - **facet** / **sub-facet** — optional `:` qualifier on a namespace (`:final`, `:cache`, `:comb:source:persist`).
-  - **field** — everything below the namespace after `.` (or `[index]`).
-  - **node** — an object in the tree containing child fields.
-  - **leaf** — a single scalar value at the end of a key. Never say *"terminal leaf"* (ambiguous with terminal emulator).
-  - **path** — strictly a filesystem directory or file. Never use "path" for dotted key names, and do not flip-flop between "directory" and "path" within a section.
-  - **provider** / **Source** / **client template** / **memo** / **layer** / **prototype (`_`)** — only use once introduced in the progression; never leak later concepts (like `provider`) onto earlier tree-only pages.
-- **Bold terms of art consistently** whenever using them as defined concepts.
+*(Glossary term styling and hover tooltips are applied automatically per `##` section by `remarkGlossary` — write glossary terms as normal plain text.)*
 
-## 2. Progressive, one-thing-at-a-time examples
+### Causal progression (no look-ahead)
+- Check `sidebar_position` and `sidebars.ts` before editing to see which concepts earlier pages already cover.
+- Treat every page as strictly causal from top to bottom: at any line, only concepts already introduced above it or on earlier pages exist.
+- Introduce only one logical step or change at a time across both prose and examples (a single structural anatomy introducing related tree terms together counts as one step).
+- Do not tack unshown flags, features, or alternatives onto a step.
+- Reuse the same example subject across consecutive steps whenever possible.
+- Match the order of prose to the order of the examples that follow it.
+- Do not repeat two examples that demonstrate the same output shape.
+- Do not include namespaces, fields, or setup in an opening block if the page never uses them.
+- Do not re-explain concepts already covered on an earlier page; link to them instead.
 
-- **Introduce one new thing per step.** Escalate step by step (e.g., leaf → node → `-f json` → `:facet`).
-- **Reuse the same namespace across consecutive steps** so only one variable changes (`battery.percent` → `battery` → `battery -f json` → `battery:final.percent`).
-- **Never show multiple examples of the same concept in one block.**
-- **Drop unused examples:** if a namespace isn't used in subsequent examples on the page, remove it from the opening diagram/block.
-- **Keep hierarchy order consistent** (top-down: namespace → node → leaf; never flip order mid-page).
+### Verification
+- Verify every built-in provider, field, type, CLI flag, and output against `defaults/`, `src/`, or a live `comb` run.
+- Label user-created namespaces explicitly as custom rather than implying they are built-in.
+- Never reference private or non-public repositories.
+- Use `${XDG_CONFIG_HOME:-~/.config}` and `${XDG_CACHE_HOME:-~/.cache}` instead of hardcoded `~/.config` or `~/.cache` paths.
+- Use `comb_*` naming for shell functions and helpers.
 
-## 3. Verified facts only
+### Structure and prose
+- Give every section an `##` heading, including the opening section under `# Title`.
+- Ensure every term in a heading is already introduced earlier or defined in that section's body.
+- Match each file's filename to its page title (dropping leading articles like `the-` is allowed; `index.md` is exempt).
+- Use Docusaurus callouts (`:::note`, `:::tip`, `:::warning`) for side-notes and forward pointers.
+- Place every callout at the end of the exact section whose concept it extends.
+- Write complete grammatical sentences.
+- Limit each paragraph or bullet to one idea.
 
-- **Verify every provider, field name, type, and CLI output** against `defaults/*.toml`, `src/`, or a live `comb` run. Never invent fictional namespaces (`team`), guess field types, or fabricate output formatting.
-- **Never reference non-public projects** (e.g. `scanline`, `pulse`).
-- **Use current CLI flags and XDG paths:** `-S`/`--strict`, `-F`/`-FF`, `-i`/`-e`, `comb persist`, `comb rm`, `comb let`, `${XDG_CONFIG_HOME:-~/.config}/beachcomber/...`, `${XDG_CACHE_HOME:-~/.cache}/beachcomber/...`, consistent `comb_*` naming (never `bc_*`).
-- **Link MiniJinja built-in docs** whenever referencing Jinja's standard filters/functions.
+## Page-type rules
 
-## 4. Structure, headings, and callouts
+### Concepts (`concepts/`)
+- Teach one mental-model layer per page in `sidebar_position` order.
+- Isolate mid-page forward pointers to later concept pages inside a callout (end-of-page `**Next:**` transitions stay in main prose).
 
-- **Every section gets an `##` heading**, including the opening section under `# Title`, so the right-hand page TOC is complete.
-- **No hanging terms in headings:** every term named in a heading must be introduced and explained in that section's body.
-- **Callout placement:** use Docusaurus admonitions (`:::note`, `:::tip`, `:::warning`) for side-notes, placed at the **end of the exact section** whose concept they extend — never mid-example and never orphaned in an unrelated section.
-- **Filenames match page titles** (e.g., `one-tree-of-values.md` for `# One tree of values`).
-- **Zero broken links or anchors** (`onBrokenLinks: 'throw'` and `onBrokenAnchors: 'throw'`).
+### Guides and Integrations (`custom-providers/`, `integrations/`)
+- Scope each page to one concrete task or tool integration.
+- Start with the simplest working example.
+- Place optional complexity (such as colours or advanced tuning) in secondary tabs or later steps.
+- Link to `concepts/` instead of re-explaining how comb works.
 
-## 5. Plain English, zero handwaving
+### Recipes (`recipes/`)
+- Open directly by stating what the recipe produces and which comb feature it demonstrates.
+- Include the runnable config and usage example.
 
-- **Plain, complete sentences; one idea per paragraph or bullet.** No telegraphic spec-comment prose, no cutesy prompt-slop intros, and no jargon bukkake.
-- **Explain *why* before *how*.** Build core concepts step by step in `concepts/`, and have `reference/` link back to them instead of handwaving architecture inside table cells.
-- **Keep current reference docs free of inline migration trivia** (*"Removed keys..."*, *"As of 0.11..."*); put rename/migration notes in a dedicated bottom table or changelog.
-- **Scannable tables:** keep cells concise (1–2 clauses); use 2-row striped `<ItemTable>` / `<SubTable>` or subsections for rich descriptions.
+### Reference (`reference/`, `ecosystem/`, `providers/`)
+- Optimize for direct lookup (signatures, defaults, availability, exit codes).
+- Link back to `concepts/` for architectural explanations instead of handwaving inline.
+- Keep historical migration and rename notes out of current reference sections.
+- Place migration and rename notes in a dedicated bottom table or changelog.
