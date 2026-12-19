@@ -15,7 +15,7 @@ A daemon that caches shell environment state. macOS and Linux.
 - Release: open a PR to `main` with `cargo xtask set-version X.Y.Z` (every version touchpoint) + `CHANGELOG.md`; once
   merged on green CI, push a `release/vX.Y.Z` branch from `main` (`git push origin main:refs/heads/release/vX.Y.Z`).
   `release.yml` on push to `release/*` tags `vX.Y.Z` and publishes to all registries (incl. Homebrew).
-  Checklist: `docs/releasing.md`.
+- Checklist: `docs/releasing.md` (read in full; cutting a release covers all 7 steps end-to-end: prep PR → merge → push `release/vX.Y.Z` → monitor `release.yml` to green → verify publishes → groom `docs/roadmap.md`).
 - Roadmap workflow (`docs/roadmap.md`): move items selected for the upcoming release under `### Target: <version>`
   (or `<major>.<minor>?.?` when undecided) and tick them `[x]` as completed. Never delete ticked target items before the
   release is cut — use both `CHANGELOG.md` and the ticked target section to write the end-user-facing release PR body

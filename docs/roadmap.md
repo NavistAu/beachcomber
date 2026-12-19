@@ -6,17 +6,9 @@ Open work and the current release target. What shipped in prior releases is in `
 
 ---
 
-### Target: 0.14.0
+### Target: 0.14?.?
 
-- [x] **CI supply-chain hardening.** Rather than stripping core deps into a `comb-paranoid` build, harden the build
-      pipeline: enforce `--locked` across all Cargo invocations, pin GitHub Actions to full commit SHAs, add
-      `cargo-deny` (advisories, licenses, allowed sources), cache/vendor locked dependencies in CI, and configure
-      release-age cooldowns on automated dependency updates.
-- [x] Publish the LuaRocks rock under a `navistau` account (LuaRocks has no orgs) instead of `jhogendorn`; point the
-      website (`Hero.tsx`, Lua SDK docs), `release.yml`, and README links at `luarocks.org/modules/navistau/libbeachcomber`.
-- [x] **PHP SDK (`sdks/php`, `navistau/libbeachcomber`).** Pure-PHP tiered client (`ext-ffi` binding to `libbeachcomber` + `comb` subprocess fallback for stock PHP-FPM) following `docs/sdk-api.md` and published to Packagist via a read-only `NavistAu/beachcomber-php` mirror repo. Spec: `docs/proposals/php-sdk.md`.
-- [x] **Sub-millisecond reads for non-shell callers (tmux & Neovim plugins).** First-party TPM tmux plugin using long-lived `comb watch` subscribers (`@comb_*` user options, 0 ms redraws) and Neovim plugin entrypoint with LuaJIT FFI status module (`~30–100 µs`).
-- [x] **Generated reference docs & drift prevention (`cargo xtask gen-docs --check`).** Replaced manual claim-by-claim tracking with `doc-export` + 42 generated MDX partials, 22 live-included `examples/integrations/` configs, static `/scripts/polyfill.sh`, and automated TOML/Jinja doc example tests.
+*(Move items selected for the next release here and tick `[x]` as completed.)*
 
 ---
 
