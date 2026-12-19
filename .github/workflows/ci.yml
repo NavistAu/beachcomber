@@ -333,6 +333,42 @@ jobs:
         run: cargo build --bin comb && cargo build -p libbeachcomber-ffi
       - name: Build and test
         run: make test
+
+  test-php:
+    name: Test PHP SDK (PHP ${{ matrix.php-version }})
+    needs: rust-version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['8.3', '8.4']
+    defaults:
+      run:
+        working-directory: sdks/php
+    env:
+      BEACHCOMBER_LIB: ${{ github.workspace }}/target/debug/libbeachcomber.so
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.rust-version.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build comb
+        working-directory: ${{ github.workspace }}
+        run: cargo build --bin comb && cargo build -p libbeachcomber-ffi
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: ffi
+          ini-values: ffi.enable=true
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress
+      - name: Run PHPUnit
+        run: COMB_BIN=${{ github.workspace }}/target/debug/comb vendor/bin/phpunit
+      - name: Run conformance suite (FFI)
+        run: COMB_BIN=${{ github.workspace }}/target/debug/comb php conformance_runner.php
+      - name: Run conformance suite (subprocess)
+        run: BEACHCOMBER_PHP_TRANSPORT=subprocess COMB_BIN=${{ github.workspace }}/target/debug/comb php conformance_runner.php
       - name: Build conformance runner
         run: make conformance
       - name: Run conformance suite

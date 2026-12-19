@@ -459,6 +459,29 @@ jobs:
           git tag sdks/go/${{ needs.gate.outputs.tag }} || echo "Tag already exists, skipping"
           git push origin sdks/go/${{ needs.gate.outputs.tag }} || git ls-remote --exit-code origin refs/tags/sdks/go/${{ needs.gate.outputs.tag }}
 
+  publish-packagist:
+    name: Sync PHP SDK mirror (Packagist)
+    needs: [gate, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Split sdks/php and push tag to NavistAu/beachcomber-php
+        env:
+          PHP_MIRROR_TOKEN: ${{ secrets.PHP_MIRROR_TOKEN }}
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          if [ -z "$PHP_MIRROR_TOKEN" ]; then
+            echo "PHP_MIRROR_TOKEN not configured; skipping Packagist mirror sync"
+            exit 0
+          fi
+          git subtree split --prefix=sdks/php -b php-release
+          git remote add php-mirror "https://x-access-token:${PHP_MIRROR_TOKEN}@github.com/NavistAu/beachcomber-php.git"
+          git push php-mirror php-release:refs/heads/main
+          git tag -f "$TAG" php-release
+          git push php-mirror "refs/tags/${TAG}" || git ls-remote --exit-code php-mirror "refs/tags/${TAG}"
+
   publish-homebrew:
     name: Update Homebrew tap
     needs: [gate, release]
