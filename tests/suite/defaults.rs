@@ -374,14 +374,18 @@ fn the_shipped_comb_file_holds_the_abstract_provider_the_decay_and_the_abstract_
     let providers = parsed["daemon"]["providers"]["_"].as_table().unwrap();
     assert_eq!(
         providers.keys().collect::<Vec<_>>(),
-        vec!["cache", "result", "return", "sources", "template"],
-        "the abstract provider's three lines and its two prototypes"
+        vec!["cache", "data", "result", "return", "sources", "template"],
+        "the abstract provider's four lines and its two prototypes"
     );
     assert_eq!(
         providers["template"].as_str(),
         Some("{{ client.providers[_.name].template }}")
     );
-    assert_eq!(providers["result"].as_str(), Some("{{ _.merge(sources) }}"));
+    assert_eq!(providers["data"].as_str(), Some("{{ _.merge(sources) }}"));
+    assert_eq!(
+        providers["result"].as_str(),
+        Some("{{ _.merge(data, result) }}")
+    );
     assert_eq!(
         providers["return"].as_str(),
         Some("{{ result | facet('template', template) }}")
@@ -495,7 +499,10 @@ fn the_shipped_cache_prototype_is_the_decay_default() {
         "stored with the defaults file's label, got {}",
         rows[0].source
     );
-    assert_eq!(rows[0].value, json!({"decay": 4}));
+    assert_eq!(
+        rows[0].value,
+        json!({"decay": 4, "memo": {"lru": 7}, "watch": {"ttl": 720}})
+    );
     assert_eq!(
         cache.resolve_decay(
             "hostname",

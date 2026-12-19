@@ -91,6 +91,13 @@ fn expand_one_brace_key(key: &str, out: &mut Vec<String>) {
         out.push(key.to_string());
         return;
     };
+    // Require at least one comma at depth 1 (matching bash/zsh brace expansion)
+    // so single `{field}` placeholders (e.g. `comb io` / `comb get --stdin`)
+    // pass through untouched.
+    if commas.is_empty() {
+        out.push(key.to_string());
+        return;
+    }
 
     let prefix = &key[..open];
     let suffix = &key[close + 1..];
@@ -644,6 +651,10 @@ mod path_disambiguation_tests {
         use super::expand_brace_keys;
         assert_eq!(expand_brace_keys(keys(&["git.branch"])), vec!["git.branch"]);
         assert_eq!(expand_brace_keys(keys(&["git.{}"])), vec!["git.{}"]);
+        assert_eq!(
+            expand_brace_keys(keys(&["view.{leaf}"])),
+            vec!["view.{leaf}"]
+        );
         assert_eq!(
             expand_brace_keys(keys(&["git.{branch"])),
             vec!["git.{branch"]
