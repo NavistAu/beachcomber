@@ -10,6 +10,8 @@ Open work and the current release target. What shipped in prior releases is in `
 
 *(Move items selected for the next release here and tick `[x]` as completed.)*
 
+- [ ] **PHP SDK (`sdks/php`, `beachcomber/libbeachcomber`).** Pure-PHP tiered client (`ext-ffi` binding to `libbeachcomber` + `comb` subprocess fallback for stock PHP-FPM) following `docs/sdk-api.md` and published to Packagist via a read-only `NavistAu/beachcomber-php` mirror repo. Spec: `docs/proposals/php-sdk.md`.
+
 ---
 
 ## Next
