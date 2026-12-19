@@ -9,7 +9,6 @@ package fakecgo
 import "unsafe"
 
 //go:nosplit
-//go:norace
 func _cgo_sys_thread_start(ts *ThreadStart) {
 	var attr pthread_attr_t
 	var ign, oset sigset_t
@@ -17,12 +16,12 @@ func _cgo_sys_thread_start(ts *ThreadStart) {
 	var size size_t
 	var err int
 
+	//fprintf(stderr, "runtime/cgo: _cgo_sys_thread_start: fn=%p, g=%p\n", ts->fn, ts->g); // debug
 	sigfillset(&ign)
 	pthread_sigmask(SIG_SETMASK, &ign, &oset)
 
-	size = pthread_get_stacksize_np(pthread_self())
 	pthread_attr_init(&attr)
-	pthread_attr_setstacksize(&attr, size)
+	pthread_attr_getstacksize(&attr, &size)
 	// Leave stacklo=0 and set stackhi=size; mstart will do the rest.
 	ts.g.stackhi = uintptr(size)
 
@@ -44,16 +43,13 @@ var x_threadentry_trampoline byte
 var threadentry_trampolineABI0 = &x_threadentry_trampoline
 
 //go:nosplit
-//go:norace
 func threadentry(v unsafe.Pointer) unsafe.Pointer {
 	ts := *(*ThreadStart)(v)
 	free(v)
 
 	setg_trampoline(setg_func, uintptr(unsafe.Pointer(ts.g)))
 
-	// faking funcs in go is a bit a... involved - but the following works :)
-	fn := uintptr(unsafe.Pointer(&ts.fn))
-	(*(*func())(unsafe.Pointer(&fn)))()
+	callThreadEntryFn(ts.fn)
 
 	return nil
 }
@@ -61,13 +57,21 @@ func threadentry(v unsafe.Pointer) unsafe.Pointer {
 // here we will store a pointer to the provided setg func
 var setg_func uintptr
 
+// x_cgo_init(G *g, void (*setg)(void*)) (runtime/cgo/gcc_linux_amd64.c)
+// This get's called during startup, adjusts stacklo, and provides a pointer to setg_gcc for us
+// Additionally, if we set _cgo_init to non-null, go won't do it's own TLS setup
+// This function can't be go:systemstack since go is not in a state where the systemcheck would work.
+//
 //go:nosplit
-//go:norace
 func x_cgo_init(g *G, setg uintptr) {
 	var size size_t
+	var attr pthread_attr_t
 
 	setg_func = setg
-
-	size = pthread_get_stacksize_np(pthread_self())
-	g.stacklo = uintptr(unsafe.Add(unsafe.Pointer(&size), -size+4096))
+	pthread_attr_init(&attr)
+	pthread_attr_getstacksize(&attr, &size)
+	// runtime/cgo uses __builtin_frame_address(0) instead of `uintptr(unsafe.Pointer(&size))`
+	// but this should be OK since we are taking the address of the first variable in this function.
+	g.stacklo = uintptr(unsafe.Pointer(&size)) - uintptr(size) + 4096
+	pthread_attr_destroy(&attr)
 }
