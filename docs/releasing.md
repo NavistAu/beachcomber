@@ -85,7 +85,7 @@ EOF
 - Benchmark
 - SDK tests: C, Go, Lua, Node.js, Python, Ruby
 - Installer validation: npm, PyPI
-- Audit: `cargo audit` against `Cargo.lock` (blocking; `audit.yml`). The npm audit job there is advisory only
+- Audit: `cargo deny` against `Cargo.lock` (advisories, licenses, bans, sources) + workflow SHA-pin check (blocking; `audit.yml`). The npm audit job there is advisory only
 
 Once the PR is merged into `main`, cut the release branch from `main`:
 
@@ -111,7 +111,7 @@ The workflow:
 2. Packages C SDK tarball
 3. Builds .deb and .rpm packages for the daemon, smoke-tests them in containers
 4. Builds .deb and .rpm packages for the C SDK (`libbeachcomber-dev` / `libbeachcomber-devel`), smoke-tests them
-5. Creates a GitHub Release with all artifacts
+5. Creates a GitHub Release with all artifacts and `SHA256SUMS`
 6. Publishes to: crates.io, PyPI, npm, RubyGems, LuaRocks, Packagist (`NavistAu/beachcomber-php` mirror)
 7. Tags the Go module (`sdks/go/vX.Y.Z`)
 8. Updates the Homebrew tap formula

@@ -20,7 +20,7 @@ library, and what the fallbacks give up.
 | [Ruby](./ruby-sdk.md) | [`libbeachcomber`](https://rubygems.org/gems/libbeachcomber) on RubyGems | stdlib `fiddle` | none | `gem install libbeachcomber` |
 | [Go](./go-sdk.md) | [`github.com/NavistAu/beachcomber/sdks/go`](https://github.com/NavistAu/beachcomber/tree/main/sdks/go) | `purego` (vendored, no cgo) | none | `go get github.com/NavistAu/beachcomber/sdks/go` |
 | [Node.js](./nodejs-sdk.md) | [`libbeachcomber`](https://www.npmjs.com/package/libbeachcomber) on npm | `koffi` (optional peer) | spawns `comb` when `koffi` is not installed | `npm install libbeachcomber koffi` |
-| [Lua](./lua-sdk.md) | [`libbeachcomber`](https://luarocks.org/modules/navist/libbeachcomber) on LuaRocks | LuaJIT `ffi` | spawns `comb` under PUC Lua | `luarocks install libbeachcomber` |
+| [Lua](./lua-sdk.md) | [`libbeachcomber`](https://luarocks.org/modules/navistau/libbeachcomber) on LuaRocks | LuaJIT `ffi` | spawns `comb` under PUC Lua | `luarocks install libbeachcomber` |
 | [C](./c-sdk.md) | [GitHub Release](https://github.com/NavistAu/beachcomber/releases): tarball, `.deb`, `.rpm`, [AUR](https://aur.archlinux.org/packages/libbeachcomber) | the C ABI itself (`-lbeachcomber`) | none | from your package manager |
 | Shell | none | `comb` | none | see the [Polyfill](/docs/integrating/polyfill) |
 

@@ -19,7 +19,9 @@ jobs:
     outputs:
       version: ${{ steps.parse.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Parse Rust version from mise.toml
         id: parse
         run: echo "version=$(grep '^rust' mise.toml | sed 's/.*"\(.*\)"/\1/')" >> "$GITHUB_OUTPUT"
@@ -29,16 +31,22 @@ jobs:
     needs: rust-version
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Check
-        run: cargo check --all-targets
+        run: cargo check --frozen --all-targets
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --frozen --all-targets -- -D warnings
       - name: Format
         run: cargo fmt -- --check
 
@@ -47,35 +55,47 @@ jobs:
     needs: rust-version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
       - name: Install cbindgen
-        run: cargo install cbindgen --locked
+        run: cargo install cbindgen --version 0.29.4 --locked
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Verify libbeachcomber-ffi/include/beachcomber.h is up to date
-        run: cargo xtask gen-header --check
+        run: cargo run --frozen --package xtask -- gen-header --check
       - name: Verify the icon tables match libbeachcomber/icons/
-        run: cargo xtask gen-icons --check
+        run: cargo run --frozen --package xtask -- gen-icons --check
       - name: Check generated docs are up to date
-        run: cargo xtask gen-docs --check
+        run: cargo run --frozen --package xtask -- gen-docs --check
 
   check-linux:
     name: Check (Linux)
     needs: rust-version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Check
-        run: cargo check --all-targets
+        run: cargo check --frozen --all-targets
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --frozen --all-targets -- -D warnings
       - name: Format
         run: cargo fmt -- --check
 
@@ -87,21 +107,29 @@ jobs:
     # 15 min gives enough headroom without masking genuine hangs.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest@0.9.154
       # The shell wrappers' tests (`cli_shell_wrapper`) run each shell found on
       # PATH and skip the rest: bash 4.4 or later (macOS ships 3.2), and fish.
       - name: Install shells
         run: brew install bash fish
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Run tests
-        run: cargo nextest run --workspace --profile ci -E 'not (test(watcher_) + test(uptime_provider_executes))'
+        run: cargo nextest run --frozen --workspace --profile ci -E 'not (test(watcher_) + test(uptime_provider_executes))'
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: junit-macos
           path: target/nextest/junit.xml
@@ -112,15 +140,21 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
           components: llvm-tools
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          tool: cargo-llvm-cov,nextest
+          cache-all-crates: true
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-llvm-cov@0.9.4,nextest@0.9.154
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Coverage gate
         run: ci/coverage-gate.sh
 
@@ -132,21 +166,29 @@ jobs:
     # 15 min gives enough headroom without masking genuine hangs.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest@0.9.154
       # The shell wrappers' tests (`cli_shell_wrapper`) run each shell found on
       # PATH and skip the rest.
       - name: Install shells
         run: sudo apt-get update -q && sudo apt-get install -y -q zsh fish
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Run tests
-        run: cargo nextest run --workspace --profile ci -E 'not test(watcher_)'
+        run: cargo nextest run --frozen --workspace --profile ci -E 'not test(watcher_)'
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: junit-linux
           path: target/nextest/junit.xml
@@ -157,22 +199,55 @@ jobs:
     runs-on: macos-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Run benchmarks
-        run: cargo bench -- --output-format=bencher 2>/dev/null | tee bench-results.txt
+        run: cargo bench --frozen -- --output-format=bencher 2>/dev/null | tee bench-results.txt
       - name: Upload benchmark results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bench-results
           path: bench-results.txt
 
+  build-sdk-artifacts:
+    name: Build SDK binaries
+    needs: rust-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ needs.rust-version.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Build comb and libbeachcomber-ffi
+        run: cargo build --frozen --bin comb && cargo build --frozen -p libbeachcomber-ffi
+      - name: Upload SDK binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdk-binaries-linux
+          retention-days: 1
+          path: |
+            target/debug/comb
+            target/debug/libbeachcomber.so
+
   test-python:
     name: Test Python SDK
-    needs: rust-version
+    needs: build-sdk-artifacts
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -180,19 +255,21 @@ jobs:
     env:
       BEACHCOMBER_LIB: ${{ github.workspace }}/target/debug/libbeachcomber.so
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Build comb
-        working-directory: ${{ github.workspace }}
-        run: cargo build --bin comb && cargo build -p libbeachcomber-ffi
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - name: Download SDK binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-binaries-linux
+          path: target/debug
+      - name: Mark comb executable
+        run: chmod +x "${{ github.workspace }}/target/debug/comb"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Install dependencies
-        run: pip install pytest
+        run: pip install pytest==9.2.0
       - name: Run tests
         run: pytest -v
       - name: Run conformance suite
@@ -200,7 +277,7 @@ jobs:
 
   test-node:
     name: Test Node.js SDK
-    needs: rust-version
+    needs: build-sdk-artifacts
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -208,15 +285,17 @@ jobs:
     env:
       BEACHCOMBER_LIB: ${{ github.workspace }}/target/debug/libbeachcomber.so
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Build comb
-        working-directory: ${{ github.workspace }}
-        run: cargo build --bin comb && cargo build -p libbeachcomber-ffi
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - name: Download SDK binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-binaries-linux
+          path: target/debug
+      - name: Mark comb executable
+        run: chmod +x "${{ github.workspace }}/target/debug/comb"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - name: Install dependencies
@@ -236,7 +315,7 @@ jobs:
 
   test-go:
     name: Test Go SDK
-    needs: rust-version
+    needs: build-sdk-artifacts
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -244,15 +323,17 @@ jobs:
     env:
       BEACHCOMBER_LIB: ${{ github.workspace }}/target/debug/libbeachcomber.so
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Build comb
-        working-directory: ${{ github.workspace }}
-        run: cargo build --bin comb && cargo build -p libbeachcomber-ffi
-      - uses: actions/setup-go@v5
+          persist-credentials: false
+      - name: Download SDK binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-binaries-linux
+          path: target/debug
+      - name: Mark comb executable
+        run: chmod +x "${{ github.workspace }}/target/debug/comb"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.21'
       - name: Run tests
@@ -262,7 +343,7 @@ jobs:
 
   test-ruby:
     name: Test Ruby SDK
-    needs: rust-version
+    needs: build-sdk-artifacts
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -270,15 +351,17 @@ jobs:
     env:
       BEACHCOMBER_LIB: ${{ github.workspace }}/target/debug/libbeachcomber.so
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Build comb
-        working-directory: ${{ github.workspace }}
-        run: cargo build --bin comb && cargo build -p libbeachcomber-ffi
-      - uses: ruby/setup-ruby@v1
+          persist-credentials: false
+      - name: Download SDK binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-binaries-linux
+          path: target/debug
+      - name: Mark comb executable
+        run: chmod +x "${{ github.workspace }}/target/debug/comb"
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '3.3'
       - name: Run tests
@@ -288,7 +371,7 @@ jobs:
 
   test-lua:
     name: Test Lua SDK
-    needs: rust-version
+    needs: build-sdk-artifacts
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -296,18 +379,20 @@ jobs:
     env:
       BEACHCOMBER_LIB: ${{ github.workspace }}/target/debug/libbeachcomber.so
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Build comb
-        working-directory: ${{ github.workspace }}
-        run: cargo build --bin comb && cargo build -p libbeachcomber-ffi
-      - uses: leafo/gh-actions-lua@v10
+          persist-credentials: false
+      - name: Download SDK binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-binaries-linux
+          path: target/debug
+      - name: Mark comb executable
+        run: chmod +x "${{ github.workspace }}/target/debug/comb"
+      - uses: leafo/gh-actions-lua@35bcb06abec04ec87df82e08caa84d545348536e # v10
         with:
           luaVersion: '5.4'
-      - uses: leafo/gh-actions-luarocks@v4
+      - uses: leafo/gh-actions-luarocks@e65774a6386cb4f24e293dca7fc4ff89165b64c5 # v4
       - name: Install luasocket
         run: luarocks install luasocket
       - name: Run tests
@@ -317,7 +402,7 @@ jobs:
 
   test-c:
     name: Test C SDK
-    needs: rust-version
+    needs: build-sdk-artifacts
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -325,14 +410,16 @@ jobs:
     env:
       BEACHCOMBER_LIB: ${{ github.workspace }}/target/debug/libbeachcomber.so
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Build comb
-        working-directory: ${{ github.workspace }}
-        run: cargo build --bin comb && cargo build -p libbeachcomber-ffi
+          persist-credentials: false
+      - name: Download SDK binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-binaries-linux
+          path: target/debug
+      - name: Mark comb executable
+        run: chmod +x "${{ github.workspace }}/target/debug/comb"
       - name: Build and test
         run: make test
 
@@ -383,8 +470,10 @@ jobs:
       run:
         working-directory: placeholders/npm
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - name: Syntax check
@@ -401,14 +490,16 @@ jobs:
       run:
         working-directory: placeholders/pypi
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Syntax check
         run: python -m py_compile beachcomber_installer/__init__.py
       - name: Verify package builds
-        run: pip install build && python -m build
+        run: pip install build==1.6.1 && python -m build
 
   # The site, on pull requests that touch it or the recipes its pages include:
   # a missing included file fails the build before merge.
@@ -417,16 +508,19 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Touched?
         id: touched
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(website|examples/recipes)/'; then
+          if git diff --name-only "origin/${BASE_REF}...HEAD" | grep -qE '^(website|examples/recipes)/'; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: steps.touched.outputs.build == 'true'
         with:
           node-version: 20
