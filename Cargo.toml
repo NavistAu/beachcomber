@@ -28,6 +28,11 @@ path = "src/lib.rs"
 name = "comb"
 path = "src/main.rs"
 
+[[bin]]
+name = "doc-export"
+path = "src/bin/doc_export.rs"
+required-features = ["doc-gen"]
+
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -67,6 +72,7 @@ sql-postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls", "dep:rustls",
 sql-mysql = ["dep:mysql_async"]
 test-helpers = []
 test-hooks = ["libbeachcomber/test-hooks"]
+doc-gen = []
 
 [dev-dependencies]
 beachcomber = { path = ".", features = ["test-helpers"] }

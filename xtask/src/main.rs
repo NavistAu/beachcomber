@@ -1,6 +1,7 @@
 //! `cargo xtask` — repository automation for beachcomber.
 //!
-//! Tasks (`gen-icons` and `update-icons` are in `icons.rs`):
+//! Tasks (`gen-icons` and `update-icons` are in `icons.rs`; `gen-docs` is in
+//! `docs.rs`):
 //!
 //! - `set-version`, which bumps the project version across every manifest,
 //!   lockfile, package recipe, and README download URL in a single command.
@@ -22,6 +23,7 @@
 //!   cargo xtask gen-header [--check]
 //!   cargo xtask gen-icons [--check]
 //!   cargo xtask update-icons <nerd-tag> <devicons-commit>
+//!   cargo xtask gen-docs [--check]
 //!
 //! `--dry-run` reports the plan without touching the tree. `--no-verify` skips
 //! the post-edit `cargo check`. The CHANGELOG is intentionally NOT touched —
@@ -30,6 +32,7 @@
 //! would change the committed header, which is what CI's freshness check
 //! runs.
 
+mod docs;
 mod icons;
 
 use std::path::{Path, PathBuf};
@@ -242,6 +245,9 @@ fn repo_root() -> PathBuf {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("gen-docs") {
+        return docs::run(&repo_root(), &args[1..]);
+    }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -285,10 +291,10 @@ fn run(args: &[String]) -> Result<(), String> {
             _ => Err("update-icons requires <nerd-tag> <devicons-commit>".into()),
         },
         Some(other) => Err(format!(
-            "unknown task: {other}\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>"
+            "unknown task: {other}\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>\n  cargo xtask gen-docs [--check]"
         )),
         None => Err(
-            "no task given\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>"
+            "no task given\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>\n  cargo xtask gen-docs [--check]"
                 .into(),
         ),
     }

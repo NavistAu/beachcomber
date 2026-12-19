@@ -58,6 +58,8 @@ jobs:
         run: cargo xtask gen-header --check
       - name: Verify the icon tables match libbeachcomber/icons/
         run: cargo xtask gen-icons --check
+      - name: Check generated docs are up to date
+        run: cargo xtask gen-docs --check
 
   check-linux:
     name: Check (Linux)

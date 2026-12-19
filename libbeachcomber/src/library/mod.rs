@@ -18,6 +18,7 @@ pub mod absent;
 pub mod bar;
 pub mod check;
 pub mod data;
+pub mod docs;
 mod entropy;
 pub mod fs;
 pub mod hash;
@@ -33,6 +34,8 @@ pub mod path;
 pub mod spark;
 pub mod style;
 pub mod time;
+
+pub use docs::{DocInventory, DocItem, FILTERS, FUNCTIONS, TESTS, doc_inventory};
 
 use crate::engine::op_error;
 use minijinja::value::{Enumerator, Kwargs, Object, ObjectRepr, Rest, Value as MjValue};
@@ -699,5 +702,90 @@ mod tests {
             )
             .unwrap();
         assert_eq!(out, "fallback ABC");
+    }
+
+    #[test]
+    fn doc_inventory_matches_registered_items() {
+        use std::collections::BTreeSet;
+
+        let env = engine_env();
+        let inv = doc_inventory();
+
+        // Expected sets from ITEMS.
+        let expected_filters: BTreeSet<&str> = ITEMS
+            .iter()
+            .filter(|i| matches!(i.form, Form::Filter | Form::Both))
+            .map(|i| i.name)
+            .collect();
+        let expected_functions: BTreeSet<&str> = ITEMS
+            .iter()
+            .filter(|i| matches!(i.form, Form::Function | Form::Both | Form::Value))
+            .map(|i| i.name)
+            .collect();
+
+        // Check no duplicates and non-empty fields in FUNCTIONS, FILTERS, TESTS.
+        let mut seen_filters = BTreeSet::new();
+        for item in inv.filters {
+            assert!(!item.name.is_empty(), "empty filter name");
+            assert!(!item.signature.is_empty(), "{}: empty signature", item.name);
+            assert!(!item.summary.is_empty(), "{}: empty summary", item.name);
+            assert!(
+                seen_filters.insert(item.name),
+                "duplicate filter in FILTERS: {}",
+                item.name
+            );
+            assert!(
+                has_filter(&env, item.name),
+                "documented filter '{}' is not registered on Environment",
+                item.name
+            );
+        }
+        assert_eq!(
+            seen_filters, expected_filters,
+            "FILTERS metadata does not match registered filter items"
+        );
+
+        let mut seen_functions = BTreeSet::new();
+        for item in inv.functions {
+            assert!(!item.name.is_empty(), "empty function name");
+            assert!(!item.signature.is_empty(), "{}: empty signature", item.name);
+            assert!(!item.summary.is_empty(), "{}: empty summary", item.name);
+            assert!(
+                seen_functions.insert(item.name),
+                "duplicate function in FUNCTIONS: {}",
+                item.name
+            );
+            assert!(
+                has_function(&env, item.name),
+                "documented function '{}' is not registered under `_` on Environment",
+                item.name
+            );
+        }
+        assert_eq!(
+            seen_functions, expected_functions,
+            "FUNCTIONS metadata does not match registered function/value items"
+        );
+
+        // Verify every documented custom test is actually registered on the Environment.
+        let mut seen_tests = BTreeSet::new();
+        for item in inv.tests {
+            assert!(!item.name.is_empty(), "empty test name");
+            assert!(!item.signature.is_empty(), "{}: empty signature", item.name);
+            assert!(!item.summary.is_empty(), "{}: empty summary", item.name);
+            assert!(
+                seen_tests.insert(item.name),
+                "duplicate test in TESTS: {}",
+                item.name
+            );
+            let exists = env
+                .empty_state()
+                .perform_test(item.name, &[MjValue::from(1)])
+                .map_or_else(|e| e.kind() != ErrorKind::UnknownTest, |_| true);
+            assert!(
+                exists,
+                "documented test '{}' is not registered on Environment",
+                item.name
+            );
+        }
     }
 }

@@ -1,3 +1,4 @@
+pub mod args;
 pub mod commands;
 pub mod config_origins;
 pub mod connect;

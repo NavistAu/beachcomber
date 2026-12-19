@@ -60,9 +60,11 @@ _comb_polyfill_get() {
     _path="$2"
 
     case "$_key" in
+        # doc: git rev-parse --abbrev-ref HEAD
         git.branch)
             git -C "${_path:-.}" rev-parse --abbrev-ref HEAD 2>/dev/null
             ;;
+        # doc: git diff --quiet HEAD
         git.dirty)
             if git -C "${_path:-.}" diff --quiet HEAD 2>/dev/null; then
                 echo "false"
@@ -70,36 +72,47 @@ _comb_polyfill_get() {
                 echo "true"
             fi
             ;;
+        # doc: git rev-list --count @{upstream}..HEAD
         git.ahead)
             git -C "${_path:-.}" rev-list --count '@{upstream}..HEAD' 2>/dev/null || echo "0"
             ;;
+        # doc: git rev-list --count HEAD..@{upstream}
         git.behind)
             git -C "${_path:-.}" rev-list --count 'HEAD..@{upstream}' 2>/dev/null || echo "0"
             ;;
+        # doc: git stash list | wc -l
         git.stash_count)
             git -C "${_path:-.}" stash list 2>/dev/null | wc -l | tr -d ' '
             ;;
+        # doc: git log -1 --format=%s
         git.commit_summary)
             git -C "${_path:-.}" log -1 --format='%s' 2>/dev/null
             ;;
+        # doc: hostname
         hostname.name)
             hostname 2>/dev/null
             ;;
+        # doc: hostname -s
         hostname.short)
             hostname -s 2>/dev/null || hostname 2>/dev/null | cut -d. -f1
             ;;
+        # doc: whoami
         user.name)
             whoami 2>/dev/null
             ;;
+        # doc: uptime (1-min load average)
         load.one)
             uptime 2>/dev/null | sed 's/.*load average[s]*: //' | cut -d, -f1 | tr -d ' '
             ;;
+        # doc: uptime (5-min load average)
         load.five)
             uptime 2>/dev/null | sed 's/.*load average[s]*: //' | cut -d, -f2 | tr -d ' '
             ;;
+        # doc: uptime (15-min load average)
         load.fifteen)
             uptime 2>/dev/null | sed 's/.*load average[s]*: //' | cut -d, -f3 | tr -d ' '
             ;;
+        # doc: pmset -g batt (macOS) / /sys/class/power_supply/BAT0/capacity (Linux)
         battery.percent)
             if [ "$(uname)" = "Darwin" ]; then
                 pmset -g batt 2>/dev/null | grep -o '[0-9]*%' | tr -d '%'
@@ -109,6 +122,7 @@ _comb_polyfill_get() {
                 echo ""
             fi
             ;;
+        # doc: pmset -g batt (macOS) / /sys/class/power_supply/BAT0/status (Linux)
         battery.charging)
             if [ "$(uname)" = "Darwin" ]; then
                 pmset -g batt 2>/dev/null | grep -q 'AC Power' && echo "true" || echo "false"
