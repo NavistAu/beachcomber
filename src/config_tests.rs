@@ -915,6 +915,43 @@ fn a_non_integer_decay_is_an_error() {
 }
 
 #[test]
+fn cache_watch_ttl_and_memo_lru_are_validated() {
+    for ok in ["\"1s\"", "\"12m\"", "\"1h\""] {
+        assert!(
+            seeded_errors(&format!(
+                "[daemon.providers.git.cache._]\nwatch.ttl = {ok}\n"
+            ))
+            .is_empty(),
+            "watch.ttl = {ok}"
+        );
+    }
+    for bad in ["\"0s\"", "60", "\"bogus\""] {
+        let errs = seeded_errors(&format!(
+            "[daemon.providers.git.cache._]\nwatch.ttl = {bad}\n"
+        ));
+        assert_eq!(errs.len(), 1, "watch.ttl = {bad}: {errs:?}");
+        assert!(errs[0].starts_with("git:cache._.watch.ttl must be a duration"));
+    }
+
+    for ok in [0, 7, 64] {
+        assert!(
+            seeded_errors(&format!(
+                "[daemon.providers.git.cache._]\nmemo.lru = {ok}\n"
+            ))
+            .is_empty(),
+            "memo.lru = {ok}"
+        );
+    }
+    for bad in ["-1", "65", "\"7\""] {
+        let errs = seeded_errors(&format!(
+            "[daemon.providers.git.cache._]\nmemo.lru = {bad}\n"
+        ));
+        assert_eq!(errs.len(), 1, "memo.lru = {bad}: {errs:?}");
+        assert!(errs[0].starts_with("git:cache._.memo.lru must be an integer from 0 to 64"));
+    }
+}
+
+#[test]
 fn only_decay_is_accepted_under_a_cache_prototype() {
     assert_eq!(
         seeded_errors("[daemon.providers.git]\nenabled_ = true\n"),

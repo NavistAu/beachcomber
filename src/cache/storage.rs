@@ -830,6 +830,76 @@ impl Cache {
             .unwrap_or(crate::scheduler::lifecycle::DEFAULT_DECAY)
     }
 
+    /// Resolve `watch.ttl` (in seconds) from `<provider>:cache._.watch.ttl`
+    /// or `*:cache._.watch.ttl` along `path`'s cascade, else
+    /// [`DEFAULT_WATCH_TTL_SECS`](crate::scheduler::lifecycle::DEFAULT_WATCH_TTL_SECS).
+    pub fn resolve_watch_ttl(
+        &self,
+        provider: &str,
+        path: &crate::query::Dir,
+        home: &crate::query::Home,
+    ) -> u64 {
+        let namespaces = [
+            facet_of(provider, Facet::Cache),
+            facet_of("*", Facet::Cache),
+        ];
+        path.chain(home)
+            .iter()
+            .find_map(|layer| {
+                namespaces.iter().find_map(|namespace| {
+                    let entry = self
+                        .entries
+                        .get(&make_cache_key(namespace, layer.address()))?;
+                    let mut out = MergedRead {
+                        fields: HashMap::new(),
+                        records: HashMap::new(),
+                    };
+                    Self::merge_static_records(&entry, None, &mut out);
+                    match crate::provider::lookup_path(&out.fields, "_.watch.ttl")? {
+                        Value::Int(n) if *n >= 1 => u64::try_from(*n).ok(),
+                        _ => None,
+                    }
+                })
+            })
+            .unwrap_or(crate::scheduler::lifecycle::DEFAULT_WATCH_TTL_SECS)
+    }
+
+    /// Resolve `memo.lru` (max alternate hashes kept per memo leaf) from
+    /// `<provider>:cache._.memo.lru` or `*:cache._.memo.lru` along `path`'s
+    /// cascade, else [`DEFAULT_MEMO_LRU`](super::DEFAULT_MEMO_LRU).
+    pub fn resolve_memo_lru(
+        &self,
+        provider: &str,
+        path: &crate::query::Dir,
+        home: &crate::query::Home,
+    ) -> usize {
+        let namespaces = [
+            facet_of(provider, Facet::Cache),
+            facet_of("*", Facet::Cache),
+        ];
+        path.chain(home)
+            .iter()
+            .find_map(|layer| {
+                namespaces.iter().find_map(|namespace| {
+                    let entry = self
+                        .entries
+                        .get(&make_cache_key(namespace, layer.address()))?;
+                    let mut out = MergedRead {
+                        fields: HashMap::new(),
+                        records: HashMap::new(),
+                    };
+                    Self::merge_static_records(&entry, None, &mut out);
+                    match crate::provider::lookup_path(&out.fields, "_.memo.lru")? {
+                        Value::Int(n) if (0..=super::MAX_MEMO_LRU as i64).contains(n) => {
+                            usize::try_from(*n).ok()
+                        }
+                        _ => None,
+                    }
+                })
+            })
+            .unwrap_or(super::DEFAULT_MEMO_LRU)
+    }
+
     /// Whether the entry at `(provider, path)` holds a map written by `source`.
     ///
     /// Coldness is per Source, not per provider: a sibling Source being warm
