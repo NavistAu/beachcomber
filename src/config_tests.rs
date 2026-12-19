@@ -915,6 +915,43 @@ fn a_non_integer_decay_is_an_error() {
 }
 
 #[test]
+fn cache_watch_ttl_and_memo_lru_are_validated() {
+    for ok in ["\"1s\"", "\"12m\"", "\"1h\""] {
+        assert!(
+            seeded_errors(&format!(
+                "[daemon.providers.git.cache._]\nwatch.ttl = {ok}\n"
+            ))
+            .is_empty(),
+            "watch.ttl = {ok}"
+        );
+    }
+    for bad in ["\"0s\"", "60", "\"bogus\""] {
+        let errs = seeded_errors(&format!(
+            "[daemon.providers.git.cache._]\nwatch.ttl = {bad}\n"
+        ));
+        assert_eq!(errs.len(), 1, "watch.ttl = {bad}: {errs:?}");
+        assert!(errs[0].starts_with("git:cache._.watch.ttl must be a duration"));
+    }
+
+    for ok in [0, 7, 64] {
+        assert!(
+            seeded_errors(&format!(
+                "[daemon.providers.git.cache._]\nmemo.lru = {ok}\n"
+            ))
+            .is_empty(),
+            "memo.lru = {ok}"
+        );
+    }
+    for bad in ["-1", "65", "\"7\""] {
+        let errs = seeded_errors(&format!(
+            "[daemon.providers.git.cache._]\nmemo.lru = {bad}\n"
+        ));
+        assert_eq!(errs.len(), 1, "memo.lru = {bad}: {errs:?}");
+        assert!(errs[0].starts_with("git:cache._.memo.lru must be an integer from 0 to 64"));
+    }
+}
+
+#[test]
 fn only_decay_is_accepted_under_a_cache_prototype() {
     assert_eq!(
         seeded_errors("[daemon.providers.git]\nenabled_ = true\n"),
@@ -1084,7 +1121,7 @@ fn a_load_error_names_its_file_and_its_table() {
         source_errors("[daemon.providers.p.sources.s]\ndata = \"x\"\nresult.x = \"{{ nope }}\"\n"),
         vec![
             "config(/user.toml): [daemon.providers.p.sources.s] result.x: unknown name 'nope' \
-             (this line sees data, _)"
+             (this line sees data, comb, _)"
                 .to_string()
         ]
     );
@@ -1204,7 +1241,7 @@ fn a_schedule_decorator_on_a_provider_line_is_a_load_error() {
 
 #[test]
 fn a_provider_line_must_be_a_string() {
-    for key in ["template", "result", "return"] {
+    for key in ["template", "data", "return"] {
         assert_eq!(
             seeded_errors(&format!("[daemon.providers.demo]\n{key} = 3\n")),
             vec![format!(
@@ -1212,6 +1249,13 @@ fn a_provider_line_must_be_a_string() {
             )]
         );
     }
+    assert_eq!(
+        seeded_errors("[daemon.providers.demo]\nresult = 3\n"),
+        vec![
+            "[daemon.providers.demo] result must be a string or table of jinja lines, not integer"
+                .to_string()
+        ]
+    );
 }
 
 #[test]

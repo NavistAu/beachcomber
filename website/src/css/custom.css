@@ -462,3 +462,80 @@ html:has(#hero) .footer {
     padding-top: calc(var(--ifm-navbar-height) + 1rem) !important;
   }
 }
+
+/* ============================================================
+   MERMAID DIAGRAMS — Native Beach Day / Beach at Night styling
+   ============================================================ */
+
+.docusaurus-mermaid-container {
+  background: var(--ifm-background-surface-color);
+  border: 1px solid var(--ifm-color-emphasis-200);
+  border-radius: 10px;
+  padding: 1.25rem;
+  margin: 1rem 0 1.25rem;
+  overflow-x: auto;
+}
+
+.docusaurus-mermaid-container svg {
+  display: block;
+  margin: 0 auto;
+  font-family: var(--ifm-font-family-monospace) !important;
+}
+
+.docusaurus-mermaid-container .cluster rect {
+  fill: var(--ifm-code-background) !important;
+  stroke: var(--ifm-color-emphasis-300) !important;
+  stroke-width: 1.25px !important;
+  rx: 10px;
+  ry: 10px;
+}
+
+.docusaurus-mermaid-container .cluster-label .nodeLabel,
+.docusaurus-mermaid-container .cluster-label span {
+  font-family: var(--ifm-heading-font-family) !important;
+  font-weight: 600 !important;
+  font-size: 0.85rem !important;
+  color: var(--ifm-color-primary) !important;
+  fill: var(--ifm-color-primary) !important;
+}
+
+.docusaurus-mermaid-container .node rect,
+.docusaurus-mermaid-container .node polygon,
+.docusaurus-mermaid-container .node circle {
+  fill: var(--ifm-background-color) !important;
+  stroke: var(--ifm-color-primary) !important;
+  stroke-width: 1.5px !important;
+  rx: 7px;
+  ry: 7px;
+}
+
+.docusaurus-mermaid-container .node .nodeLabel,
+.docusaurus-mermaid-container .node span {
+  color: var(--ifm-font-color-base) !important;
+  fill: var(--ifm-font-color-base) !important;
+  font-size: 0.82rem !important;
+  font-weight: 500 !important;
+}
+
+.docusaurus-mermaid-container .edgePath .path,
+.docusaurus-mermaid-container .flowchart-link {
+  stroke: var(--ifm-font-color-secondary) !important;
+  stroke-width: 1.5px !important;
+}
+
+.docusaurus-mermaid-container marker path {
+  fill: var(--ifm-font-color-secondary) !important;
+  stroke: var(--ifm-font-color-secondary) !important;
+}
+
+.docusaurus-mermaid-container .edgeLabel,
+.docusaurus-mermaid-container .edgeLabel rect,
+.docusaurus-mermaid-container .edgeLabel p,
+.docusaurus-mermaid-container .edgeLabel span {
+  background-color: var(--ifm-background-surface-color) !important;
+  fill: var(--ifm-background-surface-color) !important;
+  color: var(--ifm-font-color-secondary) !important;
+  font-family: var(--ifm-font-family-base) !important;
+  font-size: 0.78rem !important;
+  font-weight: 600 !important;
+}

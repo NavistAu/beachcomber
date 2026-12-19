@@ -118,7 +118,7 @@ major.minor versions by default. `comb get tools.style` shows every style at onc
 style. A put takes effect on the next read, and without `--global` holds for one directory and below:
 
 ```shell-session
-$ comb put --global tools:template.prompt '"{{ tools.style.label.full }}"'
+$ comb put --global tools:template.prompt '{{ tools.style.label.full }}'
 ```
 
 A tool that comes with its language, such as cargo with rust, is shown only when its version differs from the

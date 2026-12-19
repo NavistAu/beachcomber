@@ -30,8 +30,8 @@ if let Some(git) = client.get("git", Some("/path/to/repo"))? {
     println!("dirty: {}", git["dirty"]);
 }
 
-// The unrendered stored value is a facet address
-let stored = client.get("git:cache.branch", Some("/path/to/repo"))?;
+// The unrendered daemon-stored value is addressed via the :comb facet
+let stored = client.get("git:comb.branch", Some("/path/to/repo"))?;
 
 // Persistent session for multiple queries (one connection, multiple requests)
 let mut session = client.session()?;
@@ -66,7 +66,7 @@ Resolve `key` through `libbeachcomber::resolve` and return `Result<Option<serde_
 
 - Any template stored in the daemon is rendered in-process using the current process's environment.
 - Passing `None` for `path` targets the global entry.
-- Unrendered layers of a provider's namespace are addressed as facets: `git:cache.branch`, `aws:template.profile`, `p:put.x`, and `p:source.x`.
+- Unrendered layers of a provider's namespace are addressed as facets: `git:comb.branch`, `aws:template.profile`, `p:put.x`, and `p:source.x` (while `git:cache.branch` returns cache metadata).
 - To format the result as text, pass it to `render::render_value(key, value.as_ref(), Format::Text)`.
 
 ```rust

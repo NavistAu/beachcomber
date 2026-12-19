@@ -148,7 +148,21 @@ const config: Config = {
     prism: {
       theme: prismThemes.light,
       darkTheme: prismThemes.dark,
-      additionalLanguages: ['bash', 'toml', 'shell-session', 'lua', 'ruby', 'ini'],
+      additionalLanguages: ['bash', 'toml', 'shell-session', 'lua', 'ruby', 'ini', 'lisp'],
+    },
+    mermaid: {
+      theme: { light: 'base', dark: 'base' },
+      options: {
+        fontFamily: "'JetBrains Mono', 'Source Sans 3', system-ui, sans-serif",
+        flowchart: {
+          curve: 'basis',
+          padding: 16,
+          nodeSpacing: 28,
+          rankSpacing: 48,
+          htmlLabels: true,
+          useMaxWidth: true,
+        },
+      },
     },
   } satisfies Preset.ThemeConfig,
 };

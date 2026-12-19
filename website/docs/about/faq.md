@@ -43,7 +43,7 @@ Pre-built Linux binaries (glibc, musl, arm64) and packages (`.deb`, `.rpm`, AUR)
 
 The daemon is designed for one instance per user. Multiple daemon instances would each have independent caches and independent filesystem watchers, defeating the purpose of centralization. The socket activation logic prevents this by design: if a socket already exists and is responsive, the client uses it.
 
-If you need per-project isolation (e.g., different config for work vs personal projects), use `daemon.socket_path` in a per-project config to run daemons on separate sockets.
+If you need per-project isolation (e.g., different config for work vs personal projects), pass `BEACHCOMBER_SOCKET` or `--socket` to run daemons on separate sockets (`.comb.toml` ignores `[daemon]` settings).
 
 ### How do I add a provider for a tool beachcomber doesn't know about?
 
@@ -51,7 +51,7 @@ Write a Source. See the [Custom Providers Guide](../custom-providers/overview.md
 
 ### How do I check what version is running?
 
-Run `comb --version` to see the version of the installed binary. To see what the running daemon reports (useful if you have multiple binaries on `PATH` or just updated), check `comb s` — the status output includes the running daemon's version.
+Run `comb --version` to see the version of the installed binary. To see what the running daemon reports (useful if you have multiple binaries on `PATH` or just updated), run `comb check daemon`.
 
 ### How do I update beachcomber?
 

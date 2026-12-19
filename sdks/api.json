@@ -11,7 +11,7 @@
     "methods": ["next_event", "cancel", "close"]
   },
   "tiered_client": {
-    "description": "Only an SDK with a subprocess tier (node, lua) has these.",
+    "description": "Only an SDK with a subprocess tier (node, lua, php) has these.",
     "methods": ["transport"]
   },
   "types": {

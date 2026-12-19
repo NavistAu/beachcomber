@@ -72,6 +72,12 @@
     "summary": "The upward path lookup comb uses to resolve a query: current path, then parent paths, then global."
   },
   {
+    "id": "flow",
+    "term": "flow",
+    "matches": ["flow"],
+    "summary": "The per-path precedence order across mechanisms and facets (Source → persist → put → product, or :final → :eval → :comb)."
+  },
+  {
     "id": "provider",
     "term": "provider",
     "matches": ["provider", "providers"],
@@ -85,16 +91,40 @@
     "summary": "A background fetcher inside a daemon provider ([daemon.providers.<p>.sources.<s>]) running on a watch, poll, or ttl schedule."
   },
   {
+    "id": "put",
+    "term": "put",
+    "matches": ["put", "puts"],
+    "summary": "An ephemeral value pushed into state via comb put or an SDK; lives in daemon memory and clears on daemon restart."
+  },
+  {
+    "id": "persist",
+    "term": "persist",
+    "matches": ["persist", "persists"],
+    "summary": "A durable value pushed into state via comb persist or an SDK; stored in SQLite across daemon restarts."
+  },
+  {
+    "id": "template",
+    "term": "template",
+    "matches": ["template", "templates"],
+    "summary": "A Jinja expression that computes a value from other keys, functions, or environment variables."
+  },
+  {
     "id": "client-template",
     "term": "client template",
     "matches": ["client template", "client templates"],
     "summary": "A Jinja expression under [client.providers.<p>.template] rendered in the calling client with its env and path."
   },
   {
+    "id": "product",
+    "term": "product",
+    "matches": ["product", "products"],
+    "summary": "The value produced by evaluating a template (as distinct from the template source text itself)."
+  },
+  {
     "id": "memo",
     "term": "memo",
     "matches": ["memo", "memos"],
-    "summary": "The cached output of a client template piped through cache(), stored in the daemon."
+    "summary": "The cached product of a client template piped through cache(), stored in the daemon."
   },
   {
     "id": "layer",

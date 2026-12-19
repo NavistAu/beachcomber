@@ -320,7 +320,7 @@ function prompt_comb_tools() {
 }
 ```
 
-`tools.prompt` is the emoji style with major.minor versions; `comb put --global tools:template.prompt '"{{ tools.style.label.full }}"'` changes it on the next prompt (see [tools](../providers/development-tools.md#tools)). For the tools a project's own mise file overrides, read `comb g.s mise`.
+`tools.prompt` is the emoji style with major.minor versions; `comb put --global tools:template.prompt '{{ tools.style.label.full }}'` changes it on the next prompt (see [tools](../providers/development-tools.md#tools)). For the tools a project's own mise file overrides, read `comb g.s mise`.
 
 ### Adding complementary segments to the prompt
 

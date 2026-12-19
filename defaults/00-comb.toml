@@ -1,12 +1,15 @@
 [daemon.providers._]
 # What a provider is, for every provider without a line of its own.
 template = "{{ client.providers[_.name].template }}"     # this provider's client templates, seeded as the :template facet
-result   = "{{ _.merge(sources) }}"                         # call each Source, merge the objects
-return   = "{{ result | facet('template', template) }}"   # the data, with the :template facet beside it
+data     = "{{ _.merge(sources) }}"                      # call each Source, merge the objects
+result   = "{{ _.merge(data, result) }}"                 # merge any provider-level result.* fields onto data
+return   = "{{ result | facet('template', template) }}"  # the data, with the :template facet beside it
 
 [daemon.providers._.cache._]
-# Decay steps a Source takes before eviction, for every provider without a prototype of its own.
-decay = 4
+# Default cache lifecycle for every provider without a prototype of its own.
+decay     = 4
+watch.ttl = "12m"
+memo.lru  = 7
 
 [daemon.providers._.sources._]
 # What a config Source hands out: its result, polled every minute while queried, and backed off after repeated failures.

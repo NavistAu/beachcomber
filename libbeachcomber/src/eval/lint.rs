@@ -31,7 +31,9 @@ pub enum Line {
     Return,
     /// A provider's `template` line.
     ProviderTemplate,
-    /// A provider's `result` line.
+    /// A provider's `data` line.
+    ProviderData,
+    /// A provider's `result` or `result.<field>` line.
     ProviderResult,
     /// A provider's `return` line.
     ProviderReturn,
@@ -39,7 +41,7 @@ pub enum Line {
 
 impl Line {
     /// Every kind, in the order the table lists them.
-    pub const ALL: [Line; 9] = [
+    pub const ALL: [Line; 10] = [
         Line::Template,
         Line::Macro,
         Line::Root,
@@ -47,6 +49,7 @@ impl Line {
         Line::Result,
         Line::Return,
         Line::ProviderTemplate,
+        Line::ProviderData,
         Line::ProviderResult,
         Line::ProviderReturn,
     ];
@@ -62,10 +65,11 @@ impl Line {
             Line::Template | Line::Macro => &["env", "comb", "input"],
             Line::Root => &["env", "_"],
             Line::Data => &["env", "comb", "sources", "daemon", "_"],
-            Line::Result => &["data", "_"],
+            Line::Result => &["data", "comb", "_"],
             Line::Return => &["result", "_"],
             Line::ProviderTemplate => &["client", "_"],
-            Line::ProviderResult => &["sources", "daemon", "_"],
+            Line::ProviderData => &["sources", "daemon", "_"],
+            Line::ProviderResult => &["data", "result", "sources", "daemon", "_"],
             Line::ProviderReturn => &["result", "template", "daemon", "_"],
         }
     }
@@ -96,7 +100,10 @@ impl Line {
             Line::Template => "a client template",
             Line::Macro => "a macro library",
             Line::Root | Line::Data | Line::Result | Line::Return => "a Source's line",
-            Line::ProviderTemplate | Line::ProviderResult | Line::ProviderReturn => {
+            Line::ProviderTemplate
+            | Line::ProviderData
+            | Line::ProviderResult
+            | Line::ProviderReturn => {
                 "a provider's line"
             }
         }
@@ -636,10 +643,14 @@ mod tests {
                 (Line::Macro, &["env", "comb", "input"][..]),
                 (Line::Root, &["env", "_"][..]),
                 (Line::Data, &["env", "comb", "sources", "daemon", "_"][..]),
-                (Line::Result, &["data", "_"][..]),
+                (Line::Result, &["data", "comb", "_"][..]),
                 (Line::Return, &["result", "_"][..]),
                 (Line::ProviderTemplate, &["client", "_"][..]),
-                (Line::ProviderResult, &["sources", "daemon", "_"][..]),
+                (Line::ProviderData, &["sources", "daemon", "_"][..]),
+                (
+                    Line::ProviderResult,
+                    &["data", "result", "sources", "daemon", "_"][..],
+                ),
                 (
                     Line::ProviderReturn,
                     &["result", "template", "daemon", "_"][..]
@@ -707,6 +718,7 @@ mod tests {
                 (Line::Result, "a Source's line"),
                 (Line::Return, "a Source's line"),
                 (Line::ProviderTemplate, "a provider's line"),
+                (Line::ProviderData, "a provider's line"),
                 (Line::ProviderResult, "a provider's line"),
                 (Line::ProviderReturn, "a provider's line"),
             ] {

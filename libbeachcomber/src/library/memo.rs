@@ -124,7 +124,8 @@ impl Memo {
                 .and_then(|l| serde_json::from_value(l.clone()).ok())
                 .unwrap_or_default(),
             alts: half
-                .get("alts")
+                .get("lru")
+                .or_else(|| half.get("alts"))
                 .and_then(JsonValue::as_array)
                 .map(|arr| arr.iter().filter_map(Memo::from_half).collect())
                 .unwrap_or_default(),

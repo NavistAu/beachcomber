@@ -19,11 +19,11 @@
 //! |---|---|
 //! | `root` | `env`, `_` |
 //! | `data` | `env`, `comb`, `sources`, `daemon`, `_`, each provider by name |
-//! | `result.*` | `data`, `_` |
+//! | `result.*` | `data`, `comb`, `_`, each provider by name |
 //!
-//! In `data` a plain provider name reads what `comb.<p>` does, the stored
-//! value; the line's own words win over a provider of the same name, which
-//! `comb.<name>` still reads. A name no provider has is a load warning (a
+//! In `data` and `result.*` a plain provider name reads what `comb.<p>` does,
+//! the stored value; the line's own words win over a provider of the same name,
+//! which `comb.<name>` still reads. A name no provider has is a load warning (a
 //! `put` may make it); on the other lines a name outside the list is a load
 //! error, not a silent `none`.
 //!
@@ -491,15 +491,36 @@ impl ConfigSource {
             return Err(errors);
         }
 
-        // What the `data` line reads, read once: the providers its `comb`
-        // names, and the Sources it calls.
+        // What `data` and `result.*` read, collected once: the providers their
+        // `comb` names reference, `data`'s plain provider names, and the
+        // Sources `data` calls.
         let used = undeclared_names(probe, &spec.data, true).map_err(|e| load_error("data", &e))?;
-        let refs = refs_in(used.iter().cloned());
+        let mut all_used: BTreeSet<String> = used.iter().cloned().collect();
         let plain: Vec<String> = undeclared_names(probe, &spec.data, false)
             .map_err(|e| load_error("data", &e))?
             .into_iter()
             .filter(|name| !Line::Data.sees().contains(&name.as_str()))
             .collect();
+        match &spec.result {
+            ResultSpec::Whole(line) => {
+                for name in undeclared_names(probe, line, true)
+                    .map_err(|e| load_error("result", &e))?
+                {
+                    all_used.insert(name);
+                }
+            }
+            ResultSpec::Fields(pairs) => {
+                for (field, line) in pairs {
+                    let stage = format!("result.{field}");
+                    for name in undeclared_names(probe, line, true)
+                        .map_err(|e| load_error(&stage, &e))?
+                    {
+                        all_used.insert(name);
+                    }
+                }
+            }
+        }
+        let refs = refs_in(all_used);
         let reads_comb = !plain.is_empty()
             || refs.iter().any(|r| {
                 matches!(r, Ref::CombProvider(_) | Ref::CombField(..))
@@ -782,10 +803,14 @@ impl ConfigSource {
         let comb = Arc::new(self.comb(path)?);
         // A plain provider name is what `comb.<p>` is: bound only when stored,
         // so an absent one is undefined and `or` fires on it.
-        let plain = self.plain.iter().filter_map(|name| {
-            minijinja::value::Object::get_value(&comb, &MjValue::from(name.as_str()))
-                .map(|node| (name.as_str(), node))
-        });
+        let plain: Vec<(&str, MjValue)> = self
+            .plain
+            .iter()
+            .filter_map(|name| {
+                minijinja::value::Object::get_value(&comb, &MjValue::from(name.as_str()))
+                    .map(|node| (name.as_str(), node))
+            })
+            .collect();
         let data_context = MjValue::from_pairs(
             [
                 ("env", MjValue::from(Serde(&*self.env))),
@@ -793,7 +818,7 @@ impl ConfigSource {
                 ("_", self.underscore(&jinja)),
             ]
             .into_iter()
-            .chain(plain),
+            .chain(plain.iter().cloned()),
         );
         let data = eval_line_with(&jinja, &self.spec.data, data_context);
         if let Some(failed) = comb.failed.lock().ok().and_then(|mut f| f.take()) {
@@ -802,6 +827,7 @@ impl ConfigSource {
         let data = data.map_err(|e| self.line_error("data", e))?;
         let result_context = MjValue::from_pairs([
             ("data", MjValue::from(Serde(&data))),
+            ("comb", MjValue::from_dyn_object(comb.clone())),
             ("_", self.underscore(&jinja)),
         ]);
 
@@ -814,8 +840,11 @@ impl ConfigSource {
             ResultSpec::Whole(line) => {
                 let stage = |e: LineError| self.line_error("result", e);
                 libbeachcomber::engine::ctx().take_persist();
-                let evaluated =
-                    eval_line_with(&jinja, line, result_context.clone()).map_err(stage)?;
+                let evaluated = eval_line_with(&jinja, line, result_context.clone());
+                if let Some(failed) = comb.failed.lock().ok().and_then(|mut f| f.take()) {
+                    return Err(stage_error(&self.spec, "result", failed));
+                }
+                let evaluated = evaluated.map_err(stage)?;
                 let directive = libbeachcomber::engine::ctx().take_persist();
                 match evaluated {
                     Some(Json::Object(map)) => {
@@ -846,8 +875,11 @@ impl ConfigSource {
                 let mut out = SourceResult::new();
                 for (name, line) in pairs {
                     libbeachcomber::engine::ctx().take_persist();
-                    let json = eval_line_with(&jinja, line, result_context.clone())
-                        .map_err(|e| self.line_error(&format!("result.{name}"), e))?;
+                    let json = eval_line_with(&jinja, line, result_context.clone());
+                    if let Some(failed) = comb.failed.lock().ok().and_then(|mut f| f.take()) {
+                        return Err(stage_error(&self.spec, &format!("result.{name}"), failed));
+                    }
+                    let json = json.map_err(|e| self.line_error(&format!("result.{name}"), e))?;
                     let directive = libbeachcomber::engine::ctx().take_persist();
                     if let Some(json_val) = json {
                         if let Some(v) = Value::from_json(&json_val) {
@@ -1679,6 +1711,49 @@ mod tests {
         );
     }
 
+    /// `result.*` lines can read other providers via `comb.<p>`, sharing the
+    /// same one-read-per-provider `LazyComb` as `data`.
+    #[test]
+    fn result_lines_read_comb() {
+        let mut answer = HashMap::new();
+        answer.insert(
+            "git".to_string(),
+            HashMap::from([("branch".to_string(), s("main"))]),
+        );
+        let reader = Arc::new(FakeReader {
+            answer,
+            ..Default::default()
+        });
+        let src = build(
+            spec(
+                None,
+                "{{ {'name': 'shop'} }}",
+                fields(&[
+                    ("via_comb", "{{ data.name ~ '@' ~ comb.git.branch }}"),
+                    (
+                        "conditional",
+                        "{{ data.name if comb.git.branch == 'main' else 'other' }}",
+                    ),
+                    ("fallback", "{{ comb.missing.x or 'none' }}"),
+                ]),
+            ),
+            reader.clone(),
+        );
+        let got = src.execute(Some("/work/proj")).unwrap().fields;
+        assert_eq!(got.get("via_comb"), Some(&s("shop@main")));
+        assert_eq!(got.get("conditional"), Some(&s("shop")));
+        assert_eq!(got.get("fallback"), Some(&s("none")));
+        let mut calls = reader.calls.lock().unwrap().clone();
+        calls.sort();
+        assert_eq!(
+            calls,
+            vec![
+                ("git".to_string(), Some("/work/proj".to_string())),
+                ("missing".to_string(), Some("/work/proj".to_string())),
+            ]
+        );
+    }
+
     #[test]
     fn a_comb_read_error_fails_the_data_render() {
         struct Failing;
@@ -1725,7 +1800,7 @@ mod tests {
 
     #[test]
     fn a_line_may_only_name_what_its_stage_sees() {
-        let cases: [(ConfigSourceSpec, &str, &str); 7] = [
+        let cases: [(ConfigSourceSpec, &str, &str); 5] = [
             (
                 spec(Some("{{ comb.x }}"), "x", fields(&[("a", "1")])),
                 "root:",
@@ -1747,19 +1822,9 @@ mod tests {
                 "env",
             ),
             (
-                spec(None, "x", fields(&[("a", "{{ comb.x }}")])),
-                "result.a:",
-                "comb",
-            ),
-            (
                 spec(None, "x", fields(&[("a", "{{ dta.x }}")])),
                 "result.a:",
                 "dta",
-            ),
-            (
-                spec(None, "x", ResultSpec::Whole("{{ comb.x }}".into())),
-                "result:",
-                "comb",
             ),
         ];
         for (sp, stage, name) in cases {

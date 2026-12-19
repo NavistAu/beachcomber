@@ -9,9 +9,9 @@ title: The cascade
 
 When you query a key, comb starts at your current path and walks upward through each parent path until it finds a value. Values at each path act like stacked layers, with nearer paths sitting on top of parent paths.
 
-At the bottom sits the global layer (stored at `~`, your home path), which answers when no nearer path has a value.
+Your home path (`~`) serves as the global layer. Paths inside `~` walk up to `~` (`global → ~/code → ~/code/shop → ~/code/shop/web`); paths outside `~` (such as `/tmp`) walk up to `/` and then fall back to `~`.
 
-Put another way, resolving a tree is a deep merge from global down to your current path (`~ → ~/code → ~/code/shop → ~/code/shop/web`), where each layer overrides only the fields it sets. comb calls this lookup the cascade, and every query follows it.
+Put another way, resolving a tree is a deep merge from global down to your current path, where each layer overrides only the fields it sets. comb calls this lookup the cascade, and every query follows it.
 
 :::info
 This page covers how comb resolves across paths. How comb resolves across facets is covered later in [Facets](./facets.md).
@@ -25,7 +25,7 @@ This page covers how comb resolves across paths. How comb resolves across facets
 $ comb put team.name platform --global
 ```
 
-Now override `team.name` for one specific path:
+Now override `team.name` for one specific path (omitting `--path` and `--global` defaults to your current path):
 
 ```shell-session
 $ comb put team.name checkout --path ~/code/shop
@@ -66,7 +66,7 @@ Because the nearest layer wins, the global layer never overrides a path's own va
 :::
 
 :::info
-`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — covered in [Where values come from](./where-values-come-from.md) and [Facets](./facets.md).
+`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — covered in [The flow](./flow.md) and [Facets](./facets.md).
 :::
 
 ## Each field resolves on its own
@@ -88,7 +88,7 @@ name     checkout
 ```
 
 :::warning
-In some cases, deep merging per field does not make sense. comb provides `| nearest` in config to let a section of the tree fully override parent paths. The built-in `git` namespace is a good example of this, so you don't get values from a parent repository when you're inside a submodule.
+In some cases, deep merging across nested project roots does not make sense. Built-in providers like `git` isolate nested project roots so a submodule does not inherit fields from an outer repository (covered later in [Your own provider](./your-own-provider.md#projects-inside-projects-nearest)).
 :::
 
-**Next:** [Where values come from](./where-values-come-from.md)
+**Next:** [The flow](./flow.md)

@@ -10,6 +10,8 @@ Open work and the current release target. What shipped in prior releases is in `
 
 *(Move items selected for the next release here and tick `[x]` as completed.)*
 
+- [x] **PHP SDK (`sdks/php`, `navistau/libbeachcomber`).** Pure-PHP tiered client (`ext-ffi` binding to `libbeachcomber` + `comb` subprocess fallback for stock PHP-FPM) following `docs/sdk-api.md` and published to Packagist via a read-only `NavistAu/beachcomber-php` mirror repo. Spec: `docs/proposals/php-sdk.md`.
+
 ---
 
 ## Next
@@ -68,6 +70,7 @@ Open work and the current release target. What shipped in prior releases is in `
 
 ### Project Quality
 
+- [ ] **Docker smoke-test containers for all SDKs.** Lightweight per-SDK containers (Python, Node, Go, Ruby, Lua, C, PHP — including `php-fpm` with `ffi.enable=preload` vs. stock subprocess fallback) to verify install-from-package and runtime library discovery in clean environments.
 - [ ] **CI supply-chain hardening.** Rather than stripping core deps into a `comb-paranoid` build, harden the build
       pipeline: enforce `--locked` across all Cargo invocations, pin GitHub Actions to full commit SHAs, add
       `cargo-deny` (advisories, licenses, allowed sources), cache/vendor locked dependencies in CI, and configure

@@ -1,131 +1,169 @@
 ---
-sidebar_position: 10
+sidebar_position: 11
 title: Facets
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Facets
 
-A value in comb can come from a source, a `comb put`, a persisted override (`comb persist`), or a template — and the
-cascade can pick it up from any directory above you. When a value surprises you, **facets** let you inspect any layer
-on its own.
+## Reading a specific layer
 
-Add `:<facet>` (or chained colons) to a namespace name to read a specific layer instead of the final resolved value:
-
-| Ask for | Returns |
-|---|---|
-| `git.branch` / `git:final.branch` | The final resolved value you normally read |
-| `prompt:eval.where` | The rendered template value (uses the cached `:memo` when fresh, otherwise renders live) |
-| `prompt:eval:live.where` | A fresh template render, bypassing any cached memo |
-| `prompt:memo.where` | The cached template render stored by `\| cache()` |
-| `prompt:template.where` | The active template source text |
-| `team:comb.name` | The daemon-stored value, ignoring client templates |
-| `team:put.name` / `team:persist.name` | Ephemeral (`comb put`) or durable (`comb persist`) user values |
-| `git:source.branch` | Only what the Source computed, ignoring any `put` or `persist` over it |
-| `git:cache.branch` | Metadata about how the daemon cached the value (age, origin, watches) |
-
-Each facet has the same shape as the namespace itself, so you can read an entire facet or a single field:
+A normal query (`comb get terraform.workspace`) walks [the cascade](./cascade.md) and [the flow](./flow.md) to give you one final answer. When you want to look behind that answer — to see what the Source returned, what a put overrode, or what template is attached — add `:<facet>` after the namespace:
 
 ```shell-session
-$ comb get team:put
-name  checkout
-$ comb get prompt:template
-where  {{ git.branch ~ ' · ' if git.branch }}{{ team.name }}
-$ comb get git:source.branch
-main
-$ comb get prompt:eval:live.where
-main · checkout
+$ cd ~/infra/shop
+
+# Final resolved answer (shorthand for terraform:final.workspace)
+$ comb get terraform.workspace
+DEBUG
+
+# Just the active template text
+$ comb get terraform:template.workspace
+{{ comb.terraform.workspace | upper }}
+
+# Just the daemon's stored value (skipping templates)
+$ comb get terraform:comb.workspace
+debug
+
+# Just the underlying Source (skipping puts and persists)
+$ comb get terraform:source.workspace
+staging
 ```
 
-## How layers resolve \{#the-facet-resolution-cascade\}
+Every facet keeps the same tree shape as its namespace, so you can query either a whole facet node (`comb get terraform:put`) or a single field (`comb get terraform:put.workspace`). Short forms like `:put`, `:persist`, and `:source` are aliases for their canonical layers (`:comb:put`, `:comb:put:persist`, `:comb:source`).
 
-A bare key like `foo.bar` is shorthand for `foo:final.bar`. comb resolves it from left to right through three top-level
-stages — `:final`, `:eval`, and `:comb`:
+## The full flow \{#the-facet-resolution-cascade\}
 
-```text
-:final( :put > :put:persist > :eval( :memo > :memo:persist > :live( :template( :put > :put:persist > :config ) ) ) > :comb( :put > :put:persist > :source > :source:persist ) )
+Every bare key is shorthand for `<namespace>:final.<field>`. Stored values (`:comb`) and templates (`:eval`) each cascade across paths independently, and then the flow resolves through three stages — **`:final`**, **`:eval`**, and **`:comb`** — falling through on a miss:
+
+<Tabs>
+  <TabItem value="diagram" label="Diagram" default>
+
+```mermaid
+flowchart LR
+  subgraph final[":final"]
+    direction TB
+    fp[":put"] --> fpp[":put:persist"]
+  end
+
+  subgraph eval[":eval (product)"]
+    direction TB
+    em[":memo"] --> emp[":memo:persist"] --> el[":live"]
+    subgraph template[":template (code)"]
+      direction TB
+      tp[":put"] --> tpp[":put:persist"] --> tc[":config"]
+    end
+    el -.->|evaluates| template
+  end
+
+  subgraph comb[":comb (daemon state)"]
+    direction TB
+    cp[":put"] --> cpp[":put:persist"] --> cs[":source"] --> csp[":source:persist"]
+  end
+
+  final -->|miss| eval -->|miss| comb
 ```
 
-A few rules govern how these layers interact:
+  </TabItem>
+  <TabItem value="equation" label="Equation">
 
-- **Value facets vs. code facets:** `:final`, `:eval*`, and `:comb*` always return values. `:template*` and `:macro`
-  return template source text.
-- **Non-destructive overlays:** Every writable stage (`:final`, `:template`, `:comb`) layers an ephemeral `:put` tier
-  above a durable `:persist` tier. `comb put` shadows `comb persist` without deleting it; removing or expiring the
-  `:put` exposes `:persist` again.
-- **Fall-through:** If `:eval` has no template (or a multi-tag template renders blank), resolution falls through to
-  `:comb`. To override a templated key with a static value without running Jinja, write directly to `:final`
-  (`comb put foo:final.bar '42'`).
+```lisp
+(:final
+  :put                                    ; ephemeral static override
+  :put:persist                            ; durable static override
+  (:eval                                  ; template product
+    :memo                                 ;   cached product in daemon memory
+    :memo:persist                         ;   persisted cached product in SQLite
+    (:live                                ;   fresh product evaluated on query
+      (:template                          ;     template source text
+        :put                              ;       ephemeral template override
+        :put:persist                      ;       durable template override
+        :config)))                        ;       template from TOML config
+  (:comb                                  ; daemon state
+    :put                                  ;   ephemeral put (comb put)
+    :put:persist                          ;   durable persist (comb persist)
+    :source                               ;   Source value in daemon memory
+    :source:persist))                     ;   persisted Source fallback in SQLite
+```
 
-## Inspecting cache metadata (`:cache`) \{#what-the-daemon-knows\}
+  </TabItem>
+</Tabs>
 
-`:cache` answers "how old is this value, and what keeps it fresh?". You can read it directly on a namespace or suffix
-it to a specific layer (such as `git:comb:source:cache.branch`):
+### Why this order?
+
+Each stage has a distinct job in the chain:
+
+- **`:final` comes first** so you can pin any key to a static value (`comb put terraform:final.workspace pinned`) and bypass client templates altogether without editing or deleting the template.
+- **`:eval` comes second** so client templates can reshape or style the stored value underneath them. If no template is defined (or it evaluates empty), resolution falls through cleanly to `:comb`:
+  - **Cached vs. live:** `:eval` checks the in-memory `:memo` first (running the template's pre-`cache()` prefix to validate `ttl()`, `watch()`, and hash inputs), then falls back to the SQLite `:memo:persist`, and only evaluates `:live` on a miss.
+  - **Template lookup:** `:live` loads the template text from `:template`, which has its own `:put` → `:put:persist` → `:config` chain so you can override a configured template at runtime without editing TOML.
+- **`:comb` comes third** as the daemon's stored baseline: ephemeral `:put` overrides durable `:persist`, both override the live `:source`, and `:source:persist` provides a cold-start fallback after a daemon restart or eviction.
+- **`:put` sits above `:persist` in every writable stage** so temporary overrides are non-destructive — removing or expiring a put exposes the persisted value underneath again.
+
+*(Value facets `:final`, `:eval*`, and `:comb*` return values; code facets `:template*` return template source text.)*
+
+## Read-only inspection facets
+
+Three read-only suffix facets let you inspect cache metadata, execution timing, and persisted history without changing state.
+
+### Cache metadata (`:cache`) \{#what-the-daemon-knows\}
+
+`:cache` shows a value's age, which Source or memo produced it, and what keeps it fresh:
 
 ```shell-session
-$ comb get git:cache.branch
+$ comb get terraform:cache.workspace
 age_ms  26326
-source  source(head)
+source  source(state)
 watch
-└─ .git/HEAD
-…
+└─ .terraform/environment
 ```
 
-Here, `git.branch` was computed 26 seconds ago by git's `head` source and refreshes whenever `.git/HEAD` changes.
+### Timing and slow runs (`:stats`) \{#how-long-it-took-stats\}
 
-## Timing and slow runs (`:stats`) \{#how-long-it-took-stats\}
-
-`:stats` answers "how long did this take, and how often is it slow?". Like `:cache`, it is a read-only suffix with
-three entry points:
-
-- **`<p>:stats.<f>`** — stats for whichever layer answered the read.
-- **`<p>:comb:source:stats.<f>`** — stats for the Source that owns `<f>` at the matching directory root. Every field
-  produced by one Source shares the same stats, and a Source that has only ever failed still reports them.
-- **`<p>:eval:memo:stats.<f>`** — timing for client-side renders of a memoised template field.
+`:stats` reports timing percentiles and failure counts for a Source (`<p>:comb:source:stats.<f>`) or a cached memo (`<p>:eval:memo:stats.<f>`):
 
 ```shell-session
 $ comb get git:comb:source:stats.branch
 {"run_ms": 41, "max_ms": 6120, "p50_ms": 38, "p95_ms": 2210, "runs": 412, "slow": 3, "failed": 1, "window": 32, "slow_ms": 1000}
 ```
 
-- `run_ms` is the wall-clock duration of the last run in whole milliseconds (runs under 1 ms report `0`).
-- `max_ms`, `p50_ms`, and `p95_ms` summarize the most recent `window` runs (up to 32).
-- `runs`, `slow`, and `failed` are cumulative counts since the daemon started. A run counts as slow when it exceeds the
-  `slow_ms` threshold in effect when it finished. (Memos have no `failed` count because failed renders do not write a
-  memo.)
-- Layers without timed execution — such as a `put`, a `config` seed, a template without `cache()`, or a Source run
-  in-process by `comb get` — return empty.
+For a walkthrough on tracking down slow providers, see [Finding a slow Source](../about/debugging.md#finding-a-slow-source).
 
-When `history = true` is enabled under [`[daemon.stats]`](../reference/configuration-reference.md#daemonstats) (off by
-default), `<p>:comb:source:stats:history.<f>` returns per-run records (`{"at": …, "value": {"run_ms": 41, "slow": false, "failed": false}}`),
-newest first. For a walkthrough on diagnosing slow providers, see
-[Finding a slow Source](../about/debugging.md#finding-a-slow-source).
+### Past samples (`:history`) \{#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history\}
 
-## Persisted fallbacks and history (advanced) \{#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history\}
+When a Source or memo persists samples to SQLite (such as `battery.percent`), `:history` queries those records on demand without holding them in memory. It returns a newest-first JSON array of `{"at": <unix_ms>, "value": <v>}` entries, so subscripts work directly:
 
-For durability across daemon restarts and time-series queries, comb also exposes SQLite-backed facets on demand (warm
-reads never touch disk):
+```shell-session
+$ comb get battery:history.percent[0]
+{"at": 1766100000000, "value": 87}
+```
 
-- **`:comb:source:persist`** (shorthand `:source:persist`) sits at the bottom of `:comb`. It is queried from SQLite
-  only on a cold miss (after a daemon restart, decay eviction, or failed initial run) and returns the same value type
-  as `:source` (for example, `battery:source:persist.percent` → `87`).
-- **`:eval:memo:persist`** (shorthand `:memo:persist`) reads the latest persisted `:eval:memo` value from SQLite.
-  Running `comb rm <p>:eval:memo:persist.<f>` tombstones the persisted record in SQLite without evicting the live
-  in-memory `:eval:memo` entry.
-- **`:history`** is a read-only suffix pulled on demand from SQLite (never held in RAM). It works on `<p>:history` as
-  well as specific persisted layers (`:comb:source:history`, `:comb:persist:history`, `:eval:memo:history`,
-  `:final:put:persist:history`, `:template:put:persist:history`). It returns a newest-first JSON array of
-  `{"at": <unix_ms>, "value": <v>}` objects (default 50 entries), so subscripts like `battery:history.percent[0].value`
-  work directly. For windowed queries (`--since`, `--until`, `--limit`, `--store`), use `comb history` or `_.history()`.
+`:history` works on a whole namespace (`battery:history.percent`) or on a specific persisted layer (such as `:comb:source:history` or `:eval:memo:history`). For windowed queries (`--since`, `--until`, `--limit`), use `comb history` or `_.history()`.
 
-See the [Protocol Reference](../reference/protocol-reference.md) for the complete layer addressing and wire details.
+To read just the single latest persisted fallback directly, query `:source:persist` (for Sources) or `:memo:persist` (for memos).
+
+:::tip
+You can feed `:history` or `_.history()` into time-series helpers like `avg`, `delta`, `rate`, and `_.spark()` to build trends, rate-of-change indicators, and sparklines — that's how built-in fields like `battery.trend` and `battery.rate_per_hour` work. See the [Template library](../reference/template-library.md).
+:::
 
 ## Seeing every layer at once
 
-When debugging a key, two commands show the whole picture at once:
+When debugging why a key returned a specific value, two commands show the whole stack at once:
 
-- **`comb get -vv <key>`** prints the full provenance tree for one key — every layer that could answer, which one won,
-  and the exact canonical facet address you can pass to `comb get` or `comb rm`.
-- **`comb inspect [path]`** (shorthand for path-scoped `comb status --tree`) shows every warm provider and rendered
-  template visible at a directory, with all layers stacked in resolution order.
+- **`comb get -vv <key>`** prints the full provenance tree for one key — every layer that could answer, which one won, and the exact facet key you can pass to `comb get` or `comb rm` (while `-v` prints a compact summary and warnings).
+- **`comb inspect [path]`** shows every warm provider and template visible at a path, with all layers stacked in resolution order.
 
-**Next:** [Trusting project config](./trust.md)
+:::info[Protocol reference]
+For the complete facet grammar, sub-facet chaining rules, and wire protocol details, see the [Protocol Reference](../reference/protocol-reference.md).
+:::
+
+## Where next
+
+You've covered all of comb's core concepts: one tree of values resolved across paths (the cascade) and layers (the flow), caching, configuration, trust, custom providers, and facets.
+
+- [Built-in Providers](../providers/built-in-providers.md): every provider that ships out of the box.
+- [Custom Providers](../custom-providers/overview.md): recipes for building your own Sources and templates.
+- [Template library](../reference/template-library.md): every filter and helper function.
+- [Command reference](../reference/cli-commands.md): every CLI command and flag.

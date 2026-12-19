@@ -76,9 +76,9 @@ Async tokio daemon on a Unix socket, one task per connection.
   `[daemon.providers.<p>.sources.<s>]`.
 - Socket path: config override → `$BEACHCOMBER_SOCKET` → `/tmp/beachcomber-<uid>/sock` (SDKs skip the config step).
   `$TMPDIR` and `$XDG_RUNTIME_DIR` are not consulted.
-- SDKs in `sdks/` (c, go, lua, node, python, ruby), each self-contained with its own tests, binding the
-  `libbeachcomber` C ABI. Python, Ruby, C stdlib-only; Go vendors `purego`; Node takes `koffi` as an optional peer;
-  Node and PUC-Lua have subprocess fallbacks.
+- SDKs in `sdks/` (c, go, lua, node, php, python, ruby), each self-contained with its own tests, binding the
+  `libbeachcomber` C ABI. Python, Ruby, C, PHP stdlib-only; Go vendors `purego`; Node takes `koffi` as an optional peer;
+  Node, PHP and PUC-Lua have subprocess fallbacks.
 
 ## How comb behaves
 

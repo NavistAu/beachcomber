@@ -87,19 +87,34 @@ pub struct DecayTimer {
     pub step_deadline: Instant,
 }
 
+/// Default active window for watch-only Sources and no-TTL memos (`watch.ttl`).
+pub const DEFAULT_WATCH_TTL_SECS: u64 = DEFAULT_POLL_INTERVAL_SECS * DEFAULT_POLL_COUNT as u64;
+
 /// A schedule as the lifecycle runs it: the Source's own, with the decay
-/// depth resolved (its own, else its provider's `_` prototype at the
-/// instance's directory).
+/// depth and watch idle TTL resolved (its own, else its provider's `_`
+/// prototype at the instance's directory).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceLifecycleConfig {
     pub schedule: Schedule,
     /// Decay steps before eviction, at least 1.
     pub decay: u8,
+    /// Active idle window (in seconds) for watch-only Sources / no-TTL memos.
+    pub watch_ttl_secs: u64,
 }
 
 impl SourceLifecycleConfig {
     pub fn new(schedule: Schedule, decay: u8) -> Self {
-        Self { schedule, decay }
+        Self {
+            schedule,
+            decay,
+            watch_ttl_secs: DEFAULT_WATCH_TTL_SECS,
+        }
+    }
+
+    /// Override the active idle window for watch-only entries (`watch.ttl`).
+    pub fn with_watch_ttl(mut self, secs: u64) -> Self {
+        self.watch_ttl_secs = secs.max(1);
+        self
     }
 
     /// The lifecycle of a ttl of `secs` with no watch: Active for the ttl,
@@ -126,7 +141,7 @@ impl SourceLifecycleConfig {
             .ttl()
             .unwrap_or_else(|| match self.schedule.poll {
                 Some(p) => Duration::from_secs(p.interval_secs) * p.count,
-                None => Duration::from_secs(DEFAULT_POLL_INTERVAL_SECS) * DEFAULT_POLL_COUNT,
+                None => Duration::from_secs(self.watch_ttl_secs),
             })
     }
 

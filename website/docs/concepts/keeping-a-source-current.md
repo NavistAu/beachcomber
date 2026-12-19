@@ -1,24 +1,23 @@
 ---
-sidebar_position: 8
-title: Keeping a source current with watch(), poll() and ttl()
+sidebar_position: 9
+title: Keeping a Source current
 ---
 
-# Keeping a source current with `watch()`, `poll()` and `ttl()`
+# Keeping a Source current
 
-A source's `return` line decides when the daemon runs it again. It passes the source's `result` through one or more of
-`watch()`, `poll()` and `ttl()`.
+## How `return` controls refresh
 
-To see each one working, use a source whose answer changes every second, the time from `date`:
+A Source's `return` line tells the daemon when to run it again by piping `result` through one or more schedule decorators: `poll()`, `watch()`, and `ttl()`.
 
-```toml title="~/.config/beachcomber/config.toml"
+To see each decorator in action, define a custom `clock` provider whose Source runs `date +%T` via `_.exec()` (which executes a shell command and returns its stdout):
+
+```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
 [daemon.providers.clock.sources.by_default]
 data = "{{ _.exec('date +%T') | trim }}"
 result.by_default = "{{ data }}"
 ```
 
-Each example below is another source in this `clock` provider, the same as this one except for its `return` line
-(`_.exec(...)` runs a shell command and returns its output). The source and its value are named after what the example
-shows, so `clock.every_2s` is the one polled every 2 seconds.
+Each example below adds another Source to this custom `clock` provider with the same `data` line and a different `return` line, named after what it demonstrates (for example `clock.every_2s` polls every 2 seconds).
 
 ## With no `return` line
 
@@ -29,12 +28,11 @@ $ comb get clock.by_default       # 3 seconds later
 05:30:10
 ```
 
-The daemon ran it once and kept the answer. With no `return` line, a source runs again every 60 seconds while it's
-being read. That suits most things, but not a clock.
+With no `return` line, a Source inherits the default prototype from `defaults/00-comb.toml` and refreshes every 60 seconds while queried.
 
 ## On a timer: `poll()`
 
-`poll(every, count)` runs the source on a timer:
+Use `poll(interval, grace_runs)` when a value changes over time and should refresh on a timer:
 
 ```toml
 return = "{{ result | poll('2s', 3) }}"
@@ -43,27 +41,25 @@ return = "{{ result | poll('2s', 3) }}"
 ```shell-session
 $ comb get clock.every_2s
 05:30:13
-$ comb get clock.every_2s      # 3 seconds later
+$ comb get clock.every_2s         # 3 seconds later
 05:30:15
 ```
 
-The daemon ran it again on its own, every 2 seconds, with nobody waiting on it.
+The daemon re-ran the Source in the background every 2 seconds without making the query wait.
 
-The second number, `3`, is how many runs in a row can go unread before the daemon starts slowing down. After 3
-unread runs, the 2 seconds becomes 4, then 8, and so on, and after four slow-downs the value is dropped. A read at any
-point puts it back on its 2-second timer. `comb status` shows this:
+The second argument (`3`) is the unread grace window from [A value's life](./a-values-life.md): after 3 unread runs in a row, the 2-second timer decays to 4 seconds, then 8 seconds, and evicts after four decay steps. Any query resets it back to 2 seconds immediately. `comb status` shows the decay countdown:
 
 ```shell-session
 $ comb status --filter provider=clock
-  FIELD    VALUE     AGE   POLL  TTL
-  every_2s   05:30:30  0s×0    3s  3  4s×03 (12s)
+  FIELD     VALUE     AGE   POLL  TTL
+  every_2s  05:30:30  0s×0    3s  3  4s×03 (12s)
 ```
 
-`3  4s×03` reads: three slow-downs left, now running every 4 seconds.
+`3  4s×03` means 3 decay steps remain, currently polling every 4 seconds.
 
 ## When a file changes: `watch()`
 
-`watch(path)` runs the source when a file or directory changes, and not otherwise:
+Use `watch(path, ...)` when a value only changes when specific files change:
 
 ```toml
 return = "{{ result | watch('~/flag') }}"
@@ -77,16 +73,11 @@ $ comb get clock.on_touch
 05:30:18
 ```
 
-A relative path is relative to the source's `root`, so `watch('.git/HEAD')` watches the repository the source belongs
-to. That's how `git.branch` changes the moment you switch branch. `watch('~')` and `watch('/')` see only the entries
-directly in that directory, not everything below it.
+A relative path resolves against the Source's `root` — for example, `terraform` uses `watch('.terraform/environment')` so selecting a workspace refreshes the cached value immediately. Watching a directory such as `watch('~')` sees direct entries in that path rather than recursing through subdirectories.
 
-## Expire instead: `ttl()`
+## On-demand expiry: `ttl()`
 
-`ttl(time)` never runs the source on its own. The answer is live for that long, then stale for as long again: still
-held, with nothing run in the background. A read while it is stale gets the held answer at once and runs the source
-again, so the next read gets the new one. Every read restarts the live window, so the answer is evicted about twice
-`time` after the last read, and the read after that runs the source:
+When a Source is cheap to compute on demand and not worth polling in the background, use `ttl(duration)`. The daemon holds the cached value as live for `duration`, then stale for `duration` again with no background polling. Querying while stale starts a background refresh (waiting up to `budget` — 50 ms by default — before returning the held value), and after roughly twice `duration` with no queries, the entry is evicted:
 
 ```toml
 return = "{{ result | ttl('5s') }}"
@@ -95,65 +86,70 @@ return = "{{ result | ttl('5s') }}"
 ```shell-session
 $ comb get clock.for_5s
 05:30:18
-$ comb get clock.for_5s    # 2 seconds later
+$ comb get clock.for_5s           # 2 seconds later (live)
 05:30:18
-$ comb get clock.for_5s    # 12 seconds later
+$ comb get clock.for_5s           # 12 seconds later (evicted, re-run)
 05:30:30
 ```
 
-Use it for something cheap to work out on demand, but not worth running when nobody's looking.
+## Combining `watch()` and `poll()`
 
-## Together
+`watch()` and `poll()` combine on the same `return` line: `watch('config.json') | poll('10m', 6)` refreshes immediately on file change and polls every 10 minutes as a backstop. (`ttl()` replaces `poll()`, so you use one or the other.)
 
-`watch()` and `poll()` combine: `watch('config.json') | poll('10m', 6)` runs when the file changes, and every ten
-minutes in case a change was missed. `ttl()` replaces `poll()`, so it doesn't go with it.
+Shipped providers follow the same patterns:
 
-The shipped sources are written the same way:
-
-| source | `return` | why |
+| Built-in key | `return` schedule | Why |
 |---|---|---|
-| `git.branch` | `watch('.git/HEAD')` | it only changes when that file does |
-| `battery.percent` | `poll('30s', 4)` | there's no file to watch |
-| `git.lines_added` | `watch('.', '!.git') \| poll('30s', 4)` | any file in the repository (excluding `.git`), and a timer as a backstop |
+| `terraform.workspace` | `watch('.terraform/environment')` | Refreshes immediately when the workspace file changes |
+| `battery.percent` | `poll('30s', 4)` | Changes gradually over time |
+| `git.lines_added` | `watch('.', '!.git') \| poll('30s', 4)` | Watches working tree files (excluding `.git`) with a 30-second backstop |
 
-A leading `!` in `watch()` excludes a path, so `watch('.', '!.git')` watches the working tree without triggering on
-changes inside `.git`.
+A leading `!` in `watch()` excludes a path, so `watch('.', '!.git')` ignores internal git writes while watching project files.
 
-## When a run fails or is slow
+## Handling failures, slow runs, and nested roots
 
-You can add four more filters to the `return` line—three for handling failures and slow runs, and `nearest` for nested
-roots:
+Four additional decorators can be piped onto any `return` line in any order:
 
-| write | means | default |
+| Decorator | Effect | Default |
 |---|---|---|
-| `failback('1m', 3)` | after 3 failures in a row, wait a minute before trying again, doubling each time. The last good answer stays meanwhile | `failback('1s', 3)` |
-| `timeout('5s')` | a run longer than 5 seconds is stopped, and counts as a failure | 10 seconds |
-| `budget('100ms')` | a read that finds the answer out of date waits up to 100 ms for a new one, then answers with the old | 50 ms |
-| `nearest` | the nearest root answers alone: nothing falls up from roots above it. [Projects inside projects](./your-own-provider.md#projects-inside-projects-nearest) | off |
+| `timeout('5s')` | Stops a run after 5 seconds and counts it as a failure | `10s` |
+| `failback('1m', 3)` | After 3 consecutive failures, wait 1 minute before retrying, doubling each time (keeps the last good value) | `failback('1s', 3)` |
+| `budget('100ms')` | A query hitting a stale entry waits up to 100 ms for the refresh before returning the previous value | `50ms` |
+| `nearest` | Nearest root answers alone; nothing cascades from parent roots ([Projects inside projects](./your-own-provider.md#projects-inside-projects-nearest)) | off |
 
-All of these can go on one `return` line, together and with `watch()`, `poll()` or `ttl()`, in any order:
+You can combine them freely on one `return` line:
 
 ```toml
 return = '''{{ result
   | watch('~/flag')
   | poll('30s', 4)
-  | failback('1m', 3)
   | timeout('5s')
+  | failback('1m', 3)
   | budget('100ms') }}'''
 ```
 
-git's `status` source does the same: it watches the index, polls every minute, backs off after 3 failures, and lets a
-read wait 100 ms.
+### Stopping hung runs: `timeout()`
 
-Each is shown below.
+`timeout(duration)` cancels a run that takes too long and counts it as a failure:
 
-### When a run fails: `failback()`
+```toml
+[daemon.providers.clock.sources.slow]
+data = "{{ _.exec('sleep 3; date +%T') | trim }}"
+result.slow = "{{ data }}"
+return = "{{ result | poll('2s', 30) | timeout('1s') }}"
+```
 
-A run fails when its command exits with an error. comb keeps the last good answer and tries again on the next check.
-`failback(wait, count)` says what to do when it keeps failing: after `count` failures in a row, wait before trying
-again, doubling the wait each time.
+```shell-session
+$ comb status --filter provider=clock
+  FIELD  VALUE               AGE  POLL  TTL
+  slow   timed out after 1s    -    0s  ⚠ #05
+```
 
-This clock fails while a file called `~/broken` exists:
+### Backing off on errors: `failback()` \{#when-a-run-fails-failback\}
+
+When a Source fails — either because a command exits non-zero or because it hits `timeout()` — the daemon keeps the last good value and retries on the next tick. `failback(wait, count)` backs off exponentially after `count` consecutive failures:
+
+Unlike normal poll decay (which slows down an idle Source that nobody is querying), `failback()` slows down retries on an actively queried Source that keeps failing, so a broken command or unreachable API does not hammer the system.
 
 ```toml
 [daemon.providers.clock.sources.flaky]
@@ -166,41 +162,18 @@ return = "{{ result | poll('2s', 30) | failback('10s', 2) }}"
 $ comb get clock.flaky
 06:05:59
 $ touch ~/broken
-$ comb get clock.flaky       # 7 seconds later
+$ comb get clock.flaky            # 7 seconds later
 06:05:59
-$ comb status
+$ comb status --filter provider=clock
   FIELD  VALUE     AGE   POLL  TTL
   flaky  06:05:59  9s×0    5s  ⚠ #02
 ```
 
-The answer is still the last good one. `⚠ #02` says it has failed twice in a row, and `POLL` counts down to the next
-try, 10 seconds after the second failure.
+`⚠ #02` indicates two consecutive failures, while `POLL` counts down to the next retry 10 seconds after the second failure.
 
-### When a run hangs: `timeout()`
+### Controlling query wait time: `budget()`
 
-`timeout(time)` stops a run that takes too long, and counts it as a failure:
-
-```toml
-[daemon.providers.clock.sources.slow]
-data = "{{ _.exec('sleep 3; date +%T') | trim }}"
-result.slow = "{{ data }}"
-return = "{{ result | poll('2s', 30) | timeout('1s') }}"
-```
-
-```shell-session
-$ comb status
-  FIELD  VALUE               AGE  POLL  TTL
-  slow   timed out after 1s    -    0s  ⚠ #05
-```
-
-
-### How long a read waits: `budget()`
-
-When a read finds an answer that's out of date, it starts a new run and waits a moment for it. If the run finishes in
-time, the read gets the new answer. If not, it gets the old one, and the run carries on so the next read has the new
-one. `budget(time)` sets that wait.
-
-Two clocks that each take half a second, and expire after 4 seconds:
+When a query hits a stale entry, the daemon starts a refresh and waits up to `budget` for it to finish. If it finishes in time, the query gets the fresh value; otherwise it returns the previous value immediately while the refresh finishes in the background:
 
 ```toml
 [daemon.providers.clock.sources.hasty]
@@ -214,16 +187,19 @@ result.patient = "{{ data }}"
 return = "{{ result | ttl('4s') | budget('1s') }}"
 ```
 
-Read each, wait 5 seconds so the answer is out of date, and read again:
+Query both, wait 5 seconds so both expire, and query again:
 
 ```shell-session
-$ comb get clock.hasty       # at 06:08:15
+$ comb get clock.hasty            # at 06:08:15 (50 ms default budget)
 06:08:10
-$ comb get clock.patient     # at 06:08:21
+$ comb get clock.patient          # at 06:08:21 (1 s budget)
 06:08:21
 ```
 
-`hasty` waited 50 ms, didn't get the new answer in time, and gave the old one. `patient` waited up to a second, so it
-gave the new one, half a second later. A prompt wants a short budget: an answer straight away, even a few seconds old.
+Prompts want a short budget so they return immediately even if a value is a few seconds old.
 
-**Next:** [Caching a template with cache()](./cache.md)
+:::tip
+When overriding a single decorator on a shipped Source or prototype, pipe through `| super` (for example `return = "{{ result | poll('10s', 4) | super }}"`) to inherit the remaining decorators from the prototype's `return` line.
+:::
+
+**Next:** [Caching template products](./cache.md)

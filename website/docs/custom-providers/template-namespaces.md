@@ -91,7 +91,7 @@ crate.
 stops:
 
 ```sh
-comb put --global 'prompt:template.mode' '"{{ theme.mode | upper }}"'
+comb put --global 'prompt:template.mode' '{{ theme.mode | upper }}'
 comb get prompt.mode
 ```
 

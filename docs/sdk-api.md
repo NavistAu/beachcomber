@@ -8,7 +8,7 @@ form, and each SDK's own test suite checks its public surface against it, so an
 SDK that drifts fails its tests.
 
 Names are written here in snake_case. Python, Ruby and Lua spell them that way;
-Node spells them in camelCase (`set_context` is `setContext`, `timeout_ms` is
+Node and PHP spell them in camelCase (`set_context` is `setContext`, `timeout_ms` is
 `timeoutMs`), and Go in PascalCase (`SetContext`, `WithTimeoutMs`).
 
 ## Client
@@ -151,7 +151,7 @@ the ABI's, unchanged; the library's version is a field of its own,
 | `library_symbol` | SDK | The library found lacks a function this SDK calls. |
 | `unsupported` | SDK | A subprocess tier cannot do this operation. |
 
-| Kind | Python, Ruby, Node | Go | Lua |
+| Kind | Python, Ruby, Node, PHP | Go | Lua |
 |---|---|---|---|
 | any | `CombError`, the base of all of them | `*Error` | an `Error` |
 | `daemon_not_running` | `DaemonNotRunningError` | `ErrDaemonNotRunning` | `kind == "daemon_not_running"` |
@@ -203,3 +203,4 @@ and check the SDK's list of candidates against it.
 | Node | an options object | `const s = await client.session()` | `for await (const event of stream)` |
 | Go | `""` and `nil` are absent; a trailing optional is variadic (`Get`'s `Force` and `Wait("50ms")`, `NextEvent`'s timeout, `Introspect`'s duration) | `s, err := c.Session()` | `ev, err := w.NextEvent()` until `ev` is nil |
 | Lua | an options table | `local s = client:session()` | `while true do local ev = w:next_event() … end` |
+| PHP | named arguments | `$s = $client->session()` | `foreach ($stream as $event)` |
