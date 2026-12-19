@@ -1,5 +1,5 @@
-# github.com/ebitengine/purego v0.9.1
-## explicit; go 1.18
+# github.com/ebitengine/purego v0.11.3
+## explicit; go 1.25.0
 github.com/ebitengine/purego
 github.com/ebitengine/purego/internal/cgo
 github.com/ebitengine/purego/internal/fakecgo
