@@ -127,7 +127,7 @@ After the release workflow completes, verify packages are live:
 - **PyPI:** `pip index versions libbeachcomber` and `pip index versions beachcomber`
 - **RubyGems:** `gem search libbeachcomber`
 - **LuaRocks:** `luarocks search libbeachcomber`
-- **Packagist:** `composer show --all beachcomber/libbeachcomber`
+- **Packagist:** `composer show --all navistau/libbeachcomber`
 - **Homebrew:** `brew info NavistAu/tap/beachcomber`
 
 ## 7. Post-Release

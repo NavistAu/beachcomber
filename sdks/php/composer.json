@@ -1,5 +1,5 @@
 {
-    "name": "beachcomber/libbeachcomber",
+    "name": "navistau/libbeachcomber",
     "description": "PHP client SDK for the beachcomber (comb) shell-state daemon",
     "type": "library",
     "license": "MIT",

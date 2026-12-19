@@ -17,7 +17,7 @@ Follows the SDK API table in [`docs/sdk-api.md`](../../docs/sdk-api.md) in PSR-1
 ## Installation
 
 ```sh
-composer require beachcomber/libbeachcomber
+composer require navistau/libbeachcomber
 ```
 
 ## Quick Start
@@ -65,7 +65,7 @@ $stream->close();
 
 In PHP CLI, `ffi.enable=preload` (the PHP default) allows `FFI::cdef()` out of the box. Under PHP-FPM, you have three options:
 
-1. **OPcache preload (recommended for FPM):** Call `FFI::load(__DIR__ . '/vendor/beachcomber/libbeachcomber/resources/beachcomber-ffi.h');` in your `opcache.preload` script. The SDK automatically picks up `FFI::scope('beachcomber')`.
+1. **OPcache preload (recommended for FPM):** Call `FFI::load(__DIR__ . '/vendor/navistau/libbeachcomber/resources/beachcomber-ffi.h');` in your `opcache.preload` script. The SDK automatically picks up `FFI::scope('beachcomber')`.
 2. **Enable FFI globally:** Set `ffi.enable=true` in `php.ini`.
 3. **Subprocess fallback:** With no FFI configuration, the SDK automatically uses the `subprocess` transport (`$client->transport() === 'subprocess'`). Over `subprocess`, `hello()`, `introspect()`, and `connectTimeoutMs` throw `Beachcomber\Exception\UnsupportedError`; all other operations (`get`, `eval`, `put`, `io`, `refresh`, `status`, `watch`, `session`) work.
 

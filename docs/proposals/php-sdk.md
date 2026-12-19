@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-19  
 **Status:** Draft  
-**Package:** `beachcomber/libbeachcomber` (Packagist)  
+**Package:** `navistau/libbeachcomber` (Packagist)  
 **Namespace:** `Beachcomber\`  
 **PHP Version Floor:** `>=8.2` (CI tested on active branches `8.3`, `8.4`, `8.5`)  
 **Distribution:** Read-only mirror repo `NavistAu/beachcomber-php`, synced from `sdks/php` on release.
@@ -83,7 +83,7 @@ sdks/php/
 ```
 
 ### `composer.json`
-- `"name": "beachcomber/libbeachcomber"`
+- `"name": "navistau/libbeachcomber"`
 - `"license": "MIT"`
 - `"require": { "php": ">=8.2" }` (zero third-party runtime dependencies)
 - `"suggest": { "ext-ffi": "Enables direct native C-ABI transport (~0.3ms/call instead of comb subprocess fallback)" }`
@@ -334,7 +334,7 @@ Add a `test-php` job (parallel with `test-python`, `test-node`, `test-ruby`, `te
 
 ### 6.2 Mirror Repository & Packagist (`NavistAu/beachcomber-php`)
 - Create a dedicated, read-only public GitHub repo: `NavistAu/beachcomber-php` (issues/PRs disabled, README pointing to `NavistAu/beachcomber`).
-- Register `NavistAu/beachcomber-php` once on Packagist as `beachcomber/libbeachcomber` with the Packagist GitHub webhook enabled.
+- Register `NavistAu/beachcomber-php` once on Packagist as `navistau/libbeachcomber` with the Packagist GitHub webhook enabled.
 - Add a `publish-packagist` job to [`.github/workflows/release.yml`](../../.github/workflows/release.yml):
   - Runs after `gate` / tag creation.
   - Extracts `sdks/php` history via `git subtree split --prefix=sdks/php -b php-release` (or `splitsh-lite`).
