@@ -13,14 +13,13 @@ import usage from '!!raw-loader!@site/../examples/recipes/hacker-news/usage.sh';
  Allstate CEO: widespread tech outage was 'necessary' and done 'intentionally'
 ```
 
-The story is a link, so you can click it, and while a fetch is under way the line is a spinner:
-`⠋ fetching`. Your prompt reads with `--wait 0`, which means it answers with whatever is stored and never blocks, so
-the prompt never waits on Hacker News; it shows the spinner for as long as a fetch runs, on the first read and again
-every ten minutes, in place of the story.
+Displays the current top Hacker News story as a clickable terminal hyperlink, showing a spinner (`⠋ fetching`)
+whenever a background refresh is in progress. This recipe demonstrates chaining two HTTP Sources (`ids` and `item`) and
+reading with `--wait 0` plus `:cache.executing` so your prompt never blocks on network requests.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/hacker-news.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/hacker-news.toml">{config}</CodeBlock>
 
 ## Using it
 
@@ -28,19 +27,19 @@ every ten minutes, in place of the story.
 
 ## How it works
 
-- Hacker News takes two requests: `topstories.json` lists ids, then `item/<id>.json` has the story. Each is a Source of
-  the one provider `hn`: `ids` holds the first id, `item` reads it with `sources.ids().top`. A Source that calls
-  another reruns when the one it calls changes, so a new top story reaches `item` without a line of glue.
-- `url` falls back to the discussion page for a story that links nowhere, as an Ask HN does.
-- `hn:cache` is the [`:cache` facet](../concepts/facets.md), the daemon's notes on a value, and `executing` is true
-  while a run is under way. The template draws
-  [`_.spinner()`](../reference/template-library.md#time-and-durations) while that is so, or while there is no title yet,
-  and otherwise [`_.icon()`](../reference/template-library.md#text-and-terminal) and
-  [`_.hyperlink()`](../reference/template-library.md#text-and-terminal).
+- Fetching the top story requires two API requests: `topstories.json` returns the list of story IDs, and
+  `item/<id>.json` returns the story details. Both are Sources under the `hn` provider: `ids` stores the top ID, and
+  `item` reads it via `sources.ids().top`. Whenever `ids` changes, comb automatically reruns `item`.
+- For self-posts without an external URL (such as Ask HN), `url` falls back to the Hacker News discussion page.
+- `hn:cache` exposes the [`:cache` facet](../concepts/facets.md), where `executing` is `true` while a Source refresh is
+  running. The client template renders [`_.spinner()`](../reference/template-library.mdx#time-and-durations) while a
+  fetch is in progress or before the first title arrives, and otherwise formats the story with
+  [`_.icon()`](../reference/template-library.mdx#text-and-terminal) and
+  [`_.hyperlink()`](../reference/template-library.mdx#text-and-terminal).
 
 ## Shows
 
 - [A Source calling another Source](../concepts/your-own-provider.md)
-- [`--wait 0`](../reference/cli-commands.md) with `:cache.executing`, a read that never blocks and says when a run is under way
-- [`_.spinner()`](../reference/template-library.md#time-and-durations),
-  [`_.hyperlink()`, `_.icon()`](../reference/template-library.md#text-and-terminal)
+- [`--wait 0`](../reference/cli-commands.mdx) with `:cache.executing`, a read that never blocks and says when a run is under way
+- [`_.spinner()`](../reference/template-library.mdx#time-and-durations),
+  [`_.hyperlink()`, `_.icon()`](../reference/template-library.mdx#text-and-terminal)

@@ -6,9 +6,17 @@ Open work and the current release target. What shipped in prior releases is in `
 
 ---
 
-### Target: 0.13?.?
+### Target: 0.14.0
 
-*(Move items selected for the next release here and tick `[x]` as completed.)*
+- [x] **CI supply-chain hardening.** Rather than stripping core deps into a `comb-paranoid` build, harden the build
+      pipeline: enforce `--locked` across all Cargo invocations, pin GitHub Actions to full commit SHAs, add
+      `cargo-deny` (advisories, licenses, allowed sources), cache/vendor locked dependencies in CI, and configure
+      release-age cooldowns on automated dependency updates.
+- [x] Publish the LuaRocks rock under a `navistau` account (LuaRocks has no orgs) instead of `jhogendorn`; point the
+      website (`Hero.tsx`, Lua SDK docs), `release.yml`, and README links at `luarocks.org/modules/navistau/libbeachcomber`.
+- [x] **PHP SDK (`sdks/php`, `navistau/libbeachcomber`).** Pure-PHP tiered client (`ext-ffi` binding to `libbeachcomber` + `comb` subprocess fallback for stock PHP-FPM) following `docs/sdk-api.md` and published to Packagist via a read-only `NavistAu/beachcomber-php` mirror repo. Spec: `docs/proposals/php-sdk.md`.
+- [x] **Sub-millisecond reads for non-shell callers (tmux & Neovim plugins).** First-party TPM tmux plugin using long-lived `comb watch` subscribers (`@comb_*` user options, 0 ms redraws) and Neovim plugin entrypoint with LuaJIT FFI status module (`~30–100 µs`).
+- [x] **Generated reference docs & drift prevention (`cargo xtask gen-docs --check`).** Replaced manual claim-by-claim tracking with `doc-export` + 42 generated MDX partials, 22 live-included `examples/integrations/` configs, static `/scripts/polyfill.sh`, and automated TOML/Jinja doc example tests.
 
 ---
 
@@ -28,23 +36,6 @@ Open work and the current release target. What shipped in prior releases is in `
       invalidation, or external fetches themselves.
 
 ---
-
-### High Priority
-
-- [ ] **Every documented claim has a test.** The docs-against-code walk is done (about thirty statements corrected in
-      `0.11.0`; see `CHANGELOG.md` 0.11.0 → Docs). What it did not do: for each claim in `website/docs/reference/` and
-      `website/docs/internals/`, name the test that asserts it, and add one where none does. Goal: the next 0.6.1-class
-      docs-said-X / code-did-Y bug fails a test before a user finds it.
-- [ ] **Sub-millisecond reads for non-shell callers.** Shell reads now use the shared per-user resolver (`comb init`,
-      shipped in `0.11.0`). Follow-up: fast-path integrations for tmux, starship, and editors:
-  - [ ] **tmux (0 ms on redraw):** Replace `#(comb ...)` polling with a long-lived `comb watch` subscriber pushing
-        updates into tmux user options (`tmux set -gq @comb_...`) so `status-left`/`status-right` reads `#{@comb_...}`
-        with zero forks.
-  - [ ] **Editors (Neovim, etc., ~30–100 µs):** Direct in-process Unix socket reads (e.g. `vim.uv.new_pipe()` in Neovim
-        or `libbeachcomber-ffi` / `sdks/lua`) instead of spawning `comb`.
-  - [ ] **Starship (0 ms or <1 ms):** Either zero-fork `precmd` export (`comb init` populating `COMB_*` env vars in
-        ~0.2 ms for Starship's `env_var` module), or a minimal C shim against the resolver socket to cut binary startup
-        below 1 ms when a fork is unavoidable.
 
 ### General
 
@@ -68,9 +59,4 @@ Open work and the current release target. What shipped in prior releases is in `
 
 ### Project Quality
 
-- [ ] **CI supply-chain hardening.** Rather than stripping core deps into a `comb-paranoid` build, harden the build
-      pipeline: enforce `--locked` across all Cargo invocations, pin GitHub Actions to full commit SHAs, add
-      `cargo-deny` (advisories, licenses, allowed sources), cache/vendor locked dependencies in CI, and configure
-      release-age cooldowns on automated dependency updates.
-- [ ] Publish the LuaRocks rock under a `navist` account (LuaRocks has no orgs) instead of `jhogendorn`; then point the
-      website (`Hero.tsx`) and README links at `luarocks.org/modules/navist/libbeachcomber`.
+- [ ] **Docker smoke-test containers for all SDKs.** Lightweight per-SDK containers (Python, Node, Go, Ruby, Lua, C, PHP — including `php-fpm` with `ffi.enable=preload` vs. stock subprocess fallback) to verify install-from-package and runtime library discovery in clean environments.

@@ -13,7 +13,7 @@ import usage from '!!raw-loader!@site/../examples/recipes/thermostat-wars/usage.
 18° ▅█▁ -3° today, 3 moves, last by Dana
 ```
 
-One dial, two people, a sparkline of the argument. The daemon polls Home Assistant's climate entity once a minute and keeps every setpoint it sees, so the day's history is a query away. A second Source reads the logbook and names whoever touched it last. `comb watch` turns the same value into a push alert: it prints a line the moment the setpoint changes.
+This recipe tracks changes to a Home Assistant climate entity's temperature setpoint, displaying a 24-hour sparkline, net change, move count, and the last user who adjusted it. It demonstrates persisting third-party API values to the `history` store with `persist('history')`, querying series deltas with `_.history()`, and streaming change notifications with `comb watch`.
 
 ## The config
 
@@ -25,15 +25,15 @@ One dial, two people, a sparkline of the argument. The daemon polls Home Assista
 
 ## How it works
 
-- the `state` Source reads the entity with the token from [`_.secret()`](../reference/configuration-reference.md#daemonsecrets), and `| persist('history', max_rows=500, max_age='2d')` on `result.setpoint` writes each new value to the `history` store. A value that did not change is not written again.
-- The `log` Source reads the logbook and picks the last entry's user id. The logbook names users by id; the small map in the config turns it into a name.
-- The client template asks [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) for the last 24 hours. History is newest first, so `values | reverse | list` puts it in time order for [`_.spark()`](../reference/template-library.md#text-and-terminal), and `delta` is the newest minus the oldest.
-- `comb watch thermostat.setpoint` ([`cli-commands`](../reference/cli-commands.md)) prints the current value first, then a line for each change of the resolved value (the alert in `usage.sh` skips that first line). The test moves the setpoint 21, 24, 18 by swapping Home Assistant's answers, and collects those three lines.
-- The token is `COMB_SECRET_THERMOSTAT_HA_TOKEN` in the secrets file. The fixtures are hand-written; what your own Home Assistant records in its logbook for a setpoint change is unverified.
+- The `state` Source polls the climate entity using an API token from [`_.secret()`](../reference/configuration-reference.mdx#daemonsecrets). Piping `result.setpoint` through `persist('history', max_rows=500, max_age='2d')` records each changed setpoint to the `history` store while skipping unchanged values.
+- The `log` Source queries Home Assistant's logbook API to get the user ID from the most recent entry and maps it to a display name using a lookup table in the config.
+- The client template queries the last 24 hours with [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters). Because history returns newest first, `values | reverse | list` puts samples in chronological order for [`_.spark()`](../reference/template-library.mdx#text-and-terminal), and `delta` computes the difference between the newest and oldest readings.
+- `comb watch thermostat.setpoint` ([`cli-commands`](../reference/cli-commands.mdx)) prints the current value immediately and then emits a line each time the resolved value changes (the notifier in `usage.sh` skips the initial line). The automated test simulates setpoint moves of 21, 24, and 18 and verifies the emitted lines.
+- Store your Home Assistant token as `COMB_SECRET_THERMOSTAT_HA_TOKEN` in the secrets file. Note that the test fixtures are hand-written; your Home Assistant instance's exact logbook payload for setpoint changes may vary.
 
 ## Shows
 
-- [`persist('history')`](../reference/template-library.md#caching-a-template) on third-party data
-- [`delta`](../reference/template-library.md#historical-queries-and-series-filters) and [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters)
-- [`_.spark()`](../reference/template-library.md#text-and-terminal)
-- `comb watch` as a push alert ([`cli-commands`](../reference/cli-commands.md))
+- [`persist('history')`](../reference/template-library.mdx#caching-a-template) on third-party data
+- [`delta`](../reference/template-library.mdx#historical-queries-and-series-filters) and [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters)
+- [`_.spark()`](../reference/template-library.mdx#text-and-terminal)
+- `comb watch` as a push alert ([`cli-commands`](../reference/cli-commands.mdx))

@@ -9,17 +9,18 @@ If you maintain a shell framework, prompt theme, status bar config, or terminal 
 
 ## The polyfill approach (recommended)
 
-`scripts/polyfill.sh` defines a `comb()` shell function that stands in for the real binary. If `comb` is already installed, it does nothing — the real binary takes precedence. If `comb` is not installed, the function handles `comb g <key>` calls by falling back to native tools for known keys.
+`scripts/polyfill.sh` defines a `comb()` shell function that stands in for the real binary. If `comb` is installed, the script is a no-op and the real binary takes precedence. If `comb` is missing, the function handles `comb g <key>` by falling back to native commands (`git`, `hostname`, `uptime`, etc.).
 
-Your integration code calls `comb g git.branch .` everywhere. Users who have beachcomber installed get cached, microsecond-latency results. Users who do not get the native fallback transparently. Neither group needs to change your integration code.
-
-Tell your users to source the polyfill once in their shell rc:
+Vendor `polyfill.sh` inside your plugin, theme, or framework and source it from your own init script (do not ask your users to install it themselves):
 
 ```sh
-source <(curl -fsSL https://beachcomber.sh/scripts/polyfill.sh)
+# Inside your theme or plugin init:
+source "${YOUR_PLUGIN_DIR}/vendor/beachcomber-polyfill.sh"
 ```
 
-See the [Polyfill](./polyfill.md) page for the full list of covered keys and fallback implementations.
+Your integration code can then call `comb g git.branch .` everywhere. Users with beachcomber installed get cached reads automatically; everyone else gets the native fallback with zero setup.
+
+See the [Polyfill](./polyfill.mdx) page for the full list of covered keys and fallback implementations.
 
 ## Detection without dependency
 
@@ -32,18 +33,18 @@ command -v comb >/dev/null 2>&1
 The typical pattern for optional usage:
 
 ```sh
-comb g git.branch . 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null
+comb g -S git.branch . 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null
 ```
 
 Exit codes are stable and documented:
 
 | Code | Meaning |
 |------|---------|
-| 0 | Success — value printed to stdout |
-| 1 | Cache miss or key not found |
-| 2 | Error (daemon not running, socket problem) |
+| 0 | Success — value printed to stdout (or empty on a miss without `-S`/`--strict`) |
+| 1 | Miss or key not found when `-S` (`--strict`) is passed |
+| 2 | Error (daemon not running, socket problem, bad arguments) |
 
-Use exit code 1 to distinguish "no value" from "comb not working" when you need to differentiate those cases.
+Pass `-S` (`--strict`) when you need exit code `1` to distinguish "no value" from "comb not working", or to trigger a `||` fallback on a miss.
 
 ## What to tell your users
 
@@ -79,10 +80,10 @@ The CLI is the stable interface. Treat these as guaranteed:
 
 - `comb g <key> [path]` — get a value as plain text, one line, no trailing newline
 - `comb g.j <key> [path]` — get a value as JSON
-- Exit codes 0 / 1 / 2 as described above
+- Exit codes: `0` on hit (and on miss by default), `1` on miss with `-S`/`--strict`, `2` on error
 - Key format: `provider.field` (e.g., `git.branch`, `battery.percent`)
 
-The Unix socket protocol and JSON wire format are stable for SDK authors. See the [Ecosystem Overview](/docs/ecosystem/overview) for available SDKs if you need deeper integration (watch subscriptions, bulk gets, or access from non-shell languages).
+The Unix socket protocol and JSON wire format are stable for SDK authors. See the [Ecosystem Overview](../ecosystem/overview.md) for available SDKs if you need deeper integration (watch subscriptions, bulk gets, or access from non-shell languages).
 
 ## Examples of integrations
 
@@ -94,7 +95,7 @@ command = "comb g git.branch ."
 when = "command -v comb"
 ```
 
-The built-in git module can be disabled when beachcomber is present to avoid double work. See the [Starship integration](/docs/integrations/starship) page for a complete setup.
+The built-in git module can be disabled when beachcomber is present to avoid double work. See the [Starship integration](../integrations/starship.mdx) page for a complete setup.
 
 **tmux** — format strings in `tmux.conf`:
 
@@ -102,14 +103,14 @@ The built-in git module can be disabled when beachcomber is present to avoid dou
 set -g status-right "#(comb g battery.percent)%"
 ```
 
-tmux runs the command on each status refresh. With beachcomber, every refresh is a cache read. See the [tmux integration](/docs/integrations/tmux) page for a full status bar example.
+tmux runs the command on each status refresh. With beachcomber, every refresh is a cache read. See the [tmux integration](../integrations/tmux.mdx) page for a full status bar example.
 
 **oh-my-zsh** — theme functions calling comb directly:
 
 ```sh
 function _ohmyzsh_git_branch() {
-  comb g git.branch . 2>/dev/null || git_current_branch
+  comb g -S git.branch . 2>/dev/null || git_current_branch
 }
 ```
 
-Drop this into a custom theme or plugin. The fallback keeps it working for users without beachcomber. See the [oh-my-zsh integration](/docs/integrations/oh-my-zsh) page for a complete theme example.
+Drop this into a custom theme or plugin. The fallback keeps it working for users without beachcomber. See the [oh-my-zsh integration](../integrations/oh-my-zsh.mdx) page for a complete theme example.

@@ -1,5 +1,5 @@
 ---
-sidebar_position: 7
+sidebar_position: 8
 ---
 
 # Ruby SDK
@@ -82,39 +82,38 @@ Opens a fresh socket connection for each call. Simple and stateless.
 
 | Method | Description |
 |--------|-------------|
-| `get(key, cwd: nil, env: nil, force: false, wait: nil)` | The value `comb get` prints for this key, cwd and env; `nil` on a miss. `wait:` is how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration (`'0'`, `'50ms'`, `'2s'`) or `'forever'`, anything else a `ParseError`. |
-| `eval(template, cwd: nil, env: nil)` | Render a template stored nowhere — the same value `comb eval` prints. |
-| `watch(key, cwd: nil, env: nil)` | Subscribe to a key's value — what `get` answers for it — and receive it again whenever it changes. Returns a `WatchStream` (Enumerable). |
-| `put(key, data, ttl: nil, path: nil, persist: false)` | Write a value into the cache; `nil` removes the node. `persist`: keep the put across a daemon restart, best effort. Returns `nil`. |
-| `refresh(key, path: nil)` | Force recomputation. Returns `nil`. |
-| `status` | Daemon cache status as typed rows. Returns `Array<CacheRow>`. |
-| `hello` | Handshake. Returns a `HelloInfo`. |
-| `introspect(subject, duration_secs: nil)` | Inspect a daemon subsystem. Returns an `IntrospectResponse`. |
-| `io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)` | `comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a Hash or JSON text. Returns what `get` returns. |
-| `session { \|s\| }` | Open a persistent connection (see below). |
-| `close` | Free the client's handle. Idempotent; an operation on a closed client raises `IOError`. |
+| `get(key, cwd: nil, env: nil, force: false, wait: nil)` | Resolve `key` for `cwd` and `env`, returning the bare value or `nil` on a miss. |
+| `eval(template, cwd: nil, env: nil)` | Render an ad-hoc template string in-process, returning the value `comb eval` prints. |
+| `watch(key, cwd: nil, env: nil)` | Subscribe to a key's resolved value and receive updates whenever it changes. Returns a `WatchStream` (`Enumerable`). |
+| `put(key, data, ttl: nil, path: nil, persist: false)` | Write static data into the cache (`nil` removes the node). Returns `nil`. |
+| `refresh(key, path: nil)` | Force the daemon to recompute a provider. Returns `nil`. |
+| `status` | Return daemon cache status as an `Array<CacheRow>`. |
+| `hello` | Perform a handshake and return a `HelloInfo`. |
+| `introspect(subject, duration_secs: nil)` | Inspect a daemon subsystem and return an `IntrospectResponse`. |
+| `io(put_key, get_key, input, cwd: nil, env: nil, force: false, wait: nil, ttl: nil, persist: false)` | Write `input` to `put_key` and read `get_key` on the same connection (`comb io`). |
+| `session { \|s\| }` | Open a persistent connection for multiple calls (see below). |
+| `close` | Free the client's handle. Idempotent; calls on a closed client raise `IoError`. |
 
-`get` returns the bare value. The daemon holds the templates
-(`<provider>:template`, seeded from configuration or `put`) and the client
-renders them: a plain field is its cached value, a templated one is
-rendered, and a bare provider name is the whole merged namespace.
-`cwd: nil` is the global entry, for `get`, `eval` and `watch` alike. The
-unrendered halves are facets, read like any key: `p:template.x` is the
-template as stored, `p:put.x` and `p:source.x` those layers' values.
+#### `get` and `eval` details
 
-`template` (and each stored template) accepts a single `{{ expr }}` tag, or
-literal text/several tags — the former keeps the expression's natural type, as
-does one after statements (`{% set x = 1 %}{{ x }}` is 1), the latter is always
-a string (a source with no tags at all is its literal text).
+The daemon stores templates under `<provider>:template` (seeded from configuration or `put`) and the client renders them in-process. A plain field returns its cached value, a templated field returns its rendered value, and a bare provider name returns the full merged namespace.
 
-`_.exec()` inside a template runs only on a client created with
-`Beachcomber::Client.new(exec: true)`; it is off by default, and a
-template that calls it then fails with `exec() is disabled in this
-context`.
+- **`cwd:`** — directory addressed by the read for `get`, `eval`, and `watch`. Passing `nil` targets the global entry.
+- **`env:`** — environment map used for `env.*` references. Passing `nil` uses the calling process's environment.
+- **`force:`** — set to `true` to re-execute every Source (a command or probe that populates cached provider fields) required by the read before returning.
+- **`wait:`** — how long to wait for a required Source run before answering with stored data (equivalent to `comb get --wait`). Accepts a duration string such as `'0'`, `'50ms'`, or `'2s'`, or `'forever'`. Any other value raises `ParseError`.
+- **Facets** — unrendered layers of a provider's namespace are read like any other key: `p:template.x` returns the stored template, while `p:put.x` and `p:source.x` return those layers' values.
+- **Template syntax** — `template` (and stored templates) accepts either a single `{{ expr }}` tag (preserving the expression's natural type, including after statements such as `{% set x = 1 %}{{ x }}` which evaluates to `1`) or literal text and multiple tags (always returning a string; a template with no tags returns its literal text).
+- **`_.exec()`** — calling `_.exec()` inside a template is disabled by default and requires `Beachcomber::Client.new(exec: true)`. Without it, rendering fails with `exec() is disabled in this context`.
+
+#### `put` and `io` details
+
+- **`put`:** Passing `nil` for `data` removes the node. Setting `persist: true` keeps the entry across a daemon restart on a best-effort basis.
+- **`io`:** Writes `input` (a `Hash` or JSON string) to `put_key`, then reads `get_key` on the same connection with the input bound as `input` in templates. Any `{field}` placeholder in either key is substituted from top-level string or number fields of `input`. A missing placeholder field raises `ParseError` without storing anything, while non-object input skips the put step and proceeds directly to the read. `cwd:` applies to both the put and the read, and the return value has the same shape as `get`.
 
 ### `Beachcomber::Session`
 
-Persistent connection. Use when making multiple queries per invocation to avoid per-call socket overhead.
+Persistent connection. Use a session when making multiple queries per invocation to avoid per-call socket overhead.
 
 ```ruby
 client.session do |s|
@@ -128,35 +127,32 @@ end
 
 | Method | Description |
 |--------|-------------|
-| `set_context(path)` | Set this session's directory: a `get` with no `cwd`, and a `put` or `refresh` with no `path`, address it. |
-| `get(key, cwd: nil, env: nil, force: false, wait: nil)` | `Client#get` on this connection; `cwd: nil` is the session's directory, else the global entry. |
-| `put(key, data, ttl: nil, path: nil, persist: false)` | `Client#put` on this connection; `path: nil` is the session's directory. |
-| `io(put_key, get_key, input, cwd: nil, ...)` | `Client#io` on this connection; `cwd: nil` is the session's directory. |
-| `refresh(key, path: nil)` | `Client#refresh` on this connection; `path: nil` is the session's directory. |
-| `close` | Close the connection (called automatically by `Client#session`). |
+| `set_context(path)` | Set the session's default directory for subsequent `get`, `put`, `io`, and `refresh` calls. |
+| `get(key, cwd: nil, env: nil, force: false, wait: nil)` | Same as `Client#get` on this connection; `cwd: nil` uses the session's directory, or the global entry if unset. |
+| `put(key, data, ttl: nil, path: nil, persist: false)` | Same as `Client#put` on this connection; `path: nil` uses the session's directory. |
+| `io(put_key, get_key, input, cwd: nil, ...)` | Same as `Client#io` on this connection; `cwd: nil` uses the session's directory. |
+| `refresh(key, path: nil)` | Same as `Client#refresh` on this connection; `path: nil` uses the session's directory. |
+| `close` | Close the connection (called automatically when a `Client#session` block exits). |
 
-`status`, `hello` and `introspect` address no directory and need no
-connection of their own, so they are the client's alone.
+`status`, `hello`, and `introspect` do not address a directory and do not need a persistent connection, so they are available only on `Beachcomber::Client`.
 
 ### `Beachcomber::WatchStream`
 
 | Method | Description |
 |--------|-------------|
-| `next_event(timeout_ms = nil)` | The next `WatchEvent`, waiting indefinitely when `timeout_ms` is nil (0 polls once). `nil` once the stream has ended; a wait that runs out raises `Beachcomber::TimeoutError`, and the stream stays open. |
-| `cancel` | End the stream; safe from another thread while one waits in `next_event`. |
+| `next_event(timeout_ms = nil)` | Wait for the next `WatchEvent`, or return `nil` once the stream has ended. |
+| `cancel` | End the stream. Safe to call from another thread while `next_event` is waiting. |
 | `close` | Cancel and free the stream. Idempotent. |
-| `each { \|event\| }` | Yield each event until the stream ends. |
+| `each { \|event\| }` | Yield each `WatchEvent` until the stream ends. |
 
-An event's `data` is the value `get` answers at that moment; a `nil` `data`
-is a miss, not the end of the stream.
+Watch stream behavior:
+
+- **`timeout_ms`:** Passing `nil` waits indefinitely, and `0` polls once without blocking. If the timeout expires without an event, `next_event` raises `Beachcomber::TimeoutError` and leaves the stream open.
+- **Event data:** Each event's `data` is the resolved value that `get` would return at that moment. A `nil` value in `event.data` represents a cache miss, not the end of the stream.
 
 ### Typed shapes
 
-`CacheRow`, `HelloInfo`, `DaemonHealth` (with `ReaperStatus` and `Verdict`),
-`IntrospectResponse` and `WatchEvent` are Structs with exactly the fields
-`libbeachcomber::protocol` defines; a field the library leaves out is `nil`.
-A row's `kind` and `failure`, and an introspect subject other than `daemon`,
-are the JSON the library hands on.
+`CacheRow`, `HelloInfo`, `DaemonHealth` (with `ReaperStatus` and `Verdict`), `IntrospectResponse`, and `WatchEvent` are Ruby `Struct` classes with the exact fields defined by `libbeachcomber::protocol`. Any field omitted by the library is `nil`. A row's `kind` and `failure` fields, as well as the payload for any `introspect` subject other than `daemon`, are returned as parsed JSON values.
 
 ### Key format
 
@@ -165,10 +161,11 @@ are the JSON the library hands on.
 
 ## Errors
 
-Every error is a `Beachcomber::CombError < StandardError`, one subclass per
-kind, with `kind` (the slug), `message` (the library's message, unchanged)
-and `library_version` (the loaded library's version, `nil` when none was
-loaded).
+Every error is a subclass of `Beachcomber::CombError` (which inherits from `StandardError`), with one subclass per error kind. Each error exposes three attributes:
+
+- `kind` — the error kind slug.
+- `message` — the unchanged message from the native library.
+- `library_version` — the loaded library's version string, or `nil` if no library was loaded.
 
 | Class | `kind` | When raised |
 |-------|--------|-------------|
@@ -177,7 +174,7 @@ loaded).
 | `IoError` | `io_error` | A read or write on the socket failed. |
 | `ParseError` | `parse_error` | A request, a response or a template could not be read. |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render. |
-| `TimeoutError` | `timeout` | A read or write ran out `timeout_ms`, or `next_event` ran out its `timeout_ms`. |
+| `TimeoutError` | `timeout` | A read or write exceeded `timeout_ms`, or `next_event` exceeded its `timeout_ms`. |
 | `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library. |
 | `BusyError` | `busy` | A session or watch is in use by another caller. |
 | `PanicError` | `panic` | The library panicked; the panic was caught at the boundary. |

@@ -301,8 +301,9 @@ async fn put_inner(
     );
     let is_template_macro = is_template_facet && node.starts_with("_.macro.");
 
-    // The one `:cache` key a put may write is a decay prototype. The
-    // rest is derived at a read or stored by the daemon.
+    // The `:cache` keys a put may write are the prototype settings
+    // (`_.decay`, `_.watch.ttl`, `_.memo.lru`). The rest is derived at a
+    // read or stored by the daemon.
     if facet == Some(Facet::Cache) {
         let derived = ["age_ms", "source", "executing"]
             .iter()
@@ -310,18 +311,41 @@ async fn put_inner(
         if derived {
             return Response::error(format!("{key} is derived and cannot be written"));
         }
-        if node != "_.decay" {
-            return Response::error(format!("{key} is written by the daemon"));
-        }
-        if !data.is_null()
-            && !data
-                .as_i64()
-                .is_some_and(|n| (1..=crate::scheduler::lifecycle::MAX_DECAY).contains(&n))
-        {
-            return Response::error(crate::scheduler::lifecycle::decay_error(
-                key,
-                &data.to_string(),
-            ));
+        match node {
+            "_.decay" => {
+                if !data.is_null()
+                    && !data
+                        .as_i64()
+                        .is_some_and(|n| (1..=crate::scheduler::lifecycle::MAX_DECAY).contains(&n))
+                {
+                    return Response::error(crate::scheduler::lifecycle::decay_error(
+                        key,
+                        &data.to_string(),
+                    ));
+                }
+            }
+            "_.watch.ttl" => {
+                if !data.is_null() && data.as_i64().is_none_or(|n| n < 1) {
+                    return Response::error(format!(
+                        "{key} must be a positive integer of seconds (got {data})"
+                    ));
+                }
+            }
+            "_.memo.lru" => {
+                if !data.is_null()
+                    && !data
+                        .as_i64()
+                        .is_some_and(|n| (0..=crate::cache::MAX_MEMO_LRU as i64).contains(&n))
+                {
+                    return Response::error(format!(
+                        "{key} must be an integer from 0 to {} (got {data})",
+                        crate::cache::MAX_MEMO_LRU
+                    ));
+                }
+            }
+            _ => {
+                return Response::error(format!("{key} is written by the daemon"));
+            }
         }
     }
 

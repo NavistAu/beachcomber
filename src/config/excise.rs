@@ -121,7 +121,7 @@ impl Unit {
                 "daemon",
                 "providers",
                 p,
-                line @ ("template" | "result" | "return"),
+                line @ ("template" | "data" | "result" | "return"),
             ] => {
                 format!("the {line} line of provider {p}")
             }
@@ -232,17 +232,24 @@ fn named_path(message: &str) -> Option<Vec<String>> {
         path.push(name.to_string());
         return Some(path);
     }
-    // `git:cache._.decay must be …` (`*:cache` for the prototype `_`).
-    if let Some((provider, rest)) = message.split_once(":cache._.decay ")
-        && !provider.contains(' ')
-        && rest.starts_with("must")
-    {
-        let provider = if provider == "*" { "_" } else { provider };
-        return Some(
-            ["daemon", "providers", provider, "cache", "_", "decay"]
+    // `git:cache._.decay must be …`, `git:cache._.watch.ttl must be …`,
+    // `git:cache._.memo.lru must be …` (`*:cache` for the prototype `_`).
+    for (suffix, tail) in [
+        (":cache._.decay ", &["decay"][..]),
+        (":cache._.watch.ttl ", &["watch", "ttl"][..]),
+        (":cache._.memo.lru ", &["memo", "lru"][..]),
+    ] {
+        if let Some((provider, rest)) = message.split_once(suffix)
+            && !provider.contains(' ')
+            && rest.starts_with("must")
+        {
+            let provider = if provider == "*" { "_" } else { provider };
+            let mut path = ["daemon", "providers", provider, "cache", "_"]
                 .map(str::to_string)
-                .to_vec(),
-        );
+                .to_vec();
+            path.extend(tail.iter().map(|s| (*s).to_string()));
+            return Some(path);
+        }
     }
     let (t, tail) = message.strip_prefix('[')?.split_once(']')?;
     let mut path = table(t);

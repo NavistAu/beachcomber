@@ -1,6 +1,6 @@
 ---
 sidebar_position: 4
-title: From a command
+title: Cache command output
 ---
 
 # A provider from a command or script
@@ -101,7 +101,7 @@ comb get greeting.text
 ```
 
 ```
-hello  world lang=en
+hello=world lang=en
 ```
 
 ## Running the command
@@ -110,8 +110,8 @@ hello  world lang=en
 - A **list** is the argument vector with no shell: `_.exec(['echo', 'hello=world'])`. Each element is one argument and
   nothing in it is expanded.
 - The command's environment is the daemon's, including the [env file](./from-an-http-api.md#keep-secrets-in-the-env-file).
-  Write a variable into the line (`_.exec('tool --region ' ~ env.REGION)`) rather than as `$REGION` in the string, so the
-  value the command gets is visible in the line.
+  Interpolate variables in the template (`_.exec('tool --region ' ~ env.REGION)`) rather than passing `$REGION` to the
+  shell, so the resolved value is explicit in the template and works with list-form commands too.
 - `timeout=` cuts the command off (default `'10s'`): `_.exec('slow-tool', timeout='30s')`.
 - A Source with a `root` runs its command in that directory (below).
 
@@ -129,7 +129,7 @@ takes the shipped default, `poll('60s', 12) | failback('1s', 3)`.
 
 A relative `watch` path is relative to the Source's `root`; one starting with `/`, `~` or `$` is absolute. `'.'` watches
 the whole root, and `'!.git'` after it leaves a directory out. Every decorator and its arguments are in the
-[reference](../reference/configuration-reference.md#return-decorators).
+[reference](../reference/configuration-reference.mdx#return-decorators).
 
 Polling only lasts while something reads the value. After `poll`'s count of runs (12 by default) with no reader, the
 Source backs off and is eventually evicted; the next read runs it again.
@@ -180,7 +180,7 @@ a row, retries are spaced from `interval`, doubling. A command that succeeds has
 
 A line that fails with `_.log.fatal(msg)` instead stops the Source: nothing runs it again until a file it read changes, the
 configuration reloads, or `comb refresh` / `comb get --force` asks. See
-[the template library](../reference/template-library.md).
+[the template library](../reference/template-library.mdx).
 
 ## Keep it fast
 

@@ -13,11 +13,14 @@ import usage from '!!raw-loader!@site/../examples/recipes/iss-pass/usage.sh';
 🛰  look NW in 3h12m, up to 58.7°
 ```
 
-A status line that tells you when to go outside and look up. n2yo's `visualpasses` answers with the next passes of the station over a fixed spot (here Greenwich); the daemon asks once an hour, and the countdown is worked out each time you read it. The idea underneath: the API key is not in the config, and a wrong key stops the Source instead of hammering the service.
+Displays the direction, countdown, and peak elevation of the next visible International Space Station pass over a
+configured location (Greenwich by default) using n2yo's `visualpasses` API. This recipe demonstrates loading an API key
+from `[daemon.secrets]`, rendering a live countdown from a cached timestamp with `ago`, and halting retries on
+API-level errors with `_.log.fatal()`.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/iss.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/iss.toml">{config}</CodeBlock>
 
 ## Using it
 
@@ -25,16 +28,28 @@ A status line that tells you when to go outside and look up. n2yo's `visualpasse
 
 ## How it works
 
-- The key sits in a `0600` secrets file named by [`[daemon.secrets]`](../reference/configuration-reference.md#daemonsecrets). For the provider `iss`, the line `COMB_SECRET_ISS_N2YO=...` is the secret `n2yo` in `_.secret('n2yo')`. An environment variable of that name works too. The value is scoped to this provider, kept in memory only, and redacted from logs and errors, so the key in the request URL does not reach them.
-- [`_.url()`](../custom-providers/from-an-http-api.md) fetches the passes and [`fromjson`](../reference/template-library.md#files-and-parsing) parses them. Each `result.<field>` picks one from the first pass in the list.
-- `startUTC` is a Unix timestamp, so the client template's [`ago`](../reference/template-library.md#time-and-durations) takes it as it is: `in 3h12m` now, and a smaller number on every read, from a value that did not change.
-- n2yo answers a bad key with status 200 and `{"error": ...}`, which `_.url()` does not treat as a failure. [`_.log.fatal(data.error)`](../reference/template-library.md#logging-and-failing) turns it into one: the Source stops, `comb status` shows it stopped (`⚠ stop`), reads keep the last good pass, and `comb get -v` names the message. Nothing retries until you fix the key and run `comb refresh iss` (or `comb get --force iss`).
-- [`poll('1h')`](../concepts/keeping-a-source-current.md) only runs while something reads the key. A prompt that stops reading it lets the poll back off and the key be evicted, so the hourly request costs nothing while nobody looks.
+- The API key is stored in a `0600` secrets file configured under
+  [`[daemon.secrets]`](../reference/configuration-reference.mdx#daemonsecrets) (or in the environment) as
+  `COMB_SECRET_ISS_N2YO`, which maps to `_.secret('n2yo')` for the `iss` provider. The secret is scoped to this
+  provider, kept in memory only, and redacted from logs and errors even though it appears in the request URL.
+- [`_.url()`](../custom-providers/from-an-http-api.md) fetches the pass predictions and
+  [`fromjson`](../reference/template-library.mdx#files-and-parsing) parses the response, extracting fields from the
+  first upcoming pass into `result.<field>`.
+- Because `startUTC` is stored as a Unix timestamp, the client template's
+  [`ago`](../reference/template-library.mdx#time-and-durations) filter computes a fresh relative countdown (`in 3h12m`)
+  on every read without re-fetching from the API.
+- n2yo reports an invalid key with HTTP 200 and `{"error": ...}`, which `_.url()` does not treat as a transport
+  failure. Calling [`_.log.fatal(data.error)`](../reference/template-library.mdx#logging-and-failing) converts it into a
+  fatal Source error: the Source stops (`⚠ stop` in `comb status`), reads continue serving the last good pass, and
+  `comb get -v` displays the error message. The Source will not retry until you fix the key and run `comb refresh iss`
+  (or `comb get --force iss`).
+- [`poll('1h')`](../concepts/keeping-a-source-current.md) only polls while the key is actively read; when readers stop,
+  polling backs off and the entry is eventually evicted so idle prompts make no API requests.
 
 ## Shows
 
-- [`_.secret()`](../reference/configuration-reference.md#daemonsecrets) from `[daemon.secrets]`
+- [`_.secret()`](../reference/configuration-reference.mdx#daemonsecrets) from `[daemon.secrets]`
 - [`_.url()`](../custom-providers/from-an-http-api.md)
-- [`ago`](../reference/template-library.md#time-and-durations) on a stored timestamp
-- [`_.log.fatal()`](../reference/template-library.md#logging-and-failing)
+- [`ago`](../reference/template-library.mdx#time-and-durations) on a stored timestamp
+- [`_.log.fatal()`](../reference/template-library.mdx#logging-and-failing)
 - [`poll()`](../concepts/keeping-a-source-current.md)

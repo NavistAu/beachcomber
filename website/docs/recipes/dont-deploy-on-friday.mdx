@@ -13,9 +13,9 @@ import hook from '!!raw-loader!@site/../examples/recipes/dont-deploy-on-friday/p
 Not pushing to main after 15:00 Thursday (Australia/Sydney time). It is Friday somewhere.
 ```
 
-The rule is the team's, so the repository carries it: a `.comb.toml` with the team's zone and Thursday's cutoff. The hook
-asks comb whether it is past the cutoff in that zone, whatever zone your laptop is in, and refuses a push to `main`
-until Monday.
+Uses a repository-level `.comb.toml` and a Git `pre-push` hook to block pushes to `main` from Thursday's cutoff through
+Sunday in the team's configured time zone, regardless of your local time zone. Because the rule is a pure template with
+no external commands or network calls, it works without `comb trust`.
 
 ## The config
 
@@ -29,18 +29,18 @@ Git gives a `pre-push` hook one line per ref on stdin; the hook only looks at pu
 
 ## How it works
 
-- The file is a [project file](../concepts/trust.md#a-projects-combtoml): it layers over your own config for this
-  directory and below, and the nearer value wins. A `cutoff` of your own in `~/.config/beachcomber/conf.d/` changes
-  nothing here.
-- `frozen` is pure template, so the project file needs no [trust](../concepts/trust.md#an-untrusted-file-may-read-but-not-act):
-  nothing in it runs a program or reaches the network.
-- [`strftime('%u', tz=deploy.zone)`](../reference/template-library.md#time-and-durations) is the weekday (Monday is 1) in the
-  team's zone, and `'%H:%M'` the time there; `HH:MM` text compares correctly as text.
-- Friday through Sunday is frozen, and Thursday from the cutoff.
+- The repository's `.comb.toml` is a [project file](../concepts/trust.md#a-projects-combtoml) that layers over your
+  user config for this directory and its subdirectories, with nearer values taking precedence. A personal `cutoff` in
+  `${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/` does not override it here.
+- `frozen` is a pure template with no command execution or network access, so the project file does not require
+  [trust](../concepts/trust.md#an-untrusted-file-may-read-but-not-act).
+- [`strftime('%u', tz=deploy.zone)`](../reference/template-library.mdx#time-and-durations) returns the ISO weekday
+  (Monday is `1`) in the team's time zone, and `'%H:%M'` formats the 24-hour clock so string comparison works directly.
+- Pushes are blocked all day Friday through Sunday, as well as Thursday at or after the configured cutoff.
 
 ## Shows
 
 - A project file layering over the user's config ([project files and trust](../concepts/trust.md#a-projects-combtoml))
 - A pure template, so no trust
-- [`strftime(tz=)`](../reference/template-library.md#time-and-durations)
+- [`strftime(tz=)`](../reference/template-library.mdx#time-and-durations)
 - A hook reading comb

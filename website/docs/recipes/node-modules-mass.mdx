@@ -13,14 +13,14 @@ import usage from '!!raw-loader!@site/../examples/recipes/node-modules-mass/usag
  shop 1.4.0  1.0G of node_modules, a black hole 3.2 am across
 ```
 
-Count each byte as a kilogram and collapse the pile: a gigabyte of `node_modules` becomes a black hole 3.2 attometres
-across (3.2 × 10⁻¹⁸ m, hundreds of times smaller than a proton). That is the unit the joke needs, and the width comes
-from `d = 4GM/c²`. The idea under it is a Source that belongs to a project: it finds the project from any
-subdirectory, and each project has its own number.
+Displays the current project's `node_modules` size alongside its Schwarzschild diameter (`d = 4GM/c²`, treating each
+byte as 1 kg) from any subdirectory of a Node project. This recipe demonstrates project-scoped Sources using
+`_.lup('package.json')` as `root`, file watching with `watch()` and `nearest`, and formatting with `bytes` and
+`_.file_icon()`.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/node-modules-mass.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/node-modules-mass.toml">{config}</CodeBlock>
 
 ## Using it
 
@@ -28,24 +28,26 @@ subdirectory, and each project has its own number.
 
 ## How it works
 
-- `root` is where the Source lives: [`_.lup('package.json')`](../reference/template-library.md#files-and-parsing) finds the
-  nearest `package.json` at or above the directory you read from, and the Source runs there. Two projects are two
-  instances, and a directory with no `package.json` above it has none.
-- `data` reads the manifest with `read` and [`fromjson`](../reference/template-library.md#files-and-parsing), and asks
-  `du -sk node_modules` for the size in kilobytes. The command runs in the root, so `node_modules` is the project's own.
-- `result.diameter_am` is the physics: `4 * G * bytes / c²`, times 10¹⁸ to give attometres. The page's number is a
-  1 GiB tree.
-- `return` re-runs the Source when `package.json` or `package-lock.json` changes, with a quarter-hourly
-  [`poll()`](../concepts/keeping-a-source-current.md) behind it, and `nearest` stops a nested project borrowing its
-  parent's values.
-- The `line` template is a client template: [`bytes`](../reference/template-library.md#text-and-terminal) writes
-  `1073741824` as `1.0G`, and [`_.file_icon()`](../reference/template-library.md#text-and-terminal) picks the glyph for
-  `package.json`. Outside a project it renders nothing.
+- `root` anchors the Source to a project directory:
+  [`_.lup('package.json')`](../reference/template-library.mdx#files-and-parsing) walks up from the caller's working
+  directory to the nearest `package.json`. Each project gets its own cached instance, and directories without a
+  `package.json` ancestor produce no instance.
+- `data` reads `package.json` with `read` and [`fromjson`](../reference/template-library.mdx#files-and-parsing), and
+  runs `du -sk node_modules` in the resolved `root` directory to measure the project's dependencies in kilobytes.
+- `result.diameter_am` computes `4 * G * bytes / c²` scaled by `10¹⁸` to express the Schwarzschild diameter in
+  attometres (1 GiB works out to 3.2 am).
+- `return` watches `package.json` and `package-lock.json` for changes with a 15-minute fallback
+  [`poll()`](../concepts/keeping-a-source-current.md), and passes `nearest` so a nested project does not inherit its
+  parent's cached values.
+- The `line` client template formats the byte count with
+  [`bytes`](../reference/template-library.mdx#text-and-terminal) (`1073741824` becomes `1.0G`) and selects the glyph for
+  `package.json` with [`_.file_icon()`](../reference/template-library.mdx#text-and-terminal). Outside a project it
+  renders nothing.
 
 ## Shows
 
-- [`_.lup()`](../reference/template-library.md#files-and-parsing) and a Source's [`root`](../concepts/your-own-provider.md): one instance per project
-- [`fromjson`](../reference/template-library.md#files-and-parsing)
-- [`bytes`](../reference/template-library.md#text-and-terminal)
-- [`_.file_icon()`](../reference/template-library.md#text-and-terminal)
+- [`_.lup()`](../reference/template-library.mdx#files-and-parsing) and a Source's [`root`](../concepts/your-own-provider.md): one instance per project
+- [`fromjson`](../reference/template-library.mdx#files-and-parsing)
+- [`bytes`](../reference/template-library.mdx#text-and-terminal)
+- [`_.file_icon()`](../reference/template-library.mdx#text-and-terminal)
 - [`watch()` and `nearest`](../concepts/keeping-a-source-current.md)

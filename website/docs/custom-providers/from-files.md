@@ -1,6 +1,6 @@
 ---
 sidebar_position: 6
-title: From files
+title: Read and parse files
 ---
 
 # A provider from files
@@ -50,10 +50,10 @@ Pick the parse filter for the file:
 | INI or `key=value` | `"{{ 'setup.cfg' \| read \| fromini }}"` |
 | One value | `"{{ '.node-version' \| read \| trim }}"` |
 
-One malformed file fails a whole loop: `fromjson` throws, the run fails, and the Source keeps its last good value for every
-entry. For files that may be caught mid-write, use `fromjson(strict=false)`: the bad file reads as absent
-(`{% if j %}` skips it), the others stay current, and `comb get -v` shows a warning with the parse error and the
-start of the text.
+By default, a malformed file fails the parse filter and the whole Source run fails, leaving the Source's last good value
+in the cache. For files that may be caught mid-write (or when reading several files in one Source), pass `strict=false`
+— for example, `fromjson(strict=false)`. A malformed file then evaluates as absent instead of failing the run, and
+`comb get -v` logs a warning with the parse error and the start of the text.
 
 A Cargo crate's name and version, with `pick` keeping two keys of the `[package]` table:
 
@@ -124,5 +124,5 @@ missing is absent rather than an error. Guard a line when you want a value anywa
 ## The functions
 
 `read`, `lup`, `stat`, `glob`, `realpath` and the parse and regex filters are in the
-[Template Library](../reference/template-library.md#files-and-parsing). The same filters work in client templates, so a
+[Template Library](../reference/template-library.mdx#files-and-parsing). The same filters work in client templates, so a
 value cheap enough to compute on every read can also be a [template](./template-namespaces.md) with no Source at all.

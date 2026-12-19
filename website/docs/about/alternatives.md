@@ -49,7 +49,7 @@ All of these are independently computing the same answers to the same questions.
 | | gitstatusd | beachcomber |
 |---|---|---|
 | Daemon scope | One per shell | One per user (shared) |
-| Data types | Git only | Git + 15 other providers + script extensibility |
+| Data types | Git only | Git + 30+ built-in providers + script extensibility |
 | Thread count at 20 shells | Up to 640 | Fixed (tokio thread pool) |
 | Cache sharing | None (duplicated N times) | Single shared cache |
 | Consumer types | Shell prompt only | tmux, shells, editors, scripts |
@@ -107,7 +107,7 @@ All of these are independently computing the same answers to the same questions.
 
 | | Starship (no cache) | beachcomber + Starship |
 |---|---|---|
-| Git status per prompt | 1-5ms (small repo), 200ms+ (large) | about 36 µs on a kept-open session; one `comb` process (about 4.4 ms, mostly start) from a `[custom]` module |
+| Git status per prompt | 1-5ms (small repo), 200ms+ (large) | about 36 µs over a persistent session, or about 4.4 ms (mostly process startup) when invoking `comb` from a `[custom]` module |
 | Battery per prompt | 5-10ms (subprocess) | the same cache read |
 
 The beachcomber figures were measured on an Apple M2 Max MacBook Pro (12 cores, 32 GB, arm64) ([Performance](../internals/performance.md#round-5-the-warm-read)).
@@ -132,7 +132,7 @@ The beachcomber figures were measured on an Apple M2 Max MacBook Pro (12 cores, 
 
 **Performance:** ~5ms for a cache hit (mtime unchanged). Heavier when `.envrc` needs re-evaluation.
 
-**Relationship to beachcomber:** beachcomber's direnv provider watches the same `.envrc` files. The correct integration is to invoke `direnv export json` as a subprocess when the file changes, caching the result. This gives beachcomber direnv's full evaluation semantics without reimplementing them. The value-add: multiple consumers (tmux, other shells, editors) see the direnv state through beachcomber's cache, whereas vanilla direnv only affects the shell that ran it.
+**Relationship to beachcomber:** beachcomber's `direnv` provider watches `.envrc` and reads direnv's allow/deny state directly under `$XDG_DATA_HOME/direnv` with no subprocess, exposing allow/blocked status to every consumer (shell prompt, tmux, editors).
 
 ---
 
@@ -178,4 +178,4 @@ beachcomber is the centralized state cache that every prompt tool independently 
 2. **tmux** — Direct replacement for `#(sh -s ...)` shell forks. Drop-in via `#(comb g battery.percent)`.
 3. **oh-my-posh** — Could use beachcomber as an external cache backend with event-driven invalidation instead of TTL.
 4. **neovim** — Replace gitsigns' per-buffer git watching with a single beachcomber subscription.
-5. **direnv** — beachcomber wraps `direnv export json` and makes the result available to all consumers.
+5. **direnv** — beachcomber watches `.envrc` and direnv's allow/deny state directly so prompts, tmux, and editors can display direnv status without spawning `direnv`.

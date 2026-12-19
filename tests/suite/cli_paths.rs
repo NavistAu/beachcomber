@@ -148,11 +148,11 @@ fn every_command_describes_the_path_in_the_same_words() {
 
     let get = help("get");
     let path_line = line(&get, "-p, --path <PATH>");
-    let global_line = line(&get, "--global");
+    let global_line = line(&get, "-g, --global");
     for cmd in ["put", "refresh", "watch", "eval"] {
         let text = help(cmd);
         assert_eq!(line(&text, "-p, --path <PATH>"), path_line, "{cmd}");
-        assert_eq!(line(&text, "--global"), global_line, "{cmd}");
+        assert_eq!(line(&text, "-g, --global"), global_line, "{cmd}");
     }
     let positional = line(&help("put"), "[PATH]");
     for cmd in ["refresh", "watch", "eval"] {

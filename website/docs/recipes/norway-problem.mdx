@@ -16,13 +16,14 @@ PyYAML  ['GB', False, 'SE']
 Norway is False to PyYAML.
 ```
 
-The file is `[GB, NO, SE]`: Great Britain, Norway, Sweden. YAML 1.1 reads an unquoted `NO` as the boolean false, and
-PyYAML still follows 1.1, so Norway vanishes from its list. comb parses YAML 1.2, where `NO` stays text. The recipe reads
-the one file both ways, so you can see which of your tools has the problem.
+Compares how comb's YAML 1.2 parser (`fromyaml`) and PyYAML's YAML 1.1 parser interpret an unquoted `NO` country code
+in `[GB, NO, SE]`, where YAML 1.1 coerces `NO` to `False` while YAML 1.2 preserves it as the string `"NO"`. This recipe
+demonstrates combining `read` and `fromyaml` with `_.exec()` in a single Source that watches a file outside the current
+directory.
 
 ## The config
 
-<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/norway-problem.toml">{config}</CodeBlock>
+<CodeBlock language="toml" title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/norway-problem.toml">{config}</CodeBlock>
 
 ## Using it
 
@@ -30,18 +31,18 @@ the one file both ways, so you can see which of your tools has the problem.
 
 ## How it works
 
-- `data` reads `~/countries.yml` with [`read`](../reference/template-library.md#files-and-parsing) and parses it
-  with [`fromyaml`](../reference/template-library.md#files-and-parsing), which is a YAML 1.2 parser: `NO` is the string
-  `"NO"`.
-- Beside it, [`_.exec()`](../reference/template-library.md#files-and-parsing) runs `python3` with PyYAML on the same
-  file and keeps what it prints. PyYAML's 1.1 resolver turns `NO` into `False`. (The test puts a `python3` that prints
-  PyYAML's real answer first on the `PATH`, so it needs no Python installed.)
-- `return` is [`watch()`](../concepts/keeping-a-source-current.md) on the file, so editing it updates both readings.
-- The `report` template is a client template: it joins the list with `tojson` and adds the last line only when the
-  Python side shows a `False`.
+- `data` reads `~/countries.yml` with [`read`](../reference/template-library.mdx#files-and-parsing) and parses it with
+  [`fromyaml`](../reference/template-library.mdx#files-and-parsing) (YAML 1.2), keeping `NO` as the string `"NO"`.
+- In the same Source, [`_.exec()`](../reference/template-library.mdx#files-and-parsing) invokes `python3` with PyYAML on
+  the same file and captures stdout, where PyYAML's YAML 1.1 resolver converts `NO` to `False`. (The recipe test places
+  a stub `python3` printing PyYAML's output first on `PATH` so the test does not require Python.)
+- `return` uses [`watch()`](../concepts/keeping-a-source-current.md) on `~/countries.yml` so edits update both parsed
+  results automatically.
+- The `report` client template serializes comb's list with `tojson` and appends the warning line only when the Python
+  output contains `False`.
 
 ## Shows
 
-- [`fromyaml`](../reference/template-library.md#files-and-parsing), one YAML 1.2 document as data
-- [`_.exec()`](../reference/template-library.md#files-and-parsing) beside it
+- [`fromyaml`](../reference/template-library.mdx#files-and-parsing), one YAML 1.2 document as data
+- [`_.exec()`](../reference/template-library.mdx#files-and-parsing) beside it
 - [`watch()`](../concepts/keeping-a-source-current.md) on a file outside the project

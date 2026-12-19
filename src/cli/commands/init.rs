@@ -145,110 +145,6 @@ source <(curl -fsSL https://beachcomber.sh/scripts/chpwd.sh)
     Outcome::Done
 }
 
-/// `comb init --install [SHELL]`: append `SHELL`'s init line (else
-/// `$SHELL`'s) to its rc file, once. A file that already has a `comb init` for
-/// that shell is left as it is.
-pub fn run_install(shell: Option<&str>) -> Outcome {
-    let shell = match shell {
-        Some(s) => s.to_string(),
-        None => {
-            let from_env = std::env::var("SHELL").unwrap_or_default();
-            let name = from_env.rsplit('/').next().unwrap_or_default().to_string();
-            if !matches!(name.as_str(), "bash" | "zsh" | "fish") {
-                crate::cli::report::error(
-                    "init",
-                    format_args!(
-                        "cannot tell your shell from $SHELL ({from_env:?}): name it, \
-                         as comb init --install bash|zsh|fish"
-                    ),
-                );
-                return Outcome::Error;
-            }
-            name
-        }
-    };
-    let home = std::env::var("HOME").unwrap_or_default();
-    let (file, line) = install_target(&shell, &home);
-    match install(&file, &shell, line) {
-        Ok(true) => {
-            println!("Added to {}: {line}", file.display());
-            println!("Open a new shell to use it, or run that line in this one.");
-            Outcome::Done
-        }
-        Ok(false) => {
-            println!(
-                "{} already has comb init {shell}: left as it is.",
-                file.display()
-            );
-            Outcome::Done
-        }
-        Err(e) => {
-            crate::cli::report::error(
-                "init",
-                format_args!("could not write {}: {e}", file.display()),
-            );
-            Outcome::Error
-        }
-    }
-}
-
-/// The rc file `shell` reads at an interactive start, and the line that
-/// loads the wrapper there. bash on macOS: Terminal opens login shells,
-/// which read ~/.bash_profile and not ~/.bashrc.
-pub fn install_target(shell: &str, home: &str) -> (PathBuf, &'static str) {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    match shell {
-        "zsh" => (
-            PathBuf::from(env("ZDOTDIR").unwrap_or_else(|| home.to_string())).join(".zshrc"),
-            r#"eval "$(comb init zsh)""#,
-        ),
-        "fish" => (
-            PathBuf::from(env("XDG_CONFIG_HOME").unwrap_or_else(|| format!("{home}/.config")))
-                .join("fish/config.fish"),
-            "comb init fish | source",
-        ),
-        _ => (
-            PathBuf::from(home).join(if cfg!(target_os = "macos") {
-                ".bash_profile"
-            } else {
-                ".bashrc"
-            }),
-            r#"eval "$(comb init bash)""#,
-        ),
-    }
-}
-
-/// Append `line` to `file` (made, with its directory, if not there), unless
-/// it already loads `comb init <shell>`. Whether it wrote.
-pub fn install(file: &std::path::Path, shell: &str, line: &str) -> std::io::Result<bool> {
-    use std::io::Write;
-    let text = match std::fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
-    };
-    if text.contains(&format!("comb init {shell}")) {
-        return Ok(false);
-    }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file)?;
-    let gap = if text.is_empty() || text.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    write!(
-        f,
-        "{gap}\n# beachcomber: comb get and eval through the shared resolver\n{line}\n"
-    )?;
-    Ok(true)
-}
-
 /// The `comb` function for `shell` (`bash` or `zsh`), to `eval` in its rc
 /// file: `get` and `eval` go to the shared resolver
 /// ([`crate::cli::resolver`]) over FIFOs, with builtins only, so a warm call
@@ -259,6 +155,27 @@ pub fn wrapper(shell: &str) -> String {
         "fish" => FISH.to_string(),
         _ => ZSH.to_string(),
     }
+}
+
+/// Write or refresh `init.{zsh,bash,fish}` in `dir` (`$XDG_CACHE_HOME/beachcomber`).
+///
+/// Called on daemon startup so shells can source the cached file directly with
+/// zero startup forks (`source "${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh" 2>/dev/null`)
+/// and stay up to date automatically across `comb` upgrades.
+/// Skips files whose content is already current; writes atomically via temp + rename.
+pub fn write_cached_wrappers(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let pid = std::process::id();
+    for (filename, content) in [("init.zsh", ZSH), ("init.bash", BASH), ("init.fish", FISH)] {
+        let target = dir.join(filename);
+        if std::fs::read_to_string(&target).ok().as_deref() == Some(content) {
+            continue;
+        }
+        let tmp = dir.join(format!(".{filename}.{pid}.tmp"));
+        std::fs::write(&tmp, content)?;
+        std::fs::rename(&tmp, &target)?;
+    }
+    Ok(())
 }
 
 const BASH: &str = r#"# beachcomber: `comb get` / `comb eval` through the shared resolver.
@@ -388,6 +305,11 @@ _comb_call() {
   _comb_code=${__comb_f[1]} _comb_out=${__comb_f[2]} _comb_err=${__comb_f[3]}
 }
 comb() {
+  if [[ ${1-} == let && $# -ge 3 ]]; then
+    shift
+    comb_into "$@"
+    return
+  fi
   if _comb_call - "$@"; then
     printf '%s' "$_comb_out"
     printf '%s' "$_comb_err" >&2
@@ -395,8 +317,9 @@ comb() {
   fi
   command comb "$@"
 }
-# `comb_into VAR ARGS…` is `VAR=$(comb ARGS…)` without the subshell: the
-# same value (trailing newlines dropped), stderr and status.
+# `comb let VAR ARGS…` (and its alias `comb_into VAR ARGS…`) is
+# `VAR=$(comb ARGS…)` without the subshell: the same value (trailing newlines
+# dropped), stderr and status.
 comb_into() {
   local __comb_v=$1 __comb_o
   shift
@@ -568,6 +491,11 @@ _comb_call() {
   _comb_code=$__comb_f[2] _comb_out=$__comb_f[3] _comb_err=$__comb_f[4]
 }
 comb() {
+  if [[ ${1-} == let && $# -ge 3 ]]; then
+    shift
+    comb_into "$@"
+    return
+  fi
   if _comb_call - "$@"; then
     printf '%s' "$_comb_out"
     printf '%s' "$_comb_err" >&2
@@ -575,8 +503,9 @@ comb() {
   fi
   command comb "$@"
 }
-# `comb_into VAR ARGS…` is `VAR=$(comb ARGS…)` without the subshell: the
-# same value (trailing newlines dropped), stderr and status.
+# `comb let VAR ARGS…` (and its alias `comb_into VAR ARGS…`) is
+# `VAR=$(comb ARGS…)` without the subshell: the same value (trailing newlines
+# dropped), stderr and status.
 comb_into() {
   local __comb_v=$1 __comb_o
   shift
@@ -744,32 +673,32 @@ _comb_prompt
 "#;
 
 #[cfg(test)]
-mod install_tests {
-    use super::install;
-
+mod init_tests {
     #[test]
-    fn the_line_is_added_once_after_what_the_file_has() {
+    fn write_cached_wrappers_creates_and_refreshes_atomically() {
         let dir = tempfile::tempdir().unwrap();
-        let rc = dir.path().join("deep/config.fish");
-        assert!(
-            install(&rc, "fish", "comb init fish | source").unwrap(),
-            "made, with its directory"
-        );
-        assert!(
-            !install(&rc, "fish", "comb init fish | source").unwrap(),
-            "and only once"
-        );
-        let zshrc = dir.path().join(".zshrc");
-        std::fs::write(&zshrc, "export A=1").unwrap();
-        install(&zshrc, "zsh", r#"eval "$(comb init zsh)""#).unwrap();
+        let cache = dir.path().join("beachcomber");
+        super::write_cached_wrappers(&cache).unwrap();
+
         assert_eq!(
-            std::fs::read_to_string(&zshrc).unwrap(),
-            "export A=1\n\n# beachcomber: comb get and eval through the shared resolver\neval \"$(comb init zsh)\"\n"
+            std::fs::read_to_string(cache.join("init.zsh")).unwrap(),
+            super::wrapper("zsh")
         );
-        std::fs::write(&zshrc, "eval \"$(comb init zsh)\" # mine\n").unwrap();
-        assert!(
-            !install(&zshrc, "zsh", r#"eval "$(comb init zsh)""#).unwrap(),
-            "one written by hand counts"
+        assert_eq!(
+            std::fs::read_to_string(cache.join("init.bash")).unwrap(),
+            super::wrapper("bash")
+        );
+        assert_eq!(
+            std::fs::read_to_string(cache.join("init.fish")).unwrap(),
+            super::wrapper("fish")
+        );
+
+        // Overwrite one file with stale content; a second call refreshes it.
+        std::fs::write(cache.join("init.zsh"), "# stale").unwrap();
+        super::write_cached_wrappers(&cache).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cache.join("init.zsh")).unwrap(),
+            super::wrapper("zsh")
         );
     }
 }

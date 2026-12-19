@@ -5,26 +5,22 @@ title: Template functions
 
 # Template functions
 
-Templates are Jinja, so they come with Jinja's own filters: `upper`, `default`, `join`, `round` and the rest. comb
-adds its own, for the jobs a prompt or a source actually has. This guide walks through them by job. The
-[template library](../reference/template-library.md) lists every one with all its options.
+Templates use [MiniJinja](https://docs.rs/minijinja/) (Jinja2 syntax), so all standard [MiniJinja built-in filters](https://docs.rs/minijinja/latest/minijinja/filters/index.html) (`upper`, `default`, `join`, `round`, ...) and [built-in functions](https://docs.rs/minijinja/latest/minijinja/functions/index.html) (`range`, `dict`, `namespace`, ...) work out of the box.
 
-`comb eval` renders a template on the spot, so you can try each of these as you read.
+This guide walks through the extra helpers Beachcomber adds by task with runnable `comb eval` examples. For the complete signature and availability reference, see the [Template Library](../reference/template-library.mdx).
 
-## Where a function can run
+## Where helpers can run
 
-Most functions run anywhere: in a template you read, in `-f`, in `comb eval` and in a source's lines. A few are
-limited, because of what they cost:
+Pure formatting and data helpers run everywhere. Helpers that touch files, spawn commands, hit the network, or cache results are scoped by where they execute:
 
-| function | in a template you read | in a source |
+| Helper group | Client templates (`config.toml`, `-f`, `comb eval`) | Daemon Sources (`[daemon.providers.*.sources.*]`) |
 |---|---|---|
-| reading files: `read`, `lup`, `stat` | yes | yes |
-| running a command: `exec` | yes, with `comb get`; off by default in libraries | yes |
-| fetching a URL: `url`, and calling a plugin: `plugin` | no | yes |
-| keeping an answer: `cache`, `watch`, `ttl` | yes | no: a source keeps its answer already |
+| Files & paths (`read`, `_.lup`, `stat`) | Yes | Yes |
+| Commands (`_.exec`, `_.execa`) | Yes via CLI (opt-in in SDKs) | Yes |
+| Network, SQL, secrets, plugins (`_.url`, `_.sql`, `_.secret`, `_.plugin`) | No | Yes |
+| Client caching (`cache`, `watch`, `ttl`) | Yes (in `[client.providers.*]` leaves) | No (Sources use `return` decorators instead) |
 
-Anything that runs a command or fetches a URL is slow next to everything else. In a source it runs once and is kept;
-in a template it runs on every read unless you [cache it](../concepts/cache.md).
+Anything that spawns a command or fetches a URL is slower than reading memory. In a daemon Source it runs on a background schedule; in a client template it runs on every read unless you [cache it](../concepts/cache.md).
 
 ## Find and read files
 
@@ -56,9 +52,9 @@ $ comb eval "{{ _.exec(['echo', 'hi']) | trim }}"
 hi
 ```
 
-`trim` takes off the newline the command printed at the end. A command that fails is an error you'll see, and `or`
-does not catch it. If failing is normal, make the command succeed (`'cmd 2>/dev/null || true'`) and add
-`or 'fallback'` for its empty output.
+`_.exec()` strips a single trailing newline automatically; add `| trim` when a command prints extra leading or trailing
+whitespace. A command that fails is an error you'll see, and `or` does not catch it. If failing is normal, make the
+command succeed (`'cmd 2>/dev/null || true'`) and add `or 'fallback'` for its empty output.
 
 ## Fetch from the web
 
@@ -114,9 +110,9 @@ high
 Build JSON with `tojson`, not by joining strings: `{{ {'branch': git.branch} | tojson }}` quotes and escapes for you,
 and a hand-joined `'{"branch": "' ~ git.branch ~ '"}'` breaks on the first quote. The same goes for TOML and shell text.
 
-Test a boolean as a boolean: `{% if git.dirty %}` or `git.dirty is true`, never `git.dirty ~ '' == 'true'`. As of 0.11 a
-bool prints as `True` or `False`, and `none` as `None`, wherever it becomes text (`~`, `string`, `join`), so a
-comparison against `'true'` no longer matches.
+Test a boolean as a boolean: `{% if git.dirty %}` or `git.dirty is true`, never `git.dirty ~ '' == 'true'`. Booleans
+render as `True` or `False` (and `none` as `None`) when coerced to text (`~`, `string`, `join`), so comparing against
+`'true'` will not match.
 
 To read a bool-like string, such as an environment variable or a command's output, use `truthy`:
 
@@ -138,7 +134,9 @@ kind of file. You need a Nerd Font in your terminal to see them:
 {{ _.file_icon('package.json') }} {{ pkg.version }}
 ```
 
-`bar` draws a fixed-width bar, for things like a battery or disk usage:
+`bar` draws a fixed-width bar, for things like a battery or disk usage (see
+[Progress Bars and Sparklines](./progress-bars-and-sparklines.md) for stacked tracks, markers, and
+sparklines):
 
 ```text
 {{ _.bar(10, {'value': battery.percent / 100, 'colour': 'green'}) }}
@@ -146,8 +144,8 @@ kind of file. You need a Nerd Font in your terminal to see them:
 
 ## When a value is missing
 
-A missing value is empty, and every comb filter passes empty through as empty, so a template doesn't break when
-something isn't there. Say what to show instead with `or`, or with `default`:
+A missing value is `undefined` (absent, not `""`), and comb filters pass absence through as `undefined`, so a template
+doesn't break when something isn't there. Say what to show instead with `or`, or with `default`:
 
 ```shell-session
 $ comb eval "{{ kubecontext.context or 'no cluster' }}"

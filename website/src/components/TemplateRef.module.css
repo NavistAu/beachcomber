@@ -1,0 +1,138 @@
+.tableWrap {
+  overflow-x: auto;
+  margin: 0.75rem 0 1.5rem;
+}
+
+.refTable {
+  margin: 0;
+}
+
+.sigHeader {
+  text-align: left;
+}
+
+.availHeader {
+  text-align: center !important;
+  width: 5.25rem;
+  white-space: nowrap;
+}
+
+/* Each Item is its own tbody: stripe per 2-row item rather than per tr */
+.itemGroup {
+  border-bottom: 1px solid var(--ifm-color-emphasis-200);
+}
+
+.refTable tbody:nth-of-type(odd) tr {
+  background-color: rgba(44, 36, 22, 0.035) !important;
+}
+
+.refTable tbody:nth-of-type(even) tr {
+  background-color: transparent !important;
+}
+
+[data-theme='dark'] .refTable tbody:nth-of-type(odd) tr {
+  background-color: rgba(255, 255, 255, 0.03) !important;
+}
+
+[data-theme='dark'] .refTable tbody:nth-of-type(even) tr {
+  background-color: transparent !important;
+}
+
+.sigRow,
+.descRow {
+  border-bottom: none !important;
+}
+
+.sigCell {
+  padding-bottom: 0.15rem !important;
+  vertical-align: middle !important;
+}
+
+.sigCell code {
+  font-size: 0.88em;
+  font-weight: 600;
+  background: transparent;
+  padding: 0;
+  color: var(--ifm-font-color-base);
+}
+
+.availCell {
+  text-align: center;
+  vertical-align: middle !important;
+  padding: 0.55rem 0.5rem 0.15rem !important;
+  white-space: nowrap;
+}
+
+.yes {
+  color: var(--ifm-color-primary);
+  font-weight: 700;
+}
+
+.no {
+  color: var(--ifm-color-emphasis-300);
+}
+
+.note {
+  display: inline-block;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.74rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 4px;
+  background-color: var(--ifm-code-background);
+  color: var(--ifm-font-color-secondary);
+}
+
+.descCell {
+  padding: 0.1rem 0.9rem 0.65rem 1.75rem !important;
+  color: var(--ifm-font-color-secondary);
+  line-height: 1.55;
+}
+
+.descCell p {
+  margin: 0.25rem 0;
+}
+
+.descCell p:first-child {
+  margin-top: 0;
+}
+
+.descCell p:last-child {
+  margin-bottom: 0;
+}
+
+/* Nested sub-table inherits the global doc table style; only set column widths */
+.subTableWrap {
+  overflow-x: auto;
+  margin: 0.75rem 0 0.25rem;
+}
+
+.subTable {
+  font-size: 0.88rem !important;
+  margin: 0;
+}
+
+.subKeyHeader {
+  width: 9rem;
+  white-space: nowrap;
+}
+
+.subDefHeader {
+  width: 10rem;
+  white-space: nowrap;
+}
+
+.subKey code {
+  font-weight: 600;
+  background: transparent;
+  padding: 0;
+  color: var(--ifm-font-color-base);
+}
+
+.subDesc {
+  color: var(--ifm-font-color-secondary);
+}
+
+.subDef code {
+  font-size: 0.84em;
+  color: var(--ifm-font-color-secondary);
+}

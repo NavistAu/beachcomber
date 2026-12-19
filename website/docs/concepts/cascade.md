@@ -5,69 +5,90 @@ title: The cascade
 
 # The cascade
 
-When you ask for a value, comb starts in your current directory and looks for an answer there. If there isn't one,
-it goes up a directory and looks again, and keeps going up until it finds one. Above everything is the **global**
-value, the answer for when no directory has one.
+## How comb resolves a query
 
-**The nearest answer wins.** This is the cascade, and every read in comb works this way.
+When you query a key, comb starts at your current path and walks upward through each parent path until it finds a value. Values at each path act like stacked layers, with nearer paths sitting on top of parent paths.
 
-## See it with your own values
+Your home path (`~`) serves as the global layer. Paths inside `~` walk up to `~` (`global → ~/code → ~/code/shop → ~/code/shop/web`); paths outside `~` (such as `/tmp`) walk up to `/` and then fall back to `~`.
 
-`comb put` stores a value of your own. Store one globally, and another for one project:
+Put another way, resolving a tree is a deep merge from global down to your current path, where each layer overrides only the fields it sets. comb calls this lookup the cascade, and every query follows it.
+
+:::info
+This page covers how comb resolves across paths. How comb resolves across facets is covered later in [Facets](./facets.md).
+:::
+
+## See it with a custom namespace
+
+`comb put` stores a value in a custom namespace of your own (here, `team`). Start by storing a global default:
 
 ```shell-session
-$ comb put team.name '"platform"' --global
-$ comb put team.name '"checkout"' --path ~/code/shop
+$ comb put team.name platform --global
 ```
 
-(The value is JSON, which is why the text has quotes inside the quotes.)
+Now override `team.name` for one specific path (omitting `--path` and `--global` defaults to your current path):
 
-Now the answer depends on where you ask:
+```shell-session
+$ comb put team.name checkout --path ~/code/shop
+```
+
+Querying `team.name` from `~/code/shop/web` checks `~/code/shop/web`, walks up to `~/code/shop`, and returns `checkout`:
 
 ```shell-session
 $ cd ~/code/shop/web
 $ comb get team.name
 checkout
+```
+
+Querying `team.name` from `~/notes` finds no nearer path layer, walks up to the global layer, and returns `platform`:
+
+```shell-session
 $ cd ~/notes
 $ comb get team.name
 platform
 ```
 
-In `~/code/shop/web`, comb finds nothing in `web`, goes up to `~/code/shop`, and finds `checkout`. In `~/notes`, it
-goes all the way up and finds the global value.
-
-Remove the project's value by putting `null`, and the global one shows through again:
+Remove the path override with `comb rm`:
 
 ```shell-session
-$ comb put team.name null --path ~/code/shop
+$ comb rm team.name --path ~/code/shop
+```
+
+Querying from `~/code/shop/web` now falls through to the global layer again:
+
+```shell-session
 $ cd ~/code/shop/web
 $ comb get team.name
 platform
 ```
 
-## Globals are defaults
+:::tip
+Because the nearest layer wins, the global layer never overrides a path's own value — use it for defaults that individual projects can override.
+:::
 
-Because the nearest answer wins, a global value never overrides a directory's own. It only fills in where nothing
-nearer has an answer. Set things globally as sensible defaults, and per project where a project differs.
+:::info
+`comb put` writes to the `:put` facet (`team:put.name`). When you query `team.name`, comb resolves across facets at each path so manual puts can override computed values — covered in [The flow](./flow.md) and [Facets](./facets.md).
+:::
 
-## Each value on its own
+## Each field resolves on its own
 
-The cascade works one value at a time. If `~/code/shop` sets `team.name` and the global level sets `team.channel`,
-a read of `team` in the shop gets both: the shop's name and the global channel.
+The cascade resolves one field at a time. Set `team.channel` on the global layer and `team.name` on `~/code/shop`:
 
 ```shell-session
-$ comb put team.channel '"#ops"' --global
-$ comb put team.name '"checkout"' --path ~/code/shop
+$ comb put team.channel '#ops' --global
+$ comb put team.name checkout --path ~/code/shop
+```
+
+Querying `team` from `~/code/shop` merges both layers into one tree:
+
+```shell-session
 $ cd ~/code/shop
 $ comb get team
 channel  #ops
 name     checkout
 ```
 
-## Built-in values cascade too
+:::warning
+In some cases, deep merging across nested project roots does not make sense. Built-in providers like `git` isolate nested project roots so a submodule does not inherit fields from an outer repository (covered later in [Your own provider](./your-own-provider.md#projects-inside-projects-nearest)).
+:::
 
-`git` follows the same rule. Its values belong to the repository's top directory, so from anywhere inside the
-repository, going up finds them. That's why `git.branch` gives the same answer in `~/code/shop/web/src` as in
-`~/code/shop`.
-
-**Next:** [Where values come from](./where-values-come-from.md)
+**Next:** [The flow](./flow.md)

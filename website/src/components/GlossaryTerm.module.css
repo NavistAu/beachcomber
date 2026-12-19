@@ -1,0 +1,62 @@
+.wrap {
+  position: relative;
+  display: inline;
+}
+
+.term {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  border-bottom: 1px dotted var(--ifm-color-primary);
+  cursor: help;
+}
+
+.term:hover,
+.term:focus-visible {
+  color: var(--ifm-color-primary);
+  text-decoration: none;
+  border-bottom-style: solid;
+}
+
+.tooltip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 19rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+  background-color: var(--ifm-background-surface-color);
+  border: 1px solid var(--ifm-color-emphasis-300);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  color: var(--ifm-font-color-base);
+  font-size: 0.82rem;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  z-index: 50;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease, visibility 0.14s ease;
+}
+
+.wrap:hover .tooltip,
+.wrap:focus-within .tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+.tooltipTitle {
+  display: block;
+  font-family: var(--ifm-heading-font-family);
+  font-size: 0.78rem;
+  color: var(--ifm-color-primary);
+  margin-bottom: 0.15rem;
+}
+
+.tooltipBody {
+  display: block;
+  color: var(--ifm-font-color-secondary);
+}

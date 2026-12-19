@@ -5,9 +5,9 @@ title: Using comb as a Backend
 
 # Using comb as a Backend
 
-Apps and terminal UIs — scanlines, telemetry dashboards, status bars, editor plugins, and CLI companions — often end up reimplementing the same plumbing: polling loops, file watchers, TTL caches, SQLite history stores, and terminal formatting. You can delegate all of that to `comb` and keep your app thin.
+Apps and terminal UIs — statuslines, TUI dashboards, status bars, editor plugins, and CLI companions — often end up reimplementing the same plumbing: polling loops, file watchers, TTL caches, SQLite history stores, and terminal formatting. You can delegate all of that to `comb` and keep your app thin.
 
-Under this model, the beachcomber daemon owns collection, caching, invalidation, persistence, and template rendering. Your app only reads rendered values, subscribes to changes, and pushes the small slice of state that it owns itself.
+Under this model, the beachcomber daemon owns collection, caching, invalidation, and persistence, while `libbeachcomber` handles template rendering in the calling client. Your app only reads resolved values, subscribes to changes, and pushes the small slice of state that it owns itself.
 
 ## Architecture: thin client, shared daemon
 
@@ -15,7 +15,7 @@ Under this model, the beachcomber daemon owns collection, caching, invalidation,
 |---|---|---|
 | Polling & backoff | Sources (`poll`, `failback`, `decay`) | — |
 | File watching | Source `watch` and template `\| watch(...)` | — |
-| Caching & memoisation | Daemon cache and `<p>:memo` facets | — |
+| Caching & memoisation | Daemon cache and `<p>:eval:memo` facets | — |
 | Persistence & history | Bundled SQLite stores (`default`, `history`, custom) | — |
 | Formatting & colour | MiniJinja templates, `_.bar()`, `_.spark()`, ANSI depth | Layout, chrome, user input |
 | App-specific state | Stored via `comb put` / `comb persist` | Producing the state |
@@ -42,7 +42,7 @@ comb e '{{ git.branch }} {{ battery.percent }}%' .
 comb g --wait 0 dashboard.line .
 ```
 
-If your host launches a fresh process per refresh and pipes JSON on stdin (for example, an editor or agent statusline), use [`comb io`](../reference/cli-commands.md#comb-io-put-key-get-key--p-path---global--f-format---force---wait-duration---ttl-duration---persist) to push the payload and read the rendered output on one connection:
+If your host launches a fresh process per refresh and pipes JSON on stdin (for example, an editor or agent statusline), use [`comb io`](../reference/cli-commands.mdx#comb-io) to push the payload and read the rendered output on one connection:
 
 ```sh
 # Push stdin JSON to a session key (with a 15s TTL) and render a template back
@@ -62,11 +62,14 @@ When an app reads many keys, updates on a tight loop, or runs inside a long-live
 ```python
 from libbeachcomber import Client
 
-with Client() as comb:
-    session = comb.session()
-    session.set_context("/path/to/project")
-    branch = session.get("git.branch")
-    line = comb.eval("{{ git.branch }} {{ battery.percent }}%", path="/path/to/project")
+comb = Client()
+try:
+    with comb.session() as session:
+        session.set_context("/path/to/project")
+        branch = session.get("git.branch")
+    line = comb.eval("{{ git.branch }} {{ battery.percent }}%", cwd="/path/to/project")
+finally:
+    comb.close()
 ```
 
 Note that `exec` is disabled by default on SDK clients so untrusted templates cannot spawn commands unless you explicitly opt in ([How the Libraries Work](../ecosystem/how-the-libraries-work.md#_exec-is-off-on-a-client)).
@@ -85,10 +88,13 @@ comb w.j dashboard.row /path/to/project
 From an SDK, open a watch stream and iterate `next_event`:
 
 ```python
-with Client() as comb:
-    stream = comb.watch("dashboard.row", path="/path/to/project")
-    for event in stream:
-        render_row(event.value)
+comb = Client()
+try:
+    with comb.watch("dashboard.row", cwd="/path/to/project") as stream:
+        for event in stream:
+            render_row(event.data)
+finally:
+    comb.close()
 ```
 
 `watch` subscribes across every reference a template reads:
@@ -104,7 +110,7 @@ Apps can publish their own state into beachcomber so other tools — prompts, tm
 
 ### Ephemeral state with `comb put`
 
-Use [`comb put`](../reference/cli-commands.md#comb-p-put-key-json-data-path---ttl-duration--p-path---global) for live runtime state that should vanish when the daemon restarts or when a TTL elapses:
+Use [`comb put`](../reference/cli-commands.mdx#comb-put-p) for live runtime state that should vanish when the daemon restarts or when a TTL elapses:
 
 ```sh
 # Scoped to the current directory
@@ -121,7 +127,7 @@ With `--ttl`, an entry is live for the duration, stale (still served) for the sa
 
 ### Durable state and history with `comb persist`
 
-Use [`comb persist`](../reference/cli-commands.md#comb-persist-key-json-data-path---store-name---ttl-duration--p-path---global) when state must survive daemon restarts or accumulate samples in SQLite:
+Use [`comb persist`](../reference/cli-commands.mdx#comb-persist) when state must survive daemon restarts or accumulate samples in SQLite:
 
 ```sh
 # Survives daemon restarts (writes to the default store)
@@ -151,7 +157,7 @@ Readers must pass the exact same path coordinate. Because `project#pane-1` is a 
 When multiple apps or terminal panes display the same derived widget — a formatted gauge, a parsed config file, or an aggregated summary — put the rendering logic in a `[client.providers.<name>]` template and gate it with `watch()`, `ttl()`, and `cache()`:
 
 ```toml
-[client.providers.scanline]
+[client.providers.dashboard]
 template.summary = '''{{
   _.bar(24,
     {'value': (battery.percent | default(0)) / 100,
@@ -167,9 +173,9 @@ template.kube_badge = '''{{ 'kubectl config current-context 2>/dev/null || true'
   | exec() or none }}'''
 ```
 
-How cross-process memoisation works ([Caching a template](../reference/template-library.md#caching-a-template)):
+How cross-process memoisation works ([Caching a template](../reference/template-library.mdx#caching-a-template)):
 
-- **One render per change.** The first reader evaluates the expression and stores the final output in the daemon's `<provider>:memo` facet along with an FNV-1a hash of its `cache()` inputs and watched file stamps. Every subsequent reader — `comb get`, `comb watch`, or any SDK — receives the stored memo without re-running the pipeline.
+- **One render per change.** The first reader evaluates the expression and stores the final output in the daemon's `<provider>:eval:memo` facet along with an FNV-1a hash of its `cache()` inputs and watched file stamps. Every subsequent reader — `comb get`, `comb watch`, or any SDK — receives the stored memo without re-running the pipeline.
 - **Directory cascade.** A memo stored at a directory serves that directory and all directories beneath it.
 - **Shared sub-computations.** Put expensive shared lookups in a cached `var.<name>` so several template fields read one memoised result instead of running the command per field.
 - **Zero-wait hot paths.** Pass `--wait 0` (or `wait="0"` in an SDK) in latency-sensitive UIs so a stale memo is served immediately rather than blocking the frame.
@@ -177,4 +183,4 @@ How cross-process memoisation works ([Caching a template](../reference/template-
 
 ## Graceful degradation
 
-If your app is distributed to users who may not have beachcomber installed, follow the [For Integrators](./overview.md) guidance: do not bundle the `comb` binary (the daemon is shared per-user state). Instead, detect `comb` at runtime, handle exit code `1` (miss) separately from `2` (daemon unavailable), or pair shell integrations with the [Polyfill](./polyfill.md).
+If your app is distributed to users who may not have beachcomber installed, follow the [For Integrators](./overview.md) guidance: do not bundle the `comb` binary (the daemon is shared per-user state). Instead, detect `comb` at runtime, pass `-S` (`--strict`) if you need to handle exit code `1` (miss) separately from `2` (daemon unavailable), or pair shell integrations with the [Polyfill](./polyfill.mdx).

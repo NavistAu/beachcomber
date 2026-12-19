@@ -364,7 +364,13 @@ fn status_facts(dir: &Path, executor: &dyn GitExecutor) -> Option<Facts> {
 
     let mut facts = Facts::new();
     if let Some(upstream) = status.upstream {
+        let upstream_branch = upstream
+            .split_once('/')
+            .map(|(_, b)| b)
+            .unwrap_or(&upstream)
+            .to_string();
         facts.insert("upstream".into(), json!(upstream));
+        facts.insert("upstream_branch".into(), json!(upstream_branch));
         if let Some((ahead, behind)) = status.ab {
             facts.insert("ahead".into(), json!(ahead));
             facts.insert("behind".into(), json!(behind));

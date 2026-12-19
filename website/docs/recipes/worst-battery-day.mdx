@@ -13,7 +13,7 @@ import usage from '!!raw-loader!@site/../examples/recipes/worst-battery-day/usag
 🪫 worst day this month: 2026-12-05, down to 12%
 ```
 
-You did not set anything up to record this. The shipped `battery` provider writes each reading to the `history` store, and the store is a SQLite file comb can query. The battery Source keeps those readings for ten years, so a month is just a `WHERE` clause. (The date above is an example; the test checks the day it computes.)
+This recipe finds the day in the past 30 days with the lowest battery percentage by querying the `history` store that comb's built-in `battery` provider already populates. It demonstrates running parameterized read-only SQL against `store:history` with `_.sql()` and inspecting raw samples with `comb history`. (The date shown above is an example; the test verifies the computed day.)
 
 ## The config
 
@@ -25,14 +25,14 @@ You did not set anything up to record this. The shipped `battery` provider write
 
 ## How it works
 
-- The config has no store settings. The shipped [`battery` provider](../reference/configuration-reference.md) persists `percent` to the `history` store with `max_age='10y', max_rows=0` (unlimited), so the "month" is a bound in the query: `recorded_at >= ?`, bound to thirty days before [`_.now()`](../reference/template-library.md#time-and-durations).
-- [`_.sql('store:history', ...)`](../reference/template-library.md#daemon-only-functions-_secret-_sql) is a read-only alias for that store's database. Its `records` table holds the key, the value as text in `data`, and `recorded_at` in milliseconds, so one `GROUP BY` of the local day (`'localtime'`) gives the lowest reading of each.
-- The Source polls every ten minutes; the page's number moves only when a lower reading is recorded.
-- `comb history battery.percent --since 30d` ([`cli-commands`](../reference/cli-commands.md)) prints the samples behind it.
-- The test writes five samples, one of them forty days old and so ignored, with `comb persist` and ages them by editing the store, since a sample is stamped when it is written.
+- No extra storage configuration is required. The built-in [`battery` provider](../reference/configuration-reference.mdx) persists `percent` to the `history` store with `max_age='10y', max_rows=0` (unlimited rows), so limiting the query to a month is a `WHERE recorded_at >= ?` filter bound to 30 days before [`_.now()`](../reference/template-library.mdx#time-and-durations).
+- [`_.sql('store:history', ...)`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) opens comb's `history` store SQLite database read-only. Its `records` table stores the key, the text value in `data`, and millisecond timestamps in `recorded_at`, so a single `GROUP BY` on the local date (`'localtime'`) computes each day's minimum reading.
+- The Source polls every 10 minutes; the reported minimum updates whenever a lower battery reading is recorded.
+- Run `comb history battery.percent --since 30d` ([`cli-commands`](../reference/cli-commands.mdx)) to inspect the underlying samples.
+- The automated test seeds five samples via `comb persist` (including one backdated 40 days so the 30-day filter excludes it) and verifies the computed minimum.
 
 ## Shows
 
-- [`_.sql('store:history', ...)`](../reference/template-library.md#daemon-only-functions-_secret-_sql) over data comb already keeps
-- `comb history`, with `--since` ([`cli-commands`](../reference/cli-commands.md))
-- Query parameters in `_.sql()`, and the `history` store's retention ([configuration reference](../reference/configuration-reference.md))
+- [`_.sql('store:history', ...)`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) over data comb already keeps
+- `comb history`, with `--since` ([`cli-commands`](../reference/cli-commands.mdx))
+- Query parameters in `_.sql()`, and the `history` store's retention ([configuration reference](../reference/configuration-reference.mdx))

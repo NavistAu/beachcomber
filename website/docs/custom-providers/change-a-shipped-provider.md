@@ -5,7 +5,7 @@ title: Change a built-in provider
 
 # Retune or switch off a shipped provider
 
-Every provider comb ships is a file the daemon writes into `~/.config/beachcomber/defaults/` (`git.toml`,
+Every provider comb ships is written by the daemon into `${XDG_CONFIG_HOME:-~/.config}/beachcomber/defaults/` (`git.toml`,
 `battery.toml`, ...). Those files are the lowest layer of configuration, and the daemon rewrites them when comb is
 upgraded, so do not edit them. Set the same key in `config.toml` or a `conf.d/` file instead: your line replaces that one
 line, and the rest of the shipped file still applies.
@@ -13,7 +13,7 @@ line, and the rest of the shipped file still applies.
 Read the shipped file first to see the line you are replacing:
 
 ```sh
-cat ~/.config/beachcomber/defaults/git.toml
+cat "${XDG_CONFIG_HOME:-$HOME/.config}/beachcomber/defaults/git.toml"
 ```
 
 ## Change how often a Source runs
@@ -22,7 +22,7 @@ A Source's schedule is its `return` line. Copy the shipped line and change what 
 every 15 seconds instead of 30, eight times while read:
 
 ```toml
-# ~/.config/beachcomber/conf.d/git.toml
+# ${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/git.toml
 [daemon.providers.git.sources.diff]
 return = '''{{ result
   | watch('.', '!.git')
@@ -35,7 +35,7 @@ return = '''{{ result
 Your `return` replaces the shipped one **whole**: a decorator you leave out is not kept from it. Leave out `| nearest`
 and git's `diff` fields start cascading up to `~`; leave out `watch` and edits stop triggering a refresh.
 
-Check the result in the `:cache` facet, which shows the schedule each field is on:
+Check the result using the `:cache` [facet](../concepts/facets.md) (appending `:cache` to the provider name inspects its cache metadata, including the schedule each field is on):
 
 ```sh
 cd ~/repo && comb get git:cache.lines_added -f json
@@ -92,15 +92,16 @@ AWS_PROFILE=work comb get aws.profile      # work
 
 ## Keep entries longer, or shorter
 
-How many backoff steps an unread entry takes before it is evicted is the provider's **decay**, 4 by default. Set it per
-provider, from 1 to 16:
+When nothing reads an entry, the daemon backs off its polling and eventually evicts it. The provider's **decay**
+controls how many backoff steps an unread entry takes before eviction (default `4`, range `1`–`16`). Set it under the
+provider's special `_` cache metadata key (`cache._`):
 
 ```toml
 [daemon.providers.kv.cache._]
 decay = 2
 ```
 
-or at runtime with `comb put 'kv:cache._.decay' 2`.
+You can also adjust it at runtime via the `:cache` facet: `comb put 'kv:cache._.decay' 2`.
 
 ## Switch a provider off
 
@@ -132,12 +133,11 @@ error: battery: nothing to refresh: battery is disabled
 
 ## Add to a provider's answer
 
-A provider's own `return` line shapes everything it answers. `| super` hands the value on to the shipped default line,
-so this adds a field and keeps the rest:
+Add a `result.<field>` line on `[daemon.providers.<p>]` to compute an extra field over the provider's merged Sources (`data`). It merges automatically onto `data` while keeping all existing fields and client templates:
 
 ```toml
 [daemon.providers.kv]
-return = "{{ result | merge({'label': 'kv'}) | super }}"
+result.label = "{{ 'kv' }}"
 ```
 
 ```sh
@@ -154,4 +154,4 @@ comb get kv -f json
 
 Changing a provider's `result` or `return` makes a field read run every Source of the provider, since the line now
 decides what exists; keep such lines to providers with cheap Sources. The rules are under
-[provider lines](../reference/configuration-reference.md#provider-lines).
+[provider lines](../reference/configuration-reference.mdx#provider-lines).

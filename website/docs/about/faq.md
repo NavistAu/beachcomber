@@ -35,7 +35,7 @@ You can verify the daemon is responsive at any time with `comb s`. If the daemon
 
 Yes. macOS and Linux are both first-class supported platforms. The filesystem watcher uses FSEvents on macOS and inotify on Linux; the battery and network providers have native implementations for both.
 
-A few fields are platform-specific — for example, `battery.status_raw` (the kernel's own word) is Linux-only, and `network.ssid` is absent on macOS 14.4 and later, which dropped the `airport` tool. See the [built-in providers reference](../providers/built-in-providers.md) for per-field platform notes.
+A few fields are platform-specific — for example, `battery.status_raw` (the kernel's own word) is Linux-only, and `network.ssid` is absent on macOS 14.4 and later, which dropped the `airport` tool. See the [built-in providers reference](../providers/built-in-providers.mdx) for per-field platform notes.
 
 Pre-built Linux binaries (glibc, musl, arm64) and packages (`.deb`, `.rpm`, AUR) are published on every release — see [Installation](../getting-started/installation.md).
 
@@ -43,15 +43,15 @@ Pre-built Linux binaries (glibc, musl, arm64) and packages (`.deb`, `.rpm`, AUR)
 
 The daemon is designed for one instance per user. Multiple daemon instances would each have independent caches and independent filesystem watchers, defeating the purpose of centralization. The socket activation logic prevents this by design: if a socket already exists and is responsive, the client uses it.
 
-If you need per-project isolation (e.g., different config for work vs personal projects), use `daemon.socket_path` in a per-project config to run daemons on separate sockets.
+If you need per-project isolation (e.g., different config for work vs personal projects), pass `BEACHCOMBER_SOCKET` or `--socket` to run daemons on separate sockets (`.comb.toml` ignores `[daemon]` settings).
 
 ### How do I add a provider for a tool beachcomber doesn't know about?
 
-Write a Source. See the Custom Providers Guide. If the provider would be useful to everyone (not just your specific setup), consider contributing it as a built-in — see [Contributing](./contributing).
+Write a Source. See the [Custom Providers Guide](../custom-providers/overview.md). If the provider would be useful to everyone (not just your specific setup), consider contributing it as a built-in — see [Contributing](./contributing.md).
 
 ### How do I check what version is running?
 
-Run `comb --version` to see the version of the installed binary. To see what the running daemon reports (useful if you have multiple binaries on `PATH` or just updated), check `comb s` — the status output includes the running daemon's version.
+Run `comb --version` to see the version of the installed binary. To see what the running daemon reports (useful if you have multiple binaries on `PATH` or just updated), run `comb check daemon`.
 
 ### How do I update beachcomber?
 

@@ -595,12 +595,38 @@ impl Reader {
                 self.enabled(&format!("[daemon.providers.{name}]"), abstract_of, sub);
                 continue;
             }
-            if matches!(key.as_str(), "template" | "result" | "return") {
+            if matches!(key.as_str(), "template" | "data" | "return") {
                 if !sub.is_str() {
                     self.err(format!(
                         "[daemon.providers.{name}] {key} must be a string (a jinja line), not {}",
                         sub.type_str()
                     ));
+                }
+                continue;
+            }
+            if key == "result" {
+                match sub {
+                    toml::Value::String(_) => {}
+                    toml::Value::Table(fields) => {
+                        for (field, val) in fields {
+                            if let Some(reason) = libbeachcomber::key::field_error(field) {
+                                self.err(format!(
+                                    "[daemon.providers.{name}] result.{field}: field name: {reason}"
+                                ));
+                            } else if !val.is_str() {
+                                self.err(format!(
+                                    "[daemon.providers.{name}] result.{field} must be a string (a jinja line), not {}",
+                                    val.type_str()
+                                ));
+                            }
+                        }
+                    }
+                    other => {
+                        self.err(format!(
+                            "[daemon.providers.{name}] result must be a string or table of jinja lines, not {}",
+                            other.type_str()
+                        ));
+                    }
                 }
                 continue;
             }
@@ -624,21 +650,82 @@ impl Reader {
                     continue;
                 };
                 for (key, sub) in proto {
-                    if key != "decay" {
-                        self.err(format!(
-                            "unknown key '{key}' in [daemon.providers.{name}.cache._]"
-                        ));
-                    } else if let toml::Value::Integer(n) = sub
-                        && (1..=MAX_DECAY).contains(n)
-                    {
-                        self.out
-                            .writes
-                            .push((namespace.clone(), serde_json::json!({"_": {"decay": n}})));
-                    } else {
-                        self.err(decay_error(
-                            &format!("{namespace}._.decay"),
-                            &sub.to_string(),
-                        ));
+                    match key.as_str() {
+                        "decay" => {
+                            if let toml::Value::Integer(n) = sub
+                                && (1..=MAX_DECAY).contains(n)
+                            {
+                                self.out.writes.push((
+                                    namespace.clone(),
+                                    serde_json::json!({"_": {"decay": n}}),
+                                ));
+                            } else {
+                                self.err(decay_error(
+                                    &format!("{namespace}._.decay"),
+                                    &sub.to_string(),
+                                ));
+                            }
+                        }
+                        "watch" => {
+                            let Some(watch_tbl) = sub.as_table() else {
+                                self.err(format!(
+                                    "[daemon.providers.{name}.cache._.watch] must be a table"
+                                ));
+                                continue;
+                            };
+                            for (wkey, wval) in watch_tbl {
+                                if wkey != "ttl" {
+                                    self.err(format!(
+                                        "unknown key '{wkey}' in [daemon.providers.{name}.cache._.watch]"
+                                    ));
+                                } else if let Some(s) = wval.as_str()
+                                    && let Some(secs) = crate::config::parse_duration(s)
+                                        .map(|d| d.as_secs())
+                                        .filter(|&s| s >= 1)
+                                {
+                                    self.out.writes.push((
+                                        namespace.clone(),
+                                        serde_json::json!({"_": {"watch": {"ttl": secs}}}),
+                                    ));
+                                } else {
+                                    self.err(format!(
+                                        "{namespace}._.watch.ttl must be a duration of at least 1s (got {wval})"
+                                    ));
+                                }
+                            }
+                        }
+                        "memo" => {
+                            let Some(memo_tbl) = sub.as_table() else {
+                                self.err(format!(
+                                    "[daemon.providers.{name}.cache._.memo] must be a table"
+                                ));
+                                continue;
+                            };
+                            for (mkey, mval) in memo_tbl {
+                                if mkey != "lru" {
+                                    self.err(format!(
+                                        "unknown key '{mkey}' in [daemon.providers.{name}.cache._.memo]"
+                                    ));
+                                } else if let toml::Value::Integer(n) = mval
+                                    && (0..=crate::cache::MAX_MEMO_LRU as i64).contains(n)
+                                {
+                                    self.out.writes.push((
+                                        namespace.clone(),
+                                        serde_json::json!({"_": {"memo": {"lru": n}}}),
+                                    ));
+                                } else {
+                                    self.err(format!(
+                                        "{namespace}._.memo.lru must be an integer from 0 to {} (got {mval})",
+                                        crate::cache::MAX_MEMO_LRU
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {
+                            self.err(format!(
+                                "unknown key '{key}' in [daemon.providers.{name}.cache._]"
+                            ));
+                        }
                     }
                 }
             }

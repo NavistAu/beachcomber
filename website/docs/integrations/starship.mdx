@@ -1,0 +1,220 @@
+---
+sidebar_position: 3
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import starshipConfig from '!!raw-loader!@site/../examples/integrations/starship/starship.toml';
+
+# Starship
+
+Starship is a fast, cross-shell prompt with over 55,000 GitHub stars. It ships with built-in modules for git, kubernetes, cloud providers, language environments, and more — but every one of those modules runs a fresh process on each prompt render. In a typical developer environment with git status, kubectl context, AWS profile, and a language version check all enabled, you are spawning five or more subprocesses before your prompt appears.
+
+Beachcomber eliminates that overhead. Its `comb g` command reads from an in-memory cache maintained by a background daemon. The first call populates the cache; every subsequent call returns in microseconds. Starship's `[custom.*]` module system is a perfect fit: point the `command` and `when` fields at `comb g`, disable the conflicting built-in module, and your prompt becomes a cache read.
+
+## Prerequisites
+
+- Beachcomber is installed. Verify the daemon is reachable with:
+
+```sh
+comb g load.one
+```
+
+If this prints a number, the daemon is up. The daemon is socket-activated — it starts on the first `comb` call and it stays resident unless `[daemon] idle_shutdown` is set (then it exits after that long with no demand). You do not need to launch it manually. If the command errors, confirm `comb --version` works and see the [Debugging](../about/debugging.md) page.
+
+- Starship is installed and active in your shell. Verify with:
+
+```sh
+starship --version
+```
+
+- The `comb` binary is on your `PATH` so starship can invoke it from a non-interactive shell context. Verify with:
+
+```sh
+which comb
+```
+
+## How custom modules work
+
+Starship's `[custom.NAME]` blocks define a module that runs an arbitrary shell command. Two fields matter here:
+
+- `command` — the shell command whose stdout becomes the module's displayed text.
+- `when` — a shell command that must exit 0 for the module to appear. If `when` exits non-zero, starship hides the module entirely.
+
+For beachcomber, `when` uses `comb g -S` (`--strict`), which exits non-zero when a key is missing, empty, or the daemon is not running. That matches starship's `when` contract — if there is no data, the module disappears cleanly.
+
+## Where to put the config
+
+Starship reads from `~/.config/starship.toml`. Open that file and add the custom module blocks shown in the sections below. If the file does not exist yet, create it.
+
+To disable a built-in starship module that conflicts with your custom one, add the corresponding section with `disabled = true`. For example, to replace the built-in git branch display:
+
+```toml
+[git_branch]
+disabled = true
+```
+
+## Testing that it works
+
+After editing `~/.config/starship.toml`, test any module directly from the terminal before opening a new shell:
+
+```sh
+comb g git.branch .    # g = get, text is the default format
+```
+
+Expected output: the current branch name, e.g. `main`.
+
+Then check that starship renders the module:
+
+```sh
+starship module custom.git
+```
+
+If the module is configured correctly and `comb g` returns data, this prints the formatted module output. If it prints nothing, the `when` check exited non-zero — see the Troubleshooting section.
+
+## Git module
+
+Disable the built-in git modules and replace them with a single cache-backed `[custom.git]` module. Using `comb e` (or a named `[client.providers.prompt]` template) renders branch, dirty indicator, and stash count in one `comb` invocation instead of spawning separate modules for each field:
+
+```toml
+[git_branch]
+disabled = true
+
+[git_status]
+disabled = true
+
+[custom.git]
+command = '''comb e '{{ git.branch }}{{ git.dirty | fmt("*") }}{{ git.stash | fmt(" stash:{}") }}' '''
+when = "comb g -S git.branch"
+format = "[$output]($style) "
+style = "bold blue"
+description = "Git branch, dirty state, and stash count via beachcomber"
+```
+
+If you want separate styles per indicator (e.g. a red `*` or yellow stash count), put the styled template in `${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/prompt.toml` under `[client.providers.prompt]` (`template.git = ...`) using `| fg(...)` and read it with `command = "comb g prompt.git"`.
+
+Rooted providers (`git`, `terraform`, `mise`, `asdf`) answer for the current path; with no path argument `comb` addresses the directory starship runs the command in.
+
+## System modules
+
+These providers are global — no path argument is needed.
+
+```toml
+[custom.battery]
+command = "comb g battery.percent"
+when = "comb g -S battery.percent"
+format = "[BAT $output%]($style) "
+style = "bold yellow"
+description = "Battery percentage via beachcomber"
+
+[custom.load]
+command = "comb g load.one"
+when = "comb g -S load.one"
+format = "[load $output]($style) "
+style = "dimmed white"
+description = "1-minute load average via beachcomber"
+
+[custom.network]
+command = "comb g network.ssid"
+when = "comb g -S network.ssid"
+format = "[$output]($style) "
+style = "dimmed cyan"
+description = "Wi-Fi SSID via beachcomber"
+```
+
+## Kubernetes module
+
+Replace starship's built-in kubernetes module, which calls `kubectl` on every prompt:
+
+```toml
+[kubernetes]
+disabled = true
+
+[custom.kube]
+command = "comb g kubecontext.context"
+when = "comb g -S kubecontext.context"
+format = "[$output]($style) "
+style = "bold cyan"
+description = "Kubernetes context via beachcomber"
+
+[custom.kube_namespace]
+command = "comb g kubecontext.namespace"
+when = "comb g -S kubecontext.namespace"
+format = "[$output]($style) "
+style = "cyan"
+description = "Kubernetes namespace via beachcomber"
+```
+
+## Cloud provider modules
+
+```toml
+[aws]
+disabled = true
+
+[custom.aws]
+command = "comb g aws.profile"
+when = "comb g -S aws.profile"
+format = "[aws:$output]($style) "
+style = "bold orange"
+description = "AWS profile via beachcomber"
+
+[gcloud]
+disabled = true
+
+[custom.gcloud]
+command = "comb g gcloud.project"
+when = "comb g -S gcloud.project"
+format = "[gcp:$output]($style) "
+style = "bold blue"
+description = "GCloud project via beachcomber"
+```
+
+## Environment and toolchain modules
+
+`terraform`, `mise`, and `asdf` answer for a directory, here the current one (`.`). `conda.env` is a template over the shell's `$CONDA_DEFAULT_ENV` (from the managed `defaults/conda.toml`), rendered by `comb g` itself, and does not require a path argument.
+
+```toml
+[conda]
+disabled = true
+
+[custom.conda]
+command = "comb g conda.env"
+when = "comb g -S conda.env"
+format = "[conda:$output]($style) "
+style = "bold green"
+description = "Conda environment via beachcomber (template over $CONDA_DEFAULT_ENV)"
+
+[terraform]
+disabled = true
+
+[custom.terraform]
+command = "comb g terraform.workspace ."
+when = "comb g -S terraform.workspace ."
+format = "[tf:$output]($style) "
+style = "bold purple"
+description = "Terraform workspace via beachcomber"
+```
+
+## Complete example
+
+A realistic config combining several modules. Paste this into `~/.config/starship.toml` and adjust styles to taste:
+
+<CodeBlock language="toml" title="~/.config/starship.toml">{starshipConfig}</CodeBlock>
+
+## Expected output
+
+With the complete config active, a prompt in a git repository checked out to a feature branch, connected to an AWS account, with a kubernetes context selected, looks something like:
+
+```
+~/projects/myapp on main * kube:prod-us-east-1 aws:engineering load:1.42
+>
+```
+
+Modules that have no data for the current context are suppressed automatically. In a directory with no git repository, `custom.git_branch` and `custom.git_dirty` do not appear. On a machine with no kubeconfig, `custom.kube` is hidden. No configuration changes are needed — the `when` field handles it.
+
+## Troubleshooting
+
+- **Modules hidden when they should show:** starship runs `command` and `when` in a non-interactive shell. If `comb` is only on your interactive shell's PATH, starship will not find it. See [comb not found in non-interactive shells](../getting-started/troubleshooting.md#comb-not-found-in-non-interactive-shells).
+- **Module shows empty outside a repo:** this is correct. A rooted provider returns nothing when the directory is not a relevant context. The `when` field hides the module automatically.
+- **Testing a module in isolation:** `starship module custom.git` renders just that module using your current config and directory.
+
+See the [Troubleshooting](../getting-started/troubleshooting.md) guide for general diagnostics.

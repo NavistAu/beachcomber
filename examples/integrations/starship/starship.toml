@@ -1,0 +1,86 @@
+# Disable built-in modules replaced by beachcomber
+[git_branch]
+disabled = true
+
+[git_status]
+disabled = true
+
+[kubernetes]
+disabled = true
+
+[aws]
+disabled = true
+
+[gcloud]
+disabled = true
+
+[conda]
+disabled = true
+
+[terraform]
+disabled = true
+
+# Beachcomber-backed modules
+
+[custom.git_branch]
+command = "comb g git.branch ."
+when = "comb g -S git.branch ."
+format = "on [$output]($style) "
+style = "bold blue"
+description = "Git branch via beachcomber"
+
+[custom.git_dirty]
+command = 'test "$(comb g git.dirty .)" = "true" && echo "*"'
+when = "comb g -S git.branch ."
+format = "[$output]($style)"
+style = "bold red"
+description = "Git dirty indicator via beachcomber"
+
+[custom.kube]
+command = "comb g kubecontext.context"
+when = "comb g -S kubecontext.context"
+format = "[kube:$output]($style) "
+style = "bold cyan"
+description = "Kubernetes context via beachcomber"
+
+[custom.aws]
+command = "comb g aws.profile"
+when = "comb g -S aws.profile"
+format = "[aws:$output]($style) "
+style = "bold yellow"
+description = "AWS profile via beachcomber"
+
+[custom.gcloud]
+command = "comb g gcloud.project"
+when = "comb g -S gcloud.project"
+format = "[gcp:$output]($style) "
+style = "bold blue"
+description = "GCloud project via beachcomber"
+
+[custom.terraform]
+command = "comb g terraform.workspace ."
+when = "comb g -S terraform.workspace ."
+format = "[tf:$output]($style) "
+style = "bold purple"
+description = "Terraform workspace via beachcomber"
+
+[custom.conda]
+command = "comb g conda.env"
+when = "comb g -S conda.env"
+format = "[conda:$output]($style) "
+style = "bold green"
+description = "Conda environment via beachcomber (template over $CONDA_DEFAULT_ENV)"
+
+[custom.load]
+command = "comb g load.one"
+when = "comb g -S load.one"
+format = "[load:$output]($style) "
+style = "dimmed white"
+description = "System load via beachcomber"
+
+[custom.battery]
+command = "comb g battery.percent"
+when = "comb g -S battery.percent"
+format = "[bat:$output%]($style) "
+style = "bold yellow"
+description = "Battery via beachcomber"

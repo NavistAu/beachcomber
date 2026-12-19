@@ -13,7 +13,7 @@ import usage from '!!raw-loader!@site/../examples/recipes/shell-history/usage.sh
 ⌨ 6 commands, git status the favourite, 33% failed
 ```
 
-atuin already keeps every command you have typed, with its exit code, in a SQLite file. comb can read someone else's database as it is: a query, a poll, and a line that tells you what kind of day it was. Nothing is installed in atuin, and nothing in it is written.
+This recipe summarizes today's shell usage—total commands, most frequent command, and failure rate—by querying atuin's existing SQLite database read-only. It demonstrates `_.sql('sqlite://...')` against an external tool's database and combining fields from multiple Sources under one provider.
 
 ## The config
 
@@ -25,14 +25,14 @@ atuin already keeps every command you have typed, with its exit code, in a SQLit
 
 ## How it works
 
-- [`_.sql('sqlite://...')`](../reference/template-library.md#daemon-only-functions-_secret-_sql) opens the file read-only, so atuin keeps writing its WAL while comb reads. The path is built from `env.HOME`, the daemon's home.
-- atuin stores timestamps in nanoseconds, so the lower bound for today is midnight UTC from `_.now()` times a billion. Deleted rows (`deleted_at`) are skipped.
-- Two Sources, `totals` and `top`, so each query has one job; the provider's fields are the union of their `result.*` lines.
-- The `line` template does the percentage on the client, from the stored `count` and `failed`.
-- The test builds a small `history` table with made-up commands in place of atuin's; the table and column names are atuin's.
+- [`_.sql('sqlite://...')`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) opens atuin's database read-only, allowing atuin to continue writing to its WAL without lock contention. The file path is constructed from `env.HOME` in the daemon environment.
+- Because atuin stores timestamps in nanoseconds, the query computes today's lower bound as midnight UTC from `_.now()` multiplied by `1_000_000_000`, and filters out rows with `deleted_at` set.
+- Two separate Sources (`totals` and `top`) keep each SQL query focused; the provider exposes the union of their `result.*` fields.
+- The `line` template calculates the failure percentage on the client from the stored `count` and `failed` fields.
+- The automated test populates a minimal `history` table using atuin's schema and column names with sample commands.
 
 ## Shows
 
-- [`_.sql('sqlite://...')`](../reference/template-library.md#daemon-only-functions-_secret-_sql) on a file another tool owns
+- [`_.sql('sqlite://...')`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) on a file another tool owns
 - [`poll()`](../concepts/keeping-a-source-current.md)
 - [`result.*` fields](../concepts/your-own-provider.md) from two Sources

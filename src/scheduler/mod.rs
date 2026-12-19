@@ -1845,17 +1845,19 @@ fn static_lifecycle_config(
         }),
         ..Schedule::watch(Vec::new(), watch.to_vec())
     };
+    let dir = Dir::keyed(path);
     let decay = if ttl_secs.is_some() {
         1
     } else {
-        cache.resolve_decay(provider, &Dir::keyed(path), home)
+        cache.resolve_decay(provider, &dir, home)
     };
     SourceLifecycleConfig::new(schedule, decay)
+        .with_watch_ttl(cache.resolve_watch_ttl(provider, &dir, home))
 }
 
 /// The lifecycle a Source of `provider` runs under: its own strategy, with the
 /// decay depth it sets itself, else the one its provider's `_` prototype gives
-/// at `path` (`Cache::resolve_decay`).
+/// at `path` (`Cache::resolve_decay`), and `watch.ttl` from `Cache::resolve_watch_ttl`.
 fn source_lifecycle_config(
     cache: &Cache,
     provider: &str,
@@ -1863,12 +1865,14 @@ fn source_lifecycle_config(
     sm: &crate::provider::SourceMetadata,
     home: &Home,
 ) -> SourceLifecycleConfig {
+    let dir = Dir::keyed(path);
     SourceLifecycleConfig::new(
         sm.schedule.clone(),
         sm.schedule
             .decay
-            .unwrap_or_else(|| cache.resolve_decay(provider, &Dir::keyed(path), home)),
+            .unwrap_or_else(|| cache.resolve_decay(provider, &dir, home)),
     )
+    .with_watch_ttl(cache.resolve_watch_ttl(provider, &dir, home))
 }
 
 /// The watches a reload leaves to the run loop, which owns the watcher.

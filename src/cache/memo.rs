@@ -21,7 +21,11 @@ pub struct MemoWrite {
 }
 
 /// Maximum alternate hashes retained beside the primary memo per leaf (8 total).
-const MAX_ALT_MEMOS: usize = 7;
+/// Default number of alternate hashes kept per memo leaf (`memo.lru`).
+pub const DEFAULT_MEMO_LRU: usize = 7;
+
+/// Hard upper bound for `[daemon.providers.<p>.cache._] memo.lru`.
+pub const MAX_MEMO_LRU: usize = 64;
 
 /// A template leaf's memo as a read finds it ([`Cache::memo_record`]): the
 /// nearest one up the chain from the directory read.
@@ -85,8 +89,8 @@ impl MemoRecord {
             half.insert(LOG_KEY.into(), lines);
         }
         if !self.alts.is_empty() {
-            let alts: Vec<serde_json::Value> = self.alts.iter().map(|a| a.half(log)).collect();
-            half.insert("alts".into(), serde_json::Value::Array(alts));
+            let lru: Vec<serde_json::Value> = self.alts.iter().map(|a| a.half(log)).collect();
+            half.insert("lru".into(), serde_json::Value::Array(lru));
         }
         half.into()
     }
@@ -428,7 +432,15 @@ impl Cache {
                 },
             );
         }
-        alts.truncate(MAX_ALT_MEMOS);
+        let max_lru = self.resolve_memo_lru(
+            provider,
+            &crate::query::Dir::keyed(path),
+            &crate::query::Home::from_env(),
+        );
+        if max_lru == 0 {
+            return Vec::new();
+        }
+        alts.truncate(max_lru);
         alts
     }
 
@@ -1100,10 +1112,25 @@ mod tests {
         assert_eq!(rec.alts[0].data, Some(Value::String("dev".into())));
 
         let half = rec.half(false);
+        assert!(half.get("lru").is_some(), "wire key is 'lru': {half}");
+        assert!(half.get("alts").is_none(), "legacy 'alts' is not emitted");
         let parsed = libbeachcomber::library::memo::Memo::from_half(&half).expect("parsed memo");
         assert_eq!(parsed.hash.as_deref(), Some(H2));
         assert_eq!(parsed.alts.len(), 1);
         assert_eq!(parsed.alts[0].hash.as_deref(), Some(H1));
+
+        // Legacy `alts` wire key is still accepted by clients.
+        let legacy = serde_json::json!({
+            "hash": H2,
+            "stale": false,
+            "age_ms": 1,
+            "data": "prod",
+            "alts": [{"hash": H1, "stale": false, "age_ms": 2, "data": "dev"}]
+        });
+        let from_legacy =
+            libbeachcomber::library::memo::Memo::from_half(&legacy).expect("legacy alts");
+        assert_eq!(from_legacy.alts.len(), 1);
+        assert_eq!(from_legacy.alts[0].hash.as_deref(), Some(H1));
 
         // Invalidation clears both primary hash and alternates.
         assert!(cache.drop_memo_hash("k", None, "ctx"));
@@ -1112,5 +1139,78 @@ mod tests {
             .expect("memo record after drop");
         assert_eq!(after.hash(), None);
         assert!(after.alts.is_empty());
+    }
+
+    #[test]
+    fn memo_lru_config_caps_or_disables_alternates() {
+        let cache = Cache::new();
+        let home = crate::query::Home::literal(Some("/home/u"));
+
+        // `memo.lru = 0` keeps only the primary memo.
+        cache
+            .write_static(
+                "k:cache",
+                None,
+                &crate::cache::Origin::Put,
+                "_.memo.lru",
+                Value::Int(0),
+                None,
+            )
+            .unwrap();
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H1, Some(Value::String("a".into())), Some(60)),
+        );
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H2, Some(Value::String("b".into())), Some(60)),
+        );
+        let rec = cache
+            .memo_record("k", &crate::query::Dir::Global, &home, "ctx")
+            .unwrap();
+        assert!(rec.alts.is_empty());
+
+        // `memo.lru = 1` keeps at most one alternate.
+        cache
+            .write_static(
+                "k:cache",
+                None,
+                &crate::cache::Origin::Put,
+                "_.memo.lru",
+                Value::Int(1),
+                None,
+            )
+            .unwrap();
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H1, Some(Value::String("a".into())), Some(60)),
+        );
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H2, Some(Value::String("b".into())), Some(60)),
+        );
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(
+                "3333333333333333",
+                Some(Value::String("c".into())),
+                Some(60),
+            ),
+        );
+        let rec = cache
+            .memo_record("k", &crate::query::Dir::Global, &home, "ctx")
+            .unwrap();
+        assert_eq!(rec.alts.len(), 1);
+        assert_eq!(rec.alts[0].hash(), Some(H2));
     }
 }

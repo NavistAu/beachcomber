@@ -1,58 +1,55 @@
 ---
-sidebar_position: 7
+sidebar_position: 4
 title: A value's life
 ---
 
 # A value's life
 
-comb keeps answers so it doesn't work them out again. A kept answer can go out of date, so every value has a life:
-how it starts, how it's kept current, and when it's let go. This page follows two built-in values through theirs:
-`git.branch`, which changes when a file changes, and `battery.percent`, which changes with time.
+## The three stages of a value's life
 
-## 1. Born on the first read
+The comb daemon caches Source values so it does not have to recompute them on every query. Because cached values can go stale, every cached entry follows a lifecycle: how it starts, how it stays current, and when it is evicted.
 
-Nothing is worked out until someone asks. The first `comb get git.branch` in a repository runs git's source, keeps
-the answer, and returns it. Every read after that gets the kept answer.
+This page follows two built-in values through that lifecycle: `terraform.workspace`, which updates when a file changes, and `battery.percent`, which updates on a timer.
 
-## 2. Kept current while it's being read
+### 1. Born on the first query
 
-While a value is being read, comb keeps it current in one of two ways.
+Nothing runs until someone queries it. The first `comb get terraform.workspace` inside a Terraform project runs the `terraform` Source, caches its fields at that root path, and returns the answer. Every query after that reads from the cache.
 
-**When a file changes.** `git.branch` comes from `.git/HEAD`. comb watches that file, and runs the source again when
-it changes. A `git switch` updates the branch at once, with no waiting.
+### 2. Kept current while queried
 
-**On a timer.** The battery has no file to watch, so comb runs its source every 30 seconds instead.
+While a value is actively queried, the daemon keeps it fresh in one of two ways — or both at once:
 
-## 3. Let go when nobody reads it
+- **Watched** — `terraform.workspace` watches `.terraform/environment`. When `terraform workspace select` rewrites that file, the daemon immediately re-runs the Source and updates the cached value with no polling delay.
+- **Polled** — `battery.percent` changes over time, so the daemon polls the `battery` Source every 30 seconds while it is being queried.
 
-A value only stays current while it's being read. When the reads stop, comb slows down: the battery's 30-second
-check becomes a minute, then two, then four, then eight. After four steps the value is dropped. The next read starts
-its life again at step 1.
+A Source can also combine a file watch with a poll timer — refreshing immediately when the file changes while polling periodically as a backstop.
 
-This is why comb can serve every repository you've ever opened without the work piling up: only what's being read is
-kept current.
+### 3. Evicted when nobody queries it
 
-## Watching it happen
+Nothing is exempt from decay — both polled and watched Sources only stay active while someone is querying them. When queries stop, an entry goes through two phases:
 
-`comb status` shows where each value is in its life (some columns left out here):
+1. **Unread grace window** — the Source stays active for a set window (`battery` allows 4 unread runs at 30 seconds, or 2 minutes; a pure watched Source stays active for its idle window).
+2. **Decay and eviction** — once the grace window passes with no queries, a polled Source doubles its interval on each step (`battery` slows from 30 seconds to 1 minute, then 2 minutes, 4 minutes, and 8 minutes) and a watched Source drops its OS file watches so idle paths do not hold watchers open. After four decay steps with no queries, the entry is evicted from memory, and the next query starts its life again at stage 1.
+
+A query at any point returns the Source to active immediately — resetting its poll timer and re-registering any dropped file watches. This is why comb can serve every project you have ever opened without background work or open watchers piling up.
+
+## Watching the lifecycle with `comb status`
+
+Run `comb status` to see where every cached value sits in its lifecycle (some columns omitted here for brevity):
 
 ```shell-session
 $ comb status
-  PROVIDER  FIELD    VALUE  AGE    POLL  TTL
-  battery   percent  80     12s×1   18s  ★  30s×04 (2m)
-  git       branch   main   41s       -  ★               ∙
+  PROVIDER   FIELD      VALUE    AGE    POLL  TTL
+  battery    percent    80       12s×1   18s  ★  30s×04 (2m)
+  terraform  workspace  staging  41s       -  ★               ∙
 ```
 
-- **AGE** is how long ago the answer was worked out. `×1` counts the checks since anyone last read it.
-- **POLL** is the time until the next check on a timer. git's branch has none: it waits for its file.
-- **TTL** is the stage. `★` means it's being read and kept current. `30s×04` is the schedule: every 30 seconds, and
-  after 4 checks with no read it starts slowing down. A number in place of `★` counts the slowing-down steps left.
-  `∙` means it's watching a file.
+- **AGE** is how long ago the Source last ran. The `×1` suffix counts how many refreshes have happened since anyone last queried the value.
+- **POLL** is the countdown to the next timer run. `terraform.workspace` shows `-` because it waits on a file watch rather than a timer.
+- **TTL** shows the lifecycle state. `★` means the entry is actively queried and kept current. `30s×04 (2m)` is the poll schedule: every 30 seconds, beginning decay after 4 unread runs. A number in place of `★` counts the remaining decay steps before eviction, and `∙` marks a file watch.
 
-## Setting it yourself
+:::info
+Client templates that run expensive work can also cache their product as a memo — covered in [Caching template products](./cache.md).
+:::
 
-A source's `return` line sets how it's kept current: `watch()` for a file, `poll()` for a timer, `ttl()` to expire.
-A template that runs a command can keep its answer too, with `cache()`. The next two pages build each one up with an
-example.
-
-**Next:** [Keeping a source current](./keeping-a-source-current.md)
+**Next:** [Templates](./templates.md)

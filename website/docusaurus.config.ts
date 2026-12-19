@@ -1,6 +1,7 @@
 import * as prismThemes from './src/prismThemes';
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
+import remarkGlossary from './src/plugins/remarkGlossary';
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
@@ -22,6 +23,7 @@ const config: Config = {
 
   trailingSlash: false,
   onBrokenLinks: 'throw',
+  onBrokenAnchors: 'throw',
 
   // Control the <title> shown by link previews (Discord, Slack, Twitter).
   titleDelimiter: '·',
@@ -93,6 +95,7 @@ const config: Config = {
       {
         docs: {
           sidebarPath: './sidebars.ts',
+          remarkPlugins: [remarkGlossary],
         },
         blog: false,
         theme: {
@@ -145,7 +148,21 @@ const config: Config = {
     prism: {
       theme: prismThemes.light,
       darkTheme: prismThemes.dark,
-      additionalLanguages: ['bash', 'toml', 'shell-session', 'lua', 'ruby', 'ini'],
+      additionalLanguages: ['bash', 'toml', 'shell-session', 'lua', 'ruby', 'ini', 'lisp'],
+    },
+    mermaid: {
+      theme: { light: 'base', dark: 'base' },
+      options: {
+        fontFamily: "'JetBrains Mono', 'Source Sans 3', system-ui, sans-serif",
+        flowchart: {
+          curve: 'basis',
+          padding: 16,
+          nodeSpacing: 28,
+          rankSpacing: 48,
+          htmlLabels: true,
+          useMaxWidth: true,
+        },
+      },
     },
   } satisfies Preset.ThemeConfig,
 };

@@ -13,9 +13,7 @@ import usage from '!!raw-loader!@site/../examples/recipes/weather/usage.sh';
 21.3° ▁▅█ (avg 19.4°)
 ```
 
-The current temperature, and a row of blocks for how it got there over the last day. Every terminal reads the daemon's
-copy; nothing waits on the network. Kill the daemon, pull the cable, and the number is still there, because the daemon
-kept it on disk and says so when you ask.
+This recipe displays the current temperature alongside a 24-hour sparkline and daily average, polled from Open-Meteo by the daemon so terminal prompts never block on the network. It demonstrates `poll()`, `failback()` retry backoff, `persist('history')` retention, and the `:comb:source:persist` cold-start fallback across daemon restarts and network outages.
 
 ## The config
 
@@ -29,19 +27,19 @@ The coordinates are Sydney's. Change `latitude` and `longitude` in the URL for y
 
 ## How it works
 
-- `data` fetches [open-meteo](https://open-meteo.com/), which needs no key, with
-  [`_.url()`](../custom-providers/from-an-http-api.md), and `poll('15m')` runs it again every quarter hour.
-- [`failback('1m', 3)`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback) spaces out retries after
-  three failures in a row. The last good value stays served meanwhile.
-- [`persist('history', max_rows=200, max_age='2d')`](../reference/template-library.md#caching-a-template) on
-  `result.temp` writes each new reading to the `history` store, and keeps two days or 200 rows of them. The store
-  keeps the single latest reading even past `max_age`.
-- `weather.trend` asks [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) for the
-  last 24 hours. History comes back newest first, so `values | reverse` puts it in time order before
-  [`_.spark()`](../reference/template-library.md#text-and-terminal) draws it. `weather.mean` takes the same day's readings straight to `avg`.
-- After a restart nothing is in memory. With the network off the Source cannot run, so the read falls through to
+- `data` fetches [open-meteo](https://open-meteo.com/) (no API key required) using
+  [`_.url()`](../custom-providers/from-an-http-api.md), and `poll('15m')` refreshes it every 15 minutes.
+- [`failback('1m', 3)`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback) backs off for one minute after
+  three consecutive failures while continuing to serve the last good value.
+- [`persist('history', max_rows=200, max_age='2d')`](../reference/template-library.mdx#caching-a-template) on
+  `result.temp` appends each new reading to the `history` store, retaining up to 2 days or 200 rows. The store always
+  preserves the single most recent reading even after `max_age`.
+- `weather.trend` queries the last 24 hours with [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters).
+  Because history returns newest first, `values | reverse` orders samples chronologically for
+  [`_.spark()`](../reference/template-library.mdx#text-and-terminal), while `weather.mean` passes the same series directly to `avg`.
+- After a daemon restart, the in-memory cache is empty. If the network is unavailable and the Source cannot run, reads fall back to
   [`:comb:source:persist`](../concepts/facets.md#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history),
-  the latest record on disk. `comb get -v weather.temp` prints the layer that answered, and the failures it hid:
+  the latest persisted record on disk. `comb get -v weather.temp` shows both the fallback layer that answered and the underlying fetch errors:
 
 ```
 FIELD         SOURCE                VALUE   PATH   AGE
@@ -56,8 +54,8 @@ The `[error]` line says why the fetch failed (here the test's network is off).
 
 - [`_.url()`](../custom-providers/from-an-http-api.md), [`poll()`](../concepts/keeping-a-source-current.md)
 - [`failback()`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback)
-- [`persist()` on a Source field](../reference/template-library.md#caching-a-template) and its retention
-- [`_.history()`, `values`, `avg`](../reference/template-library.md#historical-queries-and-series-filters) and
-  [`_.spark()`](../reference/template-library.md#text-and-terminal)
+- [`persist()` on a Source field](../reference/template-library.mdx#caching-a-template) and its retention
+- [`_.history()`, `values`, `avg`](../reference/template-library.mdx#historical-queries-and-series-filters) and
+  [`_.spark()`](../reference/template-library.mdx#text-and-terminal)
 - [The `:comb:source:persist` cold-start fallback](../concepts/facets.md#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history)
-- [`comb get -v`](../reference/cli-commands.md)
+- [`comb get -v`](../reference/cli-commands.mdx)

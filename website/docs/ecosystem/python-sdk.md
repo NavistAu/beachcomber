@@ -1,5 +1,5 @@
 ---
-sidebar_position: 3
+sidebar_position: 4
 ---
 
 # Python SDK
@@ -127,7 +127,20 @@ options you give and adds none of its own.
 
 #### `client.get(key, cwd=None, env=None, force=False, wait=None)` / `client.eval(template_str, cwd=None, env=None)`
 
-`get` returns the value `comb get` prints for this key, cwd and env — the bare value, `None` on a miss: the daemon holds the templates (`<provider>:template`, seeded from configuration or `put`) and the client renders them. A plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace. `cwd=None` is the global entry; `force` re-executes every Source the read demands first, and `wait` is how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration (`"0"`, `"50ms"`, `"2s"`) or `"forever"`, anything else a `ParseError`. The unrendered halves are facets, read like any key: `p:template.x` is the template as stored, `p:put.x` and `p:source.x` those layers' values. `eval` renders a template that is stored nowhere — the same value `comb eval` prints. The template accepts a single `{{ expr }}` tag, or literal text/several tags — the former keeps the expression's natural type, the latter is a string, absent when its tags print only whitespace (a source with no tags at all is its literal text). `_.exec()` inside a template runs only on a `Client(exec=True)`; otherwise it fails with `exec() is disabled in this context`.
+`get` resolves `key` for the given `cwd` and `env`, returning the bare value that `comb get` prints or `None` on a cache miss. The daemon stores templates under `<provider>:template` (seeded from configuration or `put`) and the client renders them in-process. A plain field returns its cached value, a templated field (`kubecontext.context`, `python.version`) returns its rendered value, and a bare provider name returns the full merged namespace.
+
+Parameters for `get`:
+
+- `cwd` — directory addressed by the read. Passing `None` targets the global entry.
+- `env` — environment mapping for `env.*` references. Passing `None` uses the calling process's environment.
+- `force` — set to `True` to re-execute every Source (a command or probe that populates cached provider fields) required by the read before returning.
+- `wait` — how long to wait for a required Source run before answering with stored data (equivalent to `comb get --wait`). Accepts a duration string (`"0"`, `"50ms"`, `"2s"`) or `"forever"`. Any other value raises `ParseError`.
+
+Facets, `eval`, and `_.exec()`:
+
+- **Facets:** Unrendered layers of a provider's namespace are read like any other key: `p:template.x` returns the stored template, while `p:put.x` and `p:source.x` return those layers' values.
+- **`eval`:** Renders an ad-hoc template string in-process, returning the same value as `comb eval`. A single `{{ expr }}` tag preserves the expression's natural type. Literal text or multiple tags return a string, or `None` if the tags print only whitespace (a template with no tags returns its literal text).
+- **`_.exec()`:** Calling `_.exec()` inside a template is disabled by default and requires `Client(exec=True)`. Without it, rendering fails with `exec() is disabled in this context`.
 
 #### `client.refresh(key, path=None)`
 
@@ -139,27 +152,46 @@ Return typed cache rows as a list of `CacheRow` dataclasses (one per warm cache 
 
 #### `client.hello()`
 
-Handshake — returns a `HelloInfo` with daemon and protocol version strings.
+Perform a handshake and return a `HelloInfo` with daemon and protocol version strings.
 
 #### `client.put(key, data=None, ttl=None, path=None, persist=False)`
 
-Write a value into the cache as static data. `data=None` clears the entry. `persist`: keep the put across a daemon restart, best effort.
+Write a value into the cache as static data.
+
+- `data=None` clears the entry.
+- `ttl` sets a time-to-live duration string.
+- `path` scopes the entry to a directory (defaults to the global entry).
+- `persist=True` keeps the entry across a daemon restart on a best-effort basis.
 
 #### `client.io(put_key, get_key, input, cwd=None, env=None, force=False, wait=None, ttl=None, persist=False)`
 
-`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is a dict or JSON text; `ttl` and `persist` are `put`'s, `force` and `wait` `get`'s. Returns what `get` returns. `session.io` is the same on the session's connection.
+Write `input` (a `dict` or JSON string) to `put_key`, then read `get_key` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Returns the same value shape as `get`.
+
+- **Placeholders:** Any `{field}` placeholder in `put_key` or `get_key` is substituted from the input's top-level string or number fields. A missing field raises `ParseError` without storing anything.
+- **Non-object input:** If `input` is not a JSON object, the put step is skipped and the read proceeds immediately.
+- **Options:** `cwd` applies to both the put and the read. `ttl` and `persist` behave as in `put`, while `force` and `wait` behave as in `get`.
+- **Sessions:** `session.io` runs the same operation on the session's persistent connection.
 
 #### `client.introspect(subject, duration_secs=None)`
 
-Inspect a daemon subsystem. `subject` is an `IntrospectSubject` enum value (`DAEMON`, `PROVIDERS`, `CONFIG`, `CACHE`, `LIFECYCLE`, `WATCHES`, `TIMERS`, `DEMAND`, `PROCS`). Returns an `IntrospectResponse`: for `DAEMON` its `daemon` is a typed `DaemonHealth` (with `watch_backend`, a `ReaperStatus` and `Verdict`s); for the rest its `other` is the JSON the daemon answered.
+Inspect a daemon subsystem. `subject` is an `IntrospectSubject` enum value (`DAEMON`, `PROVIDERS`, `CONFIG`, `CACHE`, `LIFECYCLE`, `WATCHES`, `TIMERS`, `DEMAND`, or `PROCS`). Returns an `IntrospectResponse`:
+
+- For `DAEMON`, `response.daemon` is a typed `DaemonHealth` (containing `watch_backend`, a `ReaperStatus`, and `Verdict` entries).
+- For all other subjects, `response.other` contains the parsed JSON returned by the daemon.
 
 #### `client.watch(key, cwd=None, env=None)`
 
-Subscribe to a key's value — the same value `get(key, cwd, env)` returns — and receive it again whenever it changes; a template edited under the watch fires it just as a changed cache record does. `cwd=None` watches the global entry. Returns a `WatchStream` (context manager / iterator) yielding `WatchEvent` instances, whose `data` carries no `age_ms` — a value resolved from several cache records has no single age or staleness. `stream.next_event(timeout_ms=None)` answers the next event, or `None` once the stream has ended; a `timeout_ms` that runs out with no event raises `TimeoutError` and leaves the stream open. `stream.cancel()` ends the stream from any thread; `stream.close()` ends it and frees it.
+Subscribe to a key's resolved value (the same value returned by `get(key, cwd, env)`) and receive updates whenever it changes. Editing a template under the watch triggers an event just like updating a cache record. Passing `cwd=None` watches the global entry.
+
+Returns a `WatchStream` (usable as a context manager or iterator) that yields `WatchEvent` instances. Events do not carry an `age_ms` field, since a resolved value can combine multiple cache records with different ages.
+
+- `stream.next_event(timeout_ms=None)` — returns the next `WatchEvent`, or `None` once the stream has ended. If `timeout_ms` expires without an event, it raises `TimeoutError` and leaves the stream open.
+- `stream.cancel()` — ends the stream safely from any thread.
+- `stream.close()` — ends and frees the stream.
 
 #### `client.session()`
 
-Returns a context manager that yields a `Session` for persistent connections: `set_context(path)`, `get`, `put`, `io`, `refresh` and `close`. `status`, `hello` and `introspect` are the client's alone.
+Return a context manager that yields a `Session` backed by a persistent connection. `Session` supports `set_context(path)`, `get`, `put`, `io`, `refresh`, and `close`. `status`, `hello`, and `introspect` are available only on `Client`.
 
 #### `client.close()`
 
@@ -167,7 +199,11 @@ Free the client's native handle.
 
 ## Exceptions
 
-One `CombError` subclass per error kind of the [SDK API table](https://github.com/NavistAu/beachcomber/blob/main/docs/sdk-api.md), each carrying `.kind` (the slug), `.message` (the ABI's message, unchanged; `str(exc)` is the same) and `.library_version`.
+Each error kind in the [SDK API table](https://github.com/NavistAu/beachcomber/blob/main/docs/sdk-api.md) maps to its own `CombError` subclass. Every exception instance exposes three attributes:
+
+- `.kind` — the error kind slug.
+- `.message` — the unchanged message from the native library (`str(exc)` returns the same string).
+- `.library_version` — the loaded library's version string.
 
 | Exception | `.kind` | When raised |
 |---|---|---|
@@ -176,7 +212,7 @@ One `CombError` subclass per error kind of the [SDK API table](https://github.co
 | `IoError` | `io_error` | A read or write on the socket failed |
 | `ParseError` | `parse_error` | A request, a response or a template could not be read |
 | `ServerError` | `server_error` | The daemon refused the request, or a template failed to render |
-| `TimeoutError` | `timeout` | A read or write ran out `timeout_ms`, or `next_event` ran out its `timeout_ms` |
+| `TimeoutError` | `timeout` | A read or write exceeded `timeout_ms`, or `next_event` exceeded its `timeout_ms` |
 | `ProtocolMismatchError` | `protocol_mismatch` | The daemon speaks a protocol whose major is not the library's; restart the daemon (`comb kill`) or upgrade the library |
 | `BusyError` | `busy` | A session or watch is in use by another caller |
 | `PanicError` | `panic` | The library panicked |
@@ -187,4 +223,4 @@ One `CombError` subclass per error kind of the [SDK API table](https://github.co
 
 ## Wire protocol reference
 
-All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.md).
+All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.mdx).

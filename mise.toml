@@ -1,7 +1,7 @@
 [tools]
 rust = "1.95"
-"cargo:cargo-nextest" = "latest"
-"cargo:cargo-llvm-cov" = "latest"
+"cargo:cargo-nextest" = "0.9.154"
+"cargo:cargo-llvm-cov" = "0.9.4"
 
 # Copies the release binary into ~/.local/bin; cargo clean / cargo-sweep can't break it
 [tasks.install]

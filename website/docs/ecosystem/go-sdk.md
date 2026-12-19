@@ -1,5 +1,5 @@
 ---
-sidebar_position: 5
+sidebar_position: 6
 ---
 
 # Go SDK
@@ -86,7 +86,19 @@ Each option is passed to the library's `bc_client_new` as it is given; the SDK h
 
 #### `c.Get(key, cwd string, env map[string]string, options ...GetOption) (any, error)`
 
-The value `comb get` prints for this key, cwd and env, as `encoding/json` decodes it (a `string`, `float64`, `bool`, `map[string]interface{}` or `[]interface{}`) — the daemon holds the templates, the client renders them; a plain field is its cached value, a templated one (`kubecontext.context`, `python.version`) is rendered, and a bare provider name is the whole merged namespace. A miss is `nil`. `cwd` is the directory the read addresses (`~` is home, a relative path is against this process's working directory); `""` is the global entry. `env` may be `nil`, which renders with the calling process's environment, as `comb` does. `options` are `beachcomber.Force` (re-execute every Source the read demands first, as `comb get --force`) and `beachcomber.Wait(d)` (how long to wait for a run the read needs before answering what is stored, as `comb get --wait`: a duration (`"0"`, `"50ms"`, `"2s"`) or `"forever"`; anything else is `ErrParse`). The unrendered halves are facets, read like any key: `p:template.x` is the template as stored, `p:put.x` and `p:source.x` those layers' values. `_.exec()` inside a template runs only on a client constructed with `beachcomber.WithExec(true)`; it is off by default, and a template that calls it then fails with `exec() is disabled in this context`.
+Resolve `key` for `cwd` and `env`, returning the value that `comb get` prints decoded via `encoding/json` (`string`, `float64`, `bool`, `map[string]interface{}`, or `[]interface{}`), or `nil` on a cache miss. The daemon stores templates under `<provider>:template`, and the client renders them in-process. A plain field returns its cached value, a templated field (`kubecontext.context`, `python.version`) returns its rendered value, and a bare provider name returns the full merged namespace.
+
+Parameters and options:
+
+- **`cwd`:** Directory addressed by the read (`~` expands to the home directory; relative paths resolve against the process working directory). Pass `""` for the global entry.
+- **`env`:** Environment map for `env.*` references. Pass `nil` to use the calling process's environment, matching `comb`.
+- **`beachcomber.Force`:** Re-execute every Source (a command or probe that populates cached provider fields) required by the read before returning, matching `comb get --force`.
+- **`beachcomber.Wait(d)`:** How long to wait for a required Source run before answering with stored data, matching `comb get --wait`. Accepts a duration string (`"0"`, `"50ms"`, `"2s"`) or `"forever"`; any other value returns `ErrParse`.
+
+Additional notes:
+
+- **Facets:** Unrendered layers of a provider's namespace are read like any other key: `p:template.x` returns the stored template, while `p:put.x` and `p:source.x` return those layers' values.
+- **Template `_.exec()`:** Calling `_.exec()` inside a template is disabled by default and requires `beachcomber.WithExec(true)`. Without it, rendering fails with `exec() is disabled in this context`.
 
 ```go
 v, err := c.Get("git.branch", "/path/to/repo", nil)
@@ -106,27 +118,44 @@ Return cache rows as typed structs (one per warm cache entry).
 
 #### `c.Hello() (*HelloInfo, error)`
 
-Handshake — returns daemon version, protocol version, and build info.
+Perform a handshake and return daemon version, protocol version, and build info.
 
 #### `c.Put(key string, data interface{}, ttl, path string, persist bool) error`
 
-Write a value into the cache as static data. `persist`: keep the put across a daemon restart, best effort.
+Write a value into the cache as static data. Setting `persist` to `true` keeps the entry across a daemon restart on a best-effort basis.
 
 #### `c.Io(putKey, getKey string, input interface{}, cwd string, env map[string]string, options ...IoOption) (interface{}, error)`
 
-`comb io`: put the input, a JSON object, at the put key, then read the get key on the same connection with the input bound as `input` in templates. `{field}` in either key is filled from the input's top-level string or number `field`; a missing one is a `parse_error` and stores nothing, and input that is not a JSON object stores nothing and the read goes on. `cwd` addresses the put as well as the read. A client's `io` opens a connection for the call, a session's uses its own. `input` is any value `json.Marshal` takes, or JSON text as a `string` or `[]byte`. Options are `Force`, `Wait(d)`, `Ttl(d)` and `Persist`. Returns what `Get` returns. `Session.Io` is the same on the session's connection.
+Write `input` (any `json.Marshal`-able value, or JSON text as a `string` or `[]byte`) to `putKey`, then read `getKey` on the same connection with the input bound as `input` in templates (the SDK equivalent of `comb io`). Returns the same value shape as `Get`.
+
+- **Placeholders:** Any `{field}` placeholder in `putKey` or `getKey` is substituted from the input's top-level string or number fields. A missing field returns `ErrParse` without storing anything.
+- **Non-object input:** If `input` is not a JSON object, the put step is skipped and the read proceeds immediately.
+- **Directory and options:** `cwd` applies to both the put and the read. Supported options are `Force`, `Wait(d)`, `Ttl(d)`, and `Persist`.
+- **Sessions:** `Session.Io` runs the same operation on the session's persistent connection.
 
 #### `c.Introspect(subject IntrospectSubject, durationSecs ...uint64) (*IntrospectResponse, error)`
 
-Inspect a daemon subsystem (`"daemon"`, `"providers"`, `"config"`, `"cache"`, `"lifecycle"`, `"watches"`, `"timers"`, `"demand"`, `"procs"`). A duration, which `"procs"` reads, is sent as given, 0 included; left out, the daemon's own default applies.
+Inspect a daemon subsystem (`"daemon"`, `"providers"`, `"config"`, `"cache"`, `"lifecycle"`, `"watches"`, `"timers"`, `"demand"`, or `"procs"`). The optional `durationSecs` argument applies only to `"procs"` and is sent as given (including `0`); omitting it uses the daemon's default.
 
 #### `c.Watch(key, cwd string, env map[string]string) (*WatchStream, error)`
 
-Subscribe to a key's value — what `Get` answers for it — and receive it again whenever it changes; a template edited under the watch fires it just as a changed cache record does. `cwd` and `env` mean what they mean for `Get` (`""` is the global entry). Returns a `WatchStream`: `NextEvent()` waits indefinitely and `NextEvent(ms)` at most `ms` milliseconds, returning an `ErrTimeout` error when none arrives; it answers `nil, nil` once the stream has ended. `Cancel()` ends the stream (a `NextEvent` waiting on another goroutine returns `nil, nil`), and `Close()` cancels and frees it. `WatchEvent.Data` is `nil` for a miss, and carries no age or staleness — a value resolved from several cache records has no single one.
+Subscribe to a key's resolved value (the same value returned by `Get`) and receive updates whenever it changes. Editing a template under the watch triggers an event just like updating a cache record. `cwd` and `env` follow the same rules as `Get` (`""` targets the global entry).
+
+Returns a `*WatchStream` with these methods:
+
+- `NextEvent()` / `NextEvent(ms)` — waits indefinitely when called with no arguments, or up to `ms` milliseconds when given a timeout (returning `ErrTimeout` if none arrives). Returns `nil, nil` once the stream has ended.
+- `Cancel()` — ends the stream; a `NextEvent` call waiting on another goroutine returns `nil, nil`.
+- `Close()` — cancels and frees the stream.
+
+`WatchEvent.Data` is `nil` on a cache miss and carries no age or staleness fields, since a resolved value can combine multiple cache records with different ages.
 
 #### `c.Eval(templateStr, cwd string, env map[string]string) (any, error)`
 
-`Eval` renders a template stored nowhere — the same value `comb eval` prints, decoded as `Get`'s is, `nil` when it renders nothing — so `Eval("{{ p.f }}", …)` and `Get("p.f", …)` agree. `cwd` and `env` mean what they mean for `Get`. `templateStr` accepts a single `{{ expr }}` tag (keeps the expression's natural type) or literal text/several tags (a string, absent when its tags print only whitespace — a source with no tags at all is its literal text). `_.exec()` inside a template runs only on a client constructed with `beachcomber.WithExec(true)`; it is off by default, and a template that calls it then fails with `exec() is disabled in this context`.
+Render an ad-hoc template string in-process, returning the same value that `comb eval` prints (decoded like `Get`, or `nil` when it renders nothing), so `Eval("{{ p.f }}", ...)` and `Get("p.f", ...)` agree.
+
+- **`cwd` and `env`:** Follow the same rules as `Get`.
+- **Template syntax:** A single `{{ expr }}` tag preserves the expression's natural type. Literal text or multiple tags return a string, or `nil` when the tags print only whitespace (a template with no tags returns its literal text).
+- **`_.exec()`:** Requires a client constructed with `beachcomber.WithExec(true)`; otherwise rendering fails with `exec() is disabled in this context`.
 
 #### `c.Session() (*Session, error)`
 
@@ -136,17 +165,18 @@ Open a persistent connection.
 
 | Method | Description |
 |---|---|
-| `Get(key, cwd string, env map[string]string, options ...GetOption) (any, error)` | `c.Get` on this session's connection; `cwd == ""` is the session's directory when `SetContext` has set one, else the global entry |
-| `Refresh(key, path string) error` | Force recomputation |
-| `SetContext(path string) error` | Set this session's directory: every later `Get` with `cwd == ""`, and `Put` and `Refresh` with `path == ""`, address it |
-| `Put(key string, data interface{}, ttl, path string) error` | Write a static-data entry |
-| `Close() error` | Close the connection |
+| `Get(key, cwd string, env map[string]string, options ...GetOption) (any, error)` | Same as `c.Get` on this session's connection; `cwd == ""` uses the session's directory when set, or the global entry otherwise. |
+| `Refresh(key, path string) error` | Force recomputation. |
+| `SetContext(path string) error` | Set this session's default directory for later `Get`, `Io`, `Put`, and `Refresh` calls. |
+| `Put(key string, data interface{}, ttl, path string, persist bool) error` | Write a static-data entry. |
+| `Io(putKey, getKey string, input interface{}, cwd string, env map[string]string, options ...IoOption) (interface{}, error)` | Same as `c.Io` on this session's connection; `cwd == ""` uses the session's directory when set, or the global entry otherwise. |
+| `Close() error` | Close the connection. |
 
-`Status`, `Hello` and `Introspect` address no directory and need no connection of their own, so they are the `Client`'s alone.
+`Status`, `Hello`, and `Introspect` do not address a directory and do not need a persistent connection, so they are available only on `Client`.
 
 ### Values
 
-`Get` and `Eval` answer the value itself, never a wrapper:
+`Get` and `Eval` return the value itself without a wrapper:
 
 ```go
 v, _ := c.Get("git", "/repo", nil)
@@ -155,11 +185,17 @@ branch, _ := git["branch"].(string) // "main"
 dirty, _ := git["dirty"].(bool)     // false
 ```
 
-`CacheRow`, `HelloInfo`, `DaemonHealth` (with `ReaperStatus` and `Verdict`), `IntrospectResponse` and `WatchEvent` are typed.
+`CacheRow`, `HelloInfo`, `DaemonHealth` (with `ReaperStatus` and `Verdict`), `IntrospectResponse`, and `WatchEvent` are typed structs.
 
 ## Errors
 
-Every error is an `*Error`: `Kind` (the table's slug), `Message` (the library's words unchanged) and `LibraryVersion`; `err.Error()` is the message alone. One sentinel per kind matches it with `errors.Is`:
+Every error returned by this SDK is an `*Error` with three fields:
+
+- `Kind` — the error kind slug from the table below.
+- `Message` — the unchanged message from the native library (`err.Error()` returns this message).
+- `LibraryVersion` — the loaded library's version string.
+
+Each error kind has a corresponding sentinel that matches with `errors.Is`:
 
 | Sentinel | Kind |
 |---|---|
@@ -182,7 +218,7 @@ if errors.Is(err, beachcomber.ErrConnectionFailed) { … } // an explicit socket
 
 ## Wire protocol reference
 
-All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.md).
+All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.mdx).
 
 ## Library discovery
 

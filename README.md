@@ -101,11 +101,11 @@ comb s
 ### 3. Wire into your shell (~0.2 ms reads, no fork)
 
 ```sh
-# Add to ~/.zshrc (or bash / fish)
-eval "$(comb init zsh)"
+# Add to ~/.zshrc (or init.bash / init.fish)
+source "${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh" 2>/dev/null
 
 # Fast zero-fork read into a shell variable
-comb_into branch git.branch .
+comb let branch g git.branch .
 ```
 
 See the integration guides for [Shell](https://beachcomber.sh/docs/integrations/shell), [Starship](https://beachcomber.sh/docs/integrations/starship), [tmux](https://beachcomber.sh/docs/integrations/tmux), [Neovim](https://beachcomber.sh/docs/integrations/neovim), and [Recipes](https://beachcomber.sh/docs/recipes).
@@ -127,7 +127,7 @@ Agents can also index the full docs via [`https://beachcomber.sh/llms.txt`](http
   <a href="https://www.npmjs.com/package/libbeachcomber"><img alt="npm" src="https://img.shields.io/npm/v/libbeachcomber?label=npm"></a>
   <a href="https://pypi.org/project/libbeachcomber/"><img alt="PyPI" src="https://img.shields.io/pypi/v/libbeachcomber"></a>
   <a href="https://rubygems.org/gems/libbeachcomber"><img alt="RubyGems" src="https://img.shields.io/gem/v/libbeachcomber"></a>
-  <a href="https://luarocks.org/modules/jhogendorn/libbeachcomber"><img alt="LuaRocks" src="https://img.shields.io/luarocks/v/jhogendorn/libbeachcomber"></a>
+  <a href="https://luarocks.org/modules/navistau/libbeachcomber"><img alt="LuaRocks" src="https://img.shields.io/luarocks/v/navistau/libbeachcomber"></a>
   <a href="https://pkg.go.dev/github.com/NavistAu/beachcomber/sdks/go"><img alt="Go Reference" src="https://pkg.go.dev/badge/github.com/NavistAu/beachcomber/sdks/go.svg"></a>
 </p>
 

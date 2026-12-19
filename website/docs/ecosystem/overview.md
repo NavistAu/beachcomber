@@ -20,7 +20,7 @@ library, and what the fallbacks give up.
 | [Ruby](./ruby-sdk.md) | [`libbeachcomber`](https://rubygems.org/gems/libbeachcomber) on RubyGems | stdlib `fiddle` | none | `gem install libbeachcomber` |
 | [Go](./go-sdk.md) | [`github.com/NavistAu/beachcomber/sdks/go`](https://github.com/NavistAu/beachcomber/tree/main/sdks/go) | `purego` (vendored, no cgo) | none | `go get github.com/NavistAu/beachcomber/sdks/go` |
 | [Node.js](./nodejs-sdk.md) | [`libbeachcomber`](https://www.npmjs.com/package/libbeachcomber) on npm | `koffi` (optional peer) | spawns `comb` when `koffi` is not installed | `npm install libbeachcomber koffi` |
-| [Lua](./lua-sdk.md) | [`libbeachcomber`](https://luarocks.org/modules/navist/libbeachcomber) on LuaRocks | LuaJIT `ffi` | spawns `comb` under PUC Lua | `luarocks install libbeachcomber` |
+| [Lua](./lua-sdk.md) | [`libbeachcomber`](https://luarocks.org/modules/navistau/libbeachcomber) on LuaRocks | LuaJIT `ffi` | spawns `comb` under PUC Lua | `luarocks install libbeachcomber` |
 | [C](./c-sdk.md) | [GitHub Release](https://github.com/NavistAu/beachcomber/releases): tarball, `.deb`, `.rpm`, [AUR](https://aur.archlinux.org/packages/libbeachcomber) | the C ABI itself (`-lbeachcomber`) | none | from your package manager |
 | Shell | none | `comb` | none | see the [Polyfill](/docs/integrating/polyfill) |
 
@@ -49,16 +49,16 @@ follow the language's casing (`set_context`, `setContext`, `SetContext`).
 
 | Object | Methods |
 |---|---|
-| Client | `get`, `eval`, `watch`, `put`, `refresh`, `status`, `hello`, `introspect`, `session`, `close` |
-| Session | `set_context`, `get`, `put`, `refresh`, `close` |
+| Client | `get`, `eval`, `watch`, `put`, `io`, `refresh`, `status`, `hello`, `introspect`, `session`, `close` |
+| Session | `set_context`, `get`, `put`, `io`, `refresh`, `close` |
 | Watch stream | `next_event`, `cancel`, `close` |
 
 A client takes `socket_path`, `timeout_ms`, `connect_timeout_ms`, `autostart` and `exec`; any left out takes the
 library's default. `exec` is off by default, so a template that calls `_.exec()` fails on a client unless you turn it
-on ([why](./how-the-libraries-work.md#exec-is-off-on-a-client)). `get` answers the value `comb get` prints, and null
+on ([why](./how-the-libraries-work.md#_exec-is-off-on-a-client)). `get` answers the value `comb get` prints, and null
 on a miss. Each failure is one error type per kind (`daemon_not_running`, `timeout`, `server_error`, …), carrying the
 kind, the library's message and the library's version.
 
-Need a language that isn't listed? The [protocol](../reference/protocol-reference.md) is newline-delimited JSON over a
+Need a language that isn't listed? The [protocol](../reference/protocol-reference.mdx) is newline-delimited JSON over a
 Unix socket, so any language that can open one can be a client. A hand-written client gets cached values and
 templates from the daemon, but must render templates itself; binding the C ABI gets you the same renderer as `comb`.

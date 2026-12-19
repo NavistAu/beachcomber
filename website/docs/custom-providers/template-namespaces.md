@@ -1,16 +1,13 @@
 ---
 sidebar_position: 8
-title: Template namespaces
+title: Template providers
 ---
 
-# Template namespaces: constants and composed values
+# Template providers: constants and composed values
 
-A provider can be made of **templates** alone: no Source, nothing for the daemon to run. A template is a jinja
-expression stored under `[client.providers.<p>] template`; the daemon keeps it, and the client (`comb get`, `comb eval`,
-every SDK) renders it on each read with the caller's environment and directory. Use one for constants, for a value
-from the environment, and for a value composed from other providers.
+When you want to combine fields from several existing providers (like `git` + `kubecontext` into a single `prompt.git` string), share theme constants across scripts, or expose an environment variable without writing a background Source, you can define a **template-only provider** under `[client.providers.<p>]`.
 
-[Templates](../concepts/templates.md) explains the language; this page shows the common uses.
+The daemon stores the template expressions and serves them to clients (`comb get`, `comb eval`, and every SDK), which render them on read using the caller's environment and working directory. See [Templates](../concepts/templates.md) for the syntax basics; this guide shows the main patterns.
 
 ## Constants
 
@@ -94,7 +91,7 @@ crate.
 stops:
 
 ```sh
-comb put --global 'prompt:template.mode' '"{{ theme.mode | upper }}"'
+comb put --global 'prompt:template.mode' '{{ theme.mode | upper }}'
 comb get prompt.mode
 ```
 
@@ -102,14 +99,14 @@ comb get prompt.mode
 DARK
 ```
 
-The raw text is readable the same way: `comb get prompt:template` prints the expressions unrendered (and `:template:put`, `:template:persist`, `:template:config` inspect each tier individually; `:eval` / `:eval:live` read the rendered value; `:final:put` / `:final:persist` hard-override `:eval` and `:comb`).
+The raw text is readable the same way: `comb get prompt:template` prints the expressions unrendered. You can also inspect individual storage layers (`:template:put`, `:template:persist`, `:template:config`) or rendered outputs (`:eval`) — see [Facets](../concepts/facets.md) for the full list.
 
 ## Commands in templates
 
 A template can run a command with `_.exec()`, but only on a client that allows it (`comb get`, `comb eval`, an SDK
 client constructed with `exec` on), and it runs on every read. Pipe it through `cache()` so its value is remembered
 until a watched file changes or a ttl ends; the shipped `kubecontext` template does this. See
-[Caching a template](../reference/template-library.md#caching-a-template). A command that should run on a schedule, once
+[Caching a template](../reference/template-library.mdx#caching-a-template). A command that should run on a schedule, once
 for every reader, belongs in a [Source](./from-a-command.md).
 
 ## A constant in the daemon
@@ -138,4 +135,4 @@ reader.
 ## Sharing pieces
 
 Formatting reused across several templates belongs in a macro library, `[client.providers.<p>] macro.<name>`. See
-[Macros](../reference/macros.md).
+[Macros](../reference/macros.mdx).

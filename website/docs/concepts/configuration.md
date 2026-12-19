@@ -1,57 +1,83 @@
 ---
-sidebar_position: 5
+sidebar_position: 6
 title: Configuration
 ---
 
 # Configuration
 
-comb works with no configuration at all. You add some when you want values of your own that are more than a
-`comb put`: a template with a name, or a new source.
+## Default configuration and layers
 
-## Where it lives
+Beachcomber ships with a full set of built-in configuration out of the box: on first run it generates its default providers into `${XDG_CONFIG_HOME:-~/.config}/beachcomber/defaults/` along with the shell init script. Most users do not need to write any configuration until they want to customize a built-in provider, name a client template, or add a Source of their own.
 
-Your configuration is one file, `~/.config/beachcomber/config.toml`. Create it when you first need it. comb notices
-when you save it, so there's nothing to restart.
+Configuration is composed from four layers in precedence order, so later files override earlier ones:
 
-As it grows, you can split it into files in `~/.config/beachcomber/conf.d/`. They're read in name order after
-`config.toml`, so `50-work.toml` can change something `config.toml` set.
+1. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/defaults/`** — built-in providers shipped with comb (`git`, `battery`, `terraform`, and more). Read these files to see how any shipped provider is built.
+2. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml`** — your main configuration file. Create it when you first need it; comb watches it and reloads automatically on save.
+3. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/*.toml`** — optional split files loaded in filename order after `config.toml` (for example `50-work.toml`).
+4. **`.comb.toml`** — optional project configuration placed in any path, applying to that path and its subdirectories.
 
-A project can carry configuration of its own: a `.comb.toml` in its directory changes what comb shows there and
-below, and nowhere else. What in it would run a program waits until you've reviewed it with `comb trust`. See
-[Project files and trust](./trust.md).
+:::warning
+Do not edit files in `defaults/` directly — comb rewrites them on upgrade. To customize a built-in provider, override its keys in `config.toml` or `conf.d/` instead (see [Change a built-in provider](../custom-providers/change-a-shipped-provider.md)).
+:::
 
-## Name a template
+### Trusting configuration
 
-The simplest thing to configure is a template with a name. This makes a namespace `prompt` with one value, `where`:
+Because Beachcomber configuration can run shell commands, make HTTP requests, and load plugins, loading arbitrary config without review is a security risk — for example, cloning a repository that contains a `.comb.toml`, or having another process modify a live-reloaded file in `config.toml` or `conf.d/`.
 
-```toml title="~/.config/beachcomber/config.toml"
-[client.providers.prompt]
-template.where = "{{ git.branch ~ ' · ' if git.branch }}{{ team.name }}"
+To protect against silent code execution, comb separates safe edits from acting calls (commands, network requests, plugins, and remote listeners):
+
+- Non-acting edits in `config.toml` and `conf.d/` (such as formatting templates or toggling `enabled`) reload immediately with no prompt.
+- Any `.comb.toml` file — and any new or modified acting call during a live reload of `config.toml` or `conf.d/` — is held back until you review and approve it with `comb trust`. While an edit is untrusted, the daemon keeps serving the prior trusted definition.
+
+## What lives in a config file
+
+Every TOML configuration file is split into two halves matching where the work runs:
+
+- **`[daemon]` and `[daemon.providers.<p>]`** — daemon-wide settings (limits, HTTP, persistence stores, secrets, stats) and background providers (toggling built-in providers, tuning cache decay, or defining Sources).
+- **`[client.providers.<p>]`** — client templates evaluated locally by the CLI or SDK on every query.
+
+### Customizing a built-in provider
+
+When you do not want a shipped provider running — for example, `battery` on a desktop workstation — disable it in `config.toml`:
+
+```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
+[daemon.providers.battery]
+enabled = false
 ```
+
+Because `config.toml` loads after `defaults/`, this overrides `defaults/battery.toml` without touching the shipped file.
+
+### Defining a named client template
+
+When you want a client template from [Templates](./templates.md) to be readable by every tool — your shell prompt, tmux, editor, or scripts — define it under `[client.providers.<p>]`.
+
+The table below creates a custom namespace `prompt` with one field, `where`:
+
+```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml"
+[client.providers.prompt]
+template.where = "{{ git.branch ~ ' on ' if git.branch }}{{ hostname.short }}"
+```
+
+Save the file and query it right away — there is nothing to restart:
 
 ```shell-session
 $ cd ~/code/shop
 $ comb get prompt.where
-main · checkout
+main on laptop
 ```
 
-Your prompt can now read `prompt.where`, and you change what it shows here, in one place, for every tool.
+### Splitting overrides with `conf.d/`
 
-A long template can span several lines inside TOML's `'''…'''`; line breaks inside `{{ }}` don't reach the output.
+As your configuration grows — or when you want machine- or work-specific overrides in a separate file — drop TOML files into `${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/`. Files load in filename order after `config.toml`, so `50-work.toml` can override a single key without duplicating the rest of your setup:
 
-## Two kinds of table
+```toml title="${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/50-work.toml"
+[client.providers.prompt]
+template.where = "{{ git.branch ~ ' · ' if git.branch }}{{ aws.profile }}"
+```
 
-That table starts with `client`. A configuration file has two kinds, matching the two places work happens:
+## Checking your configuration
 
-- **`[client…]`** holds templates. They're worked out by `comb` as you read, in your shell.
-- **`[daemon…]`** holds sources and settings. They're run by the daemon, once, for everyone.
-
-The next page adds a `[daemon…]` table: a source of your own.
-
-## When something is wrong
-
-If you save a file with a mistake in it, comb keeps running with the configuration it had. `comb check config`
-says what's wrong and where:
+If you save a configuration file with a syntax error, the daemon keeps running with the last valid configuration instead of crashing. Run `comb check config` to pinpoint what failed and where:
 
 ```shell-session
 $ comb check config
@@ -59,13 +85,10 @@ $ comb check config
                   syntax error: unexpected end of input, expected end of variable block
 ```
 
-## The built-in configuration
+When multiple layers set the same key, run `comb check config --origins` to see the effective value of every setting and which file (`defaults/`, `config.toml`, or `conf.d/`) supplied it.
 
-Everything comb knows out of the box, git and battery included, is written as ordinary configuration, in files comb
-keeps in `~/.config/beachcomber/defaults/`. Read them to see how any built-in value is made. Don't edit them: comb
-rewrites them when it's upgraded. To change one, set the same thing in your own file, which is read after them and
-wins. [Change a built-in provider](../custom-providers/change-a-shipped-provider.md) shows how.
+:::info[Configuration reference]
+This page introduces how configuration is organized. For every daemon setting, provider option, and schema key, see the full [Configuration reference](../reference/configuration-reference.mdx).
+:::
 
-Every setting is listed in the [configuration reference](../reference/configuration-reference.md).
-
-**Next:** [Your own provider](./your-own-provider.md)
+**Next:** [Project files and trust](./trust.md)

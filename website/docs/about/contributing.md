@@ -10,7 +10,7 @@ Thanks for your interest in contributing! beachcomber is a Rust project that ben
 ## Getting Started
 
 ```sh
-git clone https://github.com/OWNER/beachcomber.git
+git clone https://github.com/NavistAu/beachcomber.git
 cd beachcomber
 cargo build
 cargo nextest run    # mandatory — plain cargo test aborts immediately with exit code 2
@@ -85,7 +85,7 @@ Open an issue with:
 - What you expected to happen
 - What actually happened
 - `comb --version` output
-- macOS version
+- OS and version (macOS or Linux)
 - Steps to reproduce
 
 ## Code of Conduct

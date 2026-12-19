@@ -51,11 +51,11 @@ Logs print directly to your terminal. Press Ctrl+C to shut down.
 
 ```sh
 $ comb s
-  PROVIDER  FIELD    SOURCE          VALUE    PATH     AGE   POLL  TTL
-  battery   percent  source(state)   87       ~       2s×0    27s  ★  30s×04 (2m)
-  git       branch   source(head)    main     ~/repo    2s      -  ★               ∙
-  git       dirty    source(status)  true     ~/repo  2s×0    57s  ★  60s×02 (2m)  ∙
-  hostname  short    source(host)    artemis  ~       2s×0  9m57s  ★ 600s×06 (1h)
+  PROVIDER  FIELD    SOURCE          VALUE    PATH     AGE   RUN   POLL  TTL
+  battery   percent  source(state)   87       ~       2s×0   4ms    27s  ★  30s×04 (2m)
+  git       branch   source(head)    main     ~/repo    2s   1ms      -  ★               ∙
+  git       dirty    source(status)  true     ~/repo  2s×0  18ms    57s  ★  60s×02 (2m)  ∙
+  hostname  short    source(host)    artemis  ~       2s×0   1ms  9m57s  ★ 600s×06 (1h)
 
 # Filter to entries currently in decay
 comb s --filter=lifecycle=decay1
@@ -90,8 +90,8 @@ comb history git:comb:source:stats.branch --since 1d   # every run in the last d
 
 - `RUN` is in the warning colour when the last run was slow. `comb inspect` shows the same column.
 - `<p>:comb:source:stats.<f>` answers for the Source that owns `<f>`, even one that has only ever failed.
-- A run longer than `slow_ms` (default `1s`) logs a `WARN` in the daemon log, `Source 'git.status' took 6.1s (slow_ms 1s)`; a Source that is always slow logs once, then counts repeats. Raise `slow_ms` for a Source that is meant to be slow, with a [`stats` table](../reference/configuration-reference.md#daemonstats).
-- The history is what finds the run that was slow at 3am. It is off by default: set `[daemon.stats] history = true` (or `history = true` in one Source's `stats` table) to keep run times. It is kept in the `stats` store (7 days, 2000 rows by default); `comb check daemon` shows `stats_dropped` when samples were lost.
+- A run longer than `slow_ms` (default `1s`) logs a `WARN` in the daemon log, `Source 'git.status' took 6.1s (slow_ms 1s)`; a Source that is always slow logs once, then counts repeats. Raise `slow_ms` for a Source that is meant to be slow, with a [`stats` table](../reference/configuration-reference.mdx#daemonstats).
+- The history is what finds the run that was slow at 3am. It is off by default: set `[daemon.stats] history = true` (or `history = true` in one Source's `stats` table) to keep run times. Samples are stored in the daemon's local stats history database (`stats`, retaining 7 days / 2000 rows per Source by default); `comb check daemon` shows `stats_dropped` when samples were lost.
 - A Source that `comb get` evaluates in-process (a pure-file one) never reaches the daemon and has no stats.
 
 ## Killing and restarting the daemon

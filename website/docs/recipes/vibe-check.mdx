@@ -13,9 +13,7 @@ import usage from '!!raw-loader!@site/../examples/recipes/vibe-check/usage.sh';
 💀
 ```
 
-It is Monday, it is raining, the working tree is dirty and the battery is at 15%. The face says so. Change any of
-the five and it changes: on a dry Saturday with a clean tree it is 😎. The idea under it: a decision tree is
-a macro, a template is a call of it, and both are data you can replace while the daemon runs.
+This recipe maps five inputs—day of the week, weather condition, battery level, git working-tree status, and system load—into a single status emoji. It demonstrates defining and importing a Jinja macro library across providers, pushing custom values with `comb put`, and overriding a template at runtime via the `:template` facet.
 
 ## The config
 
@@ -27,21 +25,22 @@ a macro, a template is a call of it, and both are data you can replace while the
 
 ## How it works
 
-- `macro.mood` is a [macro library](../reference/macros.md#libraries): one `face()` macro holding the whole tree, the
-  most specific case first. It prints nothing outside the macro, which is what makes it a library.
-- The `face` template [imports it](../reference/macros.md#importing-a-library) by address, `vibe:macro.mood`, and passes
-  in the day (`_.now() | strftime('%A')`), the weather, `battery.percent`, `git.dirty` and `load.one`.
-- Weather is not something comb ships, so you supply it with
-  [`comb put`](../custom-providers/data-you-push.md): `weather.condition` is a value like any other, and the
-  template reads it the same way. A put over `battery.percent` or `load.one` hides the real reading while it lasts,
-  which is also how the test sets the mood.
-- A template is a value in the `:template` facet, so `comb put vibe:template.face '"🥳"'` replaces it for
-  everything that reads it, with no config edit and no restart. The argument is JSON, hence the quotes inside the
-  quotes. `comb rm vibe:template:put.face` removes the put and the configured template is back.
+- `macro.mood` is a [macro library](../reference/macros.mdx#libraries) containing a single `face()` macro that evaluates
+  conditions from most specific to most general. Because it emits no output outside the macro definition, it functions
+  purely as an importable library.
+- The `face` template [imports the library](../reference/macros.mdx#importing-a-library) by address (`vibe:macro.mood`) and
+  passes in the weekday (`_.now() | strftime('%A')`), `weather.condition`, `battery.percent`, `git.dirty`, and `load.one`.
+- Because comb does not ship a built-in weather provider, you push `weather.condition` with
+  [`comb put`](../custom-providers/data-you-push.md); templates read pushed values identically to built-in provider fields.
+  Putting a value over `battery.percent` or `load.one` temporarily overrides the real reading, which the test uses to
+  exercise different branches.
+- Templates are stored in the `:template` facet, so `comb put vibe:template.face '"🥳"'` replaces the template at runtime
+  for all callers without editing config or restarting the daemon (the JSON string value requires quotes inside the shell
+  quotes). `comb rm vibe:template:put.face` removes the override and restores the configured template.
 
 ## Shows
 
-- [Macros](../reference/macros.md) as a library, imported by a template
+- [Macros](../reference/macros.mdx) as a library, imported by a template
 - Writing a template at runtime with [`comb put`](../custom-providers/data-you-push.md), and undoing it with `comb rm`
 - A template composed from several providers: `git`, `battery`, `load` and one of your own
-- [`strftime`](../reference/template-library.md#time-and-durations)
+- [`strftime`](../reference/template-library.mdx#time-and-durations)

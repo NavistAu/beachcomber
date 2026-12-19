@@ -1,6 +1,7 @@
 //! `cargo xtask` — repository automation for beachcomber.
 //!
-//! Tasks (`gen-icons` and `update-icons` are in `icons.rs`):
+//! Tasks (`gen-icons` and `update-icons` are in `icons.rs`; `gen-docs` is in
+//! `docs.rs`):
 //!
 //! - `set-version`, which bumps the project version across every manifest,
 //!   lockfile, package recipe, and README download URL in a single command.
@@ -22,6 +23,7 @@
 //!   cargo xtask gen-header [--check]
 //!   cargo xtask gen-icons [--check]
 //!   cargo xtask update-icons <nerd-tag> <devicons-commit>
+//!   cargo xtask gen-docs [--check]
 //!
 //! `--dry-run` reports the plan without touching the tree. `--no-verify` skips
 //! the post-edit `cargo check`. The CHANGELOG is intentionally NOT touched —
@@ -30,6 +32,7 @@
 //! would change the committed header, which is what CI's freshness check
 //! runs.
 
+mod docs;
 mod icons;
 
 use std::path::{Path, PathBuf};
@@ -217,7 +220,7 @@ fn release_targets(old: &str) -> Vec<Target> {
         t(".github/workflows/release.yml", 1),
         t("website/docs/ecosystem/c-sdk.md", 4),
         t("website/docs/getting-started/installation.md", 8),
-        t("website/docs/reference/protocol-reference.md", 2),
+        t("website/docs/reference/protocol-reference.mdx", 2),
         Target {
             path: format!("sdks/lua/rockspec/libbeachcomber-{old}-1.rockspec"),
             expected: 2,
@@ -242,6 +245,9 @@ fn repo_root() -> PathBuf {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("gen-docs") {
+        return docs::run(&repo_root(), &args[1..]);
+    }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -285,10 +291,10 @@ fn run(args: &[String]) -> Result<(), String> {
             _ => Err("update-icons requires <nerd-tag> <devicons-commit>".into()),
         },
         Some(other) => Err(format!(
-            "unknown task: {other}\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>"
+            "unknown task: {other}\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>\n  cargo xtask gen-docs [--check]"
         )),
         None => Err(
-            "no task given\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>"
+            "no task given\n\nUsage:\n  cargo xtask set-version <X.Y.Z> [--dry-run] [--no-verify]\n  cargo xtask gen-header [--check]\n  cargo xtask recipes [record <slug>]\n  cargo xtask gen-icons [--check]\n  cargo xtask update-icons <nerd-tag> <devicons-commit>\n  cargo xtask gen-docs [--check]"
                 .into(),
         ),
     }
@@ -304,7 +310,7 @@ fn recipes(record: Option<&String>) -> Result<(), String> {
     // The C ABI library the SDK recipes (deploy-confidence's servo.py) load.
     let built = std::process::Command::new("cargo")
         .current_dir(&root)
-        .args(["build", "-p", "libbeachcomber-ffi"])
+        .args(["build", "--locked", "-p", "libbeachcomber-ffi"])
         .status()
         .map_err(|e| format!("cargo build: {e}"))?;
     if !built.success() {
@@ -314,6 +320,7 @@ fn recipes(record: Option<&String>) -> Result<(), String> {
     cmd.current_dir(&root).args([
         "nextest",
         "run",
+        "--locked",
         "--profile",
         "recipes",
         "--features",
@@ -601,7 +608,7 @@ mod tests {
             ".github/workflows/release.yml",
             "website/docs/ecosystem/c-sdk.md",
             "website/docs/getting-started/installation.md",
-            "website/docs/reference/protocol-reference.md",
+            "website/docs/reference/protocol-reference.mdx",
             "sdks/lua/rockspec/libbeachcomber-0.6.1-1.rockspec",
         ] {
             assert!(paths.contains(&expected), "missing target: {expected}");

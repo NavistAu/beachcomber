@@ -11,7 +11,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Pushing a `release/*` branch (e.g. `release/v0.14.0`, cut from green `main`
@@ -29,15 +29,22 @@ jobs:
       release: ${{ steps.decide.outputs.release }}
       version: ${{ steps.decide.outputs.version }}
       tag: ${{ steps.decide.outputs.tag }}
+      rust_version: ${{ steps.decide.outputs.rust_version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Decide whether to release
         id: decide
         run: |
           VERSION=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/^version = "(.*)"/\1/')
           TAG="v${VERSION}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          RUST_VERSION=$(grep '^rust' mise.toml | sed 's/.*"\(.*\)"/\1/')
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "rust_version=${RUST_VERSION}"
+          } >> "$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force }}" = "true" ]; then
             echo "Forced release of ${TAG}."
             echo "release=true" >> "$GITHUB_OUTPUT"
@@ -58,12 +65,22 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@nextest
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ needs.gate.outputs.rust_version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest@0.9.154
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
       - name: Run recipes
-        run: cargo xtask recipes
+        run: cargo run --frozen --package xtask -- recipes
 
   build:
     name: Build ${{ matrix.target }}
@@ -92,33 +109,42 @@ jobs:
             cross: true
             lib_ext: so
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install musl tools
         if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: Install cross
-        if: matrix.cross
-        run: cargo install cross --version 0.2.5
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: ${{ needs.gate.outputs.rust_version }}
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Install cross
+        if: matrix.cross
+        run: cargo install cross --version 0.2.5 --locked
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+
+      - name: Fetch locked dependencies
+        if: ${{ !matrix.cross }}
+        run: cargo fetch --locked --target ${{ matrix.target }}
 
       - name: Build (native)
         if: ${{ !matrix.cross }}
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --frozen --release --target ${{ matrix.target }}
 
       - name: Build (cross)
         if: matrix.cross
-        run: cross build --release --target ${{ matrix.target }}
+        run: cross build --locked --release --target ${{ matrix.target }}
 
       - name: Build cdylib (native)
         if: ${{ !matrix.cross && !matrix.musl }}
-        run: cargo build --release --target ${{ matrix.target }} -p libbeachcomber-ffi
+        run: cargo build --frozen --release --target ${{ matrix.target }} -p libbeachcomber-ffi
 
       - name: Build cdylib (musl)
         if: matrix.musl
@@ -127,11 +153,11 @@ jobs:
         # stays fully static).
         env:
           RUSTFLAGS: -C target-feature=-crt-static
-        run: cargo build --release --target ${{ matrix.target }} -p libbeachcomber-ffi
+        run: cargo build --frozen --release --target ${{ matrix.target }} -p libbeachcomber-ffi
 
       - name: Build cdylib (cross)
         if: matrix.cross
-        run: cross build --release --target ${{ matrix.target }} -p libbeachcomber-ffi
+        run: cross build --locked --release --target ${{ matrix.target }} -p libbeachcomber-ffi
 
       - name: Package
         run: |
@@ -140,7 +166,7 @@ jobs:
           cd ../../..
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: beachcomber-${{ matrix.target }}
           path: beachcomber-*.tar.gz
@@ -151,7 +177,9 @@ jobs:
     if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Create C SDK tarball
         run: |
           # The header comes from libbeachcomber-ffi/include: sdks/c's own
@@ -162,7 +190,7 @@ jobs:
             -C sdks/c \
             beachcomber.h Makefile libbeachcomber.pc.in README.md
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: beachcomber-c-sdk
           path: beachcomber-c-sdk-*.tar.gz
@@ -178,7 +206,9 @@ jobs:
           - format: deb
           - format: rpm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Extract version
         id: version
@@ -195,7 +225,7 @@ jobs:
           bash packaging/rpm-csdk/build.sh "${{ steps.version.outputs.version }}"
 
       - name: Upload package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: libbeachcomber-${{ matrix.format }}
           path: |
@@ -211,13 +241,13 @@ jobs:
         include:
           - distro: ubuntu
             format: deb
-            image: ubuntu:latest
+            image: ubuntu:24.04
           - distro: fedora
             format: rpm
-            image: fedora:latest
+            image: fedora:41
     steps:
       - name: Download package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: libbeachcomber-${{ matrix.format }}
           path: pkg
@@ -241,7 +271,7 @@ jobs:
 
   package-linux:
     name: Package Linux (${{ matrix.format }}-${{ matrix.arch }})
-    needs: build
+    needs: [gate, build]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -259,12 +289,16 @@ jobs:
             arch: aarch64
             target: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ needs.gate.outputs.rust_version }}
 
       - name: Download binary artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: beachcomber-${{ matrix.target }}
 
@@ -276,17 +310,17 @@ jobs:
       - name: Build deb
         if: matrix.format == 'deb'
         run: |
-          cargo install cargo-deb
+          cargo install cargo-deb --version 3.8.0 --locked
           cargo deb --no-build --target ${{ matrix.target }}
 
       - name: Build rpm
         if: matrix.format == 'rpm'
         run: |
-          cargo install cargo-generate-rpm
+          cargo install cargo-generate-rpm --version 0.21.1 --locked
           cargo generate-rpm --target ${{ matrix.target }}
 
       - name: Upload package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: beachcomber-${{ matrix.format }}-${{ matrix.arch }}
           path: |
@@ -302,13 +336,13 @@ jobs:
         include:
           - distro: ubuntu
             format: deb
-            image: ubuntu:latest
+            image: ubuntu:24.04
           - distro: fedora
             format: rpm
-            image: fedora:latest
+            image: fedora:41
     steps:
       - name: Download package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: beachcomber-${{ matrix.format }}-x86_64
           path: pkg
@@ -322,20 +356,32 @@ jobs:
     name: Create Release
     needs: [gate, recipes, build, c-sdk-tarball, package-linux, test-packages, test-csdk-packages]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: |
+          find . -maxdepth 4 -type f \( -name 'beachcomber-*.tar.gz' -o -name '*.deb' -o -name '*.rpm' \) \
+            | sort \
+            | xargs sha256sum \
+            | sed 's| \./.*\/| |; s| \./| |' > SHA256SUMS
+          cat SHA256SUMS
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          # Triggered on push to main (not a tag), so name the tag explicitly;
+          # Triggered on push to release/* (not a tag), so name the tag explicitly;
           # the action creates `vX.Y.Z` on this commit with GITHUB_TOKEN.
           tag_name: ${{ needs.gate.outputs.tag }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: |
+            SHA256SUMS
             beachcomber-*.tar.gz
             **/*.deb
             **/*.rpm
@@ -348,16 +394,23 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: rust-lang/crates-io-auth-action@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ needs.gate.outputs.rust_version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: crates-auth
       - name: Publish libbeachcomber
-        run: ${{ github.workspace }}/ci/publish-once.sh https://crates.io/api/v1/crates/libbeachcomber/${{ needs.gate.outputs.version }} cargo publish -p libbeachcomber
+        run: ${{ github.workspace }}/ci/publish-once.sh https://crates.io/api/v1/crates/libbeachcomber/${{ needs.gate.outputs.version }} cargo publish --locked -p libbeachcomber
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
       - name: Publish beachcomber
-        run: ${{ github.workspace }}/ci/publish-once.sh https://crates.io/api/v1/crates/beachcomber/${{ needs.gate.outputs.version }} cargo publish -p beachcomber
+        run: ${{ github.workspace }}/ci/publish-once.sh https://crates.io/api/v1/crates/beachcomber/${{ needs.gate.outputs.version }} cargo publish --locked -p beachcomber
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
 
@@ -372,14 +425,16 @@ jobs:
       run:
         working-directory: sdks/python
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Build
-        run: pip install build && python -m build
+        run: pip install build==1.6.1 && python -m build
       - name: Publish
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: sdks/python/dist/
           skip-existing: true
@@ -399,8 +454,10 @@ jobs:
       run:
         working-directory: sdks/node
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
@@ -420,13 +477,15 @@ jobs:
       run:
         working-directory: sdks/ruby
     steps:
-      - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '3.3'
       - name: Build gem
         run: gem build libbeachcomber.gemspec
-      - uses: rubygems/configure-rubygems-credentials@main
+      - uses: rubygems/configure-rubygems-credentials@44354d1a44d128dcb972f40e303d154df1d01577 # main
       - name: Publish
         run: ${{ github.workspace }}/ci/publish-once.sh https://rubygems.org/api/v2/rubygems/libbeachcomber/versions/${{ needs.gate.outputs.version }}.json gem push libbeachcomber-*.gem
 
@@ -438,40 +497,72 @@ jobs:
       run:
         working-directory: sdks/lua
     steps:
-      - uses: actions/checkout@v4
-      - uses: leafo/gh-actions-lua@v10
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: leafo/gh-actions-lua@35bcb06abec04ec87df82e08caa84d545348536e # v10
         with:
           luaVersion: '5.4'
-      - uses: leafo/gh-actions-luarocks@v4
+      - uses: leafo/gh-actions-luarocks@e65774a6386cb4f24e293dca7fc4ff89165b64c5 # v4
       - name: Install JSON library
         run: luarocks install dkjson
       - name: Publish
-        run: ${{ github.workspace }}/ci/publish-once.sh https://luarocks.org/manifests/jhogendorn/libbeachcomber-${{ needs.gate.outputs.version }}-1.rockspec luarocks upload --skip-pack rockspec/libbeachcomber-0.13.0-1.rockspec --api-key=${{ secrets.LUAROCKS_API_KEY }}
+        run: ${{ github.workspace }}/ci/publish-once.sh https://luarocks.org/manifests/navistau/libbeachcomber-${{ needs.gate.outputs.version }}-1.rockspec luarocks upload --skip-pack rockspec/libbeachcomber-0.14.0-1.rockspec --api-key=${{ secrets.LUAROCKS_API_KEY }}
 
   publish-go:
     name: Tag Go module
     needs: [gate, release]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Create Go module tag
         run: |
           git tag sdks/go/${{ needs.gate.outputs.tag }} || echo "Tag already exists, skipping"
           git push origin sdks/go/${{ needs.gate.outputs.tag }} || git ls-remote --exit-code origin refs/tags/sdks/go/${{ needs.gate.outputs.tag }}
+
+  publish-packagist:
+    name: Sync PHP SDK mirror (Packagist)
+    needs: [gate, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Split sdks/php and push tag to NavistAu/beachcomber-php
+        env:
+          PHP_MIRROR_DEPLOY_KEY: ${{ secrets.PHP_MIRROR_DEPLOY_KEY }}
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          if [ -z "$PHP_MIRROR_DEPLOY_KEY" ]; then
+            echo "PHP_MIRROR_DEPLOY_KEY not configured; skipping Packagist mirror sync"
+            exit 0
+          fi
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$PHP_MIRROR_DEPLOY_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          export GIT_SSH_COMMAND="ssh -i $KEY_FILE -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git subtree split --prefix=sdks/php -b php-release
+          git remote add php-mirror git@github.com:NavistAu/beachcomber-php.git
+          git push php-mirror php-release:refs/heads/main
+          git tag -f "$TAG" php-release
+          git push php-mirror "refs/tags/${TAG}" || git ls-remote --exit-code php-mirror "refs/tags/${TAG}"
 
   publish-homebrew:
     name: Update Homebrew tap
     needs: [gate, release]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: NavistAu/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: homebrew-tap
 
       - name: Download macOS artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: beachcomber-*-apple-darwin
           merge-multiple: true
@@ -533,8 +624,10 @@ jobs:
       run:
         working-directory: placeholders/npm
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
@@ -554,16 +647,18 @@ jobs:
       run:
         working-directory: placeholders/pypi
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Set version
         run: sed -i "s/^version = .*/version = \"${{ needs.gate.outputs.version }}\"/" pyproject.toml
       - name: Build
-        run: pip install build && python -m build
+        run: pip install build==1.6.1 && python -m build
       - name: Publish
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: placeholders/pypi/dist/
           skip-existing: true
