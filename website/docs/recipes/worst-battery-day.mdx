@@ -25,14 +25,14 @@ This recipe finds the day in the past 30 days with the lowest battery percentage
 
 ## How it works
 
-- No extra storage configuration is required. The built-in [`battery` provider](../reference/configuration-reference.md) persists `percent` to the `history` store with `max_age='10y', max_rows=0` (unlimited rows), so limiting the query to a month is a `WHERE recorded_at >= ?` filter bound to 30 days before [`_.now()`](../reference/template-library.md#time-and-durations).
-- [`_.sql('store:history', ...)`](../reference/template-library.md#external-data-http-sql-secrets-and-plugins) opens comb's `history` store SQLite database read-only. Its `records` table stores the key, the text value in `data`, and millisecond timestamps in `recorded_at`, so a single `GROUP BY` on the local date (`'localtime'`) computes each day's minimum reading.
+- No extra storage configuration is required. The built-in [`battery` provider](../reference/configuration-reference.mdx) persists `percent` to the `history` store with `max_age='10y', max_rows=0` (unlimited rows), so limiting the query to a month is a `WHERE recorded_at >= ?` filter bound to 30 days before [`_.now()`](../reference/template-library.mdx#time-and-durations).
+- [`_.sql('store:history', ...)`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) opens comb's `history` store SQLite database read-only. Its `records` table stores the key, the text value in `data`, and millisecond timestamps in `recorded_at`, so a single `GROUP BY` on the local date (`'localtime'`) computes each day's minimum reading.
 - The Source polls every 10 minutes; the reported minimum updates whenever a lower battery reading is recorded.
-- Run `comb history battery.percent --since 30d` ([`cli-commands`](../reference/cli-commands.md)) to inspect the underlying samples.
+- Run `comb history battery.percent --since 30d` ([`cli-commands`](../reference/cli-commands.mdx)) to inspect the underlying samples.
 - The automated test seeds five samples via `comb persist` (including one backdated 40 days so the 30-day filter excludes it) and verifies the computed minimum.
 
 ## Shows
 
-- [`_.sql('store:history', ...)`](../reference/template-library.md#external-data-http-sql-secrets-and-plugins) over data comb already keeps
-- `comb history`, with `--since` ([`cli-commands`](../reference/cli-commands.md))
-- Query parameters in `_.sql()`, and the `history` store's retention ([configuration reference](../reference/configuration-reference.md))
+- [`_.sql('store:history', ...)`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) over data comb already keeps
+- `comb history`, with `--since` ([`cli-commands`](../reference/cli-commands.mdx))
+- Query parameters in `_.sql()`, and the `history` store's retention ([configuration reference](../reference/configuration-reference.mdx))

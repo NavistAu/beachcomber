@@ -20,7 +20,7 @@ source "${YOUR_PLUGIN_DIR}/vendor/beachcomber-polyfill.sh"
 
 Your integration code can then call `comb g git.branch .` everywhere. Users with beachcomber installed get cached reads automatically; everyone else gets the native fallback with zero setup.
 
-See the [Polyfill](./polyfill.md) page for the full list of covered keys and fallback implementations.
+See the [Polyfill](./polyfill.mdx) page for the full list of covered keys and fallback implementations.
 
 ## Detection without dependency
 
@@ -95,7 +95,7 @@ command = "comb g git.branch ."
 when = "command -v comb"
 ```
 
-The built-in git module can be disabled when beachcomber is present to avoid double work. See the [Starship integration](../integrations/starship.md) page for a complete setup.
+The built-in git module can be disabled when beachcomber is present to avoid double work. See the [Starship integration](../integrations/starship.mdx) page for a complete setup.
 
 **tmux** — format strings in `tmux.conf`:
 
@@ -103,7 +103,7 @@ The built-in git module can be disabled when beachcomber is present to avoid dou
 set -g status-right "#(comb g battery.percent)%"
 ```
 
-tmux runs the command on each status refresh. With beachcomber, every refresh is a cache read. See the [tmux integration](../integrations/tmux.md) page for a full status bar example.
+tmux runs the command on each status refresh. With beachcomber, every refresh is a cache read. See the [tmux integration](../integrations/tmux.mdx) page for a full status bar example.
 
 **oh-my-zsh** — theme functions calling comb directly:
 
@@ -113,4 +113,4 @@ function _ohmyzsh_git_branch() {
 }
 ```
 
-Drop this into a custom theme or plugin. The fallback keeps it working for users without beachcomber. See the [oh-my-zsh integration](../integrations/oh-my-zsh.md) page for a complete theme example.
+Drop this into a custom theme or plugin. The fallback keeps it working for users without beachcomber. See the [oh-my-zsh integration](../integrations/oh-my-zsh.mdx) page for a complete theme example.

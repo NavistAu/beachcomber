@@ -27,7 +27,7 @@ authentication failures with `failback()`, and inspecting stale-fallback errors 
 
 ## How it works
 
-- The API token is loaded via [`_.secret('ha_token')`](../reference/configuration-reference.md#daemonsecrets) from a
+- The API token is loaded via [`_.secret('ha_token')`](../reference/configuration-reference.mdx#daemonsecrets) from a
   `0600` secrets file entry named `COMB_SECRET_HA_HA_TOKEN`. The `<PROVIDER>_<NAME>` naming scopes the secret to the
   `ha` provider and all of its Sources (`COMB_SECRET_HA_MAIN_HA_TOKEN` would restrict it to the `main` Source alone).
   comb refuses to store Source output containing a secret value and redacts it from logs and errors.
@@ -43,7 +43,7 @@ authentication failures with `failback()`, and inspecting stale-fallback errors 
 
 ## Shows
 
-- [`_.secret()`](../reference/configuration-reference.md#daemonsecrets), scoped to a provider (or one of its Sources) and kept out of the output
+- [`_.secret()`](../reference/configuration-reference.mdx#daemonsecrets), scoped to a provider (or one of its Sources) and kept out of the output
 - [`_.url()`](../custom-providers/from-an-http-api.md) with headers, and how it fails on a non-2xx status
 - [`failback()`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback) and the last good value
-- `comb get -v`, which names the 401 ([`cli-commands`](../reference/cli-commands.md))
+- `comb get -v`, which names the 401 ([`cli-commands`](../reference/cli-commands.mdx))

@@ -25,15 +25,15 @@ This recipe tracks changes to a Home Assistant climate entity's temperature setp
 
 ## How it works
 
-- The `state` Source polls the climate entity using an API token from [`_.secret()`](../reference/configuration-reference.md#daemonsecrets). Piping `result.setpoint` through `persist('history', max_rows=500, max_age='2d')` records each changed setpoint to the `history` store while skipping unchanged values.
+- The `state` Source polls the climate entity using an API token from [`_.secret()`](../reference/configuration-reference.mdx#daemonsecrets). Piping `result.setpoint` through `persist('history', max_rows=500, max_age='2d')` records each changed setpoint to the `history` store while skipping unchanged values.
 - The `log` Source queries Home Assistant's logbook API to get the user ID from the most recent entry and maps it to a display name using a lookup table in the config.
-- The client template queries the last 24 hours with [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters). Because history returns newest first, `values | reverse | list` puts samples in chronological order for [`_.spark()`](../reference/template-library.md#text-and-terminal), and `delta` computes the difference between the newest and oldest readings.
-- `comb watch thermostat.setpoint` ([`cli-commands`](../reference/cli-commands.md)) prints the current value immediately and then emits a line each time the resolved value changes (the notifier in `usage.sh` skips the initial line). The automated test simulates setpoint moves of 21, 24, and 18 and verifies the emitted lines.
+- The client template queries the last 24 hours with [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters). Because history returns newest first, `values | reverse | list` puts samples in chronological order for [`_.spark()`](../reference/template-library.mdx#text-and-terminal), and `delta` computes the difference between the newest and oldest readings.
+- `comb watch thermostat.setpoint` ([`cli-commands`](../reference/cli-commands.mdx)) prints the current value immediately and then emits a line each time the resolved value changes (the notifier in `usage.sh` skips the initial line). The automated test simulates setpoint moves of 21, 24, and 18 and verifies the emitted lines.
 - Store your Home Assistant token as `COMB_SECRET_THERMOSTAT_HA_TOKEN` in the secrets file. Note that the test fixtures are hand-written; your Home Assistant instance's exact logbook payload for setpoint changes may vary.
 
 ## Shows
 
-- [`persist('history')`](../reference/template-library.md#caching-a-template) on third-party data
-- [`delta`](../reference/template-library.md#historical-queries-and-series-filters) and [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters)
-- [`_.spark()`](../reference/template-library.md#text-and-terminal)
-- `comb watch` as a push alert ([`cli-commands`](../reference/cli-commands.md))
+- [`persist('history')`](../reference/template-library.mdx#caching-a-template) on third-party data
+- [`delta`](../reference/template-library.mdx#historical-queries-and-series-filters) and [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters)
+- [`_.spark()`](../reference/template-library.mdx#text-and-terminal)
+- `comb watch` as a push alert ([`cli-commands`](../reference/cli-commands.mdx))

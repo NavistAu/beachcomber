@@ -31,12 +31,12 @@ The coordinates are Sydney's. Change `latitude` and `longitude` in the URL for y
   [`_.url()`](../custom-providers/from-an-http-api.md), and `poll('15m')` refreshes it every 15 minutes.
 - [`failback('1m', 3)`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback) backs off for one minute after
   three consecutive failures while continuing to serve the last good value.
-- [`persist('history', max_rows=200, max_age='2d')`](../reference/template-library.md#caching-a-template) on
+- [`persist('history', max_rows=200, max_age='2d')`](../reference/template-library.mdx#caching-a-template) on
   `result.temp` appends each new reading to the `history` store, retaining up to 2 days or 200 rows. The store always
   preserves the single most recent reading even after `max_age`.
-- `weather.trend` queries the last 24 hours with [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters).
+- `weather.trend` queries the last 24 hours with [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters).
   Because history returns newest first, `values | reverse` orders samples chronologically for
-  [`_.spark()`](../reference/template-library.md#text-and-terminal), while `weather.mean` passes the same series directly to `avg`.
+  [`_.spark()`](../reference/template-library.mdx#text-and-terminal), while `weather.mean` passes the same series directly to `avg`.
 - After a daemon restart, the in-memory cache is empty. If the network is unavailable and the Source cannot run, reads fall back to
   [`:comb:source:persist`](../concepts/facets.md#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history),
   the latest persisted record on disk. `comb get -v weather.temp` shows both the fallback layer that answered and the underlying fetch errors:
@@ -54,8 +54,8 @@ The `[error]` line says why the fetch failed (here the test's network is off).
 
 - [`_.url()`](../custom-providers/from-an-http-api.md), [`poll()`](../concepts/keeping-a-source-current.md)
 - [`failback()`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback)
-- [`persist()` on a Source field](../reference/template-library.md#caching-a-template) and its retention
-- [`_.history()`, `values`, `avg`](../reference/template-library.md#historical-queries-and-series-filters) and
-  [`_.spark()`](../reference/template-library.md#text-and-terminal)
+- [`persist()` on a Source field](../reference/template-library.mdx#caching-a-template) and its retention
+- [`_.history()`, `values`, `avg`](../reference/template-library.mdx#historical-queries-and-series-filters) and
+  [`_.spark()`](../reference/template-library.mdx#text-and-terminal)
 - [The `:comb:source:persist` cold-start fallback](../concepts/facets.md#persisted-fallback-combsourcepersist-evalmemopersist-and-series-history)
-- [`comb get -v`](../reference/cli-commands.md)
+- [`comb get -v`](../reference/cli-commands.mdx)

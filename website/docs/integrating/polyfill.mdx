@@ -3,6 +3,10 @@ sidebar_position: 2
 title: Polyfill
 ---
 
+import CodeBlock from '@theme/CodeBlock';
+import CoverageTable from '../_generated/polyfill/coverage-table.mdx';
+import polyfillScript from '!!raw-loader!@site/../scripts/polyfill.sh';
+
 # The Polyfill
 
 Integrations that use `comb` can work without beachcomber installed by using the polyfill script. This lets upstream projects (themes, plugins, dotfile frameworks) adopt beachcomber without adding a hard dependency.
@@ -23,20 +27,12 @@ source <(curl -fsSL https://beachcomber.sh/scripts/polyfill.sh)
 
 **What it covers:**
 
-| Key | Fallback |
-|-----|----------|
-| `git.branch` | `git rev-parse --abbrev-ref HEAD` |
-| `git.dirty` | `git diff --quiet HEAD` |
-| `git.ahead` | `git rev-list --count @{upstream}..HEAD` |
-| `git.behind` | `git rev-list --count HEAD..@{upstream}` |
-| `git.stash_count` | `git stash list \| wc -l` |
-| `git.commit_summary` | `git log -1 --format='%s'` |
-| `hostname.name` | `hostname` |
-| `hostname.short` | `hostname -s` |
-| `user.name` | `whoami` |
-| `load.one` / `five` / `fifteen` | `uptime` (parsed) |
-| `battery.percent` | `pmset -g batt` (macOS) / `/sys/class/power_supply/` (Linux) |
-| `battery.charging` | same |
+<CoverageTable />
+
+<details>
+<summary>Full script (<code>scripts/polyfill.sh</code>)</summary>
+<CodeBlock language="sh" title="scripts/polyfill.sh">{polyfillScript}</CodeBlock>
+</details>
 
 **How it works:**
 

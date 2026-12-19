@@ -1,0 +1,10 @@
+# ~/.config/beachcomber/conf.d/p10k.toml
+[client.providers.p10k]
+template.git = '''{%- if git.branch -%}
+{{ git.branch }}
+{{- git.behind    | fmt(' ⇣{}') }}
+{{- git.ahead     | fmt(' ⇡{}') }}
+{{- git.staged    | fmt(' +{}') }}
+{{- git.unstaged  | fmt(' !{}') }}
+{{- git.untracked | fmt(' ?{}') }}
+{%- endif -%}'''

@@ -31,12 +31,12 @@ This recipe renders a 25-minute draining progress bar in your prompt without run
 - `comb['pomo:cache'].started` reads the [`:cache` facet](../concepts/facets.md#what-the-daemon-knows), which exposes daemon
   metadata for that key. Its `age_ms` field reports elapsed time since the put, and `poll.interval` reflects the TTL, so
   remaining seconds are calculated as the interval minus the age, clamped at zero.
-- [`_.bar()`](../reference/template-library.md#bars) draws a progress bar filled to `left / total` with the remaining time
+- [`_.bar()`](../reference/template-library.mdx#bars) draws a progress bar filled to `left / total` with the remaining time
   overlaid as text. The bar renders in `red`, or falls back to plain text when `NO_COLOR` is set.
 - When no timer has been started (or after it expires), `pomo.left` is empty and the bar is omitted.
 
 ## Shows
 
-- [`comb put --ttl`](../reference/cli-commands.md#comb-put-p)
+- [`comb put --ttl`](../reference/cli-commands.mdx#comb-put-p)
 - the [`:cache` facet](../concepts/facets.md#what-the-daemon-knows) as data
-- [`_.bar()`](../reference/template-library.md#bars)
+- [`_.bar()`](../reference/template-library.mdx#bars)

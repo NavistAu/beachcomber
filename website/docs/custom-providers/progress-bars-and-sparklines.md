@@ -7,7 +7,7 @@ title: Progress Bars and Sparklines
 
 beachcomber ships template primitives for terminal gauges (`_.bar()`, `ramp()`, `clamp()`) and rolling timeseries (`| persist()`, `_.history()`, `values`, `avg`, `delta`, `rate()`, `_.spark()`). You can build statusline and TUI dashboards, battery/quota meters, and sparkline trends directly in config templates and consume them from any CLI or SDK caller.
 
-All filter and function signatures below match the [Template Library](../reference/template-library.md).
+All filter and function signatures below match the [Template Library](../reference/template-library.mdx).
 
 ## Progress bars and gauges
 
@@ -132,7 +132,7 @@ dedupe = true
 - `dedupe = true` skips writing consecutive identical values; set `dedupe = false` when every tick (including flat ones) must be recorded.
 - Retention always keeps the single latest non-deleted row per `(layer, key, path, source_name)` past `max_age`, so quiet Sources never lose their last known state.
 
-See [`[daemon.persist]` in the Configuration Reference](../reference/configuration-reference.md#daemonpersist-and-daemonpersiststoresname) for Source-level `persist` tables and store options.
+See [`[daemon.persist]` in the Configuration Reference](../reference/configuration-reference.mdx#daemonpersist-and-daemonpersiststoresname) for Source-level `persist` tables and store options.
 
 ### 2. Query samples with `_.history()` and `comb history`
 
@@ -142,7 +142,7 @@ Inside templates, `_.history(key, limit=50, since=none, until=none, store=none, 
 {%- set samples = _.history('battery.percent', limit=100, since='6h') -%}
 ```
 
-From the CLI, inspect the same data with [`comb history`](../reference/cli-commands.md#comb-history):
+From the CLI, inspect the same data with [`comb history`](../reference/cli-commands.mdx#comb-history):
 
 ```sh
 comb history battery.percent --since 6h --limit 100

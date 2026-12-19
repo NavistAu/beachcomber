@@ -25,7 +25,7 @@ This recipe counts `TODO`, `FIXME`, and `HACK` comments across a repository with
 
 ## How it works
 
-- `count` is a [memoised template](../reference/template-library.md#caching-a-template). `_.lup('.git')` locates the
+- `count` is a [memoised template](../reference/template-library.mdx#caching-a-template). `_.lup('.git')` locates the
   repository from any subdirectory or worktree, `watch()` invalidates the memo when `.git` changes, and `ttl('15m')` caps
   cache age. Because uncommitted file edits do not touch `.git`, `git add`, commits, and checkouts invalidate the memo
   immediately while plain edits are picked up within 15 minutes.
@@ -36,15 +36,15 @@ This recipe counts `TODO`, `FIXME`, and `HACK` comments across a repository with
   `comb get debt:eval:memo:persist.count`.
 - `daily` acts as a daily rollup gate: it hashes a constant, caches for 24 hours, and persists each rendering to the
   `history` store (retaining up to 40 rows or 35 days). Setting `dedupe=false` records each day's count even when it
-  matches the previous day. `trend` queries those rows via [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters)
+  matches the previous day. `trend` queries those rows via [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters)
   (newest first) and reverses them with `values | reverse | list` for
-  [`_.spark()`](../reference/template-library.md#text-and-terminal).
+  [`_.spark()`](../reference/template-library.mdx#text-and-terminal).
 - Because history is keyed by the queried directory, read `debt` from the repository root as shown in the usage example
   (while `debt.count` works from any subdirectory).
 
 ## Shows
 
-- a client memo with [`watch()`, `ttl()` and `cache()`](../reference/template-library.md#caching-a-template), and `_.lup()`
-- [`persist()`](../reference/template-library.md#caching-a-template) and the `:eval:memo:persist` fallback after a restart
-- a daily gate as a pseudo-rollup, over [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters)
-- [`_.spark()`](../reference/template-library.md#text-and-terminal)
+- a client memo with [`watch()`, `ttl()` and `cache()`](../reference/template-library.mdx#caching-a-template), and `_.lup()`
+- [`persist()`](../reference/template-library.mdx#caching-a-template) and the `:eval:memo:persist` fallback after a restart
+- a daily gate as a pseudo-rollup, over [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters)
+- [`_.spark()`](../reference/template-library.mdx#text-and-terminal)

@@ -9,7 +9,7 @@ import TabItem from '@theme/TabItem';
 
 beachcomber ships a cache-warming hook that fires on directory changes. It is not a fallback script — it requires `comb` and is designed to eliminate the one-time cache miss when you `cd` into a new directory.
 
-> If you are looking for the opposite — a shim that makes integrations work _without_ `comb` installed — see the [Polyfill](../../integrating/polyfill.md).
+> If you are looking for the opposite — a shim that makes integrations work _without_ `comb` installed — see the [Polyfill](../../integrating/polyfill.mdx).
 
 ## chpwd hook
 

@@ -259,7 +259,7 @@ bc_watch_free(w);
 
 ## Wire protocol reference
 
-All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.md).
+All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.mdx).
 
 ## Socket discovery
 

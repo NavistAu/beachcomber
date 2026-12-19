@@ -3,6 +3,8 @@ sidebar_position: 1
 title: Overview
 ---
 
+import OverviewTable from '../_generated/providers/overview-table.mdx';
+
 # Built-in Providers
 
 beachcomber ships 35 providers organised by category. Pick a category from the sidebar or jump straight to a provider below.
@@ -56,3 +58,9 @@ beachcomber ships 35 providers organised by category. Pick a category from the s
 "Needs" is what must be installed for the namespace to have values. A tool the daemon runs (`git`, `mise`) must be on
 the daemon's `PATH`, which is the `PATH` of the shell that started it. A tool a template runs (`kubectl`, `talosctl`)
 must be on your shell's `PATH`.
+
+## Complete provider table
+
+Generated from the shipped `defaults/*.toml` files:
+
+<OverviewTable />

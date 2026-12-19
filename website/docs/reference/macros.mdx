@@ -3,13 +3,15 @@ sidebar_position: 7
 title: Macros
 ---
 
+import Macros from '../_generated/templates/macros.mdx';
+
 # Macros
 
 A macro is a named, reusable template fragment that accepts parameters. Macros are the primary mechanism for reusing template logic in beachcomber (`{% include %}`, `{% extends %}`, and `{% block %}` are intentionally disabled).
 
 ## Inline macros
 
-`{% macro %}` defines a macro and `{% call %}` invokes one with a body block. Inline macros work in every template expression beachcomber evaluates: client templates (`[client.providers.<p>] template.*`), Source expressions (`root`, `data`, `result`, and `return`), and [provider lines](./configuration-reference.md#provider-lines) (`template`, `data`, `result` / `result.<field>`, and `return` on `[daemon.providers.<p>]`).
+`{% macro %}` defines a macro and `{% call %}` invokes one with a body block. Inline macros work in every template expression beachcomber evaluates: client templates (`[client.providers.<p>] template.*`), Source expressions (`root`, `data`, `result`, and `return`), and [provider lines](./configuration-reference.mdx#provider-lines) (`template`, `data`, `result` / `result.<field>`, and `return` on `[daemon.providers.<p>]`).
 
 ```jinja
 {%- macro badge(text, colour) -%}
@@ -41,7 +43,7 @@ usage = '''
 ```
 
 - **Addressing:** Each library is addressable via the `:macro` facet (`scanline:macro.usage`). Run `comb get scanline:macro` to list all libraries for `scanline`, or `comb get scanline:macro.usage` to read a single library's source.
-- **Naming:** Library names follow the standard [configuration name rules](./configuration-reference.md#names) (no `.`, `:`, `[`, `]`, or `*`, and no leading `/`, `~`, or `<`). The value must be a string.
+- **Naming:** Library names follow the standard [configuration name rules](./configuration-reference.mdx#names) (no `.`, `:`, `[`, `]`, or `*`, and no leading `/`, `~`, or `<`). The value must be a string.
 - **Allowed contents:** A library may contain `{% macro %}` definitions, top-level `{% set %}` bindings, and imports of other libraries. It must not emit top-level output: plain text, `{{ ... }}`, or `{% call %}` outside a `{% macro %}` block is an error.
 - **Layering and overrides:** Configuration files layer per library — a later file replaces one library while preserving its siblings. You can also write directory-scoped or `--global` overlays with `comb put scanline:macro.usage '"…"'` (or `comb persist` for durable storage); the nearest directory wins, and `comb rm scanline:macro.usage` removes user overlays.
 - **Client-only:** Declaring `macro` under `[daemon.providers.<p>]` is an `unknown key` error — macro libraries are evaluated client-side.
@@ -53,7 +55,7 @@ usage = '''
 [WARN] local    config(~/.config/beachcomber/config.toml): [client.providers.scanline] macro.rate: unknown macro library 'scanline:macro.theme' (no layer declares it)
 ```
 
-- A library that fails to compile or emits top-level output is excised as a configuration error (a running daemon keeps its previous valid definition on reload, templates importing it fail at render time, and `comb put` refuses invalid libraries). See [Configuration Reference: Errors](./configuration-reference.md#errors).
+- A library that fails to compile or emits top-level output is excised as a configuration error (a running daemon keeps its previous valid definition on reload, templates importing it fail at render time, and `comb put` refuses invalid libraries). See [Configuration Reference: Errors](./configuration-reference.mdx#errors).
 - Importing an undeclared library produces a warning rather than an error, because a later `comb put` may supply it at runtime.
 
 Use `comb status -a` (or `comb status --filter facet=macro`) to inspect libraries per layer, and `comb check config --origins` to see which config files define or shadow each `client.providers.<p>.macro.<name>`.
@@ -92,6 +94,12 @@ Client templates import a library by its `<provider>:macro.<name>` address as a 
 | Library reads the template that imported it | Template cycle error |
 
 Daemon-side expressions (Source lines and provider lines) cannot import macro libraries — doing so is a load error (`macros are client templates: a Source's line cannot import`). They may still define and call inline macros within the same expression.
+
+## Shipped macros
+
+Macros shipped in beachcomber's built-in `defaults/*.toml` files:
+
+<Macros />
 
 ## Returning typed values after statements
 

@@ -39,7 +39,7 @@ The plugin's SessionStart hook installs this file into `conf.d/` with `@CLAUDE_D
 <CodeBlock language="toml" title="plugin/comb/claude.toml">{provider}</CodeBlock>
 
 - The `sessions` Source enumerates live Claude Code processes with
-  [`pgrep(regex=true)`](../reference/template-library.md#checks) (Claude Code processes are named after their version)
+  [`pgrep(regex=true)`](../reference/template-library.mdx#checks) (Claude Code processes are named after their version)
   and reads each process's registry file. It uses [`watch()`](../concepts/keeping-a-source-current.md) on the registry
   directory so session starts and status changes trigger an immediate rerun, backed by a 30-second poll to clean up
   processes that crashed without updating the directory.
@@ -81,9 +81,9 @@ the statusline wrapper, and a 1-second TTL heartbeat observed by `comb watch` un
 ## Shows
 
 - comb as an application's state engine: independent writers and readers sharing one tree
-- [`comb io`](../reference/cli-commands.md#comb-io) with `{session_id}` placeholders and a renewed
+- [`comb io`](../reference/cli-commands.mdx#comb-io) with `{session_id}` placeholders and a renewed
   [`--ttl`](../custom-providers/data-you-push.md#values-that-expire)
 - Sources that [`watch()`](../concepts/keeping-a-source-current.md) another program's files, and a
   [Source call](../concepts/your-own-provider.md)
 - Client templates choosing the caller's session from `input` or the environment
-- [`comb watch`](../reference/cli-commands.md#comb-watch-w) consumers
+- [`comb watch`](../reference/cli-commands.mdx#comb-watch-w) consumers

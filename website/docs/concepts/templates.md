@@ -9,7 +9,7 @@ title: Templates
 
 Beachcomber uses [Jinja](https://jinja.palletsprojects.com/en/stable/templates/) template syntax in several places across configuration and the CLI. This page focuses on client templates — expressions evaluated in your shell or SDK to produce a product — and introduces the template basics you will reuse everywhere else in comb.
 
-Templates run on [MiniJinja](https://docs.rs/minijinja/latest/minijinja/syntax/index.html), extended with [Beachcomber's own library](../reference/template-library.md) of helpers for prompts and status bars. Anything inside `{{ }}` is evaluated; text outside `{{ }}` is printed as-is.
+Templates run on [MiniJinja](https://docs.rs/minijinja/latest/minijinja/syntax/index.html), extended with [Beachcomber's own library](../reference/template-library.mdx) of helpers for prompts and status bars. Anything inside `{{ }}` is evaluated; text outside `{{ }}` is printed as-is.
 
 Use `comb eval` to test an expression directly from your shell:
 
@@ -96,7 +96,7 @@ Filters can also be chained from left to right. Colour and style filters emit te
 
 <pre className="terminal"><span className="terminal-prompt">$ </span>comb eval '&#123;&#123; git.branch | fg("cyan") &#125;&#125; &#123;&#123; "dirty" | fg("red") | bold &#125;&#125;'{'\n'}<span className="terminal-cyan">main</span> <b className="terminal-red">dirty</b></pre>
 
-Beachcomber ships filters for colour, dates and durations, paths, numbers, JSON, and more — see the [template library](../reference/template-library.md).
+Beachcomber ships filters for colour, dates and durations, paths, numbers, JSON, and more — see the [template library](../reference/template-library.mdx).
 
 ### Layering a template over a stored value
 

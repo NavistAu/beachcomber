@@ -53,7 +53,7 @@ comb io 'claude_statusline.{session_id}' claude.statusline
 The blob is put at `claude_statusline.<its session_id>`, global, and then `claude.statusline` is read: an ordinary client
 template, which reads what was put as `comb.claude_statusline` and the blob itself as `input`
 (`{{ input.session_id }}`). `comb get claude.statusline --stdin 'claude_statusline.{session_id}'` is the same call. See
-[`comb io`](../reference/cli-commands.md#comb-io).
+[`comb io`](../reference/cli-commands.mdx#comb-io).
 
 ## Where a value applies
 
@@ -145,5 +145,5 @@ Puts live in the daemon's memory. They last until they expire or are removed, or
 not once at login.
 
 From code, the SDKs have the same operation (`put`); see [Libraries and SDKs](../ecosystem/overview.md). Every flag is
-under [`comb p`](../reference/cli-commands.md#comb-put-p), [`comb persist`](../reference/cli-commands.md#comb-persist), and
-[`comb rm`](../reference/cli-commands.md#comb-rm) in [CLI Commands](../reference/cli-commands.md).
+under [`comb p`](../reference/cli-commands.mdx#comb-put-p), [`comb persist`](../reference/cli-commands.mdx#comb-persist), and
+[`comb rm`](../reference/cli-commands.mdx#comb-rm) in [CLI Commands](../reference/cli-commands.mdx).

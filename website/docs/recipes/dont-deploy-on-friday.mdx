@@ -34,7 +34,7 @@ Git gives a `pre-push` hook one line per ref on stdin; the hook only looks at pu
   `${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/` does not override it here.
 - `frozen` is a pure template with no command execution or network access, so the project file does not require
   [trust](../concepts/trust.md#an-untrusted-file-may-read-but-not-act).
-- [`strftime('%u', tz=deploy.zone)`](../reference/template-library.md#time-and-durations) returns the ISO weekday
+- [`strftime('%u', tz=deploy.zone)`](../reference/template-library.mdx#time-and-durations) returns the ISO weekday
   (Monday is `1`) in the team's time zone, and `'%H:%M'` formats the 24-hour clock so string comparison works directly.
 - Pushes are blocked all day Friday through Sunday, as well as Thursday at or after the configured cutoff.
 
@@ -42,5 +42,5 @@ Git gives a `pre-push` hook one line per ref on stdin; the hook only looks at pu
 
 - A project file layering over the user's config ([project files and trust](../concepts/trust.md#a-projects-combtoml))
 - A pure template, so no trust
-- [`strftime(tz=)`](../reference/template-library.md#time-and-durations)
+- [`strftime(tz=)`](../reference/template-library.mdx#time-and-durations)
 - A hook reading comb

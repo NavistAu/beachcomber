@@ -1,0 +1,24 @@
+#custom-git-branch {
+    color: #a6e3a1;
+    padding: 0 8px;
+}
+
+#custom-battery {
+    color: #f9e2af;
+    padding: 0 8px;
+}
+
+#custom-load {
+    color: #89b4fa;
+    padding: 0 8px;
+}
+
+#custom-network {
+    color: #cba6f7;
+    padding: 0 8px;
+}
+
+#custom-kube {
+    color: #f38ba8;
+    padding: 0 8px;
+}

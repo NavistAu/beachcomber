@@ -4,6 +4,14 @@ sidebar_position: 4
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
+import CodeBlock from '@theme/CodeBlock';
+import promptCombGitPlain from '!!raw-loader!@site/../examples/integrations/powerlevel10k/prompt-comb-git-plain.zsh';
+import promptCombGitColour from '!!raw-loader!@site/../examples/integrations/powerlevel10k/prompt-comb-git-colour.zsh';
+import p10kGitPlain from '!!raw-loader!@site/../examples/integrations/powerlevel10k/p10k-git-plain.toml';
+import p10kGitColour from '!!raw-loader!@site/../examples/integrations/powerlevel10k/p10k-git-colour.toml';
+import p10kFullPlain from '!!raw-loader!@site/../examples/integrations/powerlevel10k/p10k-full-plain.toml';
+import p10kFullColour from '!!raw-loader!@site/../examples/integrations/powerlevel10k/p10k-full-colour.toml';
+import promptCombTools from '!!raw-loader!@site/../examples/integrations/powerlevel10k/prompt-comb-tools.zsh';
 
 # Powerlevel10k
 
@@ -94,42 +102,12 @@ To add ahead/behind and working-tree counts, request just the fields you display
 <Tabs groupId="p10k-colour">
 <TabItem value="plain" label="Plain" default>
 
-```zsh
-function prompt_comb_git() {
-  local branch ahead behind staged unstaged untracked
-  eval "$(comb g.s 'git.{branch, ahead, behind, staged, unstaged, untracked}')"
-  [[ -n $branch ]] || return
-
-  local res="$branch"
-  (( behind ))    && res+=" ⇣$behind"
-  (( ahead ))     && res+=" ⇡$ahead"
-  (( staged ))    && res+=" +$staged"
-  (( unstaged ))  && res+=" !$unstaged"
-  (( untracked )) && res+=" ?$untracked"
-
-  p10k segment -f 76 -t "$res"
-}
-```
+<CodeBlock language="zsh" title="~/.config/zsh/beachcomber-p10k.zsh">{promptCombGitPlain}</CodeBlock>
 
 </TabItem>
 <TabItem value="colour" label="With colours">
 
-```zsh
-function prompt_comb_git() {
-  local branch ahead behind staged unstaged untracked
-  eval "$(comb g.s 'git.{branch, ahead, behind, staged, unstaged, untracked}')"
-  [[ -n $branch ]] || return
-
-  local res="%76F$branch"
-  (( behind ))    && res+=" %76F⇣$behind"
-  (( ahead ))     && res+=" %76F⇡$ahead"
-  (( staged ))    && res+=" %178F+$staged"
-  (( unstaged ))  && res+=" %178F!$unstaged"
-  (( untracked )) && res+=" %39F?$untracked"
-
-  p10k segment -t "$res"
-}
-```
+<CodeBlock language="zsh" title="~/.config/zsh/beachcomber-p10k.zsh">{promptCombGitColour}</CodeBlock>
 
 </TabItem>
 </Tabs>
@@ -141,34 +119,12 @@ Instead of parsing `-f sh` output in zsh, you can move that exact same formattin
 <Tabs groupId="p10k-colour">
 <TabItem value="plain" label="Plain" default>
 
-```toml
-# ~/.config/beachcomber/conf.d/p10k.toml
-[client.providers.p10k]
-template.git = '''{%- if git.branch -%}
-{{ git.branch }}
-{{- git.behind    | fmt(' ⇣{}') }}
-{{- git.ahead     | fmt(' ⇡{}') }}
-{{- git.staged    | fmt(' +{}') }}
-{{- git.unstaged  | fmt(' !{}') }}
-{{- git.untracked | fmt(' ?{}') }}
-{%- endif -%}'''
-```
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/p10k.toml">{p10kGitPlain}</CodeBlock>
 
 </TabItem>
 <TabItem value="colour" label="With colours">
 
-```toml
-# ~/.config/beachcomber/conf.d/p10k.toml
-[client.providers.p10k]
-template.git = '''{%- if git.branch -%}
-%76F{{ git.branch }}
-{{- git.behind    | fmt(' %76F⇣{}') }}
-{{- git.ahead     | fmt(' %76F⇡{}') }}
-{{- git.staged    | fmt(' %178F+{}') }}
-{{- git.unstaged  | fmt(' %178F!{}') }}
-{{- git.untracked | fmt(' %39F?{}') }}
-{%- endif -%}'''
-```
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/p10k.toml">{p10kGitColour}</CodeBlock>
 
 </TabItem>
 </Tabs>
@@ -190,44 +146,12 @@ Once formatting lives in `p10k.toml`, adding tags, detached commits, upstream tr
 <Tabs groupId="p10k-colour">
 <TabItem value="plain" label="Plain" default>
 
-```toml
-# ~/.config/beachcomber/conf.d/p10k.toml
-[client.providers.p10k]
-template.git = '''{%- if git.branch or git.commit -%}
-{%- set ref = git.branch or (git.tag | fmt('#{}')) or (git.commit | fmt('@{}')) -%}
-{{ ref | truncate(32, middle=true) | replace('%', '%%') }}
-{{- git.upstream_branch | replace('%', '%%') | fmt(':{}') if git.upstream_branch != git.branch }}
-{{- git.behind     | fmt(' ⇣{}') }}
-{{- git.ahead      | fmt(' ⇡{}') }}
-{{- git.stash      | fmt(' *{}') }}
-{{- git.state      | fmt(' {}') if git.state != 'clean' }}
-{{- git.conflicted | fmt(' ~{}') }}
-{{- git.staged     | fmt(' +{}') }}
-{{- git.unstaged   | fmt(' !{}') }}
-{{- git.untracked  | fmt(' ?{}') }}
-{%- endif -%}'''
-```
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/p10k.toml">{p10kFullPlain}</CodeBlock>
 
 </TabItem>
 <TabItem value="colour" label="With colours">
 
-```toml
-# ~/.config/beachcomber/conf.d/p10k.toml
-[client.providers.p10k]
-template.git = '''{%- if git.branch or git.commit -%}
-{%- set ref = git.branch or (git.tag | fmt('#{}')) or (git.commit | fmt('@{}')) -%}
-%76F{{ ref | truncate(32, middle=true) | replace('%', '%%') }}
-{{- git.upstream_branch | replace('%', '%%') | fmt('%f:%76F{}') if git.upstream_branch != git.branch }}
-{{- git.behind     | fmt(' %76F⇣{}') }}
-{{- git.ahead      | fmt(' %76F⇡{}') }}
-{{- git.stash      | fmt(' %76F*{}') }}
-{{- git.state      | fmt(' %196F{}') if git.state != 'clean' }}
-{{- git.conflicted | fmt(' %196F~{}') }}
-{{- git.staged     | fmt(' %178F+{}') }}
-{{- git.unstaged   | fmt(' %178F!{}') }}
-{{- git.untracked  | fmt(' %39F?{}') }}
-{%- endif -%}'''
-```
+<CodeBlock language="toml" title="~/.config/beachcomber/conf.d/p10k.toml">{p10kFullColour}</CodeBlock>
 
 </TabItem>
 </Tabs>
@@ -307,18 +231,7 @@ function prompt_comb_gcloud() {
 
 Shows the project's languages and their tool versions from the [`tools`](../providers/development-tools.md#tools) provider: rust and cargo in a Rust project, node and npm in a node package. Only appears inside a project.
 
-```zsh
-typeset -g POWERLEVEL9K_COMB_TOOLS_FOREGROUND=147
-
-function prompt_comb_tools() {
-  setopt localoptions extendedglob
-  local line
-  comb let line g --strict tools.prompt || return
-  # Colour codes take no columns: mark them %{ %} so p10k measures right.
-  line=${line//(#b)($'\e'\[[0-9;]##m)/%\{${match[1]}%\}}
-  p10k segment -f 147 -t "$line"
-}
-```
+<CodeBlock language="zsh" title="~/.config/zsh/beachcomber-p10k.zsh">{promptCombTools}</CodeBlock>
 
 `tools.prompt` is the emoji style with major.minor versions; `comb put --global tools:template.prompt '{{ tools.style.label.full }}'` changes it on the next prompt (see [tools](../providers/development-tools.md#tools)). For the tools a project's own mise file overrides, read `comb g.s mise`.
 

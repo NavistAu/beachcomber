@@ -4,6 +4,8 @@ sidebar_position: 5
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
+import CodeBlock from '@theme/CodeBlock';
+import zshTheme from '!!raw-loader!@site/../examples/integrations/oh-my-zsh/beachcomber.zsh-theme';
 
 # Oh My Zsh
 
@@ -23,29 +25,7 @@ The cleanest approach — create a custom theme that uses beachcomber for all dy
 1. Create `~/.oh-my-zsh/custom/themes/beachcomber.zsh-theme`
 2. Add the following content to the file:
 
-```zsh
-# beachcomber.zsh-theme — oh-my-zsh theme backed by beachcomber
-
-_comb_git_info() {
-    local branch dirty
-    eval "$(comb g.s 'git.{branch, dirty}' 2>/dev/null)"
-    [[ -n $branch ]] || return
-    local info="%F{blue}${branch}%f"
-    [[ $dirty == true ]] && info+="%F{red}*%f"
-    echo " ${info}"
-}
-
-_comb_kube_info() {
-    local ctx=$(comb g -S kubecontext.context 2>/dev/null) && echo " %F{cyan}☸ ${ctx}%f"
-}
-
-_comb_battery_info() {
-    local pct=$(comb g -S battery.percent 2>/dev/null) && echo " %F{green}${pct}%%%f"
-}
-
-PROMPT='%F{green}%~%f$(_comb_git_info) %# '
-RPROMPT='$(_comb_kube_info)$(_comb_battery_info)'
-```
+<CodeBlock language="zsh" title="~/.oh-my-zsh/custom/themes/beachcomber.zsh-theme">{zshTheme}</CodeBlock>
 
 3. Set the theme in `~/.zshrc`: `ZSH_THEME="beachcomber"`
 4. Reload: `source ~/.zshrc`
@@ -57,7 +37,7 @@ RPROMPT='$(_comb_kube_info)$(_comb_battery_info)'
 The repository ships [`beachcomber.plugin.zsh`](https://github.com/NavistAu/beachcomber/blob/main/beachcomber.plugin.zsh) at its root, so any zsh plugin manager can install it directly. Loading the plugin:
 
 1. Sources `${XDG_CACHE_HOME:-$HOME/.cache}/beachcomber/init.zsh` for zero-fork `comb` and `comb let` calls (falling back to `comb init zsh` if the cache file has not been written yet).
-2. Exposes shorthand helpers (`comb_git_branch`, `comb_git_dirty`, `comb_kube_context`, `comb_battery_percent`, `comb_network_ssid`, `comb_load`, `comb_gcloud_project`, `comb_aws_profile`) — and because step 1 loads the zero-fork `comb` wrapper, **any** other [built-in](../providers/built-in-providers.md) or [custom provider](../custom-providers/overview.md) key (e.g. `comb g terraform.workspace` or `comb let ctx g claude_code.context_pct`) is just as fast.
+2. Exposes shorthand helpers (`comb_git_branch`, `comb_git_dirty`, `comb_kube_context`, `comb_battery_percent`, `comb_network_ssid`, `comb_load`, `comb_gcloud_project`, `comb_aws_profile`) — and because step 1 loads the zero-fork `comb` wrapper, **any** other [built-in](../providers/built-in-providers.mdx) or [custom provider](../custom-providers/overview.md) key (e.g. `comb g terraform.workspace` or `comb let ctx g claude_code.context_pct`) is just as fast.
 
 <Tabs groupId="zsh-plugin-manager">
 <TabItem value="omz" label="Oh My Zsh" default>

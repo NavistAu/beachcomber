@@ -1,0 +1,32 @@
+{
+    "custom/git-branch": {
+        "exec": "comb g git.branch /home/yourname/myproject",
+        "interval": 2,
+        "format": " {}",
+        "tooltip": false
+    },
+    "custom/battery": {
+        "exec": "comb g battery.percent",
+        "interval": 2,
+        "format": " {}%",
+        "tooltip": false
+    },
+    "custom/load": {
+        "exec": "comb g load.one",
+        "interval": 2,
+        "format": " {}",
+        "tooltip": false
+    },
+    "custom/network": {
+        "exec": "comb g network.ssid",
+        "interval": 5,
+        "format": " {}",
+        "tooltip": false
+    },
+    "custom/kube": {
+        "exec": "comb g kubecontext.context",
+        "interval": 5,
+        "format": " {}",
+        "tooltip": false
+    }
+}

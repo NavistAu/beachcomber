@@ -25,7 +25,7 @@ This recipe summarizes today's shell usage—total commands, most frequent comma
 
 ## How it works
 
-- [`_.sql('sqlite://...')`](../reference/template-library.md#external-data-http-sql-secrets-and-plugins) opens atuin's database read-only, allowing atuin to continue writing to its WAL without lock contention. The file path is constructed from `env.HOME` in the daemon environment.
+- [`_.sql('sqlite://...')`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) opens atuin's database read-only, allowing atuin to continue writing to its WAL without lock contention. The file path is constructed from `env.HOME` in the daemon environment.
 - Because atuin stores timestamps in nanoseconds, the query computes today's lower bound as midnight UTC from `_.now()` multiplied by `1_000_000_000`, and filters out rows with `deleted_at` set.
 - Two separate Sources (`totals` and `top`) keep each SQL query focused; the provider exposes the union of their `result.*` fields.
 - The `line` template calculates the failure percentage on the client from the stored `count` and `failed` fields.
@@ -33,6 +33,6 @@ This recipe summarizes today's shell usage—total commands, most frequent comma
 
 ## Shows
 
-- [`_.sql('sqlite://...')`](../reference/template-library.md#external-data-http-sql-secrets-and-plugins) on a file another tool owns
+- [`_.sql('sqlite://...')`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) on a file another tool owns
 - [`poll()`](../concepts/keeping-a-source-current.md)
 - [`result.*` fields](../concepts/your-own-provider.md) from two Sources

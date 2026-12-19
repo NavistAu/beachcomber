@@ -31,19 +31,19 @@ when not, so another project only needs a different environment.
 
 ## How it works
 
-- [`3000 | listening`](../reference/template-library.md#checks) opens and closes a loopback connection on the port
+- [`3000 | listening`](../reference/template-library.mdx#checks) opens and closes a loopback connection on the port
   (timing out after 200 ms) without sending data. It returns `true` or undefined, so `is defined` normalizes it to a
   boolean.
-- [`pgrep(full=true, regex=true)`](../reference/template-library.md#checks) matches a regular expression against the
+- [`pgrep(full=true, regex=true)`](../reference/template-library.mdx#checks) matches a regular expression against the
   full command line, which is needed because processes launched via `npm run dev` have the process name `node` (a glob
   would have to match the entire line).
-- [`_.spinner()`](../reference/template-library.md#text-and-terminal) selects a frame based on the current time (at
+- [`_.spinner()`](../reference/template-library.mdx#text-and-terminal) selects a frame based on the current time (at
   100 ms intervals here), so each prompt redraw advances the animation.
 - Both checks are read-only I/O functions that are permitted directly inside client templates.
 
 ## Shows
 
-- [`listening`](../reference/template-library.md#checks)
-- [`pgrep`](../reference/template-library.md#checks) with `full` and `regex`
-- [`_.spinner()`](../reference/template-library.md#text-and-terminal)
-- [client templates with no Source](../reference/configuration-reference.md#template-leaves)
+- [`listening`](../reference/template-library.mdx#checks)
+- [`pgrep`](../reference/template-library.mdx#checks) with `full` and `regex`
+- [`_.spinner()`](../reference/template-library.mdx#text-and-terminal)
+- [client templates with no Source](../reference/configuration-reference.mdx#template-leaves)

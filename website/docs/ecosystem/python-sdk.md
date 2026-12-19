@@ -223,4 +223,4 @@ Each error kind in the [SDK API table](https://github.com/NavistAu/beachcomber/b
 
 ## Wire protocol reference
 
-All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.md).
+All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.mdx).

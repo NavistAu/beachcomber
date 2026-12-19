@@ -129,7 +129,7 @@ takes the shipped default, `poll('60s', 12) | failback('1s', 3)`.
 
 A relative `watch` path is relative to the Source's `root`; one starting with `/`, `~` or `$` is absolute. `'.'` watches
 the whole root, and `'!.git'` after it leaves a directory out. Every decorator and its arguments are in the
-[reference](../reference/configuration-reference.md#return-decorators).
+[reference](../reference/configuration-reference.mdx#return-decorators).
 
 Polling only lasts while something reads the value. After `poll`'s count of runs (12 by default) with no reader, the
 Source backs off and is eventually evicted; the next read runs it again.
@@ -180,7 +180,7 @@ a row, retries are spaced from `interval`, doubling. A command that succeeds has
 
 A line that fails with `_.log.fatal(msg)` instead stops the Source: nothing runs it again until a file it read changes, the
 configuration reloads, or `comb refresh` / `comb get --force` asks. See
-[the template library](../reference/template-library.md).
+[the template library](../reference/template-library.mdx).
 
 ## Keep it fast
 

@@ -29,17 +29,17 @@ API-level errors with `_.log.fatal()`.
 ## How it works
 
 - The API key is stored in a `0600` secrets file configured under
-  [`[daemon.secrets]`](../reference/configuration-reference.md#daemonsecrets) (or in the environment) as
+  [`[daemon.secrets]`](../reference/configuration-reference.mdx#daemonsecrets) (or in the environment) as
   `COMB_SECRET_ISS_N2YO`, which maps to `_.secret('n2yo')` for the `iss` provider. The secret is scoped to this
   provider, kept in memory only, and redacted from logs and errors even though it appears in the request URL.
 - [`_.url()`](../custom-providers/from-an-http-api.md) fetches the pass predictions and
-  [`fromjson`](../reference/template-library.md#files-and-parsing) parses the response, extracting fields from the
+  [`fromjson`](../reference/template-library.mdx#files-and-parsing) parses the response, extracting fields from the
   first upcoming pass into `result.<field>`.
 - Because `startUTC` is stored as a Unix timestamp, the client template's
-  [`ago`](../reference/template-library.md#time-and-durations) filter computes a fresh relative countdown (`in 3h12m`)
+  [`ago`](../reference/template-library.mdx#time-and-durations) filter computes a fresh relative countdown (`in 3h12m`)
   on every read without re-fetching from the API.
 - n2yo reports an invalid key with HTTP 200 and `{"error": ...}`, which `_.url()` does not treat as a transport
-  failure. Calling [`_.log.fatal(data.error)`](../reference/template-library.md#logging-and-failing) converts it into a
+  failure. Calling [`_.log.fatal(data.error)`](../reference/template-library.mdx#logging-and-failing) converts it into a
   fatal Source error: the Source stops (`⚠ stop` in `comb status`), reads continue serving the last good pass, and
   `comb get -v` displays the error message. The Source will not retry until you fix the key and run `comb refresh iss`
   (or `comb get --force iss`).
@@ -48,8 +48,8 @@ API-level errors with `_.log.fatal()`.
 
 ## Shows
 
-- [`_.secret()`](../reference/configuration-reference.md#daemonsecrets) from `[daemon.secrets]`
+- [`_.secret()`](../reference/configuration-reference.mdx#daemonsecrets) from `[daemon.secrets]`
 - [`_.url()`](../custom-providers/from-an-http-api.md)
-- [`ago`](../reference/template-library.md#time-and-durations) on a stored timestamp
-- [`_.log.fatal()`](../reference/template-library.md#logging-and-failing)
+- [`ago`](../reference/template-library.mdx#time-and-durations) on a stored timestamp
+- [`_.log.fatal()`](../reference/template-library.mdx#logging-and-failing)
 - [`poll()`](../concepts/keeping-a-source-current.md)

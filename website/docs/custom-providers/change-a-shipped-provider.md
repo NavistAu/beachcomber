@@ -154,4 +154,4 @@ comb get kv -f json
 
 Changing a provider's `result` or `return` makes a field read run every Source of the provider, since the line now
 decides what exists; keep such lines to providers with cheap Sources. The rules are under
-[provider lines](../reference/configuration-reference.md#provider-lines).
+[provider lines](../reference/configuration-reference.mdx#provider-lines).

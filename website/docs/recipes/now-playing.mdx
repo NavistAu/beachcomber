@@ -27,21 +27,21 @@ On Linux the same config asks `playerctl`; the macOS branch uses `osascript`.
 
 ## How it works
 
-- `var.np` is a [var](../reference/configuration-reference.md#vars): a named expression shared by the leaves below it. Piping it
-  through [`cache()`](../reference/template-library.md#caching-a-template) with `ttl('5s')` makes it a **cached var**:
+- `var.np` is a [var](../reference/configuration-reference.mdx#vars): a named expression shared by the leaves below it. Piping it
+  through [`cache()`](../reference/template-library.mdx#caching-a-template) with `ttl('5s')` makes it a **cached var**:
   the command runs once, and every leaf that reads `np` reuses the cached output for five seconds.
-- `if app | pgrep` acts as a gate. [`pgrep`](../reference/template-library.md#checks) checks for the player process name, so when
+- `if app | pgrep` acts as a gate. [`pgrep`](../reference/template-library.mdx#checks) checks for the player process name, so when
   Spotify is closed comb only checks the process table and omits the segment. Because the gate runs before the cache, quitting
   Spotify immediately clears the output instead of serving stale data.
 - `_.os.name` selects the platform command: `osascript` on Darwin and `playerctl` on other platforms. The downstream leaves parse
   the normalized output without caring which command ran.
 - `execa(ok=[0, 1])` returns both the exit code and stdout, allowing `parts` to ignore an idle player instead of failing the template.
-- [`_.icon('md-music')`](../reference/template-library.md#text-and-terminal) outputs a Nerd Fonts glyph, which requires a
+- [`_.icon('md-music')`](../reference/template-library.mdx#text-and-terminal) outputs a Nerd Fonts glyph, which requires a
   patched terminal font.
 
 ## Shows
 
-- a cached var, [`ttl()` and `cache()`](../reference/template-library.md#caching-a-template)
-- [`pgrep`](../reference/template-library.md#checks) as a gate, and `_.os` to branch on the platform
-- [`execa()`](../reference/template-library.md#files-and-parsing)
-- [`_.icon()`](../reference/template-library.md#text-and-terminal)
+- a cached var, [`ttl()` and `cache()`](../reference/template-library.mdx#caching-a-template)
+- [`pgrep`](../reference/template-library.mdx#checks) as a gate, and `_.os` to branch on the platform
+- [`execa()`](../reference/template-library.mdx#files-and-parsing)
+- [`_.icon()`](../reference/template-library.mdx#text-and-terminal)

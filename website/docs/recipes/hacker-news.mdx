@@ -32,14 +32,14 @@ reading with `--wait 0` plus `:cache.executing` so your prompt never blocks on n
   `item` reads it via `sources.ids().top`. Whenever `ids` changes, comb automatically reruns `item`.
 - For self-posts without an external URL (such as Ask HN), `url` falls back to the Hacker News discussion page.
 - `hn:cache` exposes the [`:cache` facet](../concepts/facets.md), where `executing` is `true` while a Source refresh is
-  running. The client template renders [`_.spinner()`](../reference/template-library.md#time-and-durations) while a
+  running. The client template renders [`_.spinner()`](../reference/template-library.mdx#time-and-durations) while a
   fetch is in progress or before the first title arrives, and otherwise formats the story with
-  [`_.icon()`](../reference/template-library.md#text-and-terminal) and
-  [`_.hyperlink()`](../reference/template-library.md#text-and-terminal).
+  [`_.icon()`](../reference/template-library.mdx#text-and-terminal) and
+  [`_.hyperlink()`](../reference/template-library.mdx#text-and-terminal).
 
 ## Shows
 
 - [A Source calling another Source](../concepts/your-own-provider.md)
-- [`--wait 0`](../reference/cli-commands.md) with `:cache.executing`, a read that never blocks and says when a run is under way
-- [`_.spinner()`](../reference/template-library.md#time-and-durations),
-  [`_.hyperlink()`, `_.icon()`](../reference/template-library.md#text-and-terminal)
+- [`--wait 0`](../reference/cli-commands.mdx) with `:cache.executing`, a read that never blocks and says when a run is under way
+- [`_.spinner()`](../reference/template-library.mdx#time-and-durations),
+  [`_.hyperlink()`, `_.icon()`](../reference/template-library.mdx#text-and-terminal)

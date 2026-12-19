@@ -31,13 +31,13 @@ Change `192.168.1.1` to your own router's address (`comb eval '{{ _.net.route.ga
 
 ## How it works
 
-- [`_.net`](../reference/template-library.md#checks) inspects the machine's current network configuration on demand:
+- [`_.net`](../reference/template-library.mdx#checks) inspects the machine's current network configuration on demand:
   `route.gateway` returns the IPv4 default gateway, `dns` returns the list of resolvers (`{servers, domains}`), and
   `interfaces` maps each interface name to `{up, addrs}`. Because there is no Source, values are evaluated fresh on each
   read without caching.
 - The `net` provider exposes three raw leaves (`gateway`, `dns`, `vpn`), and the `coffee` provider derives the display
   icon from them. Keeping raw readings in separate leaves lets you test overrides with
-  [`comb put`](../reference/cli-commands.md#comb-put-p): `comb put net:template.gateway '"172.20.10.1"'`.
+  [`comb put`](../reference/cli-commands.mdx#comb-put-p): `comb put net:template.gateway '"172.20.10.1"'`.
 - A VPN is detected as an active interface matching `utun*`, `wg*`, `tun*`, or `tailscale*` with an assigned IPv4
   address. Checking for IPv4 avoids false positives on macOS, where idle `utun` interfaces stay up with only IPv6
   addresses.
@@ -47,6 +47,6 @@ Change `192.168.1.1` to your own router's address (`comb eval '{{ _.net.route.ga
 
 ## Shows
 
-- [`_.net`](../reference/template-library.md#checks): `route`, `dns`, `interfaces`
-- [client templates with no Source](../reference/configuration-reference.md#template-leaves), reading each other
-- [`comb put`](../reference/cli-commands.md#comb-put-p) on the `:template` layer
+- [`_.net`](../reference/template-library.mdx#checks): `route`, `dns`, `interfaces`
+- [client templates with no Source](../reference/configuration-reference.mdx#template-leaves), reading each other
+- [`comb put`](../reference/cli-commands.mdx#comb-put-p) on the `:template` layer

@@ -1,0 +1,15 @@
+# ~/.config/beachcomber/conf.d/p10k.toml
+[client.providers.p10k]
+template.git = '''{%- if git.branch or git.commit -%}
+{%- set ref = git.branch or (git.tag | fmt('#{}')) or (git.commit | fmt('@{}')) -%}
+%76F{{ ref | truncate(32, middle=true) | replace('%', '%%') }}
+{{- git.upstream_branch | replace('%', '%%') | fmt('%f:%76F{}') if git.upstream_branch != git.branch }}
+{{- git.behind     | fmt(' %76F⇣{}') }}
+{{- git.ahead      | fmt(' %76F⇡{}') }}
+{{- git.stash      | fmt(' %76F*{}') }}
+{{- git.state      | fmt(' %196F{}') if git.state != 'clean' }}
+{{- git.conflicted | fmt(' %196F~{}') }}
+{{- git.staged     | fmt(' %178F+{}') }}
+{{- git.unstaged   | fmt(' %178F!{}') }}
+{{- git.untracked  | fmt(' %39F?{}') }}
+{%- endif -%}'''

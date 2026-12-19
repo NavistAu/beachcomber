@@ -88,7 +88,7 @@ $ comb check config
 When multiple layers set the same key, run `comb check config --origins` to see the effective value of every setting and which file (`defaults/`, `config.toml`, or `conf.d/`) supplied it.
 
 :::info[Configuration reference]
-This page introduces how configuration is organized. For every daemon setting, provider option, and schema key, see the full [Configuration reference](../reference/configuration-reference.md).
+This page introduces how configuration is organized. For every daemon setting, provider option, and schema key, see the full [Configuration reference](../reference/configuration-reference.mdx).
 :::
 
 **Next:** [Project files and trust](./trust.md)

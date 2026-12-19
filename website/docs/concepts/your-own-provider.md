@@ -119,7 +119,7 @@ shop@1.4.0
 Any `result.<field>` lines merge automatically onto `data`, so all existing Source fields (`pkg.name`, `pkg.version`) and any client templates stay intact.
 
 :::info[Custom provider guides]
-For runnable recipes covering files, commands, HTTP APIs, and plugins — plus the full table of what is available on each line — see the [Custom Providers](../custom-providers/overview.md) guides and the [Configuration reference](../reference/configuration-reference.md#daemonprovidersp).
+For runnable recipes covering files, commands, HTTP APIs, and plugins — plus the full table of what is available on each line — see the [Custom Providers](../custom-providers/overview.md) guides and the [Configuration reference](../reference/configuration-reference.mdx#daemonprovidersp).
 :::
 
 **Next:** [Keeping a Source current](./keeping-a-source-current.md)

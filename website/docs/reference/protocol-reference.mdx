@@ -3,6 +3,18 @@ sidebar_position: 4
 title: Protocol Reference
 ---
 
+import OpsTable from '../_generated/protocol/ops-table.mdx';
+import HelloFields from '../_generated/protocol/hello-fields.mdx';
+import GetFields from '../_generated/protocol/get-fields.mdx';
+import RefreshFields from '../_generated/protocol/refresh-fields.mdx';
+import PutFields from '../_generated/protocol/put-fields.mdx';
+import MemoFields from '../_generated/protocol/memo-fields.mdx';
+import HistoryFields from '../_generated/protocol/history-fields.mdx';
+import StatusFields from '../_generated/protocol/status-fields.mdx';
+import WatchFields from '../_generated/protocol/watch-fields.mdx';
+import IntrospectFields from '../_generated/protocol/introspect-fields.mdx';
+import LayersFields from '../_generated/protocol/layers-fields.mdx';
+
 # Protocol Reference
 
 Beachcomber uses a newline-delimited JSON protocol over a Unix domain socket. Any language that can open a Unix socket and read or write JSON can act as a client without a client library.
@@ -164,9 +176,13 @@ Like `:cache`, `:stats` mirrors `<p>.<path>`: a leaf returns a stats object, and
 
 ## Operations
 
+<OpsTable />
+
 ### `hello`
 
 Version negotiation. Clients should send `hello` as the first operation on every new connection.
+
+<HelloFields />
 
 ```json
 {"op":"hello"}
@@ -186,6 +202,8 @@ Response:
 ### `get`
 
 Read a value.
+
+<GetFields />
 
 ```json
 {"op": "get", "key": "git.branch", "path": "/absolute/path", "force": false, "wait": "50ms"}
@@ -287,7 +305,7 @@ The daemon drops a memo's `hash` and notifies the namespace's watchers at the me
 
 #### Var half
 
-A provider's `var.<name>` bindings ([configuration](./configuration-reference.md#vars)) are seeded at `<p>:template.var.<name>`. They are not regular fields: the template half of a read never includes the `var` node (a read of `<p>.var…` returns data alone), while `<p>:template` exposes it as configuration. Any response carrying a template half for a provider that defines vars includes them alongside `template` so the client can render leaves without an extra round-trip:
+A provider's `var.<name>` bindings ([configuration](./configuration-reference.mdx#vars)) are seeded at `<p>:template.var.<name>`. They are not regular fields: the template half of a read never includes the `var` node (a read of `<p>.var…` returns data alone), while `<p>:template` exposes it as configuration. Any response carrying a template half for a provider that defines vars includes them alongside `template` so the client can render leaves without an extra round-trip:
 
 ```json
 {"ok": true, "template": "{{ listed.exit_code != 2 }}",
@@ -303,6 +321,8 @@ Both fields are additive: a client that does not recognize them ignores them and
 ### `refresh`
 
 Re-execute the Sources that `key` demands out-of-band: every Source of the namespace for a bare `provider`, or only the Source owning the field for `provider.field`. Each Source runs at the instance answering for the requested directory (the root returned by its `root` function, or the single instance at `~` for a rootless Source). `refresh` does not return the new value; it answers `{"ok": true}` once acknowledged, and subsequent `get` calls return the updated value once the run finishes.
+
+<RefreshFields />
 
 ```json
 {"op": "refresh", "key": "git", "path": "/some/path"}
@@ -322,6 +342,8 @@ Reloading configuration is not a refresh; the config watcher handles configurati
 ### `put`
 
 Write static data at any node. `key` is `namespace` or `namespace.node…` (the same syntax `get` accepts), and `namespace` may be a facet address. Among facets, `put` writes only `template`, `macro`, and `cache` `_.decay` (`memo` is written by the `memo` operation). `data` is required; omitting it returns ``invalid request: missing field `data` ``.
+
+<PutFields />
 
 ```json
 {"op":"put","key":"myapp","data":{"status":"healthy","version":"1.2.3"}}
@@ -362,6 +384,8 @@ Errors:
 
 Store the result computed by a template leaf's `| cache()`. The client's resolver sends this operation after a render that missed, once the value has been returned to the caller; no SDK exposes it directly.
 
+<MemoFields />
+
 ```json
 {"op":"memo","key":"kubecontext.context","path":"/project","hash":"9c6001d328a94690","data":"prod","watch":["/home/me/.kube/config"],"ttl":"10m"}
 ```
@@ -401,6 +425,8 @@ Errors:
 
 Query persisted historical samples from SQLite on demand (protocol `2.1`).
 
+<HistoryFields />
+
 ```json
 {"op":"history","key":"battery.percent","path":"/path/to/repo","layer":"comb:source","store":"history","limit":100,"since_ms":1733606400000,"until_ms":null}
 ```
@@ -421,6 +447,8 @@ Response (newest-first, excluding tombstoned `deleted = 1` rows):
 ### `status`
 
 Returns the warm cache as an array of row objects, one per `(provider, path, source, field)`. This is the data `comb s` renders as a table. For daemon health (PID, uptime, and similar metrics), use `{"op":"introspect","subject":"daemon"}`.
+
+<StatusFields />
 
 ```json
 {"op":"status"}
@@ -447,6 +475,8 @@ Response:
 
 Stream changes to a key's value. The connection switches to streaming mode: the daemon emits one frame with the current value, then one frame on each change until the client disconnects. A watch may address any key, including one with no value yet (the first frame is a miss, and a later write wakes it). Watching a layer facet or `:cache` key never warms a Source.
 
+<WatchFields />
+
 ```json
 {"op":"watch","key":"git.branch","path":"/project"}
 ```
@@ -466,6 +496,8 @@ Stream changes to a key's value. The connection switches to streaming mode: the 
 ### `introspect`
 
 Diagnostic queries into daemon internals. `subject` selects what to inspect: `daemon`, `providers`, `config`, `cache`, `lifecycle`, `watches`, `timers`, `demand`, or `procs`. Any other value returns `unknown introspect subject: <name>`.
+
+<IntrospectFields />
 
 `procs` accepts an optional `duration_secs` integer for profiling, and its response may take that much longer. Every subject's `data` includes `verdicts`, an array of `{level, message}` objects where `level` is `PASS`, `WARN`, or `FAIL`.
 
@@ -538,6 +570,8 @@ The shapes of `cache` and `procs` are diagnostic and not yet part of this contra
 ### `layers`
 
 Inspect the stack of layers a read of `key` from `path` consults, per leaf. This backs `comb status --tree` and is CLI-only (no SDK or C ABI function binds it).
+
+<LayersFields />
 
 ```json
 {"op": "layers", "key": "aws.region", "path": "/home/me/ws/project"}

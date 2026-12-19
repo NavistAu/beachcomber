@@ -5,7 +5,7 @@ title: Command Tour
 
 # Command Tour
 
-Everyday `comb` workflows with real output, run inside a git repository at `~/proj` on branch `feature/login` with uncommitted changes. For every flag and exit code, see the [CLI reference](../reference/cli-commands.md).
+Everyday `comb` workflows with real output, run inside a git repository at `~/proj` on branch `feature/login` with uncommitted changes. For every flag and exit code, see the [CLI reference](../reference/cli-commands.mdx).
 
 ## Read a value: `comb get`
 
@@ -139,7 +139,7 @@ $ comb s -i value=main
 ```
 
 `-a` shows every row, including facets and absent values; `-r` (`--tree`) shows the layers behind each value; `-f json` or
-`-f tsv` give machine-readable rows. See [`comb s`](../reference/cli-commands.md#comb-status-s).
+`-f tsv` give machine-readable rows. See [`comb s`](../reference/cli-commands.mdx#comb-status-s).
 
 ## Follow a value: `comb watch`
 
@@ -220,7 +220,7 @@ $ comb g build.eta
 4m
 ```
 
-See [`comb p`](../reference/cli-commands.md#comb-put-p), [`comb persist`](../reference/cli-commands.md#comb-persist), and [`comb rm`](../reference/cli-commands.md#comb-rm).
+See [`comb p`](../reference/cli-commands.mdx#comb-put-p), [`comb persist`](../reference/cli-commands.mdx#comb-persist), and [`comb rm`](../reference/cli-commands.mdx#comb-rm).
 
 ## Get a fresh value: `refresh`, `--fresh`, `--force`, `--wait`
 
@@ -273,7 +273,7 @@ $ comb c config --origins daemon.providers.git.sources.diff.return
 ```
 
 It exits `0` when healthy, `1` on a warning and `2` on a failure. The other subjects (`providers`, `cache`, `watches`,
-`timers`, …) are listed under [`comb c`](../reference/cli-commands.md#comb-check-c).
+`timers`, …) are listed under [`comb c`](../reference/cli-commands.mdx#comb-check-c).
 
 ## Stop the daemon: `comb kill`
 
@@ -289,5 +289,5 @@ Daemon is not running.
 
 ## Next
 
-- [Built-in Providers](../providers/built-in-providers.md): every provider and field that ships out of the box.
-- [CLI reference](../reference/cli-commands.md): every command, flag, and exit code.
+- [Built-in Providers](../providers/built-in-providers.mdx): every provider and field that ships out of the box.
+- [CLI reference](../reference/cli-commands.mdx): every command, flag, and exit code.

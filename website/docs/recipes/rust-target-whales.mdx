@@ -25,24 +25,24 @@ This recipe reports the size of a Cargo workspace's `target/` directory from any
 
 ## How it works
 
-- `root` uses [`_.lup('Cargo.lock')`](../reference/template-library.md#files-and-parsing) to locate the workspace root
+- `root` uses [`_.lup('Cargo.lock')`](../reference/template-library.mdx#files-and-parsing) to locate the workspace root
   next to `target/`, ensuring that reads from inside any member crate resolve to the workspace root rather than the crate's
   own `Cargo.toml`.
-- `data` parses the root `Cargo.toml` with [`fromtoml`](../reference/template-library.md#files-and-parsing), extracts
+- `data` parses the root `Cargo.toml` with [`fromtoml`](../reference/template-library.mdx#files-and-parsing), extracts
   `package.version` with `pluck`, and runs `du -sk target` for the directory size. Virtual workspaces have no `[package]`
   table, so their version is empty.
 - `return` uses `watch('target')` so a build touching `target/` invalidates the cache and triggers a recount on the next
   read, with no polling timer. [`nearest`](../concepts/keeping-a-source-current.md) prevents a nested workspace from
   inheriting its parent's measurements.
 - The `line` template formats tonnes and whale counts (such as `3.2M` and `21k`) using
-  [`compact`](../reference/template-library.md#text-and-terminal).
+  [`compact`](../reference/template-library.mdx#text-and-terminal).
 
 `CARGO_TARGET_DIR` is not honoured. The Source measures the `target/` beside `Cargo.lock`; if you build somewhere else,
 point `du` and `watch` at that path in the config.
 
 ## Shows
 
-- [`_.lup()`](../reference/template-library.md#files-and-parsing) finding a workspace root
-- [`fromtoml`](../reference/template-library.md#files-and-parsing)
+- [`_.lup()`](../reference/template-library.mdx#files-and-parsing) finding a workspace root
+- [`fromtoml`](../reference/template-library.mdx#files-and-parsing)
 - [`watch()`](../concepts/keeping-a-source-current.md) on a directory: a Source that runs after a build, not on a timer
-- [`compact`](../reference/template-library.md#text-and-terminal)
+- [`compact`](../reference/template-library.mdx#text-and-terminal)

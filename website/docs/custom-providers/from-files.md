@@ -124,5 +124,5 @@ missing is absent rather than an error. Guard a line when you want a value anywa
 ## The functions
 
 `read`, `lup`, `stat`, `glob`, `realpath` and the parse and regex filters are in the
-[Template Library](../reference/template-library.md#files-and-parsing). The same filters work in client templates, so a
+[Template Library](../reference/template-library.mdx#files-and-parsing). The same filters work in client templates, so a
 value cheap enough to compute on every read can also be a [template](./template-namespaces.md) with no Source at all.

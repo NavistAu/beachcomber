@@ -30,11 +30,11 @@ This recipe shows a live countdown to the next *One Piece* episode in your promp
 - `data.data.Media.nextAiringEpisode` navigates the response structure (`data` is the parsed JSON body, and GraphQL nests
   its payload under a second `data` key). Two `result` lines extract the episode number and its Unix air timestamp.
 - The Source uses [`poll('1h')`](../concepts/keeping-a-source-current.md) to refresh the stored values once an hour. The
-  `next` template evaluates on the client on every read, and [`ago`](../reference/template-library.md#time-and-durations)
+  `next` template evaluates on the client on every read, and [`ago`](../reference/template-library.mdx#time-and-durations)
   formats the timestamp relative to the current clock (`in 2d3h` before airing, `3h12m ago` afterward).
 
 ## Shows
 
 - [`_.url()` with POST, headers and a body](../custom-providers/from-an-http-api.md#_url-arguments)
 - [`poll()`](../concepts/keeping-a-source-current.md)
-- [`ago` and the render clock](../reference/template-library.md#time-and-durations)
+- [`ago` and the render clock](../reference/template-library.mdx#time-and-durations)

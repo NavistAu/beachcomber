@@ -4,6 +4,8 @@ sidebar_position: 6
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
+import CodeBlock from '@theme/CodeBlock';
+import poshTheme from '!!raw-loader!@site/../examples/integrations/oh-my-posh/beachcomber.toml';
 
 # Oh My Posh
 
@@ -37,67 +39,7 @@ oh-my-posh uses a JSON, YAML, or TOML config file. Custom segments use the `comm
 
 Create or edit your theme file (e.g., `~/.config/oh-my-posh/beachcomber.toml`):
 
-```toml
-"$schema" = "https://raw.githubusercontent.com/JanDeDobbeleer/oh-my-posh/main/themes/schema.json"
-version = 2
-final_space = true
-
-[[blocks]]
-type = "prompt"
-alignment = "left"
-
-    [[blocks.segments]]
-    type = "path"
-    style = "plain"
-    foreground = "green"
-    template = "{{ .Path }} "
-
-    [[blocks.segments]]
-    type = "command"
-    style = "plain"
-    foreground = "blue"
-        [blocks.segments.properties]
-        shell = "bash"
-        command = "comb e '{{ git.branch }}{{ git.dirty | fmt(\"*\") }}' 2>/dev/null"
-    template = "{{ if .Output }} {{ .Output }}{{ end }}"
-
-    [[blocks.segments]]
-    type = "text"
-    style = "plain"
-    foreground = "white"
-    template = "> "
-
-[[blocks]]
-type = "rprompt"
-alignment = "right"
-
-    [[blocks.segments]]
-    type = "command"
-    style = "plain"
-    foreground = "cyan"
-        [blocks.segments.properties]
-        shell = "bash"
-        command = "comb g kubecontext.context 2>/dev/null"
-    template = "{{ if .Output }}☸ {{ .Output }} {{ end }}"
-
-    [[blocks.segments]]
-    type = "command"
-    style = "plain"
-    foreground = "yellow"
-        [blocks.segments.properties]
-        shell = "bash"
-        command = "comb g aws.profile 2>/dev/null"
-    template = "{{ if .Output }} {{ .Output }} {{ end }}"
-
-    [[blocks.segments]]
-    type = "command"
-    style = "plain"
-    foreground = "green"
-        [blocks.segments.properties]
-        shell = "bash"
-        command = "comb g battery.percent 2>/dev/null"
-    template = "{{ if .Output }} {{ .Output }}%{{ end }}"
-```
+<CodeBlock language="toml" title="~/.config/oh-my-posh/beachcomber.toml">{poshTheme}</CodeBlock>
 
 ### Activating the theme
 

@@ -28,17 +28,17 @@ and rates from client templates.
 ## How it works
 
 - `data` runs `ccusage daily --json` to read Claude Code's local usage logs and parses the output with
-  [`fromjson`](../reference/template-library.md#files-and-parsing). Today's entry is selected by matching the date
-  against [`strftime('%F')`](../reference/template-library.md#time-and-durations) with `selectattr`; before your first
+  [`fromjson`](../reference/template-library.mdx#files-and-parsing). Today's entry is selected by matching the date
+  against [`strftime('%F')`](../reference/template-library.mdx#time-and-durations) with `selectattr`; before your first
   session of the day, the fields remain empty and the status line renders nothing.
 - `| persist('history', max_age='8d', max_rows=0)` on `result.tokens` and `result.cost` records each changed reading in
   the `history` store. The defaults (7 days and 1,000 rows) are overridden to 8 days with no row cap (`0` is unlimited)
   so five-minute samples from the same hour a week ago are retained.
-- `var.burn` queries [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) over the
+- `var.burn` queries [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters) over the
   last three hours and pipes the series through `rate(per='1h')` to compute the hourly burn rate in dollars.
 - `var.then` queries a one-hour historical window (`since='7d', until='6d23h'`) and takes its newest sample with
   `first`. If no reading exists for that hour (such as during the first week), the segment is omitted.
-- Both calculations are defined as [vars](../reference/configuration-reference.md#vars), so each is evaluated at most
+- Both calculations are defined as [vars](../reference/configuration-reference.mdx#vars), so each is evaluated at most
   once per read and only when referenced. The Source polls every five minutes while actively read.
 
 The `claude` provider that ships with the comb plugin tracks live sessions rather than spend, so this recipe works
@@ -46,8 +46,8 @@ independently alongside it.
 
 ## Shows
 
-- A Source over a command: [`_.exec()`](../reference/template-library.md#files-and-parsing) and `fromjson`
-- [`persist('history')`](../reference/template-library.md#caching-a-template) on a Source's result
-- [`_.history()`](../reference/template-library.md#historical-queries-and-series-filters) with a window, `since` and `until`
-- [`rate(per='1h')`](../reference/template-library.md#historical-queries-and-series-filters)
-- [`compact`](../reference/template-library.md#text-and-terminal) and [vars](../reference/configuration-reference.md#vars)
+- A Source over a command: [`_.exec()`](../reference/template-library.mdx#files-and-parsing) and `fromjson`
+- [`persist('history')`](../reference/template-library.mdx#caching-a-template) on a Source's result
+- [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters) with a window, `since` and `until`
+- [`rate(per='1h')`](../reference/template-library.mdx#historical-queries-and-series-filters)
+- [`compact`](../reference/template-library.mdx#text-and-terminal) and [vars](../reference/configuration-reference.mdx#vars)

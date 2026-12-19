@@ -2,25 +2,22 @@
 sidebar_position: 2
 ---
 
+import CodeBlock from '@theme/CodeBlock';
+import tpmConfig from '!!raw-loader!@site/../examples/integrations/tmux/tmux.conf';
+import plainConfig from '!!raw-loader!@site/../examples/integrations/tmux/plain.tmux.conf';
+
 # tmux
 
 tmux status bars normally fork a shell on every `status-interval` for each `#(command)` token. With beachcomber you can either push global keys into tmux options via long-lived `comb watch` subscribers (zero forks per refresh) or read cached values with `comb g` / `comb e`.
 
 ## TPM plugin (recommended)
 
-The repository ships [`beachcomber.tmux`](https://github.com/NavistAu/beachcomber/blob/main/beachcomber.tmux) at its root, so [TPM](https://github.com/tmux-plugins/tpm) can install it directly. It works with **any** [built-in provider](../providers/built-in-providers.md), [custom provider](../custom-providers/overview.md), or `conf.d` template key — nothing is hardcoded:
+The repository ships [`beachcomber.tmux`](https://github.com/NavistAu/beachcomber/blob/main/beachcomber.tmux) at its root, so [TPM](https://github.com/tmux-plugins/tpm) can install it directly. It works with **any** [built-in provider](../providers/built-in-providers.mdx), [custom provider](../custom-providers/overview.md), or `conf.d` template key — nothing is hardcoded:
 
 - **`#{comb:<key>}`** — any global key (e.g. `#{comb:battery.percent}`, `#{comb:kubecontext.context}`, `#{comb:claude_code.cost}`). Rewritten to a tmux user option (`#{@comb_*}`) updated by a long-lived `comb watch <key>` subscriber — **zero forks** per `status-interval`, only started for keys actually used in your status bar, and cleaned up automatically on config reload.
 - **`#{comb_pane:<key>}`** — any directory-scoped key (e.g. `#{comb_pane:git.branch}`, `#{comb_pane:terraform.workspace}`, `#{comb_pane:tmux.right}`). Resolved against the active pane's `#{pane_current_path}`.
 
-```tmux
-# ~/.tmux.conf
-set -g status-left '[#S] #{comb:hostname.short} | '
-set -g status-right '#{comb_pane:git.branch} | load:#{comb:load.one} | bat:#{comb:battery.percent}%% | #{comb:kubecontext.context}'
-
-set -g @plugin 'NavistAu/beachcomber'
-run '~/.tmux/plugins/tpm/tpm'
-```
+<CodeBlock language="tmux" title="~/.tmux.conf">{tpmConfig}</CodeBlock>
 
 Press `prefix + I` to install (or without TPM, clone the repo and add `run-shell /path/to/beachcomber/beachcomber.tmux` after your `status-left`/`status-right` lines). Reload anytime with `tmux source-file ~/.tmux.conf`.
 
@@ -39,15 +36,7 @@ For multi-field segments with custom formatting or colours, define a template in
 
 If you prefer raw `#()` commands in `~/.tmux.conf`, there is one tmux-specific gotcha: **`#()` runs in the tmux server process, not inside any pane.** Always pass `"#{pane_current_path}"` for directory-scoped providers (`git`, `terraform`, etc.):
 
-```tmux
-# ~/.tmux.conf
-set -g status-interval 5
-set -g status-left '[#S] #(comb g hostname.short) | '
-
-# One `comb e` call renders multiple providers in a single subprocess
-set -g status-right '#(comb e "{{ [git.branch, load.one | fmt(\"load:{}\"), battery.percent | fmt(\"bat:{}%\"), kubecontext.context] | select | join(\" | \") }}" -p "#{pane_current_path}")'
-set -g status-right-length 120
-```
+<CodeBlock language="tmux" title="~/.tmux.conf">{plainConfig}</CodeBlock>
 
 Absent fields are filtered out by `| select`, so no dangling `|` separators appear. For cleaner configs (and reuse across panes), move the expression into `[client.providers.tmux]` (`template.right = ...`) in `~/.config/beachcomber/conf.d/tmux.toml` and call `#(comb g tmux.right "#{pane_current_path}")`.
 

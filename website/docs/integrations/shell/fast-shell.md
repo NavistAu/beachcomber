@@ -46,7 +46,7 @@ source (set -q XDG_CACHE_HOME; and echo $XDG_CACHE_HOME; or echo ~/.cache)/beach
 
 Run `comb s` once if the daemon has not started yet so the cached file is written, then open a new shell. Nothing else changes: `comb get`, `comb eval` and every other command take the same arguments.
 
-*(Alternatively, `eval "$(comb init zsh)"` / `eval "$(comb init bash)"` / `comb init fish | source` prints the same script on the fly, at the cost of one ~4 ms fork per new shell. Zsh users with a plugin manager such as Znap, Oh My Zsh, Zinit, Antidote, or Sheldon can also load `NavistAu/beachcomber` directly — see [Oh My Zsh → Plugin](../oh-my-zsh.md#option-2-plugin-oh-my-zsh-znap-zinit-antidote-sheldon).)*
+*(Alternatively, `eval "$(comb init zsh)"` / `eval "$(comb init bash)"` / `comb init fish | source` prints the same script on the fly, at the cost of one ~4 ms fork per new shell. Zsh users with a plugin manager such as Znap, Oh My Zsh, Zinit, Antidote, or Sheldon can also load `NavistAu/beachcomber` directly — see [Oh My Zsh → Plugin](../oh-my-zsh.mdx#option-2-plugin-oh-my-zsh-znap-zinit-antidote-sheldon).)*
 
 ## Capture without a subshell
 

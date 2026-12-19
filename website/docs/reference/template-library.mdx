@@ -4,6 +4,8 @@ title: Template Library
 ---
 
 import { ItemTable, Item, SubTable, SubRow } from '@site/src/components/TemplateRef';
+import Functions from '../_generated/templates/functions.mdx';
+import Filters from '../_generated/templates/filters.mdx';
 
 # Template Library
 
@@ -21,11 +23,21 @@ Each table marks where an item can run across three columns:
 
 ## Core rules
 
-- **Functions live under `_`; bare names are providers.** Call every Beachcomber function through `_`: `_.lup('.git')`, `_.now()`, `_.exec('ls')`, `_.log.warn('no agent')`, `_.fail('gone')`. Any bare identifier resolves to a provider (or `put` namespace), so `{{ now.x }}` reads a provider named `now`. Filters stay bare (`'ls' | exec()`, `a | merge(b)`), as do MiniJinja's own functions (`range`, `dict`, `namespace`, `debug`). *(Pre-0.11 configs can be updated automatically with [`comb migrate`](./cli-commands.md#comb-migrate).)*
+- **Functions live under `_`; bare names are providers.** Call every Beachcomber function through `_`: `_.lup('.git')`, `_.now()`, `_.exec('ls')`, `_.log.warn('no agent')`, `_.fail('gone')`. Any bare identifier resolves to a provider (or `put` namespace), so `{{ now.x }}` reads a provider named `now`. Filters stay bare (`'ls' | exec()`, `a | merge(b)`), as do MiniJinja's own functions (`range`, `dict`, `namespace`, `debug`). *(Pre-0.11 configs can be updated automatically with [`comb migrate`](./cli-commands.mdx#comb-migrate).)*
 - **One name, one form.** Every item is either a filter or a function, with no aliases — except `merge`, `exec`, and `execa`, which support both forms.
 - **Absent in, absent out.** Passing `none` or undefined into any filter returns `undefined` (including MiniJinja built-ins like `none | upper`). Only `default`/`d`, `bool`, `tojson`, `pprint`, `safe`, and `escape`/`e` inspect or render absence.
 - **Empty string counts as absent** for parse and path filters (`'' | fromjson`, `'' | fromini`, `'' | basename`, `'' | dirname` → `undefined`).
 - **Text filters accept scalars** (numbers and booleans coerce to text; lists and maps error). Bad input errors as `name(): why`.
+
+## Quick reference
+
+### All functions
+
+<Functions />
+
+### All filters
+
+<Filters />
 
 ---
 

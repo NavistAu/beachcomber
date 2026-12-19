@@ -29,10 +29,10 @@ byte as 1 kg) from any subdirectory of a Node project. This recipe demonstrates 
 ## How it works
 
 - `root` anchors the Source to a project directory:
-  [`_.lup('package.json')`](../reference/template-library.md#files-and-parsing) walks up from the caller's working
+  [`_.lup('package.json')`](../reference/template-library.mdx#files-and-parsing) walks up from the caller's working
   directory to the nearest `package.json`. Each project gets its own cached instance, and directories without a
   `package.json` ancestor produce no instance.
-- `data` reads `package.json` with `read` and [`fromjson`](../reference/template-library.md#files-and-parsing), and
+- `data` reads `package.json` with `read` and [`fromjson`](../reference/template-library.mdx#files-and-parsing), and
   runs `du -sk node_modules` in the resolved `root` directory to measure the project's dependencies in kilobytes.
 - `result.diameter_am` computes `4 * G * bytes / c²` scaled by `10¹⁸` to express the Schwarzschild diameter in
   attometres (1 GiB works out to 3.2 am).
@@ -40,14 +40,14 @@ byte as 1 kg) from any subdirectory of a Node project. This recipe demonstrates 
   [`poll()`](../concepts/keeping-a-source-current.md), and passes `nearest` so a nested project does not inherit its
   parent's cached values.
 - The `line` client template formats the byte count with
-  [`bytes`](../reference/template-library.md#text-and-terminal) (`1073741824` becomes `1.0G`) and selects the glyph for
-  `package.json` with [`_.file_icon()`](../reference/template-library.md#text-and-terminal). Outside a project it
+  [`bytes`](../reference/template-library.mdx#text-and-terminal) (`1073741824` becomes `1.0G`) and selects the glyph for
+  `package.json` with [`_.file_icon()`](../reference/template-library.mdx#text-and-terminal). Outside a project it
   renders nothing.
 
 ## Shows
 
-- [`_.lup()`](../reference/template-library.md#files-and-parsing) and a Source's [`root`](../concepts/your-own-provider.md): one instance per project
-- [`fromjson`](../reference/template-library.md#files-and-parsing)
-- [`bytes`](../reference/template-library.md#text-and-terminal)
-- [`_.file_icon()`](../reference/template-library.md#text-and-terminal)
+- [`_.lup()`](../reference/template-library.mdx#files-and-parsing) and a Source's [`root`](../concepts/your-own-provider.md): one instance per project
+- [`fromjson`](../reference/template-library.mdx#files-and-parsing)
+- [`bytes`](../reference/template-library.mdx#text-and-terminal)
+- [`_.file_icon()`](../reference/template-library.mdx#text-and-terminal)
 - [`watch()` and `nearest`](../concepts/keeping-a-source-current.md)

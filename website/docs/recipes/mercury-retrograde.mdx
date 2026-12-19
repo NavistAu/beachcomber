@@ -30,17 +30,17 @@ overrides with `comb put --ttl`, and verifying freshness with the `:cache` facet
 
 - The Source fetches `mercuryretrogradeapi.com`, which returns `{"is_retrograde": false}`, and refreshes every six
   hours with [`poll('6h')`](../concepts/keeping-a-source-current.md).
-- [`comb --strict get`](../reference/cli-commands.md) exits `1` when no value is available (whereas plain `comb get`
+- [`comb --strict get`](../reference/cli-commands.mdx) exits `1` when no value is available (whereas plain `comb get`
   prints nothing and exits `0`), and exits `2` if the daemon is unreachable. The hook treats both exit codes as
   indeterminate and allows the push so network or daemon outages do not block work.
-- The override uses [`comb put`](../reference/cli-commands.md) with `--ttl` and `--global`, setting `mercury.yolo` to
+- The override uses [`comb put`](../reference/cli-commands.mdx) with `--ttl` and `--global`, setting `mercury.yolo` to
   `true` across all repositories for ten minutes. Because expired puts are briefly served stale before eviction, the
   hook also checks `mercury:cache.yolo.age_ms` against the TTL (`poll.interval`) via the
   [`:cache` facet](../concepts/facets.md) and ignores any override older than its TTL.
 
 ## Shows
 
-- [A hook reading comb](../reference/cli-commands.md), with `--strict` exit codes
-- [`comb put --ttl`](../reference/cli-commands.md) as an override that lapses
+- [A hook reading comb](../reference/cli-commands.mdx), with `--strict` exit codes
+- [`comb put --ttl`](../reference/cli-commands.mdx) as an override that lapses
 - [The `:cache` facet](../concepts/facets.md): `age_ms` and `poll.interval` on a put
 - [`failback()`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback)

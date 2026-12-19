@@ -25,15 +25,15 @@ This recipe fetches the daily New York Times Wordle JSON and renders the puzzle 
 
 ## How it works
 
-- The request URL is built dynamically from the local date: [`_.now() | strftime('%F')`](../reference/template-library.md#time-and-durations)
+- The request URL is built dynamically from the local date: [`_.now() | strftime('%F')`](../reference/template-library.mdx#time-and-durations)
   produces `2026-12-08` in your local time zone, matching Wordle's midnight rollover. Polling hourly ensures the new day's puzzle is fetched shortly after midnight.
 - `result` stores the puzzle number, solution, and editor as separate fields. The `line` template renders only the puzzle
   number and a mask matching the solution's length.
 - A provider's state tree retains every field a Source extracts, regardless of whether a display template renders it. Any
-  stored field can be read directly with [`comb get`](../reference/cli-commands.md).
+  stored field can be read directly with [`comb get`](../reference/cli-commands.mdx).
 
 ## Shows
 
 - [`_.url()`](../custom-providers/from-an-http-api.md) with a URL built from the clock
-- [`strftime`](../reference/template-library.md#time-and-durations)
+- [`strftime`](../reference/template-library.mdx#time-and-durations)
 - [Fields a template does not render are still in the tree](../concepts/your-own-provider.md)

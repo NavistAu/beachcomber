@@ -3,6 +3,27 @@ sidebar_position: 1
 title: CLI Commands
 ---
 
+import CommandsTable from '../_generated/cli/commands-table.mdx';
+import GlobalFlags from '../_generated/cli/global-flags.mdx';
+import GetFlags from '../_generated/cli/get-flags.mdx';
+import StatusFlags from '../_generated/cli/status-flags.mdx';
+import InspectFlags from '../_generated/cli/inspect-flags.mdx';
+import PutFlags from '../_generated/cli/put-flags.mdx';
+import PersistFlags from '../_generated/cli/persist-flags.mdx';
+import RmFlags from '../_generated/cli/rm-flags.mdx';
+import HistoryFlags from '../_generated/cli/history-flags.mdx';
+import RefreshFlags from '../_generated/cli/refresh-flags.mdx';
+import WatchFlags from '../_generated/cli/watch-flags.mdx';
+import IoFlags from '../_generated/cli/io-flags.mdx';
+import EvalFlags from '../_generated/cli/eval-flags.mdx';
+import InitFlags from '../_generated/cli/init-flags.mdx';
+import CheckFlags from '../_generated/cli/check-flags.mdx';
+import DaemonFlags from '../_generated/cli/daemon-flags.mdx';
+import KillFlags from '../_generated/cli/kill-flags.mdx';
+import MigrateFlags from '../_generated/cli/migrate-flags.mdx';
+import TrustFlags from '../_generated/cli/trust-flags.mdx';
+import UntrustFlags from '../_generated/cli/untrust-flags.mdx';
+
 # CLI Commands
 
 All Beachcomber commands are subcommands of `comb`. The background daemon is socket-activated, so you never need to start it manually.
@@ -10,6 +31,10 @@ All Beachcomber commands are subcommands of `comb`. The background daemon is soc
 If the running daemon is an older release than the `comb` binary (for example, after a package upgrade), query commands (`get`, `put`, `eval`, `refresh`, `watch`) gracefully stop it (just like `comb kill`), start the new release, and print `comb: restarted daemon <old> -> <new>` to stderr. A newer daemon is left running untouched. `comb status` only warns when the running daemon is older.
 
 Every common command has a single-letter shorthand alongside its full name (`comb g` for `comb get`, `comb s` for `comb status`, and so on).
+
+## Commands
+
+<CommandsTable />
 
 ## Output formats
 
@@ -116,6 +141,10 @@ The template colour filters (`fg`, `bg`, `bold`, and `dim`) follow the same rule
 
 These flags are accepted before or after any subcommand:
 
+<GlobalFlags />
+
+Notes on global flags:
+
 - `-S` / `--strict` — Exit `1` on a miss (`get` and `eval`); see [Exit codes](#exit-codes).
 - `-c` / `--color auto|always|never` and `--ascii` — Control colour and Unicode glyphs; see [Colour and glyphs](#colour-and-glyphs).
 - `--socket <PATH>` — Override the daemon Unix socket path; see [`comb daemon`](#comb-daemon-d).
@@ -134,18 +163,7 @@ Query one or more values. On a warm cache, `comb get` returns immediately from m
 
 **Flags:**
 
-| Flag | Description |
-|------|-------------|
-| `-F`, `--fresh` | Synchronously validate recorded input files, walked root directories, and tree-watch barriers before answering. By default, `get` serves warm cache directly from memory and relies on background watchers and polls. |
-| `-FF`, `--force` | Trigger immediate recomputation before returning: a Source re-executes, and a cached template renders past its memo (cached result). On a namespace created by `put`, forcing an address with no template is an error. |
-| `-w`, `--wait <DURATION\|forever>` | Bound how long to wait for a needed run before returning the stored value. `--wait 0` answers immediately (using a cached template's memo even past its TTL instead of re-rendering). `--wait forever` waits until the run completes. When omitted, a stored record waits up to its Source's `budget` and a cold read waits for the run to finish. A bare `--wait` without a value is a usage error. |
-| `-p`, `--path <dir>` | Query a directory other than the current working directory; see [Addressing a directory](#addressing-a-directory). |
-| `-g`, `--global` | Query the global entry (`$HOME`) alone; cannot be combined with a path. |
-| `-f`, `--format <format>` | Choose output format (`text`, `json`, `sh`, `csv`, `CSV`, `tsv`, `TSV`, or a Jinja template). |
-| `-S`, `--strict` | Exit `1` if any queried key misses. |
-| `-I`, `--stdin <put-key>` | Put JSON from stdin at `<put-key>`, then read; equivalent to [`comb io`](#comb-io). |
-| `-t`, `--ttl <duration>` | TTL for the `--stdin` put (as on `comb io`; an error without `--stdin`). For durable writes, use [`comb persist`](#comb-persist). |
-| `-v`, `-vv`, `-vvv` | Print read provenance, layer chain, and logs to stderr; see below. |
+<GetFlags />
 
 **Path resolution:** After at least one key, a final argument starting with `/`, `~`, or `.` is interpreted as the target directory (`comb g git.branch .`, `comb g git "$PWD"`). Because no key starts with those characters, a key containing `/` (such as `mise.npm:@scope/pkg`) is always a key, and a lone argument is always a key. A quoted leading `~` resolves to `$HOME`. With neither `--path` nor a trailing path argument, `get` queries the current working directory.
 
@@ -179,7 +197,7 @@ Brackets are the only quoting syntax; quote the whole key for your shell (`comb 
 - A template at the same path as a cached field wins on read.
 - A template that fails to compile or contains a cycle exits `2` with an error naming the field — including on a whole-namespace query (`comb g scanline` fails on a broken `scanline.widgets.foo` rather than silently omitting it).
 - A runtime failure (such as a failed `_.exec()`) fails a single-leaf query, and omits that leaf from a whole-namespace object. See [Templates](../concepts/templates.md).
-- A template that caches its value with `| cache()` (a **memo**) is served directly from its memo while valid without running anything. When a read renders a fresh value, it prints the value first and writes the new memo back before exiting. See [Caching a template](./template-library.md#caching-a-template).
+- A template that caches its value with `| cache()` (a **memo**) is served directly from its memo while valid without running anything. When a read renders a fresh value, it prints the value first and writes the new memo back before exiting. See [Caching a template](./template-library.mdx#caching-a-template).
 
 ```sh
 # Query a specific field — text is the default
@@ -264,7 +282,7 @@ The **`chain`** lists every layer that could supply a leaf in precedence order �
 Log lines include:
 
 - **Provider and template logs:** `_.log.*` lines from a Source's latest stored run or a template's render (on a memo hit, from the render that stored the memo).
-- **Hidden failures:** failed Sources falling back to their last good value (`error`), Sources stopped by `_.log.fatal` (`fatal`), leaves omitted from an object because their template failed (`error`), and units excised or kept after a config error (`error`/`warn`, origin `config`; see [Configuration Reference: Errors](./configuration-reference.md#errors)).
+- **Hidden failures:** failed Sources falling back to their last good value (`error`), Sources stopped by `_.log.fatal` (`fatal`), leaves omitted from an object because their template failed (`error`), and units excised or kept after a config error (`error`/`warn`, origin `config`; see [Configuration Reference: Errors](./configuration-reference.mdx#errors)).
 - **Beachcomber decisions (each naming the key):** memo misses and reasons (`info`), memo hits with age (`debug`), stale memos served via `--wait 0` (`warn`), failback backoff (`warn`), reads of disabled or unknown providers (`warn`, origin `read`), refused daemon keys (`warn`), template render durations and dependencies (`debug`), and `exec`/`execa` argv, outcome, and duration (`debug`).
 - **Client tracing:** client `tracing` events (origin `client`) at the level requested by `-v` (`RUST_LOG` overrides).
 
@@ -366,17 +384,7 @@ comb s -f json
 
 **Flags:**
 
-| Flag | Description |
-|------|-------------|
-| `-f`, `--format <fmt>` | Output format: `human` (default), `table`, `json`, `sh`, `csv`, `CSV`, `tsv`, `TSV`, or a Jinja template. |
-| `--filter <key=value\|key!=value>` | Repeatable row filter; see [Filters](#filters). |
-| `-a`, `--all` | Disable the three default filters (show facets, absent values, and shadowed rows). |
-| `--tree` | Show the full layer chain behind each value; see [`--tree`](#--tree-the-layers-behind-each-value). |
-| `--sort <key>` | Sort by `default`, `provider`, `path`, `field`, `value`, `age`, `lifecycle`, or `poll_interval`. `default` groups each provider's rows together (plain rows first, then each facet), ordered by field and then path with the global entry first. Ties preserve daemon order (provider, path, source, field). |
-| `--no-trunc` | Disable column truncation. |
-| `--max-width <auto\|N>` | Maximum table width (default `auto`: terminal width, or `120` off a terminal; invalid values are rejected). |
-| `--depth <N>` | Object destructuring depth (default `2` for `human`/`table`, `1` for machine formats; `0` is unlimited). |
-| `--color`, `--ascii` | Global colour and glyph flags; see [Colour and glyphs](#colour-and-glyphs). |
+<StatusFlags />
 
 **Machine formats:** `csv`, `CSV`, `tsv`, `TSV`, `json`, and `sh` emit the columns `PROVIDER PATH FIELD SOURCE VALUE AGE_MS KIND DECAY POLL_INTERVAL_SECS POLL_COUNT FAILURE_CONSECUTIVE_FAILURES FAILURE_SUPPRESSED_UNTIL_UNIX_MS FAILURE_LAST_ERROR` using the same cell encoders as `comb get`:
 
@@ -469,7 +477,7 @@ aws       profile                rendered                                       
           └─ :template shadowed  config(~/.config/beachcomber/defaults/aws.toml)    {{ env.AWS_PROFILE or … }}  -              2d
 ```
 
-Each layer row's `AGE` reflects when that specific file or `put` last changed. Facet rows are not value rows and have no layers (`-a` still lists them). `--tree` destructures every value to its leaves unless `--depth` overrides it. It supports `human`, `table`, and `json` formats (in `json`, each row gains a `layers` array of `{label, facet?, path, value, age_ms, answered?}`); any other format is an error. Layer data comes from the daemon's `layers` operation ([Protocol Reference](./protocol-reference.md#layers)), which does not warm the cache.
+Each layer row's `AGE` reflects when that specific file or `put` last changed. Facet rows are not value rows and have no layers (`-a` still lists them). `--tree` destructures every value to its leaves unless `--depth` overrides it. It supports `human`, `table`, and `json` formats (in `json`, each row gains a `layers` array of `{label, facet?, path, value, age_ms, answered?}`); any other format is an error. Layer data comes from the daemon's `layers` operation ([Protocol Reference](./protocol-reference.mdx#layers)), which does not warm the cache.
 
 **Destructuring (`--depth`):** Object values expand recursively into one row per key, inheriting the parent's path, age, and lifecycle metadata. `--depth 0` is unlimited, `1` shows top-level fields only, `2` expands one level down, and so on. Arrays are never expanded.
 
@@ -511,7 +519,7 @@ agent     session  put     {"ctx_pct":42,"name":"claude"}  -     0s      -  ---
 - **Failure suppression (`⚠ #NN`):** Replaces `★` (and renders the row in red) when a provider is in failure-suppress backoff. `#NN` counts consecutive failures, and `POLL` counts down to the next retry.
 - **Stopped Source (`⚠ stop`):** Indicates a Source stopped by `_.log.fatal(msg)`. No retry is scheduled (`POLL` is `-`), `VALUE` shows the fatal message when nothing is stored, and the Source runs again only after a watched input file changes, config reloads, `comb refresh`, or `comb get --force`.
 - **Source warnings (`_.log.warn`):** Sources whose stored run logged a warning are listed once per instance on stderr below the table (`warning: git source(head) at ~/proj: index.lock present`). `-f json` rows include the warning under `warn`, and `comb check providers` reports each as `[WARN]` (`git.head warned at ~/proj: …`).
-- **Configuration errors:** If the running configuration has errors, stderr prints a summary below the table noting how many units were excised (`warning: config: the running configuration has 2 error(s): 2 unit(s) excised (comb check config lists them)`; see [Configuration Reference: Errors](./configuration-reference.md#errors)).
+- **Configuration errors:** If the running configuration has errors, stderr prints a summary below the table noting how many units were excised (`warning: config: the running configuration has 2 error(s): 2 unit(s) excised (comb check config lists them)`; see [Configuration Reference: Errors](./configuration-reference.mdx#errors)).
 
 The default output preset is `human` even when stdout is not a TTY; scripts expecting tab-separated output should pass `-f tsv` explicitly. Colour still follows `--color` (`auto` colours only on a TTY, so piping to a pager or live viewer requires `--color=always`).
 
@@ -524,6 +532,10 @@ comb inspect [path]
 ```
 
 Shorthand for `comb status --tree` scoped to `[path]`'s ancestor chain (defaulting to the current working directory). It displays every rendered template and warm provider visible at that directory in one view, excluding unrelated directories. It accepts all `comb status` formatting flags (`-f human|table|json|sh|tsv|csv`, `--no-trunc`, `--max-width`, `--color`, `--ascii`) and format suffixes (`comb inspect.j`, `comb inspect.t`).
+
+**Flags:**
+
+<InspectFlags />
 
 ```sh
 comb inspect                 # tree of all warm providers & templates visible at cwd
@@ -538,6 +550,10 @@ comb p <key> <json-data> [path] [-t|--ttl <duration>] [-p <path>] [-g|--global]
 ```
 
 Write ephemeral (`:put`) data into the cache. External tools use `comb put` to publish state to prompt and statusline consumers without writing a Source. For durable writes that survive daemon restarts, use [`comb persist`](#comb-persist). To remove overlays or evict a memo, use [`comb rm`](#comb-rm).
+
+**Flags:**
+
+<PutFlags />
 
 ```sh
 # Put application status into cache — scoped to the current directory
@@ -608,6 +624,10 @@ comb persist <key> <json-data> [path] [-P|--store <name>] [-t|--ttl <duration>] 
 
 Write durable data to the `:persist` tier of `:comb` (default), `:final`, or `:template`, surviving daemon restarts.
 
+**Flags:**
+
+<PersistFlags />
+
 ```sh
 comb persist deploy.env '"staging"' --global
 comb persist deploy.latency '42' --store history
@@ -626,6 +646,10 @@ comb rm <key> [path] [-P|--store <name>] [-p <path>] [-g|--global]
 ```
 
 Remove user overlays (`:put` / `:persist`) or evict a cached template memo (`:eval:memo`). Pass `--store <name>` to scope removal or tombstoning to a specific persist store.
+
+**Flags:**
+
+<RmFlags />
 
 ```sh
 comb rm deploy.status               # clears both :comb:put and :comb:put:persist at cwd
@@ -656,16 +680,17 @@ comb history github.stars_delta_1d --layer eval:memo       # filter to a specifi
 
 **Flags:**
 
-- `-m` / `--max <N>` (alias `--limit`) — Maximum number of samples to return (default `50`, capped by `[daemon.limits] max_history_rows`, default `10000`).
-- `--since` / `--until` — Filter by relative duration (`15m`, `24h`, `7d`, `1y`) or Unix timestamp.
-- `-l` / `--layer <layer>` — Filter to a specific persisted layer (`comb:source`, `comb:source:persist`, `comb:put:persist` / `comb:persist`, `eval:memo`, `eval:memo:persist`, `final:put:persist` / `final:persist`, `template:put:persist` / `template:persist`).
-- `-P` / `--store <name>` — Query a specific named store from `[daemon.persist.stores.*]`.
+<HistoryFlags />
 
 ## `comb refresh` (`r`)
 
 ```sh
 comb r <key> [path] [-p <path>] [--global]
 ```
+
+**Flags:**
+
+<RefreshFlags />
 
 Re-execute the Sources behind `<key>` at the instance answering for the target directory without reading any value back:
 
@@ -693,6 +718,10 @@ Refreshing a key also invalidates the hash of every template memo at or under th
 ```sh
 comb w <key> [path] [-p <path>] [--global] [-f <format>]
 ```
+
+**Flags:**
+
+<WatchFlags />
 
 Stream a key's *resolved* value (the same value `comb get` would print), emitting a new frame whenever that value changes. `comb watch` calls `libbeachcomber::watch`, the same fan-in engine behind every SDK's `watch`, re-resolving the key whenever any referenced dependency changes.
 
@@ -722,6 +751,10 @@ Press Ctrl-C to stop.
 ```sh
 comb io <put-key> <get-key> [-p <path>] [--global] [-f <format>] [--force] [--wait <duration>] [--ttl <duration>]
 ```
+
+**Flags:**
+
+<IoFlags />
 
 Write JSON from stdin and immediately read a rendered value in a single call. This is designed for hosts that spawn a fresh process per refresh, pass JSON state on stdin, and display stdout (such as Claude Code's statusline, status bars, or prompt hooks). `comb get <get-key> --stdin <put-key>` is an alias for the exact same implementation.
 
@@ -753,6 +786,10 @@ Commands that only talk to a running daemon (`get`, `io`, `put`, `refresh`, `wat
 ```sh
 comb e <template> [path] [-p <path>] [--global] [-f <format>]
 ```
+
+**Flags:**
+
+<EvalFlags />
 
 Evaluate a Jinja expression or template against cached provider data, resolving all referenced keys over a single connection. `comb eval` uses the same `libbeachcomber::resolve` path as `comb get`, so `comb e '{{ p.f }}'` and `comb g p.f` always agree — and like `get`, it always connects to the daemon even when the expression contains no daemon references.
 
@@ -810,13 +847,17 @@ comb e '{{ _.exec(["git", "rev-parse", "--short", "HEAD"]) }}' .
 | Failure | Non-zero exit, timeout, oversized stdout, or spawn failure raises an eval error naming the command with truncated stderr attached. |
 | Availability | Enabled on all CLI template surfaces (`comb get`, `comb eval`, `comb watch`, `comb status`, and `-f` templates) because the user already has a shell. In SDKs, requires explicitly enabling `exec` (`Client(exec=True)` or equivalent; off by default), otherwise fails immediately with `exec() is disabled in this context`. |
 
-`_.exec()` always executes client-side — never inside the daemon. See the [Template Library](./template-library.md) for examples wrapping external scripts.
+`_.exec()` always executes client-side — never inside the daemon. See the [Template Library](./template-library.mdx) for examples wrapping external scripts.
 
 ## `comb init` (`i`)
 
 ```sh
 comb i [bash|zsh|fish]
 ```
+
+**Flags:**
+
+<InitFlags />
 
 With no shell argument, `comb init` detects installed tools from their config files and environment variables (Starship, Powerlevel10k, tmux, Neovim, Polybar, Waybar, SketchyBar, Oh My Zsh, and more) and prints ready-to-paste integration snippets:
 
@@ -838,6 +879,10 @@ The daemon automatically writes and refreshes `$XDG_CACHE_HOME/beachcomber/init.
 ```sh
 comb c [subcommand]
 ```
+
+**Flags:**
+
+<CheckFlags />
 
 Run health checks and introspect daemon state. With no subcommand, runs an aggregate check across all subjects.
 
@@ -890,6 +935,10 @@ Passing `-f json` prints one object per leaf: `{"key", "value", "file", "shadowe
 comb d [--no-reap] [--ready-fd <FD>]
 ```
 
+**Flags:**
+
+<DaemonFlags />
+
 Run the daemon in the foreground. Because the daemon is socket-activated automatically, you normally only need this for debugging or running under a process supervisor.
 
 **Socket path resolution order** (shared by all CLI commands):
@@ -921,6 +970,10 @@ The daemon shuts down cleanly on `SIGINT` (Ctrl-C) or `SIGTERM`. Prefer `comb ki
 comb k [-W|--timeout <duration>]
 ```
 
+**Flags:**
+
+<KillFlags />
+
 Stop the running daemon by sending `SIGTERM` and waiting for it to exit. The next `comb` query automatically socket-activates a fresh daemon. Succeeds as a no-op if no daemon is running.
 
 ```sh
@@ -940,7 +993,11 @@ comb kill --socket /tmp/beachcomber-debug.sock   # target a custom socket (the g
 comb migrate [FILE...] [-n|--dry-run]
 ```
 
-Upgrade configuration files to this release's [schema](configuration-reference.md#schema-and-migration), printing a unified diff for each modified file along with the `.bak` backup path it created.
+**Flags:**
+
+<MigrateFlags />
+
+Upgrade configuration files to this release's [schema](configuration-reference.mdx#schema-and-migration), printing a unified diff for each modified file along with the `.bak` backup path it created.
 
 - With no `FILE` arguments, migrates every `config.toml` and `conf.d/*.toml` file that has migration enabled.
 - Explicitly named `FILE` arguments are migrated even when `schema.migrate = false`.
@@ -959,6 +1016,10 @@ comb migrate ~/.config/beachcomber/conf.d/10-mine.toml
 ```sh
 comb trust <path> | -a|--all
 ```
+
+**Flags:**
+
+<TrustFlags />
 
 Review a project file (`.comb.toml`) or plugin shared library and approve it by its exact content hash. While untrusted, a project file applies only its read-only parts with active calls (`_.exec`, `_.execa`, `_.url`, `_.plugin`, and `listening` probes of non-local hosts) disabled, and an untrusted plugin is never loaded. See [Project files and trust](../concepts/trust.md).
 
@@ -992,5 +1053,9 @@ Approvals are stored in `$XDG_STATE_HOME/beachcomber/trust.json` (falling back t
 ```sh
 comb untrust <path>
 ```
+
+**Flags:**
+
+<UntrustFlags />
 
 Withdraw approval for a project file or plugin library. A project file's active calls are disabled starting on the next read beneath it; an already-loaded plugin stays loaded until the daemon restarts.

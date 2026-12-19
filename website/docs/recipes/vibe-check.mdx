@@ -25,10 +25,10 @@ This recipe maps five inputs—day of the week, weather condition, battery level
 
 ## How it works
 
-- `macro.mood` is a [macro library](../reference/macros.md#libraries) containing a single `face()` macro that evaluates
+- `macro.mood` is a [macro library](../reference/macros.mdx#libraries) containing a single `face()` macro that evaluates
   conditions from most specific to most general. Because it emits no output outside the macro definition, it functions
   purely as an importable library.
-- The `face` template [imports the library](../reference/macros.md#importing-a-library) by address (`vibe:macro.mood`) and
+- The `face` template [imports the library](../reference/macros.mdx#importing-a-library) by address (`vibe:macro.mood`) and
   passes in the weekday (`_.now() | strftime('%A')`), `weather.condition`, `battery.percent`, `git.dirty`, and `load.one`.
 - Because comb does not ship a built-in weather provider, you push `weather.condition` with
   [`comb put`](../custom-providers/data-you-push.md); templates read pushed values identically to built-in provider fields.
@@ -40,7 +40,7 @@ This recipe maps five inputs—day of the week, weather condition, battery level
 
 ## Shows
 
-- [Macros](../reference/macros.md) as a library, imported by a template
+- [Macros](../reference/macros.mdx) as a library, imported by a template
 - Writing a template at runtime with [`comb put`](../custom-providers/data-you-push.md), and undoing it with `comb rm`
 - A template composed from several providers: `git`, `battery`, `load` and one of your own
-- [`strftime`](../reference/template-library.md#time-and-durations)
+- [`strftime`](../reference/template-library.mdx#time-and-durations)

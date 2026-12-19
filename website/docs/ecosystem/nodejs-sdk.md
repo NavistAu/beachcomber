@@ -192,7 +192,7 @@ Each error kind maps to its own class extending `CombError` (which extends `Erro
 
 ## Wire protocol reference
 
-All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.md).
+All operations follow the wire contract defined in the [Protocol Reference](../reference/protocol-reference.mdx).
 
 ## Library discovery
 

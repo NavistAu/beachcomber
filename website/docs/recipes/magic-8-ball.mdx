@@ -30,9 +30,9 @@ nondeterministic client templates with `ttl() | cache()` and sharing state acros
 
 ## How it works
 
-- [`choice`](../reference/template-library.md#numbers-and-chance) selects a random element from the list. Without
+- [`choice`](../reference/template-library.mdx#numbers-and-chance) selects a random element from the list. Without
   caching, it would draw a new answer on every read.
-- Putting [`ttl('1h') | cache()`](../reference/template-library.md#caching-a-template) in front of `choice` memoizes
+- Putting [`ttl('1h') | cache()`](../reference/template-library.mdx#caching-a-template) in front of `choice` memoizes
   the selected answer for one hour. The memo key hashes the list of answers, so editing the list immediately triggers a
   fresh draw. Passing `--global` scopes the memo to `~`, so terminals in any directory share the same answer.
 - `comb refresh --global eightball` clears the cached memo so the next read draws a new answer.
@@ -41,5 +41,5 @@ nondeterministic client templates with `ttl() | cache()` and sharing state acros
 
 ## Shows
 
-- [`_.rand` and `choice`](../reference/template-library.md#numbers-and-chance)
-- [A memo that holds a value](../reference/template-library.md#caching-a-template), with `ttl()` and `comb refresh`
+- [`_.rand` and `choice`](../reference/template-library.mdx#numbers-and-chance)
+- [A memo that holds a value](../reference/template-library.mdx#caching-a-template), with `ttl()` and `comb refresh`

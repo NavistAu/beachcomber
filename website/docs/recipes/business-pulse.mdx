@@ -25,14 +25,14 @@ Polls a read-only SQL query once a minute for today's signups and orders, sharin
 
 ## How it works
 
-- [`_.sql()`](../reference/template-library.md#external-data-http-sql-secrets-and-plugins) takes a DSN and a query with `?` placeholders. It is strictly read-only: the engine refuses any write (`BEGIN READ ONLY` on Postgres), so the number is safe to poll, though you should still give it a read-only role.
-- The DSN comes from [`_.secret('biz_dsn')`](../reference/configuration-reference.md#daemonsecrets), so the password lives in the `0600` secrets file (`COMB_SECRET_PULSE_BIZ_DSN`) and is redacted from errors.
+- [`_.sql()`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) takes a DSN and a query with `?` placeholders. It is strictly read-only: the engine refuses any write (`BEGIN READ ONLY` on Postgres), so the number is safe to poll, though you should still give it a read-only role.
+- The DSN comes from [`_.secret('biz_dsn')`](../reference/configuration-reference.mdx#daemonsecrets), so the password lives in the `0600` secrets file (`COMB_SECRET_PULSE_BIZ_DSN`) and is redacted from errors.
 - `created_at >= ?` is given midnight UTC from the clock as an integer, so the same query works on SQLite and Postgres when `created_at` is a Unix timestamp column. With a `timestamptz` column, write the bound in your database's own terms.
 - [`poll('1m')`](../concepts/keeping-a-source-current.md) with `failback` keeps it fresh while something reads it, and backs off when the database is down.
 - The test points the secret at a seeded SQLite file so the template and queries run without a database; the Postgres driver is covered by the plugin's own tests.
 
 ## Shows
 
-- [`_.sql()`](../reference/template-library.md#external-data-http-sql-secrets-and-plugins) with a Postgres DSN, read-only by construction
-- [`_.secret()`](../reference/configuration-reference.md#daemonsecrets)
+- [`_.sql()`](../reference/template-library.mdx#external-data-http-sql-secrets-and-plugins) with a Postgres DSN, read-only by construction
+- [`_.secret()`](../reference/configuration-reference.mdx#daemonsecrets)
 - [`poll()`](../concepts/keeping-a-source-current.md) and [`failback()`](../concepts/keeping-a-source-current.md#when-a-run-fails-failback)

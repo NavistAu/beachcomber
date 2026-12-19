@@ -59,6 +59,6 @@ on ([why](./how-the-libraries-work.md#_exec-is-off-on-a-client)). `get` answers 
 on a miss. Each failure is one error type per kind (`daemon_not_running`, `timeout`, `server_error`, …), carrying the
 kind, the library's message and the library's version.
 
-Need a language that isn't listed? The [protocol](../reference/protocol-reference.md) is newline-delimited JSON over a
+Need a language that isn't listed? The [protocol](../reference/protocol-reference.mdx) is newline-delimited JSON over a
 Unix socket, so any language that can open one can be a client. A hand-written client gets cached values and
 templates from the daemon, but must render templates itself; binding the C ABI gets you the same renderer as `comb`.

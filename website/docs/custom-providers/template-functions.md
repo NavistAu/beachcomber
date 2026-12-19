@@ -7,7 +7,7 @@ title: Template functions
 
 Templates use [MiniJinja](https://docs.rs/minijinja/) (Jinja2 syntax), so all standard [MiniJinja built-in filters](https://docs.rs/minijinja/latest/minijinja/filters/index.html) (`upper`, `default`, `join`, `round`, ...) and [built-in functions](https://docs.rs/minijinja/latest/minijinja/functions/index.html) (`range`, `dict`, `namespace`, ...) work out of the box.
 
-This guide walks through the extra helpers Beachcomber adds by task with runnable `comb eval` examples. For the complete signature and availability reference, see the [Template Library](../reference/template-library.md).
+This guide walks through the extra helpers Beachcomber adds by task with runnable `comb eval` examples. For the complete signature and availability reference, see the [Template Library](../reference/template-library.mdx).
 
 ## Where helpers can run
 

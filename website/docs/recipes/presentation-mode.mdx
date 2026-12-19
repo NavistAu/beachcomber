@@ -30,17 +30,17 @@ This recipe temporarily hides your Kubernetes context, AWS profile, and GCP proj
 ## How it works
 
 - The `kubecontext`, `aws`, and `gcloud` providers ship with comb; `cloud.line` formats their values into a single segment.
-- Running [`comb put`](../reference/cli-commands.md#comb-put-p) against a `:final` address (such as `aws:final.profile`)
+- Running [`comb put`](../reference/cli-commands.mdx#comb-put-p) against a `:final` address (such as `aws:final.profile`)
   writes an override above every other layer—templates, memos, Sources, and ordinary puts. Passing `--global` applies the
   override across all directories.
-- Running [`comb rm`](../reference/cli-commands.md#comb-rm) on the same address removes the override and immediately
+- Running [`comb rm`](../reference/cli-commands.mdx#comb-rm) on the same address removes the override and immediately
   restores the underlying provider value.
 - To verify the override, `comb get aws:final.profile` reads the `:final` value directly, and
-  [`comb inspect`](../reference/cli-commands.md#comb-inspect) displays both the active blank override and the underlying
+  [`comb inspect`](../reference/cli-commands.mdx#comb-inspect) displays both the active blank override and the underlying
   provider value beneath it.
 
 ## Shows
 
 - the [`:final` layer](../concepts/facets.md#the-facet-resolution-cascade) as an override above every layer
-- [`comb put`](../reference/cli-commands.md#comb-put-p) and [`comb rm`](../reference/cli-commands.md#comb-rm)
-- [`comb inspect`](../reference/cli-commands.md#comb-inspect), which shows what is hiding (`comb get -v` does not: it shows the blank value and the layer that rendered it)
+- [`comb put`](../reference/cli-commands.mdx#comb-put-p) and [`comb rm`](../reference/cli-commands.mdx#comb-rm)
+- [`comb inspect`](../reference/cli-commands.mdx#comb-inspect), which shows what is hiding (`comb get -v` does not: it shows the blank value and the layer that rendered it)

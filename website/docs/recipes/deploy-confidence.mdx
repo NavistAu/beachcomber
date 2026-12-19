@@ -34,9 +34,9 @@ it is tested. The servo itself is not: the test stops at the value the script wo
 
 ## How it works
 
-- `score` reads [`git.dirty`, `git.ahead` and `git.last_commit_age_secs`](../providers/built-in-providers.md), `load.one`,
+- `score` reads [`git.dirty`, `git.ahead` and `git.last_commit_age_secs`](../providers/built-in-providers.mdx), `load.one`,
   `battery.percent` and `weather.temp` as a template reads any value, and subtracts a penalty for each.
-- [`ramp()`](../reference/template-library.md#text-and-terminal) turns the score into a zone: the first threshold above
+- [`ramp()`](../reference/template-library.mdx#text-and-terminal) turns the score into a zone: the first threshold above
   it picks the value.
 - `servo.py` uses the SDK's [`watch`](../ecosystem/python-sdk.md), which streams the score each time it changes, so the
   needle moves when the load does, with nothing polling.
@@ -45,5 +45,5 @@ it is tested. The servo itself is not: the test stops at the value the script wo
 ## Shows
 
 - A template composed from several providers
-- [`ramp()`](../reference/template-library.md#text-and-terminal)
+- [`ramp()`](../reference/template-library.mdx#text-and-terminal)
 - A push-based consumer through an [SDK's `watch`](../ecosystem/python-sdk.md)

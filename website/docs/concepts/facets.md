@@ -145,7 +145,7 @@ $ comb get battery:history.percent[0]
 To read just the single latest persisted fallback directly, query `:source:persist` (for Sources) or `:memo:persist` (for memos).
 
 :::tip
-You can feed `:history` or `_.history()` into time-series helpers like `avg`, `delta`, `rate`, and `_.spark()` to build trends, rate-of-change indicators, and sparklines — that's how built-in fields like `battery.trend` and `battery.rate_per_hour` work. See the [Template library](../reference/template-library.md).
+You can feed `:history` or `_.history()` into time-series helpers like `avg`, `delta`, `rate`, and `_.spark()` to build trends, rate-of-change indicators, and sparklines — that's how built-in fields like `battery.trend` and `battery.rate_per_hour` work. See the [Template library](../reference/template-library.mdx).
 :::
 
 ## Seeing every layer at once
@@ -156,14 +156,14 @@ When debugging why a key returned a specific value, two commands show the whole 
 - **`comb inspect [path]`** shows every warm provider and template visible at a path, with all layers stacked in resolution order.
 
 :::info[Protocol reference]
-For the complete facet grammar, sub-facet chaining rules, and wire protocol details, see the [Protocol Reference](../reference/protocol-reference.md).
+For the complete facet grammar, sub-facet chaining rules, and wire protocol details, see the [Protocol Reference](../reference/protocol-reference.mdx).
 :::
 
 ## Where next
 
 You've covered all of comb's core concepts: one tree of values resolved across paths (the cascade) and layers (the flow), caching, configuration, trust, custom providers, and facets.
 
-- [Built-in Providers](../providers/built-in-providers.md): every provider that ships out of the box.
+- [Built-in Providers](../providers/built-in-providers.mdx): every provider that ships out of the box.
 - [Custom Providers](../custom-providers/overview.md): recipes for building your own Sources and templates.
-- [Template library](../reference/template-library.md): every filter and helper function.
-- [Command reference](../reference/cli-commands.md): every CLI command and flag.
+- [Template library](../reference/template-library.mdx): every filter and helper function.
+- [Command reference](../reference/cli-commands.mdx): every CLI command and flag.

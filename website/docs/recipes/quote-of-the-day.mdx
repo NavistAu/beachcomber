@@ -26,7 +26,7 @@ This recipe fetches a daily quote from a public HTTP API once an hour in the dae
 ## How it works
 
 - `data` fetches zenquotes.io's quote of the day with [`_.url()`](../custom-providers/from-an-http-api.md) and parses the
-  single-element JSON array with [`fromjson`](../reference/template-library.md#files-and-parsing).
+  single-element JSON array with [`fromjson`](../reference/template-library.mdx#files-and-parsing).
 - Each `result.<field>` line extracts a value from the parsed response, exposing `quote.text` and `quote.author`.
 - `return` defines the refresh policy: [`poll('1h')`](../concepts/keeping-a-source-current.md) re-runs the Source every
   hour while clients read it. Because polling counts from when the Source started rather than midnight, an hourly poll
@@ -35,6 +35,6 @@ This recipe fetches a daily quote from a public HTTP API once an hour in the dae
 ## Shows
 
 - [`_.url()`](../custom-providers/from-an-http-api.md), a Source's request
-- [`fromjson`](../reference/template-library.md#files-and-parsing)
+- [`fromjson`](../reference/template-library.mdx#files-and-parsing)
 - [`result.*` fields](../concepts/your-own-provider.md)
 - [`poll()`](../concepts/keeping-a-source-current.md)

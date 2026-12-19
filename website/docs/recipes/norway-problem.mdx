@@ -31,9 +31,9 @@ directory.
 
 ## How it works
 
-- `data` reads `~/countries.yml` with [`read`](../reference/template-library.md#files-and-parsing) and parses it with
-  [`fromyaml`](../reference/template-library.md#files-and-parsing) (YAML 1.2), keeping `NO` as the string `"NO"`.
-- In the same Source, [`_.exec()`](../reference/template-library.md#files-and-parsing) invokes `python3` with PyYAML on
+- `data` reads `~/countries.yml` with [`read`](../reference/template-library.mdx#files-and-parsing) and parses it with
+  [`fromyaml`](../reference/template-library.mdx#files-and-parsing) (YAML 1.2), keeping `NO` as the string `"NO"`.
+- In the same Source, [`_.exec()`](../reference/template-library.mdx#files-and-parsing) invokes `python3` with PyYAML on
   the same file and captures stdout, where PyYAML's YAML 1.1 resolver converts `NO` to `False`. (The recipe test places
   a stub `python3` printing PyYAML's output first on `PATH` so the test does not require Python.)
 - `return` uses [`watch()`](../concepts/keeping-a-source-current.md) on `~/countries.yml` so edits update both parsed
@@ -43,6 +43,6 @@ directory.
 
 ## Shows
 
-- [`fromyaml`](../reference/template-library.md#files-and-parsing), one YAML 1.2 document as data
-- [`_.exec()`](../reference/template-library.md#files-and-parsing) beside it
+- [`fromyaml`](../reference/template-library.mdx#files-and-parsing), one YAML 1.2 document as data
+- [`_.exec()`](../reference/template-library.mdx#files-and-parsing) beside it
 - [`watch()`](../concepts/keeping-a-source-current.md) on a file outside the project

@@ -3,12 +3,16 @@ sidebar_position: 3
 title: Configuration Reference
 ---
 
+import DaemonDefaults from '../_generated/config/daemon-defaults.mdx';
+import ClientDefaults from '../_generated/config/client-defaults.mdx';
+import SourceKeys from '../_generated/config/source-keys.mdx';
+
 # Configuration Reference
 
 Complete reference for Beachcomber's TOML configuration files. Beachcomber works out of the box with no configuration; see [Configuration](../concepts/configuration.md) for a conceptual overview and [Custom Providers](../custom-providers/overview.md) for practical examples.
 
 **Conventions:**
-- **Durations** use the grammar in [CLI Commands: Durations](./cli-commands.md#durations) (`"250ms"`, `"30s"`, `"1m30s"`, or an integer number of seconds).
+- **Durations** use the grammar in [CLI Commands: Durations](./cli-commands.mdx#durations) (`"250ms"`, `"30s"`, `"1m30s"`, or an integer number of seconds).
 - **Paths** must be non-empty. A leading `~/` expands to `$HOME`; `~user` is rejected.
 - **Strict schemas:** unknown keys or tables are reported as errors formatted as `config(<file>): ...`.
 
@@ -125,6 +129,10 @@ Top-level TOML files support two root tables (plus optional `schema.*` keys):
 | `[client]` | `[client.providers]` — client-rendered templates, `var` expressions, and macro libraries |
 
 Any other top-level table is a config error.
+
+### Built-in `[daemon]` defaults
+
+<DaemonDefaults />
 
 ## `[daemon]`
 
@@ -453,6 +461,8 @@ In a Source's `enabled.template`, `_.name` is the Source's name. `enabled.poll` 
 
 Defines a background Source. Use `_` as `<s>` to define a **prototype** (`<p>.sources._` applies to all Sources of `<p>`; `_.sources._` applies to all Sources of all providers). Prototypes never run on their own.
 
+<SourceKeys />
+
 | Key | Type | Required | Variables in scope | Meaning |
 |---|---|---|---|---|
 | `root` | Jinja line | No | `env`, `_` | Working directory for an instance, usually `{{ _.lup('<marker>') \| dirname }}`. Empty/`none` creates one global instance at `~` (or no instance under `nearest`). Prefer `_.lup()` over `exec`/`url`/`plugin` (which trigger a warning since `root` runs on directory resolution) |
@@ -469,7 +479,7 @@ Defines a background Source. Use `_` as `<s>` to define a **prototype** (`<p>.so
 - Omitted lines inherit from the nearest prototype. Use `| super` on `return` to chain into the prototype's `return` (nearer decorators override prototype decorators).
 - Shipped default: `[daemon.providers._.sources._] return = "{{ result | poll('60s', 12) | failback('1s', 3) }}"`.
 
-Available filters and functions are documented in the [Template Library](./template-library.md); `_.url()` options are covered in [From an HTTP API](../custom-providers/from-an-http-api.md#_url-arguments). Client memo filters (`cache()`, `watch()`, `ttl()`) are load errors in Sources.
+Available filters and functions are documented in the [Template Library](./template-library.mdx); `_.url()` options are covered in [From an HTTP API](../custom-providers/from-an-http-api.md#_url-arguments). Client memo filters (`cache()`, `watch()`, `ttl()`) are load errors in Sources.
 
 ```toml
 [daemon.providers.pkg.sources.main]
@@ -510,10 +520,12 @@ return = '''{{ result
 
 Client-side templates, shared variables, and macro libraries. The daemon stores and serves these to clients without evaluating them.
 
+<ClientDefaults />
+
 | Key | Type | Meaning |
 |---|---|---|
 | `template.<leaf>` | string or nested table | Template leaf seeded as `<p>:template.<leaf>` (nested tables create groups) |
-| `macro.<name>` | string | [Macro library](./macros.md) seeded as `<p>:macro.<name>` |
+| `macro.<name>` | string | [Macro library](./macros.mdx) seeded as `<p>:macro.<name>` |
 | `var.<name>` | string | Shared expression evaluated at most once per read for this provider's templates (`<p>:template.var.<name>`) |
 
 `[client.providers._]` (the client prototype) accepts only `var`, making those vars available to every provider declared under `[client.providers]`.
@@ -540,7 +552,7 @@ mode = "{{ env.THEME_MODE or 'dark' }}"
 - When a template leaf and a cached data field share the same path, the template wins on read.
 - Later config files override individual leaves or macro libraries without disturbing siblings.
 
-See [Templates](../concepts/templates.md) and the [Template Library](./template-library.md).
+See [Templates](../concepts/templates.md) and the [Template Library](./template-library.mdx).
 
 ### Vars
 
@@ -557,9 +569,9 @@ keys = "{{ (listed.stdout | trim | split('\\n') | length) if listed.exit_code ==
 - **Scope:** vars can read `env`, providers (`comb.*` or bare names), and other vars in the same provider. Circular var dependencies are load errors (`var cycle: a -> b -> a`).
 - **Naming:** must be a valid Jinja identifier and not `_`, `comb`, `env`, `loop`, or a Jinja keyword (`none`, `if`, ...). A var shadows any provider of the same name within its provider.
 - **Prototype vars:** `[client.providers._] var.<name>` applies to all client providers; a provider's own var of the same name overrides it.
-- **Memoisation:** piping a `var` through `cache()` stores its memo at `<p>:memo.var.<name>` ([Caching and memoisation](./template-library.md#caching-a-template)).
+- **Memoisation:** piping a `var` through `cache()` stores its memo at `<p>:memo.var.<name>` ([Caching and memoisation](./template-library.mdx#caching-a-template)).
 - **Not an exposed field:** `comb get <p>` omits vars, and `comb put` cannot write them. `comb get <p>:template` displays them under `var` (`template.var` is reserved).
-- **Zero extra round trips:** the daemon sends a provider's vars alongside its template in the [var half](./protocol-reference.md#var-half).
+- **Zero extra round trips:** the daemon sends a provider's vars alongside its template in the [var half](./protocol-reference.mdx#var-half).
 
 ## Names
 

@@ -59,7 +59,7 @@ The daemon polls providers on a timer. If you just switched branches or changed 
 comb g --force git .
 ```
 
-See [CLI commands](../reference/cli-commands.md) for every command and its short form.
+See [CLI commands](../reference/cli-commands.mdx) for every command and its short form.
 
 ## comb not found in non-interactive shells
 
@@ -79,7 +79,7 @@ If this returns nothing, either:
 
 If a key always returns empty, the provider may be switched off (`enabled = false` under `[daemon.providers.<name>]`) or not supported on your platform:
 
-Check your `~/.config/beachcomber/config.toml` if a provider you expect is missing. See the [built-in providers reference](../providers/built-in-providers.md) for every provider and its fields, and the [system provider notes](../providers/system.md#network) for platform-specific limitations (such as `network.ssid` on macOS 14.4 and later).
+Check your `~/.config/beachcomber/config.toml` if a provider you expect is missing. See the [built-in providers reference](../providers/built-in-providers.mdx) for every provider and its fields, and the [system provider notes](../providers/system.md#network) for platform-specific limitations (such as `network.ssid` on macOS 14.4 and later).
 
 ## First query is slow
 
