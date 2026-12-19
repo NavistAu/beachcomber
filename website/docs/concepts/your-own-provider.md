@@ -57,10 +57,6 @@ version  1.4.0
 
 Edit `version` in `package.json` and run `comb get pkg` again — the daemon sees the watched file change and updates the cached value automatically.
 
-:::info
-We cover all refresh options (`watch`, `poll`, `ttl`, and failure backoff) in [Keeping a Source current](./keeping-a-source-current.md).
-:::
-
 ## Projects inside projects: `nearest`
 
 A monorepo can contain nested packages, each with its own `package.json`. Each one becomes its own `root`, and [the cascade](./cascade.md) merges them — so a field missing from the inner package falls up to the outer one:

@@ -120,7 +120,7 @@ Combine `watch()` and `ttl()` when you can: `watch()` catches expected file edit
 
 ### When an environment variable changes: `cache(env.X)`
 
-Passing environment variables to `cache()` includes them in the hash. Because there is one memo per field, switching values recomputes and replaces the memo:
+Passing environment variables to `cache()` includes them in the hash. Switching to a new combination computes and caches a memo for it, and the daemon keeps up to 7 recent alternate hashes per field so shells alternating `$STAGE` or `$KUBECONFIG` do not thrash:
 
 ```toml
 template.per_place = "{{ 'date +%T' | cache(env.STAGE, env.REGION) | exec() | trim }}"
@@ -134,7 +134,7 @@ $ STAGE=dev REGION=au comb get time.per_place
 $ STAGE=dev REGION=us comb get time.per_place
 06:20:46
 $ STAGE=dev REGION=au comb get time.per_place
-06:20:47
+06:20:44
 ```
 
 ### Surviving daemon restarts: `persist()`

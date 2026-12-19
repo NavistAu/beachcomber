@@ -29,10 +29,6 @@ To protect against silent code execution, comb separates safe edits from acting 
 - Non-acting edits in `config.toml` and `conf.d/` (such as formatting templates or toggling `enabled`) reload immediately with no prompt.
 - Any `.comb.toml` file — and any new or modified acting call during a live reload of `config.toml` or `conf.d/` — is held back until you review and approve it with `comb trust`. While an edit is untrusted, the daemon keeps serving the prior trusted definition.
 
-:::info
-See [Project files and trust](./trust.md) for the full `comb trust` review workflow and project scoping rules.
-:::
-
 ## What lives in a config file
 
 Every TOML configuration file is split into two halves matching where the work runs:

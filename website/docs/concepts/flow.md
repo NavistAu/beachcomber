@@ -52,7 +52,7 @@ The daemon stores the template text and hands it to the CLI or SDK, which evalua
 
 ## How mechanisms override each other
 
-More than one mechanism can supply the same key. While [the cascade](./cascade.md) resolves across paths, the flow resolves across mechanisms at a single path — each step below overrides the one above it.
+More than one mechanism can supply the same key. While [the cascade](./cascade.md) resolves across paths, the flow resolves across mechanisms — each step below overrides the one above it. (Stored values and templates each cascade across paths independently, so a global template still formats a nearer path's Source, persist, or put.)
 
 Starting inside a Terraform project at `~/infra/shop` whose built-in `terraform` Source reads `staging` from `.terraform/environment`:
 
@@ -94,7 +94,7 @@ Starting inside a Terraform project at `~/infra/shop` whose built-in `terraform`
    ```shell-session
    $ comb get terraform.workspace
    debug
-   # Don't worry about the :template or {{ }} syntax yet — templates are up next
+   # Don't worry about the :template or {{ }} syntax yet — we'll unpack templates shortly
    $ comb put terraform:template.workspace '{{ comb.terraform.workspace | upper }}'
    $ comb get terraform.workspace
    DEBUG

@@ -36,7 +36,7 @@ Every facet keeps the same tree shape as its namespace, so you can query either 
 
 ## The full flow \{#the-facet-resolution-cascade\}
 
-Every bare key is shorthand for `<namespace>:final.<field>`. At each path, comb resolves a query through three stages — **`:final`**, **`:eval`**, and **`:comb`** — falling through on a miss:
+Every bare key is shorthand for `<namespace>:final.<field>`. Stored values (`:comb`) and templates (`:eval`) each cascade across paths independently, and then the flow resolves through three stages — **`:final`**, **`:eval`**, and **`:comb`** — falling through on a miss:
 
 <Tabs>
   <TabItem value="diagram" label="Diagram" default>
