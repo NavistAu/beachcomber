@@ -469,15 +469,20 @@ jobs:
           fetch-depth: 0
       - name: Split sdks/php and push tag to NavistAu/beachcomber-php
         env:
-          PHP_MIRROR_TOKEN: ${{ secrets.PHP_MIRROR_TOKEN }}
+          PHP_MIRROR_DEPLOY_KEY: ${{ secrets.PHP_MIRROR_DEPLOY_KEY }}
           TAG: ${{ needs.gate.outputs.tag }}
         run: |
-          if [ -z "$PHP_MIRROR_TOKEN" ]; then
-            echo "PHP_MIRROR_TOKEN not configured; skipping Packagist mirror sync"
+          if [ -z "$PHP_MIRROR_DEPLOY_KEY" ]; then
+            echo "PHP_MIRROR_DEPLOY_KEY not configured; skipping Packagist mirror sync"
             exit 0
           fi
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$PHP_MIRROR_DEPLOY_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          export GIT_SSH_COMMAND="ssh -i $KEY_FILE -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git subtree split --prefix=sdks/php -b php-release
-          git remote add php-mirror "https://x-access-token:${PHP_MIRROR_TOKEN}@github.com/NavistAu/beachcomber-php.git"
+          git remote add php-mirror git@github.com:NavistAu/beachcomber-php.git
           git push php-mirror php-release:refs/heads/main
           git tag -f "$TAG" php-release
           git push php-mirror "refs/tags/${TAG}" || git ls-remote --exit-code php-mirror "refs/tags/${TAG}"
