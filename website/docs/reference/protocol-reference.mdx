@@ -191,7 +191,7 @@ Version negotiation. Clients should send `hello` as the first operation on every
 Response:
 
 ```json
-{"ok":true,"data":{"daemon_version":"0.13.0","protocol_version":"2.2"},"age_ms":0}
+{"ok":true,"data":{"daemon_version":"0.14.0","protocol_version":"2.2"},"age_ms":0}
 ```
 
 - `protocol_version` follows two-part semver (`MAJOR.MINOR`) and is independent of `daemon_version` (the daemon binary's build version). See [Protocol version history](#protocol-version-history) for what each minor version added.
@@ -509,7 +509,7 @@ Diagnostic queries into daemon internals. `subject` selects what to inspect: `da
 
 ```json
 {"ok":true,"data":{
-  "pid": 12345, "version": "0.13.0", "uptime_secs": 3600,
+  "pid": 12345, "version": "0.14.0", "uptime_secs": 3600,
   "socket_path": "/tmp/beachcomber-501/sock",
   "config_path": "/home/me/.config/beachcomber/config.toml",
   "requests_total": 10293, "in_flight": 0, "stats_dropped": 0, "active_watchers": 3, "cache_entries": 42,

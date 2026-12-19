@@ -220,7 +220,7 @@ fn release_targets(old: &str) -> Vec<Target> {
         t(".github/workflows/release.yml", 1),
         t("website/docs/ecosystem/c-sdk.md", 4),
         t("website/docs/getting-started/installation.md", 8),
-        t("website/docs/reference/protocol-reference.md", 2),
+        t("website/docs/reference/protocol-reference.mdx", 2),
         Target {
             path: format!("sdks/lua/rockspec/libbeachcomber-{old}-1.rockspec"),
             expected: 2,
@@ -608,7 +608,7 @@ mod tests {
             ".github/workflows/release.yml",
             "website/docs/ecosystem/c-sdk.md",
             "website/docs/getting-started/installation.md",
-            "website/docs/reference/protocol-reference.md",
+            "website/docs/reference/protocol-reference.mdx",
             "sdks/lua/rockspec/libbeachcomber-0.6.1-1.rockspec",
         ] {
             assert!(paths.contains(&expected), "missing target: {expected}");

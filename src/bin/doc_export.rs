@@ -85,7 +85,10 @@ fn is_builtin_arg(arg: &clap::Arg) -> bool {
     matches!(arg.get_id().as_str(), "help" | "version")
 }
 
-fn export_subcommands(parent: &clap::Command, inherited_globals: &BTreeSet<String>) -> Vec<SubcmdExport> {
+fn export_subcommands(
+    parent: &clap::Command,
+    inherited_globals: &BTreeSet<String>,
+) -> Vec<SubcmdExport> {
     parent
         .get_subcommands()
         .filter(|sub| !sub.is_hide_set() && sub.get_name() != "help")
@@ -274,8 +277,9 @@ fn parse_shipped_macros(root: &Path) -> Vec<MacroDoc> {
                 let Some(body) = body_val.as_str() else {
                     continue;
                 };
-                let summary = extract_toml_key_comment(&raw, lib_name)
-                    .unwrap_or_else(|| format!("Shipped macro library `{provider}:macro.{lib_name}`."));
+                let summary = extract_toml_key_comment(&raw, lib_name).unwrap_or_else(|| {
+                    format!("Shipped macro library `{provider}:macro.{lib_name}`.")
+                });
                 let signatures = extract_jinja_macro_signatures(body);
                 if signatures.is_empty() {
                     macros.push(MacroDoc {
@@ -298,7 +302,11 @@ fn parse_shipped_macros(root: &Path) -> Vec<MacroDoc> {
         }
     }
 
-    macros.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.signature.cmp(&b.signature)));
+    macros.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.signature.cmp(&b.signature))
+    });
     macros
 }
 
@@ -310,7 +318,11 @@ fn extract_jinja_macro_signatures(body: &str) -> Vec<String> {
         let Some(end) = rest.find("%}") else {
             break;
         };
-        let tag = rest[..end].trim().trim_start_matches('-').trim_end_matches('-').trim();
+        let tag = rest[..end]
+            .trim()
+            .trim_start_matches('-')
+            .trim_end_matches('-')
+            .trim();
         if let Some(sig) = tag.strip_prefix("macro ") {
             let sig = sig.trim();
             if !sig.is_empty() {
@@ -328,14 +340,12 @@ fn extract_toml_key_comment(raw: &str, key: &str) -> Option<String> {
     let prefix_tight = format!("{key}=");
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed.starts_with(&prefix) || trimmed.starts_with(&prefix_tight) {
-            if idx > 0 {
-                let prev = lines[idx - 1].trim();
-                if let Some(comment) = prev.strip_prefix('#') {
-                    let text = comment.trim();
-                    if !text.is_empty() {
-                        return Some(text.to_string());
-                    }
+        if (trimmed.starts_with(&prefix) || trimmed.starts_with(&prefix_tight)) && idx > 0 {
+            let prev = lines[idx - 1].trim();
+            if let Some(comment) = prev.strip_prefix('#') {
+                let text = comment.trim();
+                if !text.is_empty() {
+                    return Some(text.to_string());
                 }
             }
         }
@@ -867,7 +877,8 @@ fn export_providers(root: &Path) -> ProvidersExport {
                             .and_then(toml::Value::as_str)
                             .or(proto_return)
                             .unwrap_or(&base_return);
-                        let has_watch = ret_line.contains("| watch(") || ret_line.contains("| watch ");
+                        let has_watch =
+                            ret_line.contains("| watch(") || ret_line.contains("| watch ");
                         let has_poll = ret_line.contains("| poll(") || ret_line.contains("| poll ");
 
                         if let Some(res_tbl) = sval.get("result").and_then(toml::Value::as_table) {

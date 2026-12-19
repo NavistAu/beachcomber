@@ -325,7 +325,7 @@ async fn put_inner(
                 }
             }
             "_.watch.ttl" => {
-                if !data.is_null() && !data.as_i64().is_some_and(|n| n >= 1) {
+                if !data.is_null() && data.as_i64().is_none_or(|n| n < 1) {
                     return Response::error(format!(
                         "{key} must be a positive integer of seconds (got {data})"
                     ));

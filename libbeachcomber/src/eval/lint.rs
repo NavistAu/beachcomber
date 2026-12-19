@@ -103,9 +103,7 @@ impl Line {
             Line::ProviderTemplate
             | Line::ProviderData
             | Line::ProviderResult
-            | Line::ProviderReturn => {
-                "a provider's line"
-            }
+            | Line::ProviderReturn => "a provider's line",
         }
     }
 }

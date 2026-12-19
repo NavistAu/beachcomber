@@ -28,10 +28,7 @@ fn extract_fenced_blocks(src: &str) -> Vec<CodeBlock> {
         let trimmed = line.trim_start();
 
         if let Some((fence_char, fence_len, start_line, info, mut body)) = in_fence.take() {
-            let closing_len = trimmed
-                .chars()
-                .take_while(|&c| c == fence_char)
-                .count();
+            let closing_len = trimmed.chars().take_while(|&c| c == fence_char).count();
             if closing_len >= fence_len && trimmed[closing_len..].trim().is_empty() {
                 let lang = info.split_whitespace().next().unwrap_or("").to_string();
                 blocks.push(CodeBlock {
@@ -68,17 +65,13 @@ fn info_has_skip_flag(info: &str) -> bool {
 }
 
 fn has_placeholder_line(body: &str) -> bool {
-    body.lines()
-        .any(|line| matches!(line.trim(), "..." | "…"))
+    body.lines().any(|line| matches!(line.trim(), "..." | "…"))
 }
 
 fn walk_markdown_files(root: &Path, skip_generated: bool) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = walkdir::WalkDir::new(root)
         .into_iter()
-        .filter_entry(|entry| {
-            !skip_generated
-                || entry.file_name().to_str() != Some("_generated")
-        })
+        .filter_entry(|entry| !skip_generated || entry.file_name().to_str() != Some("_generated"))
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_file())
         .map(|entry| entry.into_path())
@@ -164,8 +157,8 @@ fn docs_jinja_blocks_compile() {
 
     for path in walk_markdown_files(&docs_root, false) {
         let rel = path.strip_prefix(manifest_dir).unwrap().display();
-        let src = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
+        let src =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
 
         for block in extract_fenced_blocks(&src) {
             if block.lang != "jinja" || info_has_skip_flag(&block.info) {
@@ -248,7 +241,10 @@ fn integration_example_files_are_valid() {
         }
     }
 
-    assert!(checked > 0, "expected at least one integration example file");
+    assert!(
+        checked > 0,
+        "expected at least one integration example file"
+    );
     assert!(
         failures.is_empty(),
         "{} integration example file(s) failed validation (checked {checked}):\n  {}",

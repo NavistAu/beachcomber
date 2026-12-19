@@ -57,8 +57,8 @@ use libbeachcomber::eval::{
     Known, Line, Probe, Use, evaluate, lint, single_tag_expression, undeclared_names, used_names,
 };
 use libbeachcomber::library::{Surface, first_refused};
-use minijinja::value::{Serde, Value as MjValue};
 use minijinja::Environment;
+use minijinja::value::{Serde, Value as MjValue};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -921,19 +921,12 @@ impl ProviderLines {
         // 2. Evaluate any provider-level `result.<field>` entries against `data`.
         let mut field_map = serde_json::Map::new();
         for (field, line) in &chains.result_fields {
-            let mut field_vars = vec![
-                ("data", data_val.clone()),
-                ("sources", sources.clone()),
-            ];
+            let mut field_vars = vec![("data", data_val.clone()), ("sources", sources.clone())];
             if let Some(d) = &daemon {
                 field_vars.push(("daemon", d.clone()));
             }
-            let evaluated = self.eval_expr(
-                provider,
-                &format!("result.{field}"),
-                line,
-                field_vars,
-            )?;
+            let evaluated =
+                self.eval_expr(provider, &format!("result.{field}"), line, field_vars)?;
             if let Some(v) = evaluated.value
                 && let Ok(json_v) = serde_json::to_value(&v)
                 && !json_v.is_null()
@@ -1563,9 +1556,7 @@ mod tests {
 
     #[test]
     fn provider_result_fields_merge_onto_data_without_super() {
-        let lines = lines(
-            "[pkg]\nresult.label = \"{{ data.name ~ '@' ~ data.version }}\"\n",
-        );
+        let lines = lines("[pkg]\nresult.label = \"{{ data.name ~ '@' ~ data.version }}\"\n");
         let held = HashMap::from([
             ("name".to_string(), Value::String("shop".into())),
             ("version".to_string(), Value::String("1.4.0".into())),

@@ -4,6 +4,37 @@ All notable changes to beachcomber will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-19
+
+### Added
+
+- **CLI ergonomics & cached shell init.**
+  - **Brace-grouped key expansion in `comb get`:** `comb get 'git.{branch,dirty,ahead}'` expands into separate keys in one call.
+  - **Bare string and bare Jinja values in `comb put`:** Non-JSON values and bare Jinja expressions (`{{`, `{%`, `{#`) are accepted directly as strings without extra JSON double-quoting, while malformed JSON containers (`{bad`, `{"a":1,}`) are still rejected.
+  - **`comb let` & daemon-cached shell init scripts:** Added `comb let VAR ...` in bash/zsh wrappers (alias for `comb_into`), and the daemon now writes cached shell init scripts to `$XDG_CACHE_HOME/beachcomber/init.<shell>` on startup.
+  - **Filtering & batch trust:** Added `--include` / `--exclude` filters and `comb trust --all`.
+- **First-party integration plugins.**
+  - **Zsh (`beachcomber.plugin.zsh`):** Root plugin entrypoint for Oh My Zsh, Znap, Zinit, Antidote, and Sheldon.
+  - **Neovim:** Native plugin entrypoint and LuaJIT FFI status module for `lualine`, `heirline`, and custom statuslines.
+  - **tmux (TPM):** TPM plugin using `comb watch` subscribers to update arbitrary provider keys in `@comb_*` user options with zero redraw forks.
+- **Official PHP SDK (`sdks/php`, `navistau/libbeachcomber`).** Pure-PHP tiered client using `ext-ffi` against `libbeachcomber` with automatic `comb` subprocess fallback for stock PHP-FPM, full conformance test suite, CI coverage, and Packagist mirror release publishing.
+- **Templates, provider composition, and cache lifecycle tuning.**
+  - Added the `fmt` filter (format a value only when truthy), `truncate(middle=true)`, and `git.upstream_branch`.
+  - Added provider-level `data = "{{ _.merge(sources) }}"` and per-field `result.<field>` lines (which merge automatically onto `data`), and allowed Source `result.*` lines to read daemon state via `comb.<p>`.
+  - Added `[daemon.providers.<p>.cache._] watch.ttl` (default `"12m"`, sets the Active window for watch-only Sources and memos without `ttl()`) and `memo.lru` (default `7`, `0`–`64`, caps per-leaf alternate memo slots), both also writable at runtime via `comb put`.
+- **CI supply-chain hardening & LuaRocks migration.** Pinned GitHub Actions to full commit SHAs, enforced `--locked` / `--frozen` Cargo builds, added `cargo-deny` and Dependabot release-age cooldowns, added `SHA256SUMS` to GitHub Releases, and migrated LuaRocks publishing and links from `jhogendorn` to `navistau`.
+- **Documentation overhaul & drift-free generated reference docs (`cargo xtask gen-docs --check`).**
+  - Rewrote the 11-page *How comb works* guide (split into *Core concepts* and *Configuring comb*) against an explicit style rubric (`website/DOCS_STYLE.md`) and two full sequential new-reader mental-model simulations, added Beach Day/Night Mermaid diagrams, expanded the interactive glossary, and fixed factual bugs across SDK, recipe, reference, and internals pages.
+  - Added `doc-export` (`--features doc-gen`) and `cargo xtask gen-docs [--check]` (wired into CI) generating 42 deterministic MDX partials for CLI, templates, macros, protocol, config, providers, and polyfill directly from code, with a `libbeachcomber` unit test enforcing 1:1 template-builtin doc coverage.
+  - Extracted 22 standalone integration configs into `examples/integrations/<tool>/` live-included via `!!raw-loader!`, published `website/static/scripts/polyfill.sh` at `/scripts/polyfill.sh`, and added `tests/suite/docs_examples.rs` validating inline TOML/Jinja doc blocks and integration files.
+
+### Changed
+
+- **BREAKING (pre-1.0) — `comb init --install` removed:** Replace with sourcing the daemon's cached `$XDG_CACHE_HOME/beachcomber/init.<shell>` script or `eval "$(comb init zsh)"`.
+- **BREAKING (pre-1.0) — Provider-level `| super` removed:** Replace provider `return = "{{ ... | super }}"` overrides with provider-level `data` and `result.<field>` lines. Source-level `return` still supports `| super`.
+- **BREAKING (pre-1.0) — Globally unique short CLI flags:** Standardized short flags across subcommands (`-F` for `--fresh`, `-FF` for `--force`, etc.).
+- **Memo wire key `alts` → `lru`:** Renamed the memo alternate array field from `"alts"` to `"lru"` on the wire (clients still accept `"alts"` for backwards compatibility with `2.1` daemons).
+
 ## [0.13.0] - 2026-12-10
 
 ### Added

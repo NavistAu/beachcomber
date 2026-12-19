@@ -257,9 +257,8 @@ fn parse_put_value(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
         Ok(v) => Ok(v),
         Err(e) => {
             let trimmed = raw.trim_start();
-            let is_jinja = trimmed.starts_with("{{")
-                || trimmed.starts_with("{%")
-                || trimmed.starts_with("{#");
+            let is_jinja =
+                trimmed.starts_with("{{") || trimmed.starts_with("{%") || trimmed.starts_with("{#");
             if !is_jinja && trimmed.starts_with(['{', '[', '"']) {
                 Err(e)
             } else {
@@ -297,7 +296,10 @@ mod tests {
     fn bare_words_fall_back_to_string() {
         assert_eq!(parse_put_value("platform").unwrap(), json!("platform"));
         assert_eq!(parse_put_value("#ops").unwrap(), json!("#ops"));
-        assert_eq!(parse_put_value("hello world").unwrap(), json!("hello world"));
+        assert_eq!(
+            parse_put_value("hello world").unwrap(),
+            json!("hello world")
+        );
         assert_eq!(parse_put_value("v1.2.3").unwrap(), json!("v1.2.3"));
     }
 

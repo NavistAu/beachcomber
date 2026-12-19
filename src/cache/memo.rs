@@ -1157,8 +1157,18 @@ mod tests {
                 None,
             )
             .unwrap();
-        cache.write_memo("k", None, "ctx", memo(H1, Some(Value::String("a".into())), Some(60)));
-        cache.write_memo("k", None, "ctx", memo(H2, Some(Value::String("b".into())), Some(60)));
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H1, Some(Value::String("a".into())), Some(60)),
+        );
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H2, Some(Value::String("b".into())), Some(60)),
+        );
         let rec = cache
             .memo_record("k", &crate::query::Dir::Global, &home, "ctx")
             .unwrap();
@@ -1175,9 +1185,28 @@ mod tests {
                 None,
             )
             .unwrap();
-        cache.write_memo("k", None, "ctx", memo(H1, Some(Value::String("a".into())), Some(60)));
-        cache.write_memo("k", None, "ctx", memo(H2, Some(Value::String("b".into())), Some(60)));
-        cache.write_memo("k", None, "ctx", memo("3333333333333333", Some(Value::String("c".into())), Some(60)));
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H1, Some(Value::String("a".into())), Some(60)),
+        );
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(H2, Some(Value::String("b".into())), Some(60)),
+        );
+        cache.write_memo(
+            "k",
+            None,
+            "ctx",
+            memo(
+                "3333333333333333",
+                Some(Value::String("c".into())),
+                Some(60),
+            ),
+        );
         let rec = cache
             .memo_record("k", &crate::query::Dir::Global, &home, "ctx")
             .unwrap();

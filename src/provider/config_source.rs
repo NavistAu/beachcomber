@@ -503,8 +503,8 @@ impl ConfigSource {
             .collect();
         match &spec.result {
             ResultSpec::Whole(line) => {
-                for name in undeclared_names(probe, line, true)
-                    .map_err(|e| load_error("result", &e))?
+                for name in
+                    undeclared_names(probe, line, true).map_err(|e| load_error("result", &e))?
                 {
                     all_used.insert(name);
                 }
@@ -512,8 +512,8 @@ impl ConfigSource {
             ResultSpec::Fields(pairs) => {
                 for (field, line) in pairs {
                     let stage = format!("result.{field}");
-                    for name in undeclared_names(probe, line, true)
-                        .map_err(|e| load_error(&stage, &e))?
+                    for name in
+                        undeclared_names(probe, line, true).map_err(|e| load_error(&stage, &e))?
                     {
                         all_used.insert(name);
                     }
