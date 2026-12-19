@@ -4,8 +4,10 @@ Step-by-step process for cutting a new beachcomber release.
 
 > **Branch model:** `main` is the default/integration branch (protected; requires green CI via PR).
 > Releases are prepared via a version-bump PR into `main`, then cut by pushing a `release/vX.Y.Z`
-> branch from `main`. **Pushing `release/*` is the release:** `release.yml` triggers on push to
-> `release/*`, tags `vX.Y.Z` on that commit, and publishes. No manual tagging.
+> branch from `main`. **Pushing `release/*` triggers the release workflow:** `release.yml` tags
+> `vX.Y.Z` on that commit and publishes. No manual tagging.
+> **A release is not complete until all 7 steps finish** — including monitoring `release.yml` to green,
+> verifying published artifacts (step 6), and opening/merging the post-release `docs/roadmap.md` grooming PR (step 7).
 > See `CONTRIBUTING.md` → "Branch Workflow".
 
 ## Prerequisites
@@ -45,8 +47,8 @@ Verify docs reflect the new version's features:
 - `CLAUDE.md` — protocol ops list, architecture notes
 - `website/docs/internals/architecture.md` — design decisions
 - `docs/roadmap.md` — ensure all shipped items are moved under `### Target: X.Y` and ticked `[x]` (**do not delete them yet** — they feed the release PR description in step 4 and are cleared only after the release is complete in step 7)
-- `website/docs/reference/cli-commands.md` — new subcommands
-- `website/docs/reference/protocol-reference.md` — new protocol ops
+- `website/docs/reference/cli-commands.mdx` — new subcommands (and run `cargo xtask gen-docs --check`)
+- `website/docs/reference/protocol-reference.mdx` — new protocol ops
 
 ## 4. Release Prep PR → `main`, then Cut `release/vX.Y.Z`
 
@@ -83,7 +85,7 @@ EOF
 - Check (macOS + Linux): cargo check, clippy, fmt
 - Test (macOS + Linux): cargo nextest run
 - Benchmark
-- SDK tests: C, Go, Lua, Node.js, Python, Ruby
+- SDK tests: C, Go, Lua, Node.js, PHP, Python, Ruby
 - Installer validation: npm, PyPI
 - Audit: `cargo deny` against `Cargo.lock` (advisories, licenses, bans, sources) + workflow SHA-pin check (blocking; `audit.yml`). The npm audit job there is advisory only
 
@@ -100,7 +102,7 @@ git push origin main:refs/heads/release/vX.Y.Z
 
 `release.yml` triggers on **push to `release/*`** (step 4). A `gate` job reads the version from `Cargo.toml`, and unless `vX.Y.Z` already exists as a tag, runs the full pipeline — creating the `vX.Y.Z` provenance tag on that commit (via the default `GITHUB_TOKEN`; no PAT or App token, because the tag is no longer the trigger).
 
-There is **no manual `git tag` step.** Push the `release/vX.Y.Z` branch and walk away.
+There is **no manual `git tag` step.** Push the `release/vX.Y.Z` branch, then monitor the `Release` workflow run until it completes and finish steps 6–7.
 
 - **Re-run / recover** (a publish job hiccupped): re-run the failed job from the Actions UI (publishes are idempotent — `skip-existing` / `Already published, skipping`), or re-run the whole workflow via **Actions → Release → Run workflow** with `force: true` to bypass the already-tagged check.
 - **Skip behaviour:** a push to `release/*` whose `Cargo.toml` version is already tagged is a no-op (the gate short-circuits and every downstream job skips), so a non-version-bumping commit won't re-publish.
@@ -132,7 +134,7 @@ After the release workflow completes, verify packages are live:
 
 ## 7. Post-Release
 
-- Clear the completed `[x]` items under `### Target: X.Y` in `docs/roadmap.md` and advance the heading for the next release (use `<major>.<minor>?.?`, e.g. `0.13?.?`, if the next version bump is not yet decided).
-- Verify website deployed (auto-triggers on push to `main`)
-- Check the release workflow run for any publish failures: `gh run view <id> --repo NavistAu/beachcomber`
-- If any publish job failed, it can usually be re-run individually from the GitHub Actions UI
+- Check the release workflow run for any publish failures (`gh run view <id> --repo NavistAu/beachcomber`). If any publish job failed, re-run it individually (`gh run rerun <id> --failed`).
+- Verify website deployed (auto-triggers on push to `main`).
+- Clear the completed `[x]` items under `### Target: X.Y` in `docs/roadmap.md` and advance the heading for the next release (use `<major>.<minor>?.?`, e.g. `0.14?.?`, if the next version bump is not yet decided). Since `main` is protected, commit this on a `chore/post-release-vX.Y.Z` branch, open a PR into `main`, and merge it once CI is green.
+- Clean up merged feature branches and temporary worktrees (`git worktree list`, `git branch`).
