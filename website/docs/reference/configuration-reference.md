@@ -311,7 +311,7 @@ Whenever you want to set a default that applies across multiple providers or Sou
 
 | Prototype table | Applies defaults to |
 |---|---|
-| `[daemon.providers._]` | Every daemon provider (`enabled.poll`, `template`, `data`, `result`, `return`, `cache._.decay`) |
+| `[daemon.providers._]` | Every daemon provider (`enabled.poll`, `template`, `data`, `result`, `return`, `cache._.*`) |
 | `[daemon.providers.<p>.sources._]` | Every Source inside provider `<p>` |
 | `[daemon.providers._.sources._]` | Every Source in every provider |
 | `[client.providers._]` | Every client provider (`var.*` only) |
@@ -340,13 +340,21 @@ One table per provider. A provider exists as soon as either `[daemon.providers.<
 | `result` / `result.<f>` | Jinja expression or table of expressions | from `_` | Adds/overrides fields on `data` (`result.<f>`) or replaces the whole merged object (`result = "..."`) |
 | `return` | Jinja expression | from `_` | Final step that attaches `:template` to `result` before returning to the caller |
 
-### Cache decay
+### Cache lifecycle \{#cache-decay\}
 
-To tune how quickly unread entries are evicted for a provider, set `decay` under `[daemon.providers.<p>.cache._]` (an integer `1`–`16`, default `4` — the number of exponential backoff steps before eviction). Setting it under `[daemon.providers._.cache._]` changes the default for all providers:
+Per-provider cache tuning lives under `[daemon.providers.<p>.cache._]` (or `[daemon.providers._.cache._]` for every provider):
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `decay` | integer (`1`–`16`) | `4` | Number of exponential backoff steps before an idle entry is evicted |
+| `watch.ttl` | duration, whole seconds, ≥ 1s | `"12m"` | Active window for watch-only Sources and memos without a `ttl()` before entering decay (which drops filesystem watches until the next read) |
+| `memo.lru` | integer (`0`–`64`) | `7` | Alternate memo slots kept per template leaf for varying `cache(…)` inputs (for example, shells alternating `$KUBECONFIG`). `0` keeps only the primary memo |
 
 ```toml
 [daemon.providers.kv.cache._]
 decay = 2
+watch.ttl = "30m"
+memo.lru = 16
 ```
 
 ### Provider lines

@@ -79,7 +79,7 @@ Nothing else goes into the hash — not your path, and not environment variables
 
 ## Expiring and invalidating a memo
 
-A memo with no expiry lasts for several hours. Place expiry and invalidation filters **before** `cache()`.
+A memo with no `ttl()` stays cached while queried and decays after its `watch.ttl` idle window (`12m` by default, plus `decay` backoff steps) or when the daemon restarts. Place expiry and invalidation filters **before** `cache()`.
 
 ### After a duration: `ttl()`
 
@@ -120,7 +120,7 @@ Combine `watch()` and `ttl()` when you can: `watch()` catches expected file edit
 
 ### When an environment variable changes: `cache(env.X)`
 
-Passing environment variables to `cache()` includes them in the hash. Switching to a new combination computes and caches a memo for it, and the daemon keeps up to 7 recent alternate hashes per field so shells alternating `$STAGE` or `$KUBECONFIG` do not thrash:
+Passing environment variables to `cache()` includes them in the hash. Switching to a new combination computes and caches a memo for it, and the daemon keeps a small LRU of alternate hashes per field (`memo.lru = 7` by default, configurable under `[daemon.providers.<p>.cache._]`) so shells alternating `$STAGE` or `$KUBECONFIG` do not thrash:
 
 ```toml
 template.per_place = "{{ 'date +%T' | cache(env.STAGE, env.REGION) | exec() | trim }}"
