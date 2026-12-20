@@ -1,3 +1,4 @@
+import Link from '@docusaurus/Link';
 import {useIntersectionObserver} from '../hooks/useIntersectionObserver';
 import styles from './Providers.module.css';
 
@@ -6,15 +7,17 @@ const providers = [
   {name: 'user', time: '~650ns'},
   {name: 'load', time: '~550ns'},
   {name: 'uptime', time: '~660ns'},
-  {name: 'uname', time: '<1µs'},
-  {name: 'sudo', time: '<1µs'},
-  {name: 'gcloud_configs', time: '<1µs'},
-  {name: 'aws_profiles', time: '<1µs'},
+  {name: 'aws', time: '<1µs'},
+  {name: 'gcloud', time: '<1µs'},
   {name: 'terraform', time: '<1µs'},
   {name: 'python', time: '<1µs'},
-  {name: 'asdf', time: '<1µs'},
-  {name: 'direnv', time: 'varies'},
-  {name: 'mise', time: 'varies'},
+  {name: 'kubecontext', time: 'cached'},
+  {name: 'docker', time: 'cached'},
+  {name: 'podman', time: 'cached'},
+  {name: 'tools', time: 'cached'},
+  {name: 'mise', time: 'cached'},
+  {name: 'direnv', time: 'cached'},
+  {name: 'brew', time: 'cached'},
   {name: 'network', time: '~2ms'},
   {name: 'battery', time: '~6ms'},
 ];
@@ -30,7 +33,10 @@ export default function Providers(): JSX.Element {
         className={`${styles.container} ${isVisible ? styles.visible : ''}`}
         ref={ref as React.RefObject<HTMLDivElement>}
       >
-        <h2 className={styles.heading}>16 built-in providers</h2>
+        <h2 className={styles.heading}>36 built-in providers</h2>
+        <p className={styles.subheading}>
+          System, git, containers, cloud, package managers, and dev tools — computed once and shared.
+        </p>
         <div className={styles.grid}>
           <div
             className={`${styles.card} ${styles.cardFeatured}`}
@@ -56,6 +62,14 @@ export default function Providers(): JSX.Element {
               <div className={styles.cardTime}>{p.time}</div>
             </div>
           ))}
+          <Link
+            to="/docs/providers/built-in-providers"
+            className={`${styles.card} ${styles.cardMore}`}
+            style={{ animationDelay: `${(providers.length + 1) * 30}ms` } as React.CSSProperties}
+          >
+            <div className={styles.cardName}>+ 18 more &rarr;</div>
+            <div className={styles.cardTime}>view all 36</div>
+          </Link>
         </div>
       </div>
     </section>

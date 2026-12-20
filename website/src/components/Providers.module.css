@@ -172,6 +172,24 @@
   transition: color 0.18s ease;
 }
 
+.cardMore {
+  cursor: pointer;
+  text-decoration: none;
+  border-style: dashed;
+  border-color: rgba(8, 145, 178, 0.45);
+  background: transparent;
+}
+
+[data-theme='dark'] .cardMore {
+  border-color: rgba(6, 214, 240, 0.35);
+  background: transparent;
+}
+
+.cardMore:hover {
+  text-decoration: none;
+  border-style: solid;
+}
+
 /* A phone lists the providers two to a row, each on one line: its name, and how long it takes. */
 @media (max-width: 760px) {
   .section { padding: 2rem 1rem; }

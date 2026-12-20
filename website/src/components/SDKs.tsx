@@ -43,7 +43,6 @@ export default function SDKs(): JSX.Element {
   const activeInstall = installTabs.find(t => t.id === activeTab);
 
   return (
-    <>
     <section className={`${styles.section} page`}>
       <div
         className={`${styles.container} ${isVisible ? styles.visible : ''}`}
@@ -85,25 +84,24 @@ export default function SDKs(): JSX.Element {
           </a>
         </div>
 
-      </div>
-    </section>
+        <div className={styles.pageFooter}>
+          <div className={styles.pageFooterInner}>
+            <div className={styles.footerCol}>
+              <div className={styles.footerColTitle}>Docs</div>
+              <a className={styles.footerColLink} href="/docs/getting-started/installation">Getting Started</a>
+              <a className={styles.footerColLink} href="/docs/reference/cli-commands">CLI Reference</a>
+              <a className={styles.footerColLink} href="/docs/providers/built-in-providers">Providers</a>
+            </div>
+            <div className={styles.footerCol}>
+              <div className={styles.footerColTitle}>Ecosystem</div>
+              <a className={styles.footerColLink} href="/docs/ecosystem/overview">SDKs</a>
+              <a className={styles.footerColLink} href="https://github.com/NavistAu/beachcomber" target="_blank" rel="noopener noreferrer">GitHub</a>
+              <a className={styles.footerColLink} href="https://crates.io/crates/beachcomber" target="_blank" rel="noopener noreferrer">crates.io</a>
+            </div>
+          </div>
+        </div>
 
-    <section className={styles.pageFooter}>
-      <div className={styles.pageFooterInner}>
-        <div className={styles.footerCol}>
-          <div className={styles.footerColTitle}>Docs</div>
-          <a className={styles.footerColLink} href="/docs/getting-started/installation">Getting Started</a>
-          <a className={styles.footerColLink} href="/docs/reference/cli-commands">CLI Reference</a>
-          <a className={styles.footerColLink} href="/docs/providers/built-in-providers">Providers</a>
-        </div>
-        <div className={styles.footerCol}>
-          <div className={styles.footerColTitle}>Ecosystem</div>
-          <a className={styles.footerColLink} href="/docs/ecosystem/overview">SDKs</a>
-          <a className={styles.footerColLink} href="https://github.com/NavistAu/beachcomber" target="_blank" rel="noopener noreferrer">GitHub</a>
-          <a className={styles.footerColLink} href="https://crates.io/crates/beachcomber" target="_blank" rel="noopener noreferrer">crates.io</a>
-        </div>
       </div>
     </section>
-    </>
   );
 }
