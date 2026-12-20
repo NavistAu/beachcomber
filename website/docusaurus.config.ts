@@ -80,6 +80,30 @@ const config: Config = {
 
   themes: ['@docusaurus/theme-mermaid'],
 
+  plugins: [
+    [
+      '@docusaurus/plugin-client-redirects',
+      {
+        redirects: [
+          {from: '/docs', to: '/docs/getting-started/installation'},
+          {from: '/docs/getting-started/quick-start', to: '/docs/getting-started/set-up'},
+          {from: '/docs/getting-started/how-it-works', to: '/docs/internals/how-it-works'},
+          {from: '/docs/getting-started/whats-available', to: '/docs/providers/built-in-providers'},
+          {from: '/docs/reference/built-in-providers', to: '/docs/providers/built-in-providers'},
+          {from: '/docs/reference/custom-providers', to: '/docs/custom-providers/overview'},
+          {from: '/docs/reference/common-commands', to: '/docs/custom-providers/common-commands'},
+          {from: '/docs/integrating/progress-bars-and-sparklines', to: '/docs/custom-providers/progress-bars-and-sparklines'},
+          {from: '/docs/integrations/fast-shell', to: '/docs/integrations/shell/fast-shell'},
+          {from: '/docs/integrations/shell-helpers', to: '/docs/integrations/shell/shell-helpers'},
+          {from: '/docs/integrations/troubleshooting', to: '/docs/getting-started/troubleshooting'},
+          {from: '/docs/concepts/providers', to: '/docs/providers/built-in-providers'},
+          {from: '/docs/concepts/values-and-names', to: '/docs/concepts/one-tree-of-values'},
+          {from: '/docs/concepts/where-values-come-from', to: '/docs/concepts/flow'},
+        ],
+      },
+    ],
+  ],
+
   clientModules: [
     './src/clientModules/footerScroll.ts',
   ],

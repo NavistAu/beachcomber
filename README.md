@@ -37,7 +37,7 @@ Every terminal tab, tmux pane, editor plugin, and local script asks the same que
 
 - **Prompts, status bars, and editors:** Sub-millisecond reads for zsh, bash, fish, tmux, Starship, powerlevel10k, Oh My Posh, sketchybar, waybar, and Neovim.
 - **Stateful backend for TUIs & apps:** Push ephemeral values (`comb put --ttl`), persist durable state and time-series to bundled SQLite (`comb persist`, `comb history`), watch live updates (`comb watch`), and query from Python, Node.js, Go, Ruby, Lua, C, or Rust without writing your own polling/caching layer.
-- **Declarative Sources & templates:** 33 built-in providers (`git`, `kubecontext`, `aws`, `docker`, `battery`, `tools`, `direnv`, …) plus custom TOML Sources with file watchers, HTTP (`_.url`), read-only SQL (`_.sql`), scoped secrets (`_.secret`), and Jinja transforms.
+- **Declarative Sources & templates:** 36 built-in providers (`git`, `kubecontext`, `aws`, `docker`, `battery`, `tools`, `direnv`, …) plus custom TOML Sources with file watchers, HTTP (`_.url`), read-only SQL (`_.sql`), scoped secrets (`_.secret`), and Jinja transforms.
 
 > **Does this replace Starship / powerlevel10k / Oh My Posh / direnv?**
 > No. beachcomber is the shared data layer *underneath* them — your prompt framework or status bar stays; it just reads pre-cached state instead of recomputing it per shell. See [Alternatives & Prior Art](https://beachcomber.sh/docs/about/alternatives).
@@ -143,10 +143,10 @@ Or talk newline-delimited JSON directly over the Unix socket with zero dependenc
 
 Full documentation lives at **[beachcomber.sh](https://beachcomber.sh/docs)**:
 
-- **[Getting Started](https://beachcomber.sh/docs/getting-started/quick-start)** — installation, how it works, what's available
+- **[Getting Started](https://beachcomber.sh/docs/getting-started/set-up)** — installation, setup, and first queries
 - **[CLI Reference](https://beachcomber.sh/docs/reference/cli-commands)** — commands, format suffixes, `put`/`persist`/`history`/`watch`/`inspect`
 - **[Configuration & Custom Sources](https://beachcomber.sh/docs/reference/configuration-reference)** — facets, decay, SQLite stores, `_.exec`/`_.url`/`_.sql`/`_.secret`, `.comb.toml`
-- **[Built-in Providers](https://beachcomber.sh/docs/reference/built-in-providers)** — all 33 shipped providers
+- **[Built-in Providers](https://beachcomber.sh/docs/providers/built-in-providers)** — all 36 shipped providers
 - **[Integrations](https://beachcomber.sh/docs/integrations/shell)** — zsh/bash/fish, Starship, p10k, tmux, sketchybar, waybar, Neovim
 - **[Architecture & Performance](https://beachcomber.sh/docs/internals/architecture)** — internals, lifecycle, benchmarks
 

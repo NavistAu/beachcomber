@@ -55,3 +55,16 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Checkout for IndexNow ping
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ping IndexNow
+        run: |
+          KEY=$(tr -d '[:space:]' < website/static/indexnow.txt)
+          URLS=$(curl -sf https://beachcomber.sh/sitemap.xml | grep -oE '<loc>[^<]+</loc>' | sed 's/<[^>]*>//g' | jq -R . | jq -s .)
+          curl -sf -X POST https://api.indexnow.org/indexnow \
+            -H 'Content-Type: application/json; charset=utf-8' \
+            -d "$(jq -nc --arg host beachcomber.sh --arg key "$KEY" --arg loc "https://beachcomber.sh/indexnow.txt" --argjson urls "$URLS" '{host:$host,key:$key,keyLocation:$loc,urlList:$urls}')" || true

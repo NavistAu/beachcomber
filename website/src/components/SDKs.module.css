@@ -240,10 +240,11 @@
   .terminalBody { padding: 1rem; }
 }
 
-/* Page footer — light section with link columns */
+/* Page footer — link columns tucked inside the Get started section so scroll-snap lands cleanly */
 .pageFooter {
-  background: var(--ifm-background-surface-color);
-  padding: 3rem 2rem 4rem;
+  margin-top: 3.5rem;
+  padding-top: 2.5rem;
+  border-top: 1px solid rgba(128, 128, 128, 0.2);
 }
 
 .pageFooterInner {
