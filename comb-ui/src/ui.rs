@@ -18,6 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
 use std::collections::HashSet;
 use std::time::Duration;
+use unicode_width::UnicodeWidthStr;
 
 const ASCII_BORDER: border::Set = border::Set {
     top_left: "+",
@@ -361,7 +362,7 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, home: &Home) {
-    let mut spans = vec![Span::styled(" combtop ", theme.title())];
+    let mut left_spans = vec![Span::styled(" combtop ", theme.title())];
 
     let version = app
         .health
@@ -374,27 +375,27 @@ fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, h
         } else {
             format!("v{ver}")
         };
-        spans.push(Span::raw(format!(" {formatted} ")));
+        left_spans.push(Span::raw(format!(" {formatted} ")));
     }
 
     if let Some(health) = app.health.as_ref() {
-        spans.push(Span::raw(format!(" pid {} ", health.pid)));
+        left_spans.push(Span::raw(format!(" pid {} ", health.pid)));
         let up = render::duration(Duration::from_secs(health.uptime_secs));
-        spans.push(Span::raw(format!(" up {up} ")));
+        left_spans.push(Span::raw(format!(" up {up} ")));
 
         let watch_style = if health.watch_backend == "native" {
             Style::default()
         } else {
             theme.warn()
         };
-        spans.push(Span::styled(
+        left_spans.push(Span::styled(
             format!(" watch:{} ", health.watch_backend),
             watch_style,
         ));
 
         let bad_verdicts = health.verdicts.iter().filter(|v| v.level != "PASS").count();
         if bad_verdicts > 0 {
-            spans.push(Span::styled(
+            left_spans.push(Span::styled(
                 format!(" !{bad_verdicts} warn "),
                 theme.warn(),
             ));
@@ -402,7 +403,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, h
     }
 
     if !app.config_errors.is_empty() {
-        spans.push(Span::styled(
+        left_spans.push(Span::styled(
             format!(" cfg:{} err ", app.config_errors.len()),
             theme.error(),
         ));
@@ -413,7 +414,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, h
     } else {
         format!(" {}/{} rows ", app.visible.len(), app.rows.len())
     };
-    spans.push(Span::raw(row_count));
+    left_spans.push(Span::raw(row_count));
 
     let scope = if app.scope_to_cwd {
         match app.cwd.as_deref() {
@@ -423,10 +424,14 @@ fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, h
     } else {
         " [global] ".to_string()
     };
-    spans.push(Span::styled(scope, theme.accent()));
+    left_spans.push(Span::styled(scope, theme.accent()));
 
+    let mut right_spans = Vec::new();
+    let mut right_width: usize = 0;
     if app.paused {
-        spans.push(Span::styled(" [paused] ", theme.badge_paused()));
+        let paused_text = " [paused] ";
+        right_width += UnicodeWidthStr::width(paused_text);
+        right_spans.push(Span::styled(paused_text, theme.badge_paused()));
     }
 
     let (conn_label, conn_style) = match app.connection {
@@ -434,10 +439,20 @@ fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, h
         ConnectionMode::Polling => ("[polling]", theme.badge_polling()),
         ConnectionMode::Disconnected => ("[disconnected]", theme.badge_disconnected()),
     };
-    spans.push(Span::styled(format!(" {conn_label} "), conn_style));
+    let conn_text = format!(" {conn_label} ");
+    right_width += UnicodeWidthStr::width(conn_text.as_str());
+    right_spans.push(Span::styled(conn_text, conn_style));
 
-    let header = Paragraph::new(Line::from(spans)).style(theme.header_bg());
-    frame.render_widget(header, area);
+    let badge_w = (right_width as u16).min(area.width);
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Min(0), Constraint::Length(badge_w)])
+        .split(area);
+
+    let left = Paragraph::new(Line::from(left_spans)).style(theme.header_bg());
+    let right = Paragraph::new(Line::from(right_spans)).style(theme.header_bg());
+    frame.render_widget(left, cols[0]);
+    frame.render_widget(right, cols[1]);
 }
 
 fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
@@ -454,7 +469,7 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         arrow,
         all_label
     );
-    let right_width = (right_text.len() as u16).min(area.width);
+    let right_width = (UnicodeWidthStr::width(right_text.as_str()) as u16).min(area.width);
 
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -484,18 +499,18 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
 }
 
 fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme, home: &Home) {
-    let wide = area.width >= 96;
+    let wide = area.width >= 112;
     let highlight_sym = if app.ascii { "> " } else { "▶ " };
     let usable_w = area.width.saturating_sub(2) as usize;
 
     let (headers, widths): (Vec<&str>, Vec<usize>) = if wide {
-        let fixed = 12 + 12 + 13 + 16 + 7 + 6 + 14 + 7; // sum = 87 + 8 gaps
+        let fixed = 12 + 12 + 13 + 16 + 7 + 6 + 16 + 7; // sum = 89 + 8 gaps
         let value_w = usable_w.saturating_sub(fixed + 8).max(12);
         (
             vec![
                 "PROVIDER", "FIELD", "SOURCE", "VALUE", "PATH", "AGE", "POLL", "TTL", "RUN",
             ],
-            vec![12, 12, 13, value_w, 16, 7, 6, 14, 7],
+            vec![12, 12, 13, value_w, 16, 7, 6, 16, 7],
         )
     } else {
         let fixed = 10 + 10 + 6 + 5 + 11; // sum = 42 + 5 gaps
@@ -726,7 +741,11 @@ fn render_detail_value(
 fn render_detail_layers(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, home: &Home) {
     let layers = app.selected_layers();
     if layers.is_empty() {
-        let msg = if app.detail.as_ref().is_some_and(|d| d.loading) {
+        let matching_detail = app
+            .detail
+            .as_ref()
+            .filter(|d| app.selected_key.as_ref() == Some(&d.key));
+        let msg = if matching_detail.is_some_and(|d| d.loading) {
             "Loading layers..."
         } else {
             "No layer stack available"
@@ -784,9 +803,13 @@ fn render_detail_stats_history(
 ) {
     let mut lines: Vec<Line> = Vec::new();
     let max_w = area.width as usize;
+    let matching_detail = app
+        .detail
+        .as_ref()
+        .filter(|d| app.selected_key.as_ref() == Some(&d.key));
 
     // 1. Stats summary line
-    let stats_val = app.detail.as_ref().and_then(|d| d.stats.as_ref());
+    let stats_val = matching_detail.and_then(|d| d.stats.as_ref());
     let stats_line = format_stats_summary(stats_val, row);
     lines.push(Line::from(Span::styled(
         sanitize_cell(&stats_line, max_w, app.ascii),
@@ -813,7 +836,7 @@ fn render_detail_stats_history(
             theme.error(),
         )));
     }
-    if let Some(err) = app.detail.as_ref().and_then(|d| d.error.as_deref()) {
+    if let Some(err) = matching_detail.and_then(|d| d.error.as_deref()) {
         let msg = format!(" Detail error: {err}");
         lines.push(Line::from(Span::styled(
             sanitize_cell(&msg, max_w, app.ascii),
@@ -822,7 +845,7 @@ fn render_detail_stats_history(
     }
 
     // 3. History sparkline + recent samples
-    if let Some(detail) = app.detail.as_ref() {
+    if let Some(detail) = matching_detail {
         if detail.loading && detail.history.is_empty() && detail.stats.is_none() {
             lines.push(Line::from(Span::styled(
                 " Loading stats & history...",
@@ -1367,6 +1390,95 @@ mod tests {
         assert!(
             ascii_help.contains('!'),
             "missing ascii warn:\n{ascii_help}"
+        );
+    }
+
+    #[test]
+    fn header_badges_stay_visible_on_70_col_terminal_and_wide_table_fits_ttl_and_run() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        app.scope_to_cwd = true;
+        app.cwd = Some("/very/long/workspace/path/to/beachcomber".into());
+        app.apply_snapshot(Snapshot {
+            rows: vec![sample_row("git", "branch", json!("main"))],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+        app.paused = true;
+
+        let narrow_70 = render_to_string(&mut app, 70, 20);
+        assert!(
+            narrow_70.contains("[paused]"),
+            "missing [paused] badge at 70 cols:\n{narrow_70}"
+        );
+        assert!(
+            narrow_70.contains("[live]"),
+            "missing [live] badge at 70 cols:\n{narrow_70}"
+        );
+
+        app.connection = ConnectionMode::Disconnected;
+        let disc_70 = render_to_string(&mut app, 70, 20);
+        assert!(
+            disc_70.contains("[disconnected]"),
+            "missing [disconnected] badge at 70 cols:\n{disc_70}"
+        );
+
+        // At 112 cols (wide breakpoint), TTL includes watch dot `∙` and RUN column is not clipped.
+        app.scope_to_cwd = false;
+        app.rebuild_view();
+        let wide_112 = render_to_string(&mut app, 112, 24);
+        assert!(
+            wide_112.contains("RUN"),
+            "RUN header clipped at 112 cols:\n{wide_112}"
+        );
+        assert!(
+            wide_112.contains("★ 60s×12 (12m) ∙"),
+            "TTL watch dot truncated at 112 cols:\n{wide_112}"
+        );
+    }
+
+    #[test]
+    fn stale_detail_for_other_row_is_not_rendered_in_stats_history_tab() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        let row = sample_row("git", "branch", json!("main"));
+        app.apply_snapshot(Snapshot {
+            rows: vec![row],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+        app.detail_open = true;
+        app.detail_tab = DetailTab::Stats;
+        app.detail = Some(DetailData {
+            key: (
+                "other".into(),
+                None,
+                "secret".into(),
+                "source(other)".into(),
+            ),
+            stats: Some(json!({ "runs": 9999 })),
+            error: Some("stale error".into()),
+            history: vec![HistoryEntry {
+                at: 1_700_000_000_000,
+                value: json!("stale-history-val"),
+            }],
+            ..DetailData::default()
+        });
+
+        let screen = render_to_string(&mut app, 120, 30);
+        assert!(
+            !screen.contains("runs 9999"),
+            "stale stats leaked:\n{screen}"
+        );
+        assert!(
+            !screen.contains("stale error"),
+            "stale detail error leaked:\n{screen}"
+        );
+        assert!(
+            !screen.contains("stale-history-val"),
+            "stale history leaked:\n{screen}"
         );
     }
 }

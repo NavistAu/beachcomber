@@ -271,7 +271,7 @@ async fn events_stream_is_strictly_passive() {
     let decayed_or_evicted = snaps
         .values()
         .find(|s| s.source == "s")
-        .map_or(true, |s| s.decay > 0);
+        .is_none_or(|s| s.decay > 0);
     assert!(
         decayed_or_evicted,
         "entry should have decayed while events stream was open: {snaps:?}"

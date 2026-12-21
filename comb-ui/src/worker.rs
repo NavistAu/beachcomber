@@ -94,7 +94,6 @@ pub fn is_unsupported_events_error(err: &CombError) -> bool {
             lower.contains("unknown variant")
                 || lower.contains("unknown op")
                 || lower.contains("unsupported")
-                || lower.contains("events")
         }
         _ => false,
     }
@@ -729,6 +728,19 @@ fn collect_template_leaves(
     }
 }
 
+fn stats_keys(provider: &str, field: &str) -> (String, String) {
+    let base = format!("{provider}:stats");
+    let source_base = format!("{provider}:comb:source:stats");
+    if field.is_empty() {
+        (base, source_base)
+    } else {
+        (
+            libbeachcomber::key::join(&base, field),
+            libbeachcomber::key::join(&source_base, field),
+        )
+    }
+}
+
 fn fetch_detail(
     session: &mut Session,
     key: RowKey,
@@ -748,9 +760,17 @@ fn fetch_detail(
     };
 
     session.set_passive(passive);
-    let stats_key = format!("{provider}:stats");
+    let (stats_key, fallback_stats_key) = stats_keys(provider, field);
     let stats = match session.get(&stats_key, path) {
-        Ok(val) => val,
+        Ok(Some(val)) if !val.is_null() => Some(val),
+        Ok(_) => match session.get(&fallback_stats_key, path) {
+            Ok(Some(val)) if !val.is_null() => Some(val),
+            Ok(_) => None,
+            Err(err) => {
+                errors.push(format!("stats: {err}"));
+                None
+            }
+        },
         Err(err) => {
             errors.push(format!("stats: {err}"));
             None
@@ -842,6 +862,116 @@ mod tests {
         let timeout = CombError::Timeout;
         assert!(!is_unsupported_events_error(&timeout));
         assert!(negotiate_mode_from_events_result(Err(&timeout)).is_err());
+
+        // Unrelated 2.3 server errors mentioning "events" must NOT downgrade to polling.
+        let transient = CombError::ServerError("too many events subscribers".into());
+        assert!(!is_unsupported_events_error(&transient));
+        assert!(negotiate_mode_from_events_result(Err(&transient)).is_err());
+    }
+
+    #[test]
+    fn fetch_detail_queries_leaf_stats_and_falls_back_to_source_stats_on_miss() {
+        let sock_path = std::env::temp_dir().join(format!(
+            "comb-ui-mock-stats-{}-{}.sock",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).expect("bind mock socket");
+
+        let server = std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut writer = stream.try_clone().unwrap();
+            let reader = BufReader::new(stream);
+            for line in reader.lines().map_while(Result::ok) {
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap_or(json!({}));
+                let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
+                let key = req.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                let passive = req
+                    .get("passive")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let resp = match op {
+                    "get" if passive && key == "git:stats.branch" => json!({
+                        "ok": true,
+                        "data": { "run_ms": 14, "p50_ms": 10, "p95_ms": 22, "runs": 8 }
+                    }),
+                    "get" if passive && key == "git:stats.broken" => json!({
+                        "ok": true,
+                        "data": null
+                    }),
+                    "get" if passive && key == "git:comb:source:stats.broken" => json!({
+                        "ok": true,
+                        "data": { "run_ms": 50, "failed": 3, "runs": 3 }
+                    }),
+                    "layers" => json!({ "ok": true, "data": null }),
+                    "history" => json!({ "ok": true, "data": [] }),
+                    _ => json!({ "ok": false, "error": format!("unexpected request: {req}") }),
+                };
+                let _ = writeln!(writer, "{resp}");
+                let _ = writer.flush();
+            }
+        });
+
+        let cfg = WorkerConfig {
+            socket_path: Some(sock_path.clone()),
+            ..WorkerConfig::default()
+        };
+        let client = build_client(&cfg);
+        let mut session = client.session().expect("connect mock session");
+
+        // 1. Field-level :stats query resolves git:stats.branch passively.
+        let branch_key = (
+            "git".to_string(),
+            Some("/repo".to_string()),
+            "branch".to_string(),
+            "source(head)".to_string(),
+        );
+        let branch_detail = fetch_detail(
+            &mut session,
+            branch_key.clone(),
+            "git",
+            "branch",
+            Some("/repo"),
+            true,
+        );
+        assert_eq!(branch_detail.key, branch_key);
+        assert_eq!(branch_detail.error, None);
+        assert_eq!(
+            branch_detail.stats,
+            Some(json!({ "run_ms": 14, "p50_ms": 10, "p95_ms": 22, "runs": 8 }))
+        );
+
+        // 2. Failure-only Source with missing git:stats.broken falls back to git:comb:source:stats.broken.
+        let broken_key = (
+            "git".to_string(),
+            Some("/repo".to_string()),
+            "broken".to_string(),
+            "source(err)".to_string(),
+        );
+        let broken_detail = fetch_detail(
+            &mut session,
+            broken_key.clone(),
+            "git",
+            "broken",
+            Some("/repo"),
+            true,
+        );
+        assert_eq!(broken_detail.key, broken_key);
+        assert_eq!(broken_detail.error, None);
+        assert_eq!(
+            broken_detail.stats,
+            Some(json!({ "run_ms": 50, "failed": 3, "runs": 3 }))
+        );
+
+        drop(session);
+        let _ = server.join();
+        let _ = std::fs::remove_file(&sock_path);
     }
 
     #[test]

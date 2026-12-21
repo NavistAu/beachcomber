@@ -1,7 +1,7 @@
 //! `comb-ui` (`combtop`) — live interactive terminal UI for the beachcomber daemon.
 
 use clap::{Parser, ValueEnum};
-use comb_ui::app::{AppState, DetailTab, WorkerCmd};
+use comb_ui::app::{AppState, DetailTab, WorkerCmd, row_key};
 use comb_ui::rows::SortCol;
 use comb_ui::ui::{flatten_json_tree, render};
 use comb_ui::worker::{WorkerConfig, spawn_worker};
@@ -122,7 +122,7 @@ fn resolve_color(
 fn restore_terminal() {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
-    let _ = execute!(stdout, LeaveAlternateScreen);
+    let _ = execute!(stdout, crossterm::cursor::Show, LeaveAlternateScreen);
 }
 
 fn install_panic_hook() {
@@ -213,7 +213,9 @@ fn run(cli: Cli) -> io::Result<()> {
 
     loop {
         while let Ok(msg) = msg_rx.try_recv() {
-            app.handle_worker_msg(msg);
+            if let Some(cmd) = app.handle_worker_msg(msg) {
+                let _ = cmd_tx.send(cmd);
+            }
         }
 
         let now = Instant::now();
@@ -270,6 +272,8 @@ fn handle_key(
         return false;
     }
 
+    let prev_visible_key = app.selected_row().map(row_key);
+
     if app.filter_editing {
         match key.code {
             KeyCode::Enter => {
@@ -294,11 +298,17 @@ fn handle_key(
             }
             _ => {}
         }
+        if app.detail_open && app.selected_row().map(row_key) != prev_visible_key {
+            app.reset_value_tree_cursor();
+            if let Some(cmd) = app.fetch_detail_cmd_for_selected() {
+                let _ = cmd_tx.send(cmd);
+            }
+        }
         return false;
     }
 
     app.notice = None;
-    let prev_key = app.selected_key.clone();
+    let mut force_detail_refresh = false;
 
     match key.code {
         KeyCode::Char('q') => return true,
@@ -396,7 +406,7 @@ fn handle_key(
             app.toggle_scope();
         }
         KeyCode::Char(' ') => {
-            app.toggle_pause();
+            force_detail_refresh = app.toggle_pause();
         }
         KeyCode::Char('r') => {
             if let Some(cmd) = app.request_refresh_selected() {
@@ -410,8 +420,11 @@ fn handle_key(
         _ => {}
     }
 
-    if app.detail_open && app.selected_key != prev_key {
-        app.reset_value_tree_cursor();
+    let new_visible_key = app.selected_row().map(row_key);
+    if app.detail_open && (new_visible_key != prev_visible_key || force_detail_refresh) {
+        if new_visible_key != prev_visible_key {
+            app.reset_value_tree_cursor();
+        }
         if let Some(cmd) = app.fetch_detail_cmd_for_selected() {
             let _ = cmd_tx.send(cmd);
         }
@@ -521,5 +534,51 @@ mod tests {
     fn cli_inspect_without_dir_defaults_to_dot() {
         let cli = Cli::try_parse_from(["comb-ui", "--inspect"]).expect("parse --inspect");
         assert_eq!(cli.inspect, Some(PathBuf::from(".")));
+    }
+
+    #[test]
+    fn filter_edit_sends_fetch_detail_when_selection_changes_while_detail_open() {
+        use comb_ui::app::Snapshot;
+        use libbeachcomber::protocol::CacheRow;
+
+        let mut app = AppState::new();
+        app.apply_snapshot(Snapshot {
+            rows: vec![
+                CacheRow {
+                    provider: "aws".into(),
+                    field: "profile".into(),
+                    value: serde_json::json!("dev"),
+                    ..CacheRow::default()
+                },
+                CacheRow {
+                    provider: "git".into(),
+                    field: "branch".into(),
+                    value: serde_json::json!("main"),
+                    ..CacheRow::default()
+                },
+            ],
+            ..Snapshot::default()
+        });
+        assert!(app.toggle_detail().is_some());
+        assert_eq!(app.selected_row().map(|r| r.provider.as_str()), Some("aws"));
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let mut saved_filter = String::new();
+        app.filter_editing = true;
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.selected_row().map(|r| r.provider.as_str()), Some("git"));
+        let cmd = cmd_rx
+            .try_recv()
+            .expect("filter edit shifting selection must emit FetchDetail");
+        assert!(
+            matches!(cmd, WorkerCmd::FetchDetail { ref provider, .. } if provider == "git"),
+            "expected FetchDetail for git, got {cmd:?}"
+        );
     }
 }

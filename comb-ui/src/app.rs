@@ -253,14 +253,20 @@ impl AppState {
     /// Apply a full daemon snapshot, preserving selection by [`RowKey`], filter,
     /// sort, `--all`, and `cwd` scope.
     ///
+    /// Returns `true` if the selected visible row was updated or selection
+    /// shifted to a new visible row (so an open detail pane should re-fetch).
+    ///
     /// When `paused` is true, the snapshot is buffered in `pending_snapshot`
     /// and applied when unpaused.
-    pub fn apply_snapshot(&mut self, snapshot: Snapshot) {
+    pub fn apply_snapshot(&mut self, snapshot: Snapshot) -> bool {
         if self.paused {
             self.pending_snapshot = Some(snapshot);
-            return;
+            return false;
         }
         self.poll_tick_accum_ms = 0;
+
+        let prev_selected_row = self.selected_row().cloned();
+        let prev_selected_key = prev_selected_row.as_ref().map(row_key);
 
         let now = if snapshot.now_unix_ms > 0 {
             snapshot.now_unix_ms
@@ -300,21 +306,59 @@ impl AppState {
         self.health = snapshot.health;
         self.config_errors = snapshot.config_errors;
         self.rebuild_view();
+
+        let new_selected_row = self.selected_row();
+        let new_selected_key = new_selected_row.map(row_key);
+        if new_selected_key != prev_selected_key {
+            self.reset_value_tree_cursor();
+            return new_selected_key.is_some();
+        }
+        let Some(new_row) = new_selected_row else {
+            return false;
+        };
+        match prev_selected_row.as_ref() {
+            None => true,
+            Some(old) => {
+                old.value != new_row.value
+                    || old.failure != new_row.failure
+                    || old.warn != new_row.warn
+                    || old.run_ms != new_row.run_ms
+                    || old.p95_ms != new_row.p95_ms
+                    || old.polls_elapsed != new_row.polls_elapsed
+                    || (old.age_ms.is_some()
+                        && new_row.age_ms.is_some()
+                        && new_row.age_ms < old.age_ms)
+                    || self.detail.is_none()
+            }
+        }
     }
 
     /// Apply passively rendered `:template` rows, preserving selection, filter,
     /// sort, `--all`, and `cwd` scope.
-    pub fn apply_rendered_templates(&mut self, rendered: Vec<CacheRow>) {
+    ///
+    /// Returns `true` if selection shifted to a new visible row.
+    pub fn apply_rendered_templates(&mut self, rendered: Vec<CacheRow>) -> bool {
         if self.paused {
             self.pending_rendered = Some(rendered);
-            return;
+            return false;
         }
+        let prev_selected_key = self.selected_row().map(row_key);
         self.rendered_rows = rendered;
         self.rebuild_view();
+        let new_selected_key = self.selected_row().map(row_key);
+        if new_selected_key != prev_selected_key {
+            self.reset_value_tree_cursor();
+            return new_selected_key.is_some();
+        }
+        false
     }
 
     /// Handle a message emitted by the background daemon worker.
-    pub fn handle_worker_msg(&mut self, msg: WorkerMsg) {
+    ///
+    /// Returns an optional follow-up [`WorkerCmd`] (e.g. re-fetching detail
+    /// when an applied snapshot updates or shifts the selected row while the
+    /// detail pane is open).
+    pub fn handle_worker_msg(&mut self, msg: WorkerMsg) -> Option<WorkerCmd> {
         match msg {
             WorkerMsg::Connected {
                 mode,
@@ -325,24 +369,41 @@ impl AppState {
                 self.hello = hello;
                 self.auto_templates = auto_templates;
                 self.disconnect_reason = None;
+                if !auto_templates {
+                    self.rendered_rows.clear();
+                    self.pending_rendered = None;
+                    self.rebuild_view();
+                }
+                None
             }
             WorkerMsg::Disconnected { reason } => {
                 self.connection = ConnectionMode::Disconnected;
                 self.disconnect_reason = reason;
+                None
             }
             WorkerMsg::Snapshot(snapshot) => {
-                self.apply_snapshot(snapshot);
+                if self.apply_snapshot(snapshot) && self.detail_open {
+                    self.fetch_detail_cmd_for_selected()
+                } else {
+                    None
+                }
             }
             WorkerMsg::RenderedTemplates(rendered) => {
-                self.apply_rendered_templates(rendered);
+                if self.apply_rendered_templates(rendered) && self.detail_open {
+                    self.fetch_detail_cmd_for_selected()
+                } else {
+                    None
+                }
             }
             WorkerMsg::Detail(detail) => {
-                if self.selected_key.as_ref() == Some(&detail.key) {
+                if self.selected_row().map(row_key).as_ref() == Some(&detail.key) {
                     self.detail = Some(detail);
                 }
+                None
             }
             WorkerMsg::StatusNotice(notice) => {
                 self.notice = Some(notice);
+                None
             }
         }
     }
@@ -378,6 +439,7 @@ impl AppState {
 
         if self.visible.is_empty() {
             self.selected = 0;
+            self.detail = None;
             return;
         }
 
@@ -389,69 +451,90 @@ impl AppState {
         {
             self.selected = pos;
             self.selected_key = Some(key);
+            self.clear_stale_detail();
             return;
         }
 
         self.selected = self.selected.min(self.visible.len() - 1);
+        self.update_selected_key();
+    }
+
+    fn clear_stale_detail(&mut self) {
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|d| self.selected_key.as_ref() != Some(&d.key))
+        {
+            self.detail = None;
+        }
+    }
+
+    fn update_selected_key(&mut self) {
         self.selected_key = self.selected_row().map(row_key);
+        self.clear_stale_detail();
     }
 
     /// Move selection down by one row (`j` / `Down`). Safe on empty tables.
     pub fn select_next(&mut self) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.detail = None;
             return;
         }
         if self.selected + 1 < self.visible.len() {
             self.selected += 1;
         }
-        self.selected_key = self.selected_row().map(row_key);
+        self.update_selected_key();
     }
 
     /// Move selection up by one row (`k` / `Up`). Safe on empty tables.
     pub fn select_prev(&mut self) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.detail = None;
             return;
         }
         self.selected = self.selected.saturating_sub(1);
-        self.selected_key = self.selected_row().map(row_key);
+        self.update_selected_key();
     }
 
     /// Jump selection to the first visible row (`g` / `Home`).
     pub fn select_first(&mut self) {
         self.selected = 0;
-        self.selected_key = self.selected_row().map(row_key);
+        self.update_selected_key();
     }
 
     /// Jump selection to the last visible row (`G` / `End`).
     pub fn select_last(&mut self) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.detail = None;
             return;
         }
         self.selected = self.visible.len() - 1;
-        self.selected_key = self.selected_row().map(row_key);
+        self.update_selected_key();
     }
 
     /// Move selection down by `page_size` rows. Safe on empty tables.
     pub fn page_down(&mut self, page_size: usize) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.detail = None;
             return;
         }
         self.selected = (self.selected.saturating_add(page_size)).min(self.visible.len() - 1);
-        self.selected_key = self.selected_row().map(row_key);
+        self.update_selected_key();
     }
 
     /// Move selection up by `page_size` rows. Safe on empty tables.
     pub fn page_up(&mut self, page_size: usize) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.detail = None;
             return;
         }
         self.selected = self.selected.saturating_sub(page_size);
-        self.selected_key = self.selected_row().map(row_key);
+        self.update_selected_key();
     }
 
     /// Currently selected visible row, if any.
@@ -462,16 +545,17 @@ impl AppState {
 
     /// Layer stack for the currently selected row (from lazy detail or snapshot).
     pub fn selected_layers(&self) -> &[LayerRecord] {
-        let Some(key) = self.selected_key.as_ref() else {
+        let Some(row) = self.selected_row() else {
             return &[];
         };
+        let key = row_key(row);
         if let Some(detail) = self.detail.as_ref()
-            && &detail.key == key
+            && detail.key == key
             && !detail.layers.is_empty()
         {
             return &detail.layers;
         }
-        self.layer_stacks.get(key).map_or(&[], Vec::as_slice)
+        self.layer_stacks.get(&key).map_or(&[], Vec::as_slice)
     }
 
     /// Build a [`WorkerCmd::FetchDetail`] for the currently selected row and
@@ -480,14 +564,21 @@ impl AppState {
         let row = self.selected_row()?.clone();
         let key = row_key(&row);
         let cached_layers = self.layer_stacks.get(&key).cloned().unwrap_or_default();
-        self.detail = Some(DetailData {
-            key: key.clone(),
-            layers: cached_layers,
-            stats: None,
-            history: Vec::new(),
-            loading: true,
-            error: None,
-        });
+        if let Some(detail) = self.detail.as_mut().filter(|d| d.key == key) {
+            if !cached_layers.is_empty() {
+                detail.layers = cached_layers;
+            }
+            detail.loading = true;
+        } else {
+            self.detail = Some(DetailData {
+                key: key.clone(),
+                layers: cached_layers,
+                stats: None,
+                history: Vec::new(),
+                loading: true,
+                error: None,
+            });
+        }
         Some(WorkerCmd::FetchDetail {
             key,
             provider: row_base(&row.provider).to_string(),
@@ -533,17 +624,20 @@ impl AppState {
     }
 
     /// Toggle pause (`p` / `Space`). Unpausing immediately flushes any buffered
-    /// snapshot and rendered template updates.
-    pub fn toggle_pause(&mut self) {
+    /// snapshot and rendered template updates, returning `true` if the selected
+    /// row was updated or shifted so an open detail pane should re-fetch.
+    pub fn toggle_pause(&mut self) -> bool {
         self.paused = !self.paused;
+        let mut needs_detail_refresh = false;
         if !self.paused {
             if let Some(snap) = self.pending_snapshot.take() {
-                self.apply_snapshot(snap);
+                needs_detail_refresh |= self.apply_snapshot(snap);
             }
             if let Some(rendered) = self.pending_rendered.take() {
-                self.apply_rendered_templates(rendered);
+                needs_detail_refresh |= self.apply_rendered_templates(rendered);
             }
         }
+        needs_detail_refresh
     }
 
     /// Cycle the sort column (`s`) and rebuild the visible view.
@@ -741,5 +835,112 @@ mod tests {
         assert_eq!(app.visible.len(), 2);
         assert_eq!(app.selected, 0);
         assert_eq!(app.selected_row().map(|r| r.field.as_str()), Some("branch"));
+    }
+
+    #[test]
+    fn detail_clears_on_empty_or_selection_change_and_refetches_on_live_snapshot_update() {
+        let mut app = AppState::new();
+        let r1 = sample_row("git", Some("/repo"), "branch", 5_000, 55);
+        let r2 = sample_row("aws", None, "profile", 10_000, 50);
+        let k1 = row_key(&r1);
+        let mut layer_stacks = HashMap::new();
+        layer_stacks.insert(
+            k1.clone(),
+            vec![LayerRecord {
+                label: "source(main)".into(),
+                facet: None,
+                path: Some("/repo".into()),
+                value: json!("val"),
+                age_ms: 5_000,
+                answered: true,
+            }],
+        );
+        app.apply_snapshot(Snapshot {
+            rows: vec![r1.clone(), r2.clone()],
+            layer_stacks,
+            now_unix_ms: 1_000_000,
+            ..Snapshot::default()
+        });
+
+        // Open detail on r1 (sorted default: aws is index 0, git is index 1).
+        app.select_next();
+        assert_eq!(app.selected_row().map(row_key), Some(k1.clone()));
+        assert!(app.toggle_detail().is_some());
+        app.handle_worker_msg(WorkerMsg::Detail(DetailData {
+            key: k1.clone(),
+            stats: Some(json!({ "run_ms": 10 })),
+            ..DetailData::default()
+        }));
+        assert!(app.detail.is_some());
+        assert_eq!(app.selected_layers().len(), 1);
+
+        // Live snapshot updates r1's value -> handle_worker_msg must emit FetchDetail.
+        let mut r1_updated = r1.clone();
+        r1_updated.value = json!("new-branch");
+        let cmd = app.handle_worker_msg(WorkerMsg::Snapshot(Snapshot {
+            rows: vec![r1_updated, r2.clone()],
+            now_unix_ms: 1_005_000,
+            ..Snapshot::default()
+        }));
+        assert!(
+            matches!(cmd, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k1),
+            "expected FetchDetail on live update to selected row, got {cmd:?}"
+        );
+
+        // Filter hides all rows -> detail is cleared and selected_layers() is empty.
+        app.filter_expr = "nonexistent".into();
+        app.rebuild_view();
+        assert!(app.visible.is_empty());
+        assert!(app.detail.is_none());
+        assert!(app.selected_layers().is_empty());
+
+        // Clear filter and move selection -> stale detail cleared.
+        app.filter_expr.clear();
+        app.rebuild_view();
+        app.detail = Some(DetailData {
+            key: k1.clone(),
+            stats: Some(json!({ "run_ms": 10 })),
+            ..DetailData::default()
+        });
+        app.select_prev();
+        assert_ne!(app.selected_key.as_ref(), Some(&k1));
+        assert!(app.detail.is_none());
+    }
+
+    #[test]
+    fn reconnect_to_protocol_2_2_clears_rendered_rows_and_pending_rendered() {
+        let mut app = AppState::new();
+        let rendered_row = CacheRow {
+            provider: "prompt".into(),
+            path: Some("/repo".into()),
+            source: "rendered".into(),
+            field: "line".into(),
+            value: json!("hello"),
+            kind: Some(RowKind::Rendered),
+            ..CacheRow::default()
+        };
+        app.handle_worker_msg(WorkerMsg::Connected {
+            mode: ConnectionMode::Live,
+            hello: None,
+            auto_templates: true,
+        });
+        app.handle_worker_msg(WorkerMsg::RenderedTemplates(vec![rendered_row.clone()]));
+        assert_eq!(app.rendered_rows.len(), 1);
+        assert_eq!(app.rows.len(), 1);
+
+        // Pause and buffer another rendered update.
+        app.paused = true;
+        app.handle_worker_msg(WorkerMsg::RenderedTemplates(vec![rendered_row]));
+        assert!(app.pending_rendered.is_some());
+
+        // Reconnect to a 2.2 daemon (auto_templates: false).
+        app.handle_worker_msg(WorkerMsg::Connected {
+            mode: ConnectionMode::Polling,
+            hello: None,
+            auto_templates: false,
+        });
+        assert!(app.rendered_rows.is_empty());
+        assert!(app.pending_rendered.is_none());
+        assert!(app.rows.is_empty());
     }
 }

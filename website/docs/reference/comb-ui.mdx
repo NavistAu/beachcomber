@@ -57,7 +57,7 @@ The top bar summarizes daemon health and connection state:
 
 The filter bar displays `/ filter: ...` on the left and `sort: <col> ↑/↓  [a]ll:on/off` on the right.
 
-- **Responsive columns:** On wide terminals (`>= 96` columns), the table shows `PROVIDER`, `FIELD`, `SOURCE`, `VALUE`, `PATH`, `AGE`, `POLL`, `TTL`, and `RUN`. On narrower terminals, it compacts to `PROVIDER`, `FIELD`, `VALUE`, `AGE`, `POLL`, and `TTL`.
+- **Responsive columns:** On wide terminals (`>= 112` columns), the table shows `PROVIDER`, `FIELD`, `SOURCE`, `VALUE`, `PATH`, `AGE`, `POLL`, `TTL`, and `RUN`. On narrower terminals, it compacts to `PROVIDER`, `FIELD`, `VALUE`, `AGE`, `POLL`, and `TTL`.
 - **Default filters:** Unless `-a` / `a` is enabled or overridden by a matching filter key, `comb-ui` applies `facet=-`, `value!=-` (still showing failing Sources with `last_error`), and `shadowed=false`.
 - **Filter syntax:** Type `/` to enter space-separated tokens: `key=value`, `key!=value` (with `*` glob wildcards), or case-insensitive substring matches across provider, field, source, value, and path. Supported filter keys match [`comb status`](./cli-commands.mdx#filters): `provider`, `facet`, `path`, `field`, `source`, `value`, `shadowed`, and `lifecycle` (`active`, `decay<N>`, `once`, `static`, `rendered`, `transient`).
 
@@ -78,7 +78,7 @@ Press `Enter` (or `1`, `2`, `3`) on a row to open the split detail pane at the b
 | `j` / `k`, `Down` / `Up` | Move selection down/up (or navigate the Value JSON tree when focused). |
 | `PageDown` / `PageUp` | Scroll table by one page. |
 | `g` / `Home`, `G` / `End` | Jump to first / last visible row. |
-| `Enter` | Open detail pane; when open, focus pane; on Value tab when focused, toggle JSON node. |
+| `Enter` | Open detail pane; when open, focus pane; when focused on Value tab, toggle JSON node (on Layers or Stats/History tabs, unfocus pane). |
 | `1` / `2` / `3` | Switch to Value / Layers / Stats & History tab (opens detail pane if closed). |
 | `Tab` / `Shift+Tab` | Cycle detail tabs when detail pane is open. |
 | `Esc` | Unfocus detail pane -> close detail pane -> clear active filter. |
