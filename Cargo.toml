@@ -44,7 +44,7 @@ dashmap = "6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
-notify = "8"
+notify = "9"
 tokio-util = "0.7"
 ureq = "3"
 libloading = "0.9"
