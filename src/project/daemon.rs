@@ -737,6 +737,27 @@ impl Projects {
             .collect()
     }
 
+    /// Whether an active project layer on `dir`'s chain defines
+    /// `daemon.providers.<provider>.sources.<source>`.
+    pub fn project_defines_source(&self, dir: &Dir, provider: &str, source: &str) -> bool {
+        let Dir::At(at) = dir else {
+            return false;
+        };
+        let Some(found) = self.found.get(at.as_str()) else {
+            return false;
+        };
+        found.files.iter().any(|file| {
+            self.layers.get(file).is_some_and(|layer| {
+                layer
+                    .sources
+                    .get(provider)
+                    .and_then(|p| p.get("sources"))
+                    .and_then(|s| s.get(source))
+                    .is_some()
+            })
+        })
+    }
+
     /// The untrusted layers on `dir`'s chain, as a read's template half needs them.
     pub fn untrusted(&self, dir: &Dir) -> Untrusted {
         let Dir::At(at) = dir else {

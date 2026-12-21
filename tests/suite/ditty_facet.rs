@@ -473,6 +473,8 @@ result.b = "{{ 'user-b' }}"
 
 [client.providers.demo.template]
 val = "{{ 'from-user' }}"
+other = "{{ 'from-user-other' }}"
+card.user_key = "{{ 'user-card' }}"
 "#,
     );
 
@@ -484,6 +486,7 @@ val = "{{ 'from-user' }}"
         r#"
 [client.providers.demo.template]
 val = "{{ 'from-project' }}"
+card.project_key = "{{ 'project-card' }}"
 "#,
     )
     .unwrap();
@@ -493,6 +496,12 @@ val = "{{ 'from-project' }}"
     // User override deep-merges above :ditty Source.
     assert_eq!(get(&d, "demo.a"), Some(json!("ditty-data")));
     assert_eq!(get(&d, "demo.b"), Some(json!("user-b")));
+
+    // Partial user Source override works directly under :config:user.
+    assert_eq!(
+        get_at(&d, "demo:config:user.b", &proj),
+        Some(json!("user-b"))
+    );
 
     // Tier-specific template/config reads.
     assert_eq!(
@@ -511,6 +520,18 @@ val = "{{ 'from-project' }}"
         get_at(&d, "demo:config:project.val", &proj),
         Some(json!("{{ 'from-project' }}"))
     );
+    // Whole-provider and nested-table project reads exclude non-project records.
+    assert_eq!(
+        get_at(&d, "demo:config:project", &proj),
+        Some(json!({
+            "val": "{{ 'from-project' }}",
+            "card": {"project_key": "{{ 'project-card' }}"}
+        }))
+    );
+    assert_eq!(
+        get_at(&d, "demo:config:project.card", &proj),
+        Some(json!({"project_key": "{{ 'project-card' }}"}))
+    );
     assert_eq!(
         get_at(&d, "demo:config.val", &proj),
         Some(json!("{{ 'from-project' }}"))
@@ -519,4 +540,66 @@ val = "{{ 'from-project' }}"
         get(&d, "demo:config.val"),
         Some(json!("{{ 'from-user' }}"))
     );
+}
+
+/// When user `config.toml` overrides a Source also defined by installed
+/// ditties, `layers()` attributes the active `source(<s>)` row to tier `"user"`
+/// and lists all matching ditties as shadowed.
+#[test]
+fn user_overridden_ditty_source_reports_user_tier_and_shadows_ditties() {
+    let setup = Setup::new();
+    setup.write(
+        "ditties.toml",
+        r#"
+[[ditty]]
+id = "cove/alpha"
+
+[[ditty]]
+id = "other/beta"
+"#,
+    );
+    setup.write(
+        "ditties/cove/alpha/demo.toml",
+        r#"
+[daemon.providers.demo.sources.s]
+data = "{{ 'from-alpha' }}"
+result.v = "{{ data }}"
+"#,
+    );
+    setup.write(
+        "ditties/other/beta/demo.toml",
+        r#"
+[daemon.providers.demo.sources.s]
+data = "{{ 'from-beta' }}"
+result.v = "{{ data }}"
+"#,
+    );
+    setup.write(
+        "config.toml",
+        r#"
+[daemon.providers.demo.sources.s]
+result.v = "{{ 'from-user' }}"
+"#,
+    );
+
+    let d = setup.daemon();
+    assert_eq!(get(&d, "demo.v"), Some(json!("from-user")));
+
+    let v_layers = layers(&d, "demo.v").expect("demo.v layers");
+    let list = v_layers.as_array().expect("array of layer records");
+    assert!(
+        list.iter().any(|l| l["label"].as_str() == Some("source(s)")
+            && l["answered"] == true
+            && l["tier"].as_str() == Some("user")),
+        "active source(s) must be attributed to user tier: {list:#?}"
+    );
+    for id in ["other/beta", "cove/alpha"] {
+        let expected = format!("ditty({id})");
+        assert!(
+            list.iter().any(|l| l["answered"] != true
+                && l["label"].as_str() == Some(expected.as_str())
+                && l["tier"].as_str() == Some(expected.as_str())),
+            "ditty {id} must be listed as shadowed: {list:#?}"
+        );
+    }
 }

@@ -1144,7 +1144,6 @@ async fn handle_config_tier_get(
     read: Read,
 ) -> Response {
     use crate::cache::Layers;
-    use crate::config::ConfigTier;
 
     match plan.layers {
         Layers::ConfigDitty => {
@@ -1176,28 +1175,24 @@ async fn handle_config_tier_get(
             }
         }
         Layers::ConfigProject => query_project_tier(&ctx.cache, &ctx.projects, registry, plan),
-        Layers::ConfigUser => {
-            query_named_tier(registry, registry.tier_layers(ConfigTier::User), plan, read).await
-        }
-        Layers::ConfigDefault => {
-            query_named_tier(
-                registry,
-                registry.tier_layers(ConfigTier::Default),
-                plan,
-                read,
-            )
-            .await
-        }
+        Layers::ConfigUser => match registry.user_tier() {
+            Some(dl) => query_ditty_layer(dl, plan, read).await,
+            None => Response::miss(),
+        },
+        Layers::ConfigDefault => match registry.default_tier() {
+            Some(dl) => query_ditty_layer(dl, plan, read).await,
+            None => Response::miss(),
+        },
         Layers::ConfigAll => {
             let proj = query_project_tier(&ctx.cache, &ctx.projects, registry, plan);
             if proj.data.is_some() {
                 return proj;
             }
-            let user =
-                query_named_tier(registry, registry.tier_layers(ConfigTier::User), plan, read)
-                    .await;
-            if user.data.is_some() {
-                return user;
+            if let Some(dl) = registry.user_tier() {
+                let user = query_ditty_layer(dl, plan, read).await;
+                if user.data.is_some() {
+                    return user;
+                }
             }
             for dl in registry.ditty_layers().iter().rev() {
                 let resp = query_ditty_layer(dl, plan, read).await;
@@ -1205,13 +1200,10 @@ async fn handle_config_tier_get(
                     return resp;
                 }
             }
-            query_named_tier(
-                registry,
-                registry.tier_layers(ConfigTier::Default),
-                plan,
-                read,
-            )
-            .await
+            match registry.default_tier() {
+                Some(dl) => query_ditty_layer(dl, plan, read).await,
+                None => Response::miss(),
+            }
         }
         _ => Response::miss(),
     }
@@ -1303,54 +1295,8 @@ async fn query_ditty_layer(
     }
 }
 
-/// Query `Default` or `User` tier layers: checks static templates first, then
-/// runs Sources declared in that tier in an isolated on-demand registry.
-async fn query_named_tier(
-    registry: &Arc<ProviderRegistry>,
-    layers: Vec<(std::path::PathBuf, toml::Value)>,
-    plan: &QueryPlan,
-    read: Read,
-) -> Response {
-    if layers.is_empty() {
-        return Response::miss();
-    }
-    let provider = plan.provider.as_str();
-    if let Some(val) = lookup_template_in_layers(&layers, provider, &plan.target.path) {
-        return Response::ok(val, 0);
-    }
-    let mut declared_sources = std::collections::HashSet::new();
-    for (_, val) in &layers {
-        let Some(srcs) = val
-            .get("daemon")
-            .and_then(|d| d.get("providers"))
-            .and_then(|p| p.get(provider))
-            .and_then(|p| p.get("sources"))
-            .and_then(toml::Value::as_table)
-        else {
-            continue;
-        };
-        for s in srcs.keys() {
-            if s != "_" {
-                declared_sources.insert((provider.to_string(), s.clone()));
-            }
-        }
-    }
-    if declared_sources.is_empty() {
-        return Response::miss();
-    }
-    let (tier_reg, tier_cache) = registry.build_tier_registry(layers.clone());
-    let dl = crate::provider::registry::DittyLayer {
-        id: String::new(),
-        declared_sources,
-        layers,
-        registry: tier_reg,
-        cache: tier_cache,
-    };
-    query_ditty_layer(&dl, plan, read).await
-}
-
 /// Query the `:config:project` tier from `.comb.toml` template records active
-/// on `plan.requested_path`'s chain.
+/// on `plan.requested_path`'s chain, filtering out records from non-project layers.
 fn query_project_tier(
     cache: &Cache,
     projects: &crate::project::Projects,
@@ -1372,10 +1318,9 @@ fn query_project_tier(
         return Response::miss();
     };
     let origin_set: std::collections::HashSet<&str> = origins.iter().map(String::as_str).collect();
-    if plan.target.is_field() {
-        let Some(rec) = merged.records.get(plan.target.rest()) else {
-            return Response::miss();
-        };
+    if plan.target.is_field()
+        && let Some(rec) = merged.records.get(plan.target.rest())
+    {
         if !origin_set.contains(rec.source.presented_label().as_str()) {
             return Response::miss();
         }
@@ -1383,16 +1328,26 @@ fn query_project_tier(
         return lookup_merged(&Some(merged), &plan.target.path)
             .map_or_else(Response::miss, |v| Response::ok(v, age_ms));
     }
-    let any_project = merged
-        .records
-        .values()
-        .any(|r| origin_set.contains(r.source.presented_label().as_str()));
-    if !any_project {
+    let mut filtered = std::collections::HashMap::new();
+    for (addr, rec) in &merged.records {
+        if origin_set.contains(rec.source.presented_label().as_str())
+            && let Some(val) = crate::provider::lookup_path(&merged.fields, addr)
+        {
+            crate::provider::insert_path(&mut filtered, addr, val.clone());
+        }
+    }
+    if filtered.is_empty() {
         return Response::miss();
     }
-    serde_json::to_value(&merged.fields)
-        .ok()
-        .map_or_else(Response::miss, |v| Response::ok(v, 0))
+    if plan.target.is_field() {
+        crate::provider::lookup_segments(&filtered, &plan.target.path)
+            .and_then(|v| serde_json::to_value(v).ok())
+            .map_or_else(Response::miss, |v| Response::ok(v, 0))
+    } else {
+        serde_json::to_value(&filtered)
+            .ok()
+            .map_or_else(Response::miss, |v| Response::ok(v, 0))
+    }
 }
 
 /// The lines behind a read of `instances`, at `level` and above: each

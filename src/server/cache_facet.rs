@@ -441,7 +441,13 @@ pub(super) async fn handle_layers(
     let mut response = layers_response(cache, registry, &plan, &instances);
     if !registry.ditty_layers().is_empty() {
         let project_origins = ctx.projects.project_origins(&plan.requested_path);
-        attach_ditty_layers(&mut response, registry, &plan, &project_origins);
+        attach_ditty_layers(
+            &mut response,
+            registry,
+            &ctx.projects,
+            &plan,
+            &project_origins,
+        );
     }
     if super::history::provider_has_persist(registry, &plan.provider)
         && let Some(mgr) = cache.persist_manager()
@@ -478,11 +484,35 @@ fn tier_of_label(
     Some("user".to_string())
 }
 
+/// Whether a user-tier config file (`config.toml` or `conf.d/*.toml`) defines
+/// `daemon.providers.<provider>.sources.<source>`.
+fn user_defines_source(
+    config: Option<&crate::config::Config>,
+    provider: &str,
+    source: &str,
+) -> bool {
+    let Some(cfg) = config else {
+        return false;
+    };
+    let config_path = cfg.config_file();
+    cfg.composed_layers().iter().any(|(file, val)| {
+        crate::config::Config::tier_of(config_path, file) == crate::config::ConfigTier::User
+            && val
+                .get("daemon")
+                .and_then(|d| d.get("providers"))
+                .and_then(|p| p.get(provider))
+                .and_then(|p| p.get("sources"))
+                .and_then(|s| s.get(source))
+                .is_some()
+    })
+}
+
 /// Annotate config-tier records and attach shadowed ditty Source layers when
 /// ditties are installed (`registry.ditty_layers()` is non-empty).
 fn attach_ditty_layers(
     response: &mut Response,
     registry: &ProviderRegistry,
+    projects: &crate::project::Projects,
     plan: &QueryPlan,
     project_origins: &[String],
 ) {
@@ -597,17 +627,35 @@ fn attach_ditty_layers(
             let Some(label) = item.get("label").and_then(serde_json::Value::as_str) else {
                 continue;
             };
-            let is_winner_source = winner_srcs
+            let Some(matched_src) = winner_srcs
                 .iter()
-                .any(|s| label == format!("source({s})"));
-            if is_winner_source {
+                .find(|s| label == format!("source({s})"))
+            else {
+                continue;
+            };
+            if projects.project_defines_source(&plan.requested_path, provider, matched_src) {
                 if let Some(obj) = item.as_object_mut() {
-                    obj.insert("tier".to_string(), serde_json::Value::String(winner_tier.clone()));
+                    obj.insert("tier".to_string(), serde_json::Value::String("project".into()));
                 }
                 insert_at = i + 1;
-                winner_marked = true;
                 break;
             }
+            if user_defines_source(registry.config(), provider, matched_src) {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("tier".to_string(), serde_json::Value::String("user".into()));
+                }
+                insert_at = i + 1;
+                break;
+            }
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert(
+                    "tier".to_string(),
+                    serde_json::Value::String(winner_tier.clone()),
+                );
+            }
+            insert_at = i + 1;
+            winner_marked = true;
+            break;
         }
         let mut extra = Vec::new();
         let start = usize::from(winner_marked);
