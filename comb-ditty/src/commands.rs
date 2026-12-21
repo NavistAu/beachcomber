@@ -1,12 +1,14 @@
 //! `comb-ditty` CLI commands: `add`, `rm`, `list`, `update`, `search`, `run`.
 
 use crate::fetch::{
-    FetchError, StagedDitty, Transport, fetch_manifest, fetch_manifest_for_update, parse_spec,
-    resolve_index_url, resolve_origin, resolve_subpath, stage_from_manifest,
+    FetchError, SourceBase, StagedDitty, Transport, fetch_config_digests, fetch_manifest,
+    fetch_manifest_for_update, parse_spec, plugin_file_name, resolve_index_url, resolve_origin,
+    resolve_subpath, stage_from_manifest,
 };
-use crate::manifest::is_official_auto_trusted;
+use crate::manifest::{DittyManifest, is_official_auto_trusted};
 use crate::registry::{
-    AuthorTrustStore, DittyStore, InstalledFile, InstalledRecord, RegistryError,
+    AssetKind, AuthorTrustStore, DittyStore, InstalledFile, InstalledRecord, RegistryError,
+    resolve_target_asset,
 };
 use beachcomber::trust::{self, How, Registry, Standing, review};
 use serde::Deserialize;
@@ -297,12 +299,12 @@ pub fn cmd_list(env: &Env<'_>, out: &mut dyn Write) -> Result<(), CommandError> 
             record_trust_label(&reg, rec)
         };
         rows.push([
-            rec.id.clone(),
-            rec.version.clone(),
-            rec.author.clone(),
+            sanitize_terminal_text(&rec.id),
+            sanitize_terminal_text(&rec.version),
+            sanitize_terminal_text(&rec.author),
             assets,
             standing.to_string(),
-            rec.origin.repo_key(),
+            sanitize_terminal_text(&rec.origin.repo_key()),
         ]);
     }
 
@@ -386,6 +388,20 @@ pub fn cmd_update(
 
         let official = is_official_auto_trusted(&manifest, &existing.origin);
         if !manifest.bins.is_empty() && !official && !allow_bin {
+            if manifest_matches_existing(
+                existing,
+                &manifest,
+                &base,
+                &env.host_target,
+                env.transport,
+            )? {
+                let _ = writeln!(
+                    out,
+                    "{} is already up to date ({}).",
+                    existing.id, existing.version
+                );
+                continue;
+            }
             return Err(CommandError::Refused(format!(
                 "refusing to update non-official ditty '{}' containing [[bins]]: pass --allow-bin to allow executables",
                 existing.id
@@ -467,14 +483,18 @@ pub fn cmd_search(
             let assets = if e.assets.is_empty() {
                 "-".to_string()
             } else {
-                e.assets.join(",")
+                e.assets
+                    .iter()
+                    .map(|a| sanitize_terminal_text(a))
+                    .collect::<Vec<_>>()
+                    .join(",")
             };
             [
-                e.name.clone(),
-                e.version.clone(),
-                e.author.clone(),
+                sanitize_terminal_text(&e.name),
+                sanitize_terminal_text(&e.version),
+                sanitize_terminal_text(&e.author),
                 assets,
-                e.description.clone(),
+                sanitize_terminal_text(&e.description),
             ]
         })
         .collect();
@@ -685,7 +705,17 @@ fn install_staged(
 
     // Apply all filesystem writes with full rollback on any error.
     let mut backups: Vec<Backup> = Vec::new();
-    let old_ditties_toml = fs::read(env.store.ditties_toml_path()).ok();
+    let ditties_toml_path = env.store.ditties_toml_path();
+    let old_ditties_toml = match fs::read(&ditties_toml_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(CommandError::Io {
+                path: ditties_toml_path,
+                source,
+            });
+        }
+    };
     let old_record_path = env
         .store
         .ditty_record_path(&plan.repo_slug, &staged.manifest.name);
@@ -836,21 +866,50 @@ fn install_staged(
                 {
                     let link_path = env.store.managed_bin_dir().join(bin_name);
                     if symlink_points_to(&link_path, &stale_path) {
-                        let _ = remove_if_exists(&link_path);
-                        if let Some(promoted) =
-                            pick_fallback_bin_owner(&all_records, &old.id, bin_name, &order)
-                        {
-                            let _ = atomic_symlink(&link_path, &promoted.1);
+                        if let Err(e) = remove_if_exists(&link_path) {
                             let _ = writeln!(
                                 err,
-                                "note: promoted '{}' to top-level command {bin_name}",
-                                promoted.0
+                                "warning: failed to remove stale symlink {}: {e}",
+                                link_path.display()
                             );
+                        } else if let Some(promoted) =
+                            pick_fallback_bin_owner(&all_records, &old.id, bin_name, &order)
+                        {
+                            match atomic_symlink(&link_path, &promoted.1) {
+                                Ok(()) => {
+                                    let _ = writeln!(
+                                        err,
+                                        "note: promoted '{}' to top-level command {bin_name}",
+                                        promoted.0
+                                    );
+                                }
+                                Err(e) => {
+                                    let _ = writeln!(
+                                        err,
+                                        "warning: failed to promote '{}' to top-level command {bin_name}: {e}",
+                                        promoted.0
+                                    );
+                                }
+                            }
                         }
                     }
                 }
-                let _ = remove_if_exists(&stale_path);
-                let _ = reg.revoke(&stale_path);
+                if let Err(e) = remove_if_exists(&stale_path) {
+                    let _ = writeln!(
+                        err,
+                        "warning: failed to remove stale asset {}: {e}",
+                        stale_path.display()
+                    );
+                }
+                if let Err(e) = reg.revoke(&stale_path)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    let _ = writeln!(
+                        err,
+                        "warning: failed to revoke trust entry for {}: {e}",
+                        stale_path.display()
+                    );
+                }
             }
         }
 
@@ -959,6 +1018,12 @@ fn build_install_plan(
                 .find(|f| f.path == dest)
                 .map(|f| f.path.as_path())
         });
+        if path_exists_any(&dest) && own_existing_bin.is_none() {
+            return Err(CommandError::Refused(format!(
+                "refusing to overwrite unmanaged file {}",
+                dest.display()
+            )));
+        }
         let other_owners = bin_owners.get(&bin.file_name);
 
         let link_exists = path_exists_any(&link_path);
@@ -1100,11 +1165,16 @@ fn render_unified_review(
     let tag = if plan.official { " (official)" } else { "" };
     out.push_str(&format!(
         "ditty  {}  {}  by {}{tag}\n",
-        plan.id, staged.manifest.version, staged.manifest.author
+        sanitize_terminal_text(&plan.id),
+        sanitize_terminal_text(&staged.manifest.version),
+        sanitize_terminal_text(&staged.manifest.author)
     ));
-    out.push_str(&format!("origin {}\n", staged.origin.repo_key()));
+    out.push_str(&format!(
+        "origin {}\n",
+        sanitize_terminal_text(&staged.origin.repo_key())
+    ));
     if let Some(src) = &staged.manifest.source {
-        out.push_str(&format!("source {src}\n"));
+        out.push_str(&format!("source {}\n", sanitize_terminal_text(src)));
     }
     out.push('\n');
 
@@ -1144,10 +1214,10 @@ fn render_unified_review(
             dest.display(),
             human_size(plug.size),
             plug.sha256,
-            plug.url
+            sanitize_terminal_text(&plug.url)
         ));
         if let Some(src) = &staged.manifest.source {
-            out.push_str(&format!("  source {src}\n"));
+            out.push_str(&format!("  source {}\n", sanitize_terminal_text(src)));
         }
         match exported_functions(&plug.staged_path) {
             Ok(exports) if exports.is_empty() => {
@@ -1172,10 +1242,10 @@ fn render_unified_review(
             bin.target,
             human_size(bin.size),
             bin.sha256,
-            bin.url
+            sanitize_terminal_text(&bin.url)
         ));
         if let Some(src) = &staged.manifest.source {
-            out.push_str(&format!("  source {src}\n"));
+            out.push_str(&format!("  source {}\n", sanitize_terminal_text(src)));
         }
         out.push('\n');
     }
@@ -1202,11 +1272,13 @@ fn exported_functions(path: &Path) -> Result<Vec<String>, String> {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(|l| {
-            l.strip_prefix('_')
+            let stripped = l
+                .strip_prefix('_')
                 .filter(|_| cfg!(target_os = "macos"))
-                .unwrap_or(l)
-                .to_string()
+                .unwrap_or(l);
+            sanitize_terminal_text(stripped)
         })
+        .filter(|l| !l.is_empty())
         .collect();
     names.sort();
     names.dedup();
@@ -1231,6 +1303,59 @@ fn resolve_single_record(
             )))
         }
     }
+}
+
+fn manifest_matches_existing(
+    existing: &InstalledRecord,
+    manifest: &DittyManifest,
+    base: &SourceBase,
+    host_target: &str,
+    transport: &dyn Transport,
+) -> Result<bool, CommandError> {
+    if existing.version != manifest.version
+        || existing.configs.len() != manifest.configs.len()
+        || existing.plugins.len() != manifest.plugins.len()
+        || existing.bins.len() != manifest.bins.len()
+    {
+        return Ok(false);
+    }
+
+    for (old, spec) in existing.plugins.iter().zip(&manifest.plugins) {
+        let Some(resolved) = resolve_target_asset(&spec.targets, host_target, AssetKind::Plugin)
+        else {
+            return Ok(false);
+        };
+        let file_name = plugin_file_name(&spec.name, &resolved.target);
+        if old.path.file_name().and_then(|s| s.to_str()) != Some(file_name.as_str())
+            || old.sha256 != resolved.asset.sha256.to_ascii_lowercase()
+            || old.target.as_deref() != Some(resolved.target.as_str())
+        {
+            return Ok(false);
+        }
+    }
+
+    for (old, spec) in existing.bins.iter().zip(&manifest.bins) {
+        let Some(resolved) = resolve_target_asset(&spec.targets, host_target, AssetKind::Bin)
+        else {
+            return Ok(false);
+        };
+        if old.path.file_name().and_then(|s| s.to_str()) != Some(spec.name.as_str())
+            || old.sha256 != resolved.asset.sha256.to_ascii_lowercase()
+            || old.target.as_deref() != Some(resolved.target.as_str())
+        {
+            return Ok(false);
+        }
+    }
+
+    let cfg_digests = fetch_config_digests(manifest, base, transport)?;
+    Ok(existing
+        .configs
+        .iter()
+        .zip(&cfg_digests)
+        .all(|(old, (file_name, sha256))| {
+            old.path.file_name().and_then(|s| s.to_str()) == Some(file_name.as_str())
+                && old.sha256 == *sha256
+        }))
 }
 
 fn is_unchanged(existing: &InstalledRecord, staged: &StagedDitty) -> bool {
@@ -1562,6 +1687,57 @@ fn prune_empty_dir(path: &Path) {
     let _ = fs::remove_dir(path);
 }
 
+/// Strip ANSI escape sequences and C0/C1 control characters from untrusted
+/// text before rendering it to a terminal.
+fn sanitize_terminal_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    chars.next();
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x07' {
+                            break;
+                        }
+                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if c == '\u{009b}' {
+            for ch in chars.by_ref() {
+                if ('@'..='~').contains(&ch) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn human_size(n: usize) -> String {
     match n {
         n if n < 1024 => format!("{n} B"),
@@ -1574,4 +1750,20 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_terminal_text_strips_ansi_and_controls() {
+        assert_eq!(
+            sanitize_terminal_text(
+                "ok\x1b[31mred\x1b[0m\x1b]0;title\x07\x1b]52;c;abc\x1b\\\u{009b}1m!\r\n\t\x7f\u{0085}"
+            ),
+            "okred!"
+        );
+        assert_eq!(sanitize_terminal_text("plain text 1.0"), "plain text 1.0");
+    }
 }

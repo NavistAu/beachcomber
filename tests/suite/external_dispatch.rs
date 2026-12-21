@@ -101,6 +101,11 @@ impl TestEnv {
             format!("name = \"{ditty}\"\nversion = \"0.1.0\"\nauthor = \"NavistAu\"\n"),
         )
         .unwrap();
+        fs::write(
+            dir.join("record.json"),
+            r#"{"origin":{"kind":"official_cove","repo":"NavistAu/beachcomber-cove","branch":"main"}}"#,
+        )
+        .unwrap();
         dir.join("bin").join(bin_name)
     }
 

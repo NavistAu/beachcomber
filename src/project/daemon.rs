@@ -737,25 +737,34 @@ impl Projects {
             .collect()
     }
 
-    /// Whether an active project layer on `dir`'s chain defines
-    /// `daemon.providers.<provider>.sources.<source>`.
-    pub fn project_defines_source(&self, dir: &Dir, provider: &str, source: &str) -> bool {
+    /// Canonical directories of active project layers on `dir`'s chain that
+    /// define `daemon.providers.<provider>.sources.<source>`.
+    pub fn project_source_dirs(&self, dir: &Dir, provider: &str, source: &str) -> Vec<PathBuf> {
         let Dir::At(at) = dir else {
-            return false;
+            return Vec::new();
         };
         let Some(found) = self.found.get(at.as_str()) else {
-            return false;
+            return Vec::new();
         };
-        found.files.iter().any(|file| {
-            self.layers.get(file).is_some_and(|layer| {
+        found
+            .files
+            .iter()
+            .filter_map(|file| {
+                let layer = self.layers.get(file)?;
                 layer
                     .sources
                     .get(provider)
                     .and_then(|p| p.get("sources"))
                     .and_then(|s| s.get(source))
-                    .is_some()
+                    .map(|_| PathBuf::from(&layer.dir))
             })
-        })
+            .collect()
+    }
+
+    /// Whether an active project layer on `dir`'s chain defines
+    /// `daemon.providers.<provider>.sources.<source>`.
+    pub fn project_defines_source(&self, dir: &Dir, provider: &str, source: &str) -> bool {
+        !self.project_source_dirs(dir, provider, source).is_empty()
     }
 
     /// The untrusted layers on `dir`'s chain, as a read's template half needs them.

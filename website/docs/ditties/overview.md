@@ -11,7 +11,7 @@ title: Overview
 - **Native plugins** (`.so` / `.dylib`) — C-ABI libraries loaded by the daemon.
 - **External commands** (`comb-<name>`) — standalone binaries dispatched git-style as `comb <name>`.
 
-Ditties are managed by the `comb-ditty` sister binary, which ships alongside `comb` in every release package and is invoked as `comb ditty`.
+Ditties are managed by the `comb-ditty` sister binary, which ships alongside `comb` in release tarballs, Homebrew, `.deb`, `.rpm`, Nix, and AUR packages (not npm, PyPI, or crates.io) and is invoked as `comb ditty`.
 
 ## Installing and managing ditties
 
@@ -41,7 +41,7 @@ $ comb ditty rm spotify
 
 ### Target spec formats
 
-`comb ditty add <spec>` accepts four target forms:
+`comb ditty add <spec>` accepts five target forms:
 
 | Spec | Meaning |
 |---|---|

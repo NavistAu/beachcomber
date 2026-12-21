@@ -52,7 +52,22 @@ Overriding the repository via `ditties.toml` (`repo = "..."`) or `BEACHCOMBER_DI
 
 When you trust an author, future **config and plugin** updates from that author skip interactive re-approval (SHA-256 verification still runs). **Bins** still require `--allow-bin` and explicit review.
 
-Author approvals are stored in `${XDG_CONFIG_HOME:-~/.config}/beachcomber/ditty-authors.json` and scoped to `(author, repo)` pairs, so trusting an author in one repository never grants trust to the same author name in another repository.
+Author approvals are stored in `${XDG_CONFIG_HOME:-~/.config}/beachcomber/ditty-authors.json` and scoped to `(author, repo)` pairs, so trusting an author in one repository never grants trust to the same author name in another repository. Manage them with `comb trust` and `comb untrust`:
+
+```shell-session
+# Trust an author in the default NavistAu/beachcomber-cove repo (interactive terminal)
+$ comb trust --author alice
+
+# Trust an author in a specific repository
+$ comb trust --author alice --repo owner/my-cove
+
+# List all trusted files and trusted authors
+$ comb trust --list
+
+# Revoke author trust
+$ comb untrust --author alice
+$ comb untrust --author alice --repo owner/my-cove
+```
 
 ## Platform target rules & collisions
 

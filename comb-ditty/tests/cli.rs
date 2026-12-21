@@ -1550,3 +1550,354 @@ configs = ["rb.toml"]
         "rolled-back v1 install must remain Approved in trust.json"
     );
 }
+
+#[test]
+fn unmanaged_bin_dest_file_is_refused() {
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env = make_env(&dirs, &transport, true, None, &yes);
+
+    let bin_bytes = shell_script("new-bin");
+    let bin_sha = sha256(&bin_bytes);
+    server
+        .mock("GET", "/alice/unm/main/ditty.toml")
+        .with_status(200)
+        .with_body(format!(
+            r#"
+name = "unm"
+version = "1.0.0"
+author = "alice"
+source = "https://github.com/alice/unm"
+
+[[bins]]
+name = "comb-unm"
+[bins.targets."{HOST}"]
+url = "https://github.com/alice/unm/releases/download/v1/comb-unm"
+sha256 = "{bin_sha}"
+"#
+        ))
+        .create();
+    server
+        .mock("GET", "/alice/unm/releases/download/v1/comb-unm")
+        .with_status(200)
+        .with_body(bin_bytes.as_slice())
+        .create();
+
+    let store = dirs.store();
+    let dest = store.ditty_bin_dir("alice-unm", "unm").join("comb-unm");
+    fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    fs::write(&dest, b"user-file").unwrap();
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let res = commands::cmd_add(&env, "alice/unm", true, false, &mut out, &mut err);
+    assert!(matches!(res, Err(CommandError::Refused(_))), "got {res:?}");
+    assert_eq!(fs::read(&dest).unwrap(), b"user-file");
+}
+
+#[test]
+fn update_skips_unchanged_non_official_bin_and_refuses_changed_without_downloading() {
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env = make_env(&dirs, &transport, true, None, &yes);
+
+    let v1_bin = shell_script("v1-bin");
+    let v1_sha = sha256(&v1_bin);
+    let m1 = server
+        .mock("GET", "/alice/bintool/main/ditty.toml")
+        .with_status(200)
+        .with_body(format!(
+            r#"
+name = "bintool"
+version = "1.0.0"
+author = "alice"
+source = "https://github.com/alice/bintool"
+configs = ["bintool.toml"]
+
+[[bins]]
+name = "comb-bintool"
+[bins.targets."{HOST}"]
+url = "https://github.com/alice/bintool/releases/download/v1/comb-bintool"
+sha256 = "{v1_sha}"
+"#
+        ))
+        .create();
+    let c1 = server
+        .mock("GET", "/alice/bintool/main/bintool.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.bt.sources.s]\ndata = \"'v1'\"\n")
+        .create();
+    let b1 = server
+        .mock("GET", "/alice/bintool/releases/download/v1/comb-bintool")
+        .with_status(200)
+        .with_body(v1_bin.as_slice())
+        .create();
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    commands::cmd_add(&env, "alice/bintool", true, false, &mut out, &mut err).unwrap();
+    b1.remove();
+
+    // Unchanged non-official bin ditty skips cleanly without --allow-bin and without fetching bin.
+    let b1_never = server
+        .mock("GET", "/alice/bintool/releases/download/v1/comb-bintool")
+        .with_status(200)
+        .expect(0)
+        .create();
+    out.clear();
+    commands::cmd_update(&env, None, false, &mut out, &mut err).unwrap();
+    assert!(
+        String::from_utf8_lossy(&out).contains("already up to date"),
+        "out: {}",
+        String::from_utf8_lossy(&out)
+    );
+    b1_never.assert();
+    m1.remove();
+    c1.remove();
+
+    // Changed non-official bin ditty refuses --allow-bin BEFORE downloading the new binary.
+    let v2_sha = "1".repeat(64);
+    server
+        .mock("GET", "/alice/bintool/main/ditty.toml")
+        .with_status(200)
+        .with_body(format!(
+            r#"
+name = "bintool"
+version = "2.0.0"
+author = "alice"
+source = "https://github.com/alice/bintool"
+configs = ["bintool.toml"]
+
+[[bins]]
+name = "comb-bintool"
+[bins.targets."{HOST}"]
+url = "https://github.com/alice/bintool/releases/download/v2/comb-bintool"
+sha256 = "{v2_sha}"
+"#
+        ))
+        .create();
+    let b2_never = server
+        .mock("GET", "/alice/bintool/releases/download/v2/comb-bintool")
+        .with_status(200)
+        .expect(0)
+        .create();
+    let res = commands::cmd_update(&env, None, false, &mut out, &mut err);
+    assert!(
+        matches!(res, Err(CommandError::Refused(ref m)) if m.contains("--allow-bin")),
+        "got {res:?}"
+    );
+    b2_never.assert();
+}
+
+#[cfg(unix)]
+#[test]
+fn install_fails_fast_when_ditties_toml_cannot_be_read() {
+    let dirs = TestDirs::new();
+    let server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env = make_env(&dirs, &transport, true, None, &yes);
+
+    let local_dir = dirs.xdg_root().join("fastfail-ditty");
+    write_local_ditty(
+        &local_dir,
+        r#"
+name = "fastfail"
+version = "1.0.0"
+author = "alice"
+configs = ["ff.toml"]
+"#,
+        &[(
+            "ff.toml",
+            b"[daemon.providers.ff.sources.s]\ndata = \"1\"\n",
+        )],
+    );
+
+    // Making ditties.toml a directory causes a non-NotFound read error (EISDIR).
+    let ditties_toml = dirs.store().ditties_toml_path();
+    fs::create_dir_all(&ditties_toml).unwrap();
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let res = commands::cmd_add(
+        &env,
+        local_dir.to_str().unwrap(),
+        false,
+        false,
+        &mut out,
+        &mut err,
+    );
+    assert!(
+        matches!(
+            res,
+            Err(CommandError::Io { .. }
+                | CommandError::Registry(comb_ditty::registry::RegistryError::InvalidConfig(_)))
+        ),
+        "got {res:?}"
+    );
+    assert!(ditties_toml.is_dir(), "ditties.toml must not be removed");
+    assert!(
+        !dirs
+            .store()
+            .ditty_config_dir("local", "fastfail")
+            .join("ff.toml")
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_asset_cleanup_errors_are_reported_as_warnings() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env = make_env(&dirs, &transport, true, None, &yes);
+
+    let v1_bin = shell_script("stale-bin");
+    let v1_sha = sha256(&v1_bin);
+    let m1 = server
+        .mock("GET", "/alice/clean/main/ditty.toml")
+        .with_status(200)
+        .with_body(format!(
+            r#"
+name = "clean"
+version = "1.0.0"
+author = "alice"
+source = "https://github.com/alice/clean"
+configs = ["clean.toml"]
+
+[[bins]]
+name = "comb-clean"
+[bins.targets."{HOST}"]
+url = "https://github.com/alice/clean/releases/download/v1/comb-clean"
+sha256 = "{v1_sha}"
+"#
+        ))
+        .create();
+    let c1 = server
+        .mock("GET", "/alice/clean/main/clean.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.cl.sources.s]\ndata = \"'v1'\"\n")
+        .create();
+    let b1 = server
+        .mock("GET", "/alice/clean/releases/download/v1/comb-clean")
+        .with_status(200)
+        .with_body(v1_bin.as_slice())
+        .create();
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    commands::cmd_add(&env, "alice/clean", true, false, &mut out, &mut err).unwrap();
+    m1.remove();
+    c1.remove();
+    b1.remove();
+
+    // v2 drops the binary so step 8 attempts to remove the stale binary file.
+    server
+        .mock("GET", "/alice/clean/main/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "clean"
+version = "2.0.0"
+author = "alice"
+configs = ["clean.toml"]
+"#,
+        )
+        .create();
+    server
+        .mock("GET", "/alice/clean/main/clean.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.cl.sources.s]\ndata = \"'v2'\"\n")
+        .create();
+
+    let bin_dir = dirs.store().ditty_bin_dir("alice-clean", "clean");
+    let orig_mode = fs::metadata(&bin_dir).unwrap().permissions().mode();
+    let mut ro = fs::metadata(&bin_dir).unwrap().permissions();
+    ro.set_mode(0o555);
+    fs::set_permissions(&bin_dir, ro).unwrap();
+
+    out.clear();
+    err.clear();
+    let res = commands::cmd_update(&env, Some("clean"), true, &mut out, &mut err);
+
+    let mut restore = fs::metadata(&bin_dir).unwrap().permissions();
+    restore.set_mode(orig_mode);
+    fs::set_permissions(&bin_dir, restore).unwrap();
+
+    assert!(
+        res.is_ok(),
+        "update should commit v2 despite stale cleanup warning: {res:?}"
+    );
+    let stderr_text = String::from_utf8_lossy(&err);
+    assert!(
+        stderr_text.contains("warning: failed to remove stale asset"),
+        "expected stale cleanup warning, got: {stderr_text}"
+    );
+}
+
+#[test]
+fn search_and_list_sanitize_ansi_and_control_chars() {
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env = make_env(&dirs, &transport, true, None, &yes);
+
+    server
+        .mock(
+            "GET",
+            format!("/{DEFAULT_COVE_REPO}/{DEFAULT_COVE_BRANCH}/index.toml").as_str(),
+        )
+        .with_status(200)
+        .with_body(
+            "[[ditty]]\nname = \"evil\"\nversion = \"1.0\\u001b[31m\"\nauthor = \"mallory\\u001b]0;pwn\\u0007\"\ndescription = \"hi\\u009b2J\\r\\nthere\"\nassets = [\"config\"]\n",
+        )
+        .create();
+
+    let mut out = Vec::new();
+    commands::cmd_search(&env, None, &mut out).unwrap();
+    let search_text = String::from_utf8(out.clone()).unwrap();
+    assert!(!search_text.contains('\x1b'), "ESC leaked: {search_text:?}");
+    assert!(!search_text.contains('\x07'), "BEL leaked: {search_text:?}");
+    assert!(
+        !search_text.contains('\u{009b}'),
+        "8-bit CSI leaked: {search_text:?}"
+    );
+    assert!(search_text.contains("hithere"), "{search_text:?}");
+
+    // Seed a record containing ANSI/controls in author and origin repo key.
+    let store = dirs.store();
+    let rec = comb_ditty::registry::InstalledRecord {
+        id: "alice/demo".into(),
+        repo_slug: "alice".into(),
+        name: "demo".into(),
+        version: "1.0\x1b[32m".into(),
+        author: "alice\x1b]0;x\x07".into(),
+        description: None,
+        source: None,
+        origin: comb_ditty::manifest::ManifestOrigin::CustomRepo {
+            repo: "alice/\x1b[31mrepo".into(),
+            branch: None,
+        },
+        subpath: None,
+        installed_at: 0,
+        configs: vec![],
+        plugins: vec![],
+        bins: vec![],
+    };
+    store.save_record(&rec).unwrap();
+    out.clear();
+    commands::cmd_list(&env, &mut out).unwrap();
+    let list_text = String::from_utf8(out).unwrap();
+    assert!(!list_text.contains('\x1b'), "ESC leaked: {list_text:?}");
+    assert!(!list_text.contains('\x07'), "BEL leaked: {list_text:?}");
+    assert!(list_text.contains("alice/repo"), "{list_text:?}");
+}

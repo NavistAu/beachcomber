@@ -2,7 +2,10 @@
 //! trust store (`ditty-authors.json`), and target asset resolution.
 
 use crate::manifest::{ManifestOrigin, TargetAsset};
-use beachcomber::ditties::{DittiesConfig, InstalledDittyEntry};
+pub use beachcomber::ditties::{AUTHOR_TRUST_FILE_NAME, TrustedAuthor};
+use beachcomber::ditties::{
+    AUTHOR_TRUST_VERSION, AuthorTrustData, DittiesConfig, InstalledDittyEntry,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -12,14 +15,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
-/// Filename of the sibling author trust store under `~/.config/beachcomber/`.
-pub const AUTHOR_TRUST_FILE_NAME: &str = "ditty-authors.json";
-
 /// Filename of each ditty's install metadata under
 /// `~/.local/share/beachcomber/ditties/<repo-slug>/<name>/`.
 pub const RECORD_FILE_NAME: &str = "record.json";
-
-const AUTHOR_TRUST_VERSION: u32 = 1;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -74,30 +72,6 @@ pub struct InstalledRecord {
     pub plugins: Vec<InstalledFile>,
     #[serde(default)]
     pub bins: Vec<InstalledFile>,
-}
-
-/// One trusted `(author, repo)` entry in `ditty-authors.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrustedAuthor {
-    pub author: String,
-    pub repo: String,
-    pub approved_at: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AuthorTrustData {
-    version: u32,
-    #[serde(default)]
-    authors: Vec<TrustedAuthor>,
-}
-
-impl Default for AuthorTrustData {
-    fn default() -> Self {
-        Self {
-            version: AUTHOR_TRUST_VERSION,
-            authors: Vec::new(),
-        }
-    }
 }
 
 /// Errors from registry and author-trust store operations.

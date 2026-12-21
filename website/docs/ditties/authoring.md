@@ -50,7 +50,7 @@ sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 - macOS: `aarch64-apple-darwin`, `x86_64-apple-darwin`
 - Linux: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`
 
-Compiled release assets may be raw binaries/libraries or single-file `.tar.gz` archives; `sha256` is always verified against the downloaded bytes before extraction.
+Compiled release assets in v1 are raw compiled binaries or shared libraries; `sha256` is always verified against the downloaded bytes before staging or installation.
 
 ## Testing locally
 

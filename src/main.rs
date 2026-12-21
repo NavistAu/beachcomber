@@ -445,8 +445,16 @@ fn run(cli: Cli) -> Outcome {
         Commands::Trust {
             path,
             all,
+            author,
+            repo,
             no_trunc,
-        } => beachcomber::cli::commands::trust::run_trust(path, all, no_trunc, load(), style),
+        } => {
+            if let Some(author) = author {
+                beachcomber::cli::commands::trust::run_trust_author(&author, repo.as_deref())
+            } else {
+                beachcomber::cli::commands::trust::run_trust(path, all, no_trunc, load(), style)
+            }
+        }
         Commands::Let { .. } => {
             beachcomber::cli::report::error(
                 "let",
@@ -454,7 +462,16 @@ fn run(cli: Cli) -> Outcome {
             );
             Outcome::Error
         }
-        Commands::Untrust { path } => beachcomber::cli::commands::trust::run_untrust(&path),
+        Commands::Untrust { path, author, repo } => {
+            if let Some(author) = author {
+                beachcomber::cli::commands::trust::run_untrust_author(&author, repo.as_deref())
+            } else if let Some(path) = path {
+                beachcomber::cli::commands::trust::run_untrust(&path)
+            } else {
+                beachcomber::cli::report::error("untrust", "name a file or --author");
+                Outcome::Error
+            }
+        }
         Commands::Migrate { .. } | Commands::External(_) => {
             unreachable!("run before the config is loaded")
         }
@@ -633,6 +650,30 @@ mod cli_flag_tests {
 
         let cli = Cli::try_parse_from(["comb", "trust", "-a"]).unwrap();
         assert!(matches!(cli.command, Commands::Trust { all: true, .. }));
+        let cli = Cli::try_parse_from(["comb", "trust", "--author", "alice"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Trust {
+                author: Some(ref a),
+                repo: None,
+                ..
+            } if a == "alice"
+        ));
+        let cli =
+            Cli::try_parse_from(["comb", "untrust", "--author", "alice", "--repo", "o/r"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Untrust {
+                author: Some(ref a),
+                repo: Some(ref r),
+                ..
+            } if a == "alice" && r == "o/r"
+        ));
+        assert!(Cli::try_parse_from(["comb", "trust", "--repo", "o/r"]).is_err());
+        assert!(Cli::try_parse_from(["comb", "trust", "--author", "alice", "-a"]).is_err());
+        assert!(
+            Cli::try_parse_from(["comb", "untrust", "--author", "alice", ".comb.toml"]).is_err()
+        );
         let cli = Cli::try_parse_from(["comb", "migrate", "-n"]).unwrap();
         assert!(matches!(
             cli.command,

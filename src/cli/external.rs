@@ -29,6 +29,9 @@ const OFFICIAL_DITTIES: &[&str] = &["ui"];
 /// Author name reserved for official `NavistAu` ditties in `cove`.
 const OFFICIAL_AUTHOR: &str = "NavistAu";
 
+/// Branch pinned for official `NavistAu` ditties in `cove`.
+const OFFICIAL_BRANCH: &str = "main";
+
 #[derive(Debug, PartialEq, Eq)]
 enum Resolved {
     /// Sibling beside `comb` or found on `PATH`: executes directly like `git-<cmd>`.
@@ -180,10 +183,28 @@ fn is_official_ditty(ditty_dir: &Path) -> bool {
     let Ok(parsed) = toml::from_str::<toml::Value>(&text) else {
         return false;
     };
-    parsed
+    let author_ok = parsed
         .get("author")
         .and_then(toml::Value::as_str)
-        .is_some_and(|author| author == OFFICIAL_AUTHOR)
+        .is_some_and(|author| author == OFFICIAL_AUTHOR);
+    if !author_ok {
+        return false;
+    }
+
+    let record_path = ditty_dir.join("record.json");
+    let Ok(record_bytes) = fs::read(record_path) else {
+        return false;
+    };
+    let Ok(record) = serde_json::from_slice::<serde_json::Value>(&record_bytes) else {
+        return false;
+    };
+    let Some(origin) = record.get("origin").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    origin.get("kind").and_then(serde_json::Value::as_str) == Some("official_cove")
+        && origin.get("repo").and_then(serde_json::Value::as_str)
+            == Some(crate::ditties::DEFAULT_REPO)
+        && origin.get("branch").and_then(serde_json::Value::as_str) == Some(OFFICIAL_BRANCH)
 }
 
 fn verify_managed_bin(path: &Path) -> Result<PathBuf, String> {
@@ -375,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn official_ditty_requires_navistau_author_in_manifest() {
+    fn official_ditty_requires_navistau_author_and_official_cove_record_origin() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!is_official_ditty(dir.path()));
 
@@ -389,6 +410,29 @@ mod tests {
         fs::write(
             dir.path().join("ditty.toml"),
             "name = \"ui\"\nauthor = \"NavistAu\"\n",
+        )
+        .unwrap();
+        // Missing record.json must fail closed.
+        assert!(!is_official_ditty(dir.path()));
+
+        // Spoofed/non-official origin kinds, repos, or branches must fail closed.
+        for bad_record in [
+            r#"{"origin":{"kind":"custom_repo","repo":"NavistAu/beachcomber-cove","branch":"main"}}"#,
+            r#"{"origin":{"kind":"official_cove","repo":"evil/beachcomber-cove","branch":"main"}}"#,
+            r#"{"origin":{"kind":"official_cove","repo":"NavistAu/beachcomber-cove","branch":"dev"}}"#,
+            r#"{"origin":{"kind":"local_path","path":"/tmp/ui"}}"#,
+            r#"not-json"#,
+        ] {
+            fs::write(dir.path().join("record.json"), bad_record).unwrap();
+            assert!(
+                !is_official_ditty(dir.path()),
+                "must reject record.json={bad_record}"
+            );
+        }
+
+        fs::write(
+            dir.path().join("record.json"),
+            r#"{"origin":{"kind":"official_cove","repo":"NavistAu/beachcomber-cove","branch":"main"}}"#,
         )
         .unwrap();
         assert!(is_official_ditty(dir.path()));

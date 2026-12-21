@@ -895,6 +895,7 @@ impl Config {
                     &migrate::Migrator::default(),
                     None,
                     None,
+                    None,
                 );
                 compiled::write(config_path, inputs.clone(), &read);
                 read
@@ -920,6 +921,7 @@ impl Config {
             migrator,
             None,
             None,
+            None,
         );
         let mut config = Self::compose(read, Some(config_path.to_path_buf()), None);
         config.gate_ditties(config_path);
@@ -938,6 +940,7 @@ impl Config {
             &migrate::Migrator::default(),
             None,
             Some(&last),
+            Some(&running.ditties),
         );
         let mut config = Self::compose(read, Some(config_path.to_path_buf()), Some(last));
         config.gate_ditties(config_path);
@@ -1488,6 +1491,7 @@ impl Config {
             &migrate::Migrator::default(),
             None,
             None,
+            None,
         )
     }
 
@@ -1501,6 +1505,7 @@ impl Config {
         migrator: &migrate::Migrator,
         only: Option<&str>,
         last: Option<&excise::Layers>,
+        last_ditties: Option<&crate::ditties::DittiesConfig>,
     ) -> ReadLayers {
         enum EntryKind {
             Default,
@@ -1525,10 +1530,14 @@ impl Config {
                 Err(e) => {
                     let label = Self::error_label(&ditties_path);
                     let error = format!("{label}: {e}");
+                    let kept = last_ditties.is_some();
+                    if let Some(prev) = last_ditties {
+                        out.ditties = prev.clone();
+                    }
                     out.excised.push(excise::Excision {
                         error: error.clone(),
                         unit: excise::Unit::File(label),
-                        kept: false,
+                        kept,
                     });
                     out.errors.push(error);
                 }
@@ -2053,6 +2062,7 @@ impl Config {
             &Self::conf_d_dir_for(config_path),
             &migrate::Migrator::in_memory(),
             Some("socket_path"),
+            None,
             None,
         );
         libbeachcomber::socket::resolve(flag, socket_in(&read.layers).as_deref())

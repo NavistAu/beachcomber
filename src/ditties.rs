@@ -21,6 +21,106 @@ pub const DEFAULT_REPO: &str = "NavistAu/beachcomber-cove";
 /// Local repo slug for [`DEFAULT_REPO`].
 pub const DEFAULT_REPO_SLUG: &str = "cove";
 
+/// Filename of the sibling author trust store under `~/.config/beachcomber/`.
+pub const AUTHOR_TRUST_FILE_NAME: &str = "ditty-authors.json";
+
+/// Schema version for `ditty-authors.json`.
+pub const AUTHOR_TRUST_VERSION: u32 = 1;
+
+/// One trusted `(author, repo)` entry in `ditty-authors.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedAuthor {
+    pub author: String,
+    pub repo: String,
+    pub approved_at: u64,
+}
+
+/// On-disk schema for `ditty-authors.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthorTrustData {
+    pub version: u32,
+    #[serde(default)]
+    pub authors: Vec<TrustedAuthor>,
+}
+
+impl Default for AuthorTrustData {
+    fn default() -> Self {
+        Self {
+            version: AUTHOR_TRUST_VERSION,
+            authors: Vec::new(),
+        }
+    }
+}
+
+/// Path to `ditty-authors.json` inside `config_dir`.
+pub fn author_trust_path_for(config_dir: &Path) -> PathBuf {
+    config_dir.join(AUTHOR_TRUST_FILE_NAME)
+}
+
+/// Default path to `ditty-authors.json` beside `config.toml`.
+pub fn author_trust_path() -> PathBuf {
+    let config_path = crate::config::Config::config_path();
+    config_path
+        .parent()
+        .map(author_trust_path_for)
+        .unwrap_or_else(|| PathBuf::from(AUTHOR_TRUST_FILE_NAME))
+}
+
+/// Load `ditty-authors.json` from `path`; a missing file returns an empty store.
+/// Refuses files with a newer format version rather than overwriting them.
+pub fn load_author_trust(path: &Path) -> Result<AuthorTrustData, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AuthorTrustData::default());
+        }
+        Err(e) => return Err(format!("could not read {}: {e}", path.display())),
+    };
+    let data: AuthorTrustData =
+        serde_json::from_slice(&bytes).map_err(|e| format!("invalid {}: {e}", path.display()))?;
+    if data.version > AUTHOR_TRUST_VERSION {
+        return Err(format!(
+            "{}: format version {} is newer than supported version {AUTHOR_TRUST_VERSION}",
+            path.display(),
+            data.version
+        ));
+    }
+    Ok(data)
+}
+
+/// Atomically persist `data` to `ditty-authors.json` with `0600` permissions on Unix.
+pub fn save_author_trust(path: &Path, data: &AuthorTrustData) -> Result<(), String> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+    }
+    let bytes =
+        serde_json::to_vec_pretty(data).map_err(|e| format!("could not serialize data: {e}"))?;
+    let mut tmp_name = path.as_os_str().to_os_string();
+    tmp_name.push(format!(".tmp.{}", std::process::id()));
+    let tmp_path = PathBuf::from(tmp_name);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp_path, path)
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("could not write {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
 fn default_true() -> bool {
     true
 }

@@ -183,9 +183,158 @@ pub fn run_untrust(path: &Path) -> Outcome {
     }
 }
 
-/// Every approval: its file, whether it still holds, when and how it was given.
+pub fn run_trust_author(author: &str, repo: Option<&str>) -> Outcome {
+    let path = crate::ditties::author_trust_path();
+    let author = author.trim();
+    let repo = repo.unwrap_or(crate::ditties::DEFAULT_REPO).trim();
+    if author.is_empty() || author.chars().any(char::is_control) {
+        crate::cli::report::error(
+            "trust",
+            "author must not be empty or contain control characters",
+        );
+        return Outcome::Error;
+    }
+    if repo.is_empty() || repo.chars().any(char::is_control) {
+        crate::cli::report::error(
+            "trust",
+            "repo must not be empty or contain control characters",
+        );
+        return Outcome::Error;
+    }
+    let mut data = match crate::ditties::load_author_trust(&path) {
+        Ok(d) => d,
+        Err(e) => {
+            crate::cli::report::error("trust", e);
+            return Outcome::Error;
+        }
+    };
+    println!("author  {author}");
+    println!("repo    {repo}");
+    println!();
+    println!(
+        "Trusting this author skips interactive re-approval for future config and plugin updates \
+         from '{repo}' (SHA-256 verification still runs; [[bins]] still require --allow-bin and \
+         explicit review)."
+    );
+    println!();
+    if data
+        .authors
+        .iter()
+        .any(|entry| entry.author == author && entry.repo == repo)
+    {
+        println!("{author} ({repo}): trusted");
+        return Outcome::Done;
+    }
+    println!("{author} ({repo}): not trusted");
+    if !trust::is_terminal() {
+        crate::cli::report::error(
+            "trust",
+            "no terminal to ask on: run comb trust in a terminal to approve this",
+        );
+        return Outcome::Error;
+    }
+    match trust::confirm(&format!("Trust author '{author}' in '{repo}'?")) {
+        Ok(true) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            if let Err(e) = trust_author_at(&path, &mut data, author, repo, now) {
+                crate::cli::report::error("trust", e);
+                return Outcome::Error;
+            }
+            println!("Trusted author '{author}' in '{repo}'.");
+            Outcome::Done
+        }
+        Ok(false) => {
+            println!("Not trusted.");
+            Outcome::Done
+        }
+        Err(e) => {
+            crate::cli::report::error("trust", e);
+            Outcome::Error
+        }
+    }
+}
+
+pub fn run_untrust_author(author: &str, repo: Option<&str>) -> Outcome {
+    let path = crate::ditties::author_trust_path();
+    let author = author.trim();
+    let repo = repo.unwrap_or(crate::ditties::DEFAULT_REPO).trim();
+    if author.is_empty() || repo.is_empty() {
+        crate::cli::report::error("untrust", "author and repo must not be empty");
+        return Outcome::Error;
+    }
+    let mut data = match crate::ditties::load_author_trust(&path) {
+        Ok(d) => d,
+        Err(e) => {
+            crate::cli::report::error("untrust", e);
+            return Outcome::Error;
+        }
+    };
+    match untrust_author_at(&path, &mut data, author, repo) {
+        Ok(true) => {
+            println!("{author} ({repo}): no longer trusted.");
+            Outcome::Done
+        }
+        Ok(false) => {
+            println!("{author} ({repo}): was not trusted.");
+            Outcome::Done
+        }
+        Err(e) => {
+            crate::cli::report::error("untrust", e);
+            Outcome::Error
+        }
+    }
+}
+
+fn trust_author_at(
+    path: &Path,
+    data: &mut crate::ditties::AuthorTrustData,
+    author: &str,
+    repo: &str,
+    approved_at: u64,
+) -> Result<(), String> {
+    if let Some(existing) = data
+        .authors
+        .iter_mut()
+        .find(|e| e.author == author && e.repo == repo)
+    {
+        existing.approved_at = approved_at;
+    } else {
+        data.authors.push(crate::ditties::TrustedAuthor {
+            author: author.to_string(),
+            repo: repo.to_string(),
+            approved_at,
+        });
+        data.authors
+            .sort_by(|a, b| a.repo.cmp(&b.repo).then_with(|| a.author.cmp(&b.author)));
+    }
+    crate::ditties::save_author_trust(path, data)
+}
+
+fn untrust_author_at(
+    path: &Path,
+    data: &mut crate::ditties::AuthorTrustData,
+    author: &str,
+    repo: &str,
+) -> Result<bool, String> {
+    let before = data.authors.len();
+    data.authors
+        .retain(|entry| !(entry.author == author && entry.repo == repo));
+    if data.authors.len() == before {
+        return Ok(false);
+    }
+    crate::ditties::save_author_trust(path, data)?;
+    Ok(true)
+}
+
+/// Every approval: its file, whether it still holds, when and how it was given,
+/// followed by trusted ditty authors from `ditty-authors.json`.
 fn run_list(registry: &Registry) -> Outcome {
     let home = std::env::var("HOME").ok();
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let mut any = false;
     for (root, approval) in registry.approvals() {
         any = true;
@@ -207,9 +356,6 @@ fn run_list(registry: &Registry) -> Outcome {
             How::Grant { file, .. } => format!("grant {}", file.display()),
             How::Api { note } => format!("api ({note})"),
         };
-        let now_s = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
         let at = format!(
             "{} ago",
             crate::cli::status_format::format_age(
@@ -223,6 +369,27 @@ fn run_list(registry: &Registry) -> Outcome {
             String::new()
         };
         println!("{now:8} {}{members}  {at}  {how}", shown(root));
+    }
+    let authors_path = crate::ditties::author_trust_path();
+    let authors = match crate::ditties::load_author_trust(&authors_path) {
+        Ok(data) => data,
+        Err(e) => {
+            crate::cli::report::error("trust", e);
+            return Outcome::Error;
+        }
+    };
+    for entry in &authors.authors {
+        any = true;
+        let at = format!(
+            "{} ago",
+            crate::cli::status_format::format_age(
+                u128::from(now_s.saturating_sub(entry.approved_at)) * 1000
+            )
+        );
+        println!(
+            "{:8} {} in {}  {at}  ditty author",
+            "author", entry.author, entry.repo
+        );
     }
     if !any {
         println!("Nothing is trusted.");
@@ -679,5 +846,35 @@ mod tests {
         assert!(is_library(b"\x7fELF...."));
         assert!(is_library(&[0xcf, 0xfa, 0xed, 0xfe, 0]));
         assert!(!is_library(b"[client]\n"));
+    }
+
+    #[test]
+    fn author_trust_round_trips_exact_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::ditties::author_trust_path_for(dir.path());
+        let mut data = crate::ditties::load_author_trust(&path).unwrap();
+        assert!(data.authors.is_empty());
+
+        trust_author_at(&path, &mut data, "alice", crate::ditties::DEFAULT_REPO, 42).unwrap();
+        trust_author_at(&path, &mut data, "bob", "other/repo", 99).unwrap();
+
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json["version"], 1);
+        assert_eq!(
+            json["authors"],
+            serde_json::json!([
+                {"author": "alice", "repo": "NavistAu/beachcomber-cove", "approved_at": 42},
+                {"author": "bob", "repo": "other/repo", "approved_at": 99}
+            ])
+        );
+
+        let mut reloaded = crate::ditties::load_author_trust(&path).unwrap();
+        assert!(
+            untrust_author_at(&path, &mut reloaded, "alice", crate::ditties::DEFAULT_REPO).unwrap()
+        );
+        assert!(!untrust_author_at(&path, &mut reloaded, "alice", "other/repo").unwrap());
+        assert_eq!(reloaded.authors.len(), 1);
+        assert_eq!(reloaded.authors[0].author, "bob");
     }
 }

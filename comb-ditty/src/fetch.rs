@@ -440,6 +440,22 @@ pub fn resolve_index_url(repo_override: Option<&str>) -> Result<String, FetchErr
     }
 }
 
+/// Fetch and SHA-256-hash only the config files declared in `manifest`,
+/// avoiding downloads of compiled plugin or binary assets.
+pub(crate) fn fetch_config_digests(
+    manifest: &DittyManifest,
+    base: &SourceBase,
+    transport: &dyn Transport,
+) -> Result<Vec<(String, String)>, FetchError> {
+    let mut digests = Vec::with_capacity(manifest.configs.len());
+    for rel in &manifest.configs {
+        let file_name = config_basename(rel)?;
+        let bytes = read_relative(base, rel, transport)?;
+        digests.push((file_name, sha256_hex(&bytes)));
+    }
+    Ok(digests)
+}
+
 /// Fetch, parse, and validate `ditty.toml` for `origin`.
 pub fn fetch_manifest(
     base: &SourceBase,
@@ -712,13 +728,24 @@ fn write_staged(path: &Path, bytes: &[u8], executable: bool) -> Result<(), Fetch
     Ok(())
 }
 
+fn url_scheme(s: &str) -> Option<String> {
+    let head = s.split(['/', '?', '#']).next()?;
+    let (scheme, _) = head.split_once(':')?;
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    valid.then(|| scheme.to_ascii_lowercase())
+}
+
 fn ensure_https_url(url: &str) -> Result<(), FetchError> {
-    if url.starts_with("http://") {
+    if url_scheme(url).as_deref() == Some("http") {
         return Err(FetchError::InsecureUrl {
             url: url.to_string(),
         });
     }
-    if !url.starts_with("https://")
+    if !url
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
         || url
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
@@ -730,14 +757,24 @@ fn ensure_https_url(url: &str) -> Result<(), FetchError> {
 
 fn resolve_redirect_url(current: &str, location: &str) -> Result<String, FetchError> {
     let loc = location.trim();
-    if loc.starts_with("http://") {
-        return Err(FetchError::InsecureUrl {
-            url: loc.to_string(),
-        });
-    }
-    if loc.starts_with("https://") {
-        ensure_https_url(loc)?;
-        return Ok(loc.to_string());
+    if let Some(scheme) = url_scheme(loc) {
+        if scheme == "http" {
+            return Err(FetchError::InsecureUrl {
+                url: loc.to_string(),
+            });
+        }
+        if scheme == "https" {
+            if !loc
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+            {
+                return Err(FetchError::InvalidSpec(loc.to_string()));
+            }
+            let normalized = format!("https://{}", &loc[8..]);
+            ensure_https_url(&normalized)?;
+            return Ok(normalized);
+        }
+        return Err(FetchError::InvalidSpec(loc.to_string()));
     }
     if loc.starts_with("//") {
         let candidate = format!("https:{loc}");
@@ -870,6 +907,37 @@ mod tests {
             resolve_redirect_url("https://github.com/a/b", "http://evil.example/c"),
             Err(FetchError::InsecureUrl { .. })
         ));
+        assert!(matches!(
+            resolve_redirect_url("https://github.com/a/b", "HTTP://evil.example/c"),
+            Err(FetchError::InsecureUrl { .. })
+        ));
+        assert!(matches!(
+            resolve_redirect_url("https://github.com/a/b", "http:evil.example/c"),
+            Err(FetchError::InsecureUrl { .. })
+        ));
+        for bad in [
+            "ftp://evil.example/c",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/plain,hi",
+            "HTTPS:no-slashes",
+        ] {
+            assert!(
+                matches!(
+                    resolve_redirect_url("https://github.com/a/b", bad),
+                    Err(FetchError::InvalidSpec(_))
+                ),
+                "expected InvalidSpec for redirect {bad:?}"
+            );
+        }
+        assert_eq!(
+            resolve_redirect_url("https://github.com/a/b", "HTTPS://github.com/x/y").unwrap(),
+            "https://github.com/x/y"
+        );
+        assert_eq!(
+            resolve_redirect_url("https://github.com/a/b", "dir/a:b").unwrap(),
+            "https://github.com/a/dir/a:b"
+        );
         assert_eq!(
             resolve_redirect_url("https://github.com/a/b", "/x/y").unwrap(),
             "https://github.com/x/y"

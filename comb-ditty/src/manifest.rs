@@ -195,6 +195,7 @@ pub fn validate_manifest(manifest: &DittyManifest) -> Result<(), ManifestError> 
         return Err(ManifestError::InvalidVersion(manifest.version.clone()));
     }
     if manifest.author.trim().is_empty()
+        || manifest.author != manifest.author.trim()
         || manifest
             .author
             .chars()
@@ -254,7 +255,7 @@ pub fn validate_manifest_for_origin(
 ) -> Result<(), ManifestError> {
     validate_manifest(manifest)?;
 
-    if manifest.author.eq_ignore_ascii_case(OFFICIAL_AUTHOR) {
+    if manifest.author.trim().eq_ignore_ascii_case(OFFICIAL_AUTHOR) {
         if !origin.is_default_cove() || manifest.author != OFFICIAL_AUTHOR {
             return Err(ManifestError::SpoofedOfficialAuthor {
                 author: manifest.author.clone(),
@@ -484,10 +485,11 @@ fn slugify_repo(repo: &str) -> String {
     while slug.ends_with('-') {
         slug.pop();
     }
-    if slug.is_empty() {
-        "custom".to_string()
-    } else {
-        slug
+    match slug.as_str() {
+        "" => "custom".to_string(),
+        DEFAULT_COVE_SLUG => format!("custom-{DEFAULT_COVE_SLUG}"),
+        "local" => "custom-local".to_string(),
+        _ => slug,
     }
 }
 
@@ -701,6 +703,23 @@ sha256 = "{VALID_SHA}"
             Err(ManifestError::SpoofedOfficialAuthor { .. })
         ));
 
+        // Whitespace-padded NavistAu => rejected by validation and origin check.
+        for padded in [" NavistAu", "NavistAu ", " navistau "] {
+            let mut m = manifest.clone();
+            m.author = padded.into();
+            assert!(!is_official_auto_trusted(
+                &m,
+                &ManifestOrigin::official_cove()
+            ));
+            assert!(
+                matches!(
+                    validate_manifest_for_origin(&m, &ManifestOrigin::official_cove()),
+                    Err(ManifestError::InvalidAuthor(_))
+                ),
+                "expected InvalidAuthor for {padded:?}"
+            );
+        }
+
         // Case-variant spoofing of NavistAu => rejected even in official cove.
         let mut wrong_case = manifest.clone();
         wrong_case.author = "navistau".into();
@@ -806,5 +825,18 @@ sha256 = "{VALID_SHA}"
         let slug = custom.repo_slug();
         assert_eq!(slug, "owner-my-cove");
         assert!(beachcomber::ditties::parse_id(&format!("{slug}/demo")).is_ok());
+
+        for (repo, expected) in [
+            ("cove", "custom-cove"),
+            ("https://cove", "custom-cove"),
+            ("COVE.git", "custom-cove"),
+            ("local", "custom-local"),
+        ] {
+            let origin = ManifestOrigin::CustomRepo {
+                repo: repo.into(),
+                branch: None,
+            };
+            assert_eq!(origin.repo_slug(), expected, "repo={repo}");
+        }
     }
 }

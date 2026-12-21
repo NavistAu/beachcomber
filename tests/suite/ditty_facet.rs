@@ -604,3 +604,136 @@ result.v = "{{ 'from-user' }}"
         );
     }
 }
+
+/// Malformed `ditties.toml` on live reload (`Config::load_after`) preserves
+/// the running ditties (`kept: true`), while cold start records `kept: false`.
+#[test]
+fn malformed_ditties_toml_preserves_running_ditties_on_reload() {
+    let setup = Setup::new();
+    let config_path = setup.write("config.toml", "");
+    setup.write(
+        "ditties.toml",
+        r#"
+[[ditty]]
+id = "cove/keep"
+"#,
+    );
+    let running = Config::load_from(&config_path);
+    assert_eq!(running.ditties().ditties.len(), 1);
+    assert_eq!(running.ditties().ditties[0].id, "cove/keep");
+
+    setup.write("ditties.toml", "[[ditty]\nnot valid toml");
+
+    let reloaded = Config::load_after(&config_path, &running);
+    assert_eq!(reloaded.ditties().ditties.len(), 1);
+    assert_eq!(reloaded.ditties().ditties[0].id, "cove/keep");
+    assert!(
+        reloaded
+            .excised()
+            .iter()
+            .any(|x| x.error.contains("ditties.toml") && x.kept),
+        "live reload must mark malformed ditties.toml kept=true: {:?}",
+        reloaded.excised()
+    );
+
+    let cold = Config::load_from(&config_path);
+    assert!(cold.ditties().ditties.is_empty());
+    assert!(
+        cold.excised()
+            .iter()
+            .any(|x| x.error.contains("ditties.toml") && !x.kept),
+        "cold start must mark malformed ditties.toml kept=false: {:?}",
+        cold.excised()
+    );
+}
+
+/// Whole-provider `:ditty:<name>` reads merge template and Source fields,
+/// `:config:project` evaluates project-defined Sources without leaking user
+/// Sources, and `:config` propagates tier errors instead of falling through.
+#[test]
+fn config_tiers_merge_sources_with_templates_and_propagate_errors() {
+    let setup = Setup::new();
+    setup.write(
+        "defaults/mix.toml",
+        r#"
+[client.providers.errprov.template]
+x = "{{ 'from-default' }}"
+"#,
+    );
+    setup.write(
+        "ditties.toml",
+        r#"
+[[ditty]]
+id = "cove/mix"
+"#,
+    );
+    setup.write(
+        "ditties/cove/mix/mix.toml",
+        r#"
+[daemon.providers.mix.sources.s]
+data = "{{ 42 }}"
+result.value = "{{ data }}"
+
+[client.providers.mix.template]
+label = "{{ 'from-ditty' }}"
+"#,
+    );
+    setup.write(
+        "config.toml",
+        r#"
+[daemon.providers.projonly.sources.usersrc]
+data = "{{ 'from-user' }}"
+result.u = "{{ data }}"
+
+[daemon.providers.errprov.sources.bad]
+root = "{{ _.fail('tier-boom') }}"
+data = "{{ 'never' }}"
+result.x = "{{ data }}"
+"#,
+    );
+
+    let proj = setup.home.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let proj_file = proj.join(".comb.toml");
+    std::fs::write(
+        &proj_file,
+        r#"
+[daemon.providers.projonly.sources.ps]
+data = "{{ 99 }}"
+result.pval = "{{ data }}"
+
+[client.providers.projonly.template]
+label = "{{ 'proj-label' }}"
+"#,
+    )
+    .unwrap();
+    setup.approve(&proj_file);
+
+    let d = setup.daemon();
+
+    // Whole-provider ditty read includes both template and Source fields.
+    assert_eq!(
+        get(&d, "mix:ditty:cove/mix"),
+        Some(json!({"label": "{{ 'from-ditty' }}", "value": 42}))
+    );
+
+    // Project tier evaluates project Sources and merges with project templates,
+    // without leaking the user's global Source `usersrc`.
+    assert_eq!(
+        get_at(&d, "projonly:config:project.pval", &proj),
+        Some(json!(99))
+    );
+    assert_eq!(get_at(&d, "projonly:config.pval", &proj), Some(json!(99)));
+    assert_eq!(
+        get_at(&d, "projonly:config:project", &proj),
+        Some(json!({"label": "{{ 'proj-label' }}", "pval": 99}))
+    );
+    assert_eq!(get_at(&d, "projonly:config:project.u", &proj), None);
+
+    // `:config` propagates error from user tier instead of falling through to default.
+    let err = session(&d).get("errprov:config.x", proj.to_str());
+    assert!(
+        matches!(err, Err(ref e) if e.to_string().contains("tier-boom")),
+        "expected tier-boom error propagation, got: {err:?}"
+    );
+}
