@@ -1,0 +1,30 @@
+[package]
+name = "comb-ditty"
+version.workspace = true
+edition = "2024"
+description = "Extension manager for beachcomber (comb ditty)"
+license = "MIT"
+repository = "https://github.com/NavistAu/beachcomber"
+homepage = "https://beachcomber.sh"
+
+[lib]
+name = "comb_ditty"
+path = "src/lib.rs"
+
+[[bin]]
+name = "comb-ditty"
+path = "src/main.rs"
+
+[dependencies]
+beachcomber = { path = ".." }
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2.0.18"
+toml = "1"
+ureq = "3"
+xdg = "3"
+
+[dev-dependencies]
+tempfile = "3"
