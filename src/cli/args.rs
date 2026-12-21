@@ -5,6 +5,7 @@ use crate::cli::output_format::{
 };
 use crate::cli::style::{ColorChoice, Glyphs};
 use clap::{Parser, Subcommand};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// The `comb status` help legend, rendered with the glyph set the user will
@@ -478,6 +479,9 @@ pub enum Commands {
         )]
         timeout: std::time::Duration,
     },
+    /// Dispatch an unknown subcommand to an external `comb-<name>` executable
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 /// A trailing `[PATH]`: a directory only when it starts with `/`, `~` or

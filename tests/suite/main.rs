@@ -128,6 +128,7 @@ mod e2e;
 mod e2e_providers;
 mod excise;
 mod exec_cache;
+mod external_dispatch;
 mod facets;
 mod get_force;
 mod get_template;

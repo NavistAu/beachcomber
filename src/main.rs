@@ -140,6 +140,10 @@ fn run(cli: Cli) -> Outcome {
     if let Commands::Migrate { files, dry_run } = &cli.command {
         return beachcomber::cli::commands::migrate::run_migrate(files, *dry_run);
     }
+    // External subcommands (`comb <name>`) dispatch without loading config.
+    if let Commands::External(args) = &cli.command {
+        return beachcomber::cli::external::dispatch(&cli, args);
+    }
     // A command that only talks to a running daemon needs the socket from
     // the configuration, and the rest only when it must start or restart one
     // ([`Daemon`]); only `daemon` and `check` load it whole. Loading does not
@@ -451,7 +455,9 @@ fn run(cli: Cli) -> Outcome {
             Outcome::Error
         }
         Commands::Untrust { path } => beachcomber::cli::commands::trust::run_untrust(&path),
-        Commands::Migrate { .. } => unreachable!("run before the config is loaded"),
+        Commands::Migrate { .. } | Commands::External(_) => {
+            unreachable!("run before the config is loaded")
+        }
     }
 }
 
