@@ -887,20 +887,26 @@ fn render_detail_stats_history(
 fn format_stats_summary(stats: Option<&serde_json::Value>, row: &CacheRow) -> String {
     let mut parts = Vec::new();
     if let Some(obj) = stats.and_then(|v| v.as_object()) {
-        if let Some(v) = obj.get("last_ms").and_then(|v| v.as_u64()) {
+        if let Some(v) = obj.get("run_ms").and_then(|v| v.as_u64()) {
             parts.push(format!("last {v}ms"));
+        }
+        if let Some(v) = obj.get("p50_ms").and_then(|v| v.as_u64()) {
+            parts.push(format!("p50 {v}ms"));
         }
         if let Some(v) = obj.get("p95_ms").and_then(|v| v.as_u64()) {
             parts.push(format!("p95 {v}ms"));
         }
-        if let Some(v) = obj.get("min_ms").and_then(|v| v.as_u64()) {
-            parts.push(format!("min {v}ms"));
-        }
-        if let Some(v) = obj.get("avg_ms").and_then(|v| v.as_u64()) {
-            parts.push(format!("avg {v}ms"));
+        if let Some(v) = obj.get("max_ms").and_then(|v| v.as_u64()) {
+            parts.push(format!("max {v}ms"));
         }
         if let Some(v) = obj.get("runs").and_then(|v| v.as_u64()) {
             parts.push(format!("runs {v}"));
+        }
+        if let Some(v) = obj.get("slow").and_then(|v| v.as_u64()) {
+            parts.push(format!("slow {v}"));
+        }
+        if let Some(v) = obj.get("failed").and_then(|v| v.as_u64()) {
+            parts.push(format!("failed {v}"));
         }
         if let Some(v) = obj.get("slow_ms").and_then(|v| v.as_u64()) {
             parts.push(format!("slow>{v}ms"));
@@ -1249,11 +1255,15 @@ mod tests {
                 },
             ],
             stats: Some(json!({
-                "last_ms": 12,
+                "run_ms": 12,
+                "p50_ms": 9,
                 "p95_ms": 18,
-                "min_ms": 4,
-                "avg_ms": 9,
-                "runs": 142
+                "max_ms": 25,
+                "runs": 142,
+                "slow": 2,
+                "failed": 1,
+                "window": 32,
+                "slow_ms": 1000
             })),
             history: vec![
                 HistoryEntry {
@@ -1301,8 +1311,14 @@ mod tests {
         app.detail_tab = DetailTab::Stats;
         let stats_screen = render_to_string(&mut app, 120, 32);
         assert!(stats_screen.contains("[3] Stats/History"), "{stats_screen}");
-        assert!(stats_screen.contains("12ms"), "{stats_screen}");
-        assert!(stats_screen.contains("p95"), "{stats_screen}");
+        assert!(stats_screen.contains("last 12ms"), "{stats_screen}");
+        assert!(stats_screen.contains("p50 9ms"), "{stats_screen}");
+        assert!(stats_screen.contains("p95 18ms"), "{stats_screen}");
+        assert!(stats_screen.contains("max 25ms"), "{stats_screen}");
+        assert!(stats_screen.contains("runs 142"), "{stats_screen}");
+        assert!(stats_screen.contains("slow 2"), "{stats_screen}");
+        assert!(stats_screen.contains("failed 1"), "{stats_screen}");
+        assert!(stats_screen.contains("slow>1000ms"), "{stats_screen}");
         assert!(
             stats_screen.contains("slow git status"),
             "missing warning:\n{stats_screen}"
