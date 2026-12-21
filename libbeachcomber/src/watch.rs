@@ -288,6 +288,7 @@ impl OwnedInputs {
             wait: self.wait,
             allow_exec: self.allow_exec,
             now: crate::engine::clock_now(),
+            passive: false,
         }
     }
 
@@ -302,6 +303,7 @@ impl OwnedInputs {
             wait: Wait::Budget,
             allow_exec: self.allow_exec,
             now: crate::engine::clock_now(),
+            passive: false,
         }
     }
 
@@ -776,6 +778,7 @@ mod tests {
             wait,
             allow_exec: false,
             now: crate::engine::clock_now(),
+            passive: false,
         })
     }
 

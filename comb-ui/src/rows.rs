@@ -1,0 +1,1011 @@
+//! `CacheRow` flattening, filtering, sorting, shadowing, and cell formatting.
+//!
+//! Mirrors `comb status`'s mental model (default filters, `key=val`/`key!=val`
+//! predicates, sorting, and lifecycle/duration formatting) without depending on
+//! the root `beachcomber` daemon crate.
+
+use libbeachcomber::path::Home;
+use libbeachcomber::protocol::{CacheRow, RowKind};
+use libbeachcomber::{render, term};
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::str::FromStr;
+use std::time::Duration;
+
+/// One record in the layer stack returned by `Session::layers`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerRecord {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet: Option<String>,
+    pub path: Option<String>,
+    pub value: serde_json::Value,
+    pub age_ms: u128,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
+}
+
+/// Sort column for the main table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum SortCol {
+    #[default]
+    Default,
+    Provider,
+    Path,
+    Field,
+    Value,
+    Age,
+    Lifecycle,
+    #[value(name = "poll_interval")]
+    PollInterval,
+    Run,
+}
+
+impl SortCol {
+    pub const ALL: [SortCol; 9] = [
+        SortCol::Default,
+        SortCol::Provider,
+        SortCol::Path,
+        SortCol::Field,
+        SortCol::Value,
+        SortCol::Age,
+        SortCol::Lifecycle,
+        SortCol::PollInterval,
+        SortCol::Run,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SortCol::Default => "default",
+            SortCol::Provider => "provider",
+            SortCol::Path => "path",
+            SortCol::Field => "field",
+            SortCol::Value => "value",
+            SortCol::Age => "age",
+            SortCol::Lifecycle => "lifecycle",
+            SortCol::PollInterval => "poll_interval",
+            SortCol::Run => "run",
+        }
+    }
+
+    pub fn next(self) -> SortCol {
+        let idx = Self::ALL.iter().position(|&c| c == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+}
+
+impl FromStr for SortCol {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|c| c.name() == s)
+            .ok_or_else(|| format!("invalid sort column: {s}"))
+    }
+}
+
+/// A row's provider without its facet: `aws` for `aws:template`.
+pub fn row_base(provider: &str) -> &str {
+    provider.split_once(':').map_or(provider, |(base, _)| base)
+}
+
+/// A row's facet: `template` for `aws:template`, `None` for `aws`.
+pub fn row_facet(provider: &str) -> Option<&str> {
+    provider.split_once(':').map(|(_, facet)| facet)
+}
+
+/// Displayed value for a row, or `failure.last_error` for a failing Source
+/// with nothing stored. `None` is absent.
+pub fn shown_value(row: &CacheRow) -> Option<String> {
+    if row.value.is_null() {
+        return row.failure.as_ref().and_then(|f| f.last_error.clone());
+    }
+    Some(render::csv_cell(Some(&row.value)))
+}
+
+/// Displayed path: `~` for the global entry (`None`), home-compacted otherwise.
+pub fn shown_path(path: Option<&str>, home: &Home) -> String {
+    path.map_or_else(|| "~".to_string(), |p| home.compact(p))
+}
+
+/// Expand object-valued rows into one child row per key, recursively, up to
+/// `depth` field-name segments (`1` = unexpanded, `0` = unlimited).
+/// Arrays and empty objects are left intact.
+pub fn flatten_rows(rows: Vec<CacheRow>, depth: usize) -> Vec<CacheRow> {
+    if depth == 1 {
+        return rows;
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        push_flattened(&mut out, row, depth, 1);
+    }
+    out
+}
+
+fn push_flattened(out: &mut Vec<CacheRow>, row: CacheRow, depth: usize, level: usize) {
+    let expandable = matches!(&row.value, serde_json::Value::Object(m) if !m.is_empty());
+    if !expandable || (depth != 0 && level >= depth) {
+        out.push(row);
+        return;
+    }
+    let serde_json::Value::Object(map) = &row.value else {
+        unreachable!("guarded by `expandable` above")
+    };
+    for (key, child_value) in map {
+        let child = CacheRow {
+            field: libbeachcomber::key::push(&row.field, key),
+            value: child_value.clone(),
+            ..row.clone()
+        };
+        push_flattened(out, child, depth, level + 1);
+    }
+}
+
+/// Default filter predicates applied when `all` is false and the user has not
+/// explicitly named that key.
+const DEFAULT_FILTERS: [&str; 3] = ["facet=-", "value!=-", "shadowed=false"];
+
+enum Matcher {
+    Predicate {
+        key: &'static str,
+        predicate: Predicate,
+        negate: bool,
+    },
+    Substring {
+        needle_lower: String,
+        negate: bool,
+    },
+}
+
+enum Predicate {
+    Provider(String),
+    Facet(Option<String>),
+    Path(String),
+    Field(String),
+    Source(String),
+    Value(Option<String>),
+    Shadowed(bool),
+    LifecycleDecay(u8),
+    LifecycleOnce,
+    LifecycleStatic,
+    LifecycleRendered,
+    LifecycleTransient,
+}
+
+fn split_filter(s: &str) -> Option<(&str, bool, &str)> {
+    let eq = s.find('=')?;
+    let (key, negate) = match s[..eq].strip_suffix('!') {
+        Some(key) => (key, true),
+        None => (&s[..eq], false),
+    };
+    Some((key, negate, &s[eq + 1..]))
+}
+
+fn parse_predicate(s: &str) -> Option<(&'static str, Predicate, bool)> {
+    let (k, negate, v) = split_filter(s)?;
+    let dash = |v: &str| (v != "-").then(|| v.to_string());
+    let (key, predicate) = match k {
+        "provider" => ("provider", Predicate::Provider(v.to_string())),
+        "facet" => ("facet", Predicate::Facet(dash(v))),
+        "path" if v == "-" => return None,
+        "path" => ("path", Predicate::Path(v.to_string())),
+        "field" => ("field", Predicate::Field(v.to_string())),
+        "source" => ("source", Predicate::Source(v.to_string())),
+        "value" => ("value", Predicate::Value(dash(v))),
+        "shadowed" => match v {
+            "true" => ("shadowed", Predicate::Shadowed(true)),
+            "false" => ("shadowed", Predicate::Shadowed(false)),
+            _ => return None,
+        },
+        "lifecycle" => match v {
+            "active" => ("lifecycle", Predicate::LifecycleDecay(0)),
+            "once" => ("lifecycle", Predicate::LifecycleOnce),
+            "static" => ("lifecycle", Predicate::LifecycleStatic),
+            "rendered" => ("lifecycle", Predicate::LifecycleRendered),
+            "transient" => ("lifecycle", Predicate::LifecycleTransient),
+            other => {
+                let n = other.strip_prefix("decay")?.parse::<u8>().ok()?;
+                if n >= 1 {
+                    ("lifecycle", Predicate::LifecycleDecay(n))
+                } else {
+                    return None;
+                }
+            }
+        },
+        _ => return None,
+    };
+    Some((key, predicate, negate))
+}
+
+fn parse_matcher(token: &str, flip_negate: bool) -> Matcher {
+    if let Some((key, predicate, negate)) = parse_predicate(token) {
+        Matcher::Predicate {
+            key,
+            predicate,
+            negate: negate ^ flip_negate,
+        }
+    } else {
+        Matcher::Substring {
+            needle_lower: token.to_lowercase(),
+            negate: flip_negate,
+        }
+    }
+}
+
+impl Matcher {
+    fn key(&self) -> Option<&'static str> {
+        match self {
+            Matcher::Predicate { key, .. } => Some(key),
+            Matcher::Substring { .. } => None,
+        }
+    }
+
+    fn matches(&self, row: &CacheRow, home: &Home) -> bool {
+        match self {
+            Matcher::Predicate {
+                predicate, negate, ..
+            } => predicate.matches(row, home) != *negate,
+            Matcher::Substring {
+                needle_lower,
+                negate,
+            } => {
+                let matched = substring_matches(row, needle_lower, home);
+                matched != *negate
+            }
+        }
+    }
+}
+
+fn substring_matches(row: &CacheRow, needle_lower: &str, home: &Home) -> bool {
+    if row.provider.to_lowercase().contains(needle_lower)
+        || row.field.to_lowercase().contains(needle_lower)
+        || row.source.to_lowercase().contains(needle_lower)
+    {
+        return true;
+    }
+    if let Some(val) = shown_value(row)
+        && val.to_lowercase().contains(needle_lower)
+    {
+        return true;
+    }
+    if shown_path(row.path.as_deref(), home)
+        .to_lowercase()
+        .contains(needle_lower)
+    {
+        return true;
+    }
+    if let Some(raw_path) = row.path.as_deref()
+        && raw_path.to_lowercase().contains(needle_lower)
+    {
+        return true;
+    }
+    false
+}
+
+impl Predicate {
+    fn matches(&self, r: &CacheRow, home: &Home) -> bool {
+        match self {
+            Predicate::Provider(pat) => simple_glob_match(pat, row_base(&r.provider)),
+            Predicate::Facet(None) => row_facet(&r.provider).is_none(),
+            Predicate::Facet(Some(pat)) => {
+                row_facet(&r.provider).is_some_and(|f| simple_glob_match(pat, f))
+            }
+            Predicate::Path(pat) => {
+                simple_glob_match(pat, &shown_path(r.path.as_deref(), home))
+                    || r.path.as_deref().is_some_and(|p| simple_glob_match(pat, p))
+            }
+            Predicate::Field(pat) => simple_glob_match(pat, &r.field),
+            Predicate::Source(pat) => simple_glob_match(pat, &r.source),
+            Predicate::Value(None) => shown_value(r).is_none(),
+            Predicate::Value(Some(pat)) => {
+                shown_value(r).is_some_and(|v| simple_glob_match(pat, &v))
+            }
+            Predicate::Shadowed(b) => r.shadowed == *b,
+            Predicate::LifecycleDecay(target) => matches!(
+                &r.kind,
+                Some(RowKind::Lifecycle { decay, .. }) if decay == target
+            ),
+            Predicate::LifecycleOnce => matches!(&r.kind, Some(RowKind::Once)),
+            Predicate::LifecycleStatic => matches!(&r.kind, Some(RowKind::Static)),
+            Predicate::LifecycleRendered => matches!(&r.kind, Some(RowKind::Rendered)),
+            Predicate::LifecycleTransient => matches!(&r.kind, Some(RowKind::Transient)),
+        }
+    }
+}
+
+/// Anchored glob matcher supporting `*` wildcards in O(P*T) worst-case time.
+fn simple_glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star_p, mut star_t) = (None, 0);
+
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Filter `rows` using the live filter bar expression (`expr`), CLI `include` /
+/// `exclude` predicates, `all` toggle, and optional `scope_chain`.
+///
+/// Returns indices into `rows` that pass all active filters, preserving order.
+pub fn filter_rows(
+    rows: &[CacheRow],
+    expr: &str,
+    include: &[String],
+    exclude: &[String],
+    all: bool,
+    scope_chain: Option<&[Option<String>]>,
+) -> Vec<usize> {
+    let mut matchers = Vec::new();
+
+    for inc in include {
+        let trimmed = inc.trim();
+        if !trimmed.is_empty() {
+            matchers.push(parse_matcher(trimmed, false));
+        }
+    }
+    for exc in exclude {
+        let trimmed = exc.trim();
+        if !trimmed.is_empty() {
+            matchers.push(parse_matcher(trimmed, true));
+        }
+    }
+    for token in expr.split_whitespace() {
+        matchers.push(parse_matcher(token, false));
+    }
+
+    if !all {
+        for default in DEFAULT_FILTERS {
+            if let Some((key, predicate, negate)) = parse_predicate(default) {
+                let named = matchers.iter().any(|m| m.key() == Some(key));
+                if !named {
+                    matchers.push(Matcher::Predicate {
+                        key,
+                        predicate,
+                        negate,
+                    });
+                }
+            }
+        }
+    }
+
+    let home = Home::from_env();
+
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            if let Some(chain) = scope_chain
+                && !chain.iter().any(|p| p == &row.path)
+            {
+                return false;
+            }
+            matchers.iter().all(|m| m.matches(row, &home))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn lifecycle_rank(r: &CacheRow) -> (u8, u8) {
+    match &r.kind {
+        Some(RowKind::Lifecycle { decay, depth, .. }) => (0u8, depth.saturating_sub(*decay)),
+        Some(RowKind::Once) => (1, 0),
+        Some(RowKind::Static) => (2, 0),
+        Some(RowKind::Rendered) => (3, 0),
+        Some(RowKind::Transient) => (4, 0),
+        None => (5, 0),
+    }
+}
+
+fn cmp_opt_num<T: Ord>(a: Option<T>, b: Option<T>, desc: bool) -> Ordering {
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            if desc {
+                y.cmp(&x)
+            } else {
+                x.cmp(&y)
+            }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+/// Sort `rows` in-place (stable) by `col`.
+///
+/// For nullable numeric columns (`age`, `poll_interval`, `run`), `None` always
+/// sorts last regardless of `desc`.
+pub fn sort_rows(rows: &mut [CacheRow], col: SortCol, desc: bool) {
+    let maybe_rev = |ord: Ordering| if desc { ord.reverse() } else { ord };
+    rows.sort_by(|a, b| match col {
+        SortCol::Default => maybe_rev(
+            row_base(&a.provider)
+                .cmp(row_base(&b.provider))
+                .then_with(|| row_facet(&a.provider).cmp(&row_facet(&b.provider)))
+                .then_with(|| a.field.cmp(&b.field))
+                .then_with(|| a.path.cmp(&b.path)),
+        ),
+        SortCol::Provider => maybe_rev(a.provider.cmp(&b.provider)),
+        SortCol::Path => maybe_rev(a.path.cmp(&b.path)),
+        SortCol::Field => maybe_rev(a.field.cmp(&b.field)),
+        SortCol::Value => maybe_rev(a.value.to_string().cmp(&b.value.to_string())),
+        SortCol::Age => cmp_opt_num(a.age_ms, b.age_ms, desc),
+        SortCol::Lifecycle => maybe_rev(lifecycle_rank(a).cmp(&lifecycle_rank(b))),
+        SortCol::PollInterval => cmp_opt_num(a.poll_interval_secs, b.poll_interval_secs, desc),
+        SortCol::Run => cmp_opt_num(a.run_ms, b.run_ms, desc),
+    });
+}
+
+/// Strip ANSI escape sequences and control characters/newlines, then truncate
+/// safely to at most `max_cols` terminal display columns.
+pub fn sanitize_cell(s: &str, max_cols: usize, ascii: bool) -> String {
+    if max_cols == 0 {
+        return String::new();
+    }
+    let stripped = term::strip_escapes(s);
+    let mut cleaned = String::with_capacity(stripped.len());
+    let mut chars = stripped.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                cleaned.push(' ');
+            }
+            '\n' | '\t' => cleaned.push(' '),
+            c if c.is_control() => {}
+            c => cleaned.push(c),
+        }
+    }
+    let ellipsis = if ascii { "..." } else { "\u{2026}" };
+    term::cut(&cleaned, max_cols, ellipsis)
+}
+
+const TTL_P_MAX: u64 = 999_999;
+const TTL_TOTAL_MAX_SECS: u64 = 8_639_999;
+const TTL_SECONDS_MAX: u64 = 999_999;
+
+/// Format an age in milliseconds as a human-readable duration (`0s`, `14s`,
+/// `3m`, `2h14m`).
+pub fn format_age(ms: u128) -> String {
+    let secs = u64::try_from(ms / 1000).unwrap_or(u64::MAX);
+    render::duration(Duration::from_secs(secs))
+}
+
+/// Format an AGE cell with optional poll-elapsed suffix (`4s×2` / `4sx2`),
+/// or `-` when `age_ms` is `None`.
+pub fn format_age_with_polls(
+    age_ms: Option<u128>,
+    polls_elapsed: Option<u32>,
+    ascii: bool,
+) -> String {
+    let Some(ms) = age_ms else {
+        return "-".to_string();
+    };
+    let base = format_age(ms);
+    let times = if ascii { "x" } else { "\u{00d7}" };
+    match polls_elapsed {
+        Some(n) => format!("{base}{times}{n}"),
+        None => base,
+    }
+}
+
+/// Format a row's TTL / lifecycle cell using `comb status` glyphs.
+pub fn format_ttl(row: &CacheRow, ascii: bool) -> String {
+    let (star, warn, times, dot) = if ascii {
+        ("*", "!", "x", "-")
+    } else {
+        ("\u{2605}", "\u{26a0}", "\u{00d7}", "\u{2219}")
+    };
+
+    match &row.kind {
+        None
+        | Some(RowKind::Once)
+        | Some(RowKind::Static)
+        | Some(RowKind::Transient)
+        | Some(RowKind::Rendered) => "---".to_string(),
+        Some(RowKind::Lifecycle {
+            decay,
+            depth,
+            watches_files,
+        }) => {
+            let ind = if *watches_files {
+                format!(" {dot}")
+            } else {
+                String::new()
+            };
+            if let Some(f) = &row.failure {
+                let attempt = f.consecutive_failures.min(99);
+                return if f.stopped {
+                    format!("{warn} stop{ind}")
+                } else {
+                    format!("{warn} #{attempt:02}{ind}")
+                };
+            }
+            let left = depth.saturating_sub(*decay);
+            let lead = if *decay == 0 {
+                star.to_string()
+            } else {
+                left.to_string()
+            };
+            match (row.poll_interval_secs, row.poll_count) {
+                (Some(p), Some(k)) => {
+                    let total_secs = p.saturating_mul(k as u64).min(TTL_TOTAL_MAX_SECS);
+                    let total = render::duration(Duration::from_secs(total_secs));
+                    format!(
+                        "{lead} {}s{times}{:02} ({total}){ind}",
+                        p.min(TTL_P_MAX),
+                        k.min(99)
+                    )
+                }
+                _ => format!("{lead}{ind}"),
+            }
+        }
+    }
+}
+
+/// Format a row's POLL countdown cell (`-` for non-polling or stopped rows).
+pub fn format_poll(row: &CacheRow, now_unix_ms: u64) -> String {
+    if !matches!(row.kind, Some(RowKind::Lifecycle { .. })) {
+        return "-".to_string();
+    }
+    if let Some(f) = &row.failure {
+        if f.stopped {
+            return "-".to_string();
+        }
+        let retry = match f.suppressed_until_unix_ms {
+            Some(until) => until.saturating_sub(now_unix_ms) / 1000,
+            None => row.next_poll_in_secs.unwrap_or(0),
+        }
+        .min(TTL_SECONDS_MAX);
+        return render::duration(Duration::from_secs(retry));
+    }
+    match row.next_poll_in_secs {
+        Some(n) => render::duration(Duration::from_secs(n.min(TTL_SECONDS_MAX))),
+        None => "-".to_string(),
+    }
+}
+
+/// Format a row's RUN timing cell (`12ms`, `-`).
+pub fn format_run(row: &CacheRow) -> String {
+    match row.run_ms {
+        Some(ms) => format!("{ms}ms"),
+        None => "-".to_string(),
+    }
+}
+
+/// Build the ancestor directory chain `[Some(dir), ..., Some("/"), None]` for a
+/// canonical directory path, matching `comb status` / `comb inspect`.
+pub fn address_chain(canonical_dir: &str) -> Vec<Option<String>> {
+    let mut chain = Vec::new();
+    let mut cur = std::path::Path::new(canonical_dir);
+    loop {
+        chain.push(Some(cur.to_string_lossy().into_owned()));
+        match cur.parent() {
+            Some(parent) if parent != cur => cur = parent,
+            _ => break,
+        }
+    }
+    chain.push(None);
+    chain
+}
+
+/// Extract a leaf's [`LayerRecord`] stack from a `layers()` JSON tree.
+pub fn extract_layer_stack(
+    tree: Option<&serde_json::Value>,
+    field: &str,
+) -> Option<Vec<LayerRecord>> {
+    let mut node = tree;
+    for segment in libbeachcomber::key::segments(field) {
+        node = node.and_then(|n| n.get(segment.as_ref()));
+    }
+    match node {
+        Some(list @ serde_json::Value::Array(_)) => {
+            Some(serde_json::from_value(list.clone()).unwrap_or_default())
+        }
+        _ => None,
+    }
+}
+
+/// Mark `row.shadowed` on rows in `chain` whose layer stack is answered by
+/// another layer (matching `comb status`).
+pub fn mark_shadowed(
+    rows: &mut [CacheRow],
+    stacks: &[Option<Vec<LayerRecord>>],
+    chain: &[Option<String>],
+) {
+    for (row, stack) in rows.iter_mut().zip(stacks) {
+        let Some(stack) = stack else { continue };
+        if matches!(row.kind, Some(RowKind::Rendered)) || !chain.contains(&row.path) {
+            continue;
+        }
+        row.shadowed = !stack.iter().any(|l| {
+            l.answered && l.facet.is_none() && l.path == row.path && l.label == row.source
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libbeachcomber::protocol::FailureSnapshot;
+    use serde_json::json;
+    use unicode_width::UnicodeWidthStr;
+
+    fn make_row(
+        provider: &str,
+        path: Option<&str>,
+        field: &str,
+        value: serde_json::Value,
+    ) -> CacheRow {
+        CacheRow {
+            provider: provider.to_string(),
+            path: path.map(str::to_string),
+            source: "source(main)".to_string(),
+            field: field.to_string(),
+            value,
+            age_ms: Some(5_000),
+            kind: Some(RowKind::Lifecycle {
+                decay: 0,
+                depth: 4,
+                watches_files: false,
+            }),
+            poll_interval_secs: Some(60),
+            poll_count: Some(12),
+            polls_elapsed: Some(1),
+            next_poll_in_secs: Some(55),
+            ..CacheRow::default()
+        }
+    }
+
+    #[test]
+    fn default_filter_hides_facets_shadowed_and_nulls_while_all_shows_all() {
+        let normal = make_row("git", Some("/repo"), "branch", json!("main"));
+        let facet = make_row(
+            "git:template",
+            Some("/repo"),
+            "status",
+            json!("{{ branch }}"),
+        );
+        let mut shadowed = make_row("git", Some("/"), "branch", json!("old"));
+        shadowed.shadowed = true;
+        let null_row = make_row("git", Some("/repo"), "tag", json!(null));
+        let mut failed_null = make_row("git", Some("/repo"), "err", json!(null));
+        failed_null.failure = Some(FailureSnapshot {
+            consecutive_failures: 2,
+            suppressed_until_unix_ms: None,
+            stopped: false,
+            last_error: Some("boom".into()),
+        });
+
+        let rows = vec![normal, facet, shadowed, null_row, failed_null];
+
+        // Default (all = false) keeps normal + failed_null (error counts as shown value),
+        // hides facet, shadowed, and plain null.
+        let default_idx = filter_rows(&rows, "", &[], &[], false, None);
+        assert_eq!(default_idx, vec![0, 4]);
+
+        // all = true shows every row.
+        let all_idx = filter_rows(&rows, "", &[], &[], true, None);
+        assert_eq!(all_idx, vec![0, 1, 2, 3, 4]);
+
+        // Explicitly naming facet=* overrides the default facet=- filter.
+        let facet_idx = filter_rows(&rows, "facet=*", &[], &[], false, None);
+        assert_eq!(facet_idx, vec![1]);
+
+        // Explicitly naming shadowed=true overrides the default shadowed=false filter.
+        let shadowed_idx = filter_rows(&rows, "shadowed=true", &[], &[], false, None);
+        assert_eq!(shadowed_idx, vec![2]);
+    }
+
+    #[test]
+    fn filter_supports_predicates_include_exclude_substrings_and_scope_chain() {
+        let mut r_git = make_row("git", Some("/ws/app"), "branch", json!("feature/ui"));
+        r_git.source = "source(head)".into();
+        r_git.kind = Some(RowKind::Lifecycle {
+            decay: 0,
+            depth: 4,
+            watches_files: true,
+        });
+
+        let mut r_host = make_row("hostname", None, "short", json!("macbook"));
+        r_host.source = "source(sys)".into();
+        r_host.kind = Some(RowKind::Static);
+
+        let mut r_aws = make_row("aws", Some("/ws/other"), "profile", json!("prod"));
+        r_aws.source = "put".into();
+        r_aws.kind = Some(RowKind::Lifecycle {
+            decay: 2,
+            depth: 4,
+            watches_files: false,
+        });
+
+        let rows = vec![r_git, r_host, r_aws];
+
+        // Structured predicates in live filter bar
+        assert_eq!(
+            filter_rows(&rows, "provider=git", &[], &[], false, None),
+            vec![0]
+        );
+        assert_eq!(
+            filter_rows(&rows, "lifecycle!=static", &[], &[], false, None),
+            vec![0, 2]
+        );
+        assert_eq!(
+            filter_rows(&rows, "lifecycle=decay2", &[], &[], false, None),
+            vec![2]
+        );
+        assert_eq!(
+            filter_rows(&rows, "source=put", &[], &[], false, None),
+            vec![2]
+        );
+
+        // Plain substring matching across provider/field/source/value/path (case-insensitive)
+        assert_eq!(
+            filter_rows(&rows, "FEATURE", &[], &[], false, None),
+            vec![0]
+        );
+        assert_eq!(filter_rows(&rows, "short", &[], &[], false, None), vec![1]);
+        assert_eq!(filter_rows(&rows, "head", &[], &[], false, None), vec![0]);
+        assert_eq!(
+            filter_rows(&rows, "/ws/other", &[], &[], false, None),
+            vec![2]
+        );
+
+        // Combined predicate + substring (AND semantics)
+        assert_eq!(
+            filter_rows(&rows, "lifecycle!=static prod", &[], &[], false, None),
+            vec![2]
+        );
+
+        // CLI include & exclude
+        assert_eq!(
+            filter_rows(
+                &rows,
+                "",
+                &["lifecycle!=static".into()],
+                &["provider=aws".into()],
+                false,
+                None
+            ),
+            vec![0]
+        );
+
+        // Scope chain restricts to matching paths (including global None)
+        let chain = vec![Some("/ws/app".to_string()), Some("/ws".to_string()), None];
+        assert_eq!(
+            filter_rows(&rows, "", &[], &[], false, Some(&chain)),
+            vec![0, 1]
+        );
+    }
+
+    #[test]
+    fn sort_rows_all_columns_ascending_and_descending() {
+        let mut r1 = make_row("git", Some("/b"), "dirty", json!("true"));
+        r1.age_ms = Some(30_000);
+        r1.kind = Some(RowKind::Lifecycle {
+            decay: 3,
+            depth: 4,
+            watches_files: false,
+        }); // 1 step left
+        r1.poll_interval_secs = Some(120);
+        r1.run_ms = Some(45);
+
+        let mut r2 = make_row("aws", None, "account", json!("123"));
+        r2.age_ms = Some(5_000);
+        r2.kind = Some(RowKind::Static);
+        r2.poll_interval_secs = None;
+        r2.run_ms = Some(5);
+
+        let mut r3 = make_row("kube", Some("/a"), "context", json!("prod"));
+        r3.age_ms = Some(10_000);
+        r3.kind = Some(RowKind::Lifecycle {
+            decay: 0,
+            depth: 4,
+            watches_files: true,
+        }); // 4 steps left
+        r3.poll_interval_secs = Some(15);
+        r3.run_ms = None;
+
+        let base = vec![r1, r2, r3];
+        let names = |col: SortCol, desc: bool| -> Vec<String> {
+            let mut v = base.clone();
+            sort_rows(&mut v, col, desc);
+            v.into_iter().map(|r| r.provider).collect()
+        };
+
+        assert_eq!(names(SortCol::Provider, false), vec!["aws", "git", "kube"]);
+        assert_eq!(names(SortCol::Provider, true), vec!["kube", "git", "aws"]);
+
+        assert_eq!(names(SortCol::Path, false), vec!["aws", "kube", "git"]);
+        assert_eq!(names(SortCol::Path, true), vec!["git", "kube", "aws"]);
+
+        assert_eq!(names(SortCol::Field, false), vec!["aws", "kube", "git"]);
+        assert_eq!(names(SortCol::Field, true), vec!["git", "kube", "aws"]);
+
+        assert_eq!(names(SortCol::Value, false), vec!["aws", "kube", "git"]);
+        assert_eq!(names(SortCol::Value, true), vec!["git", "kube", "aws"]);
+
+        assert_eq!(names(SortCol::Age, false), vec!["aws", "kube", "git"]);
+        assert_eq!(names(SortCol::Age, true), vec!["git", "kube", "aws"]);
+
+        // Lifecycle: closest to eviction first (git: 1 left), then active (kube: 4 left), then Static (aws)
+        assert_eq!(names(SortCol::Lifecycle, false), vec!["git", "kube", "aws"]);
+        assert_eq!(names(SortCol::Lifecycle, true), vec!["aws", "kube", "git"]);
+
+        // PollInterval: None always last; ascending = 15, 120, None; descending = 120, 15, None
+        assert_eq!(
+            names(SortCol::PollInterval, false),
+            vec!["kube", "git", "aws"]
+        );
+        assert_eq!(
+            names(SortCol::PollInterval, true),
+            vec!["git", "kube", "aws"]
+        );
+
+        // Run: None always last; ascending = 5, 45, None; descending = 45, 5, None
+        assert_eq!(names(SortCol::Run, false), vec!["aws", "git", "kube"]);
+        assert_eq!(names(SortCol::Run, true), vec!["git", "aws", "kube"]);
+    }
+
+    #[test]
+    fn sanitize_cell_strips_ansi_newlines_and_truncates_wide_unicode() {
+        // ANSI SGR and OSC 8 hyperlinks stripped
+        let styled = "\x1b[31mhello\x1b[0m \x1b]8;;https://example.com\x1b\\world\x1b]8;;\x1b\\";
+        assert_eq!(sanitize_cell(styled, 20, false), "hello world");
+
+        // Newlines, CR, tabs flattened to spaces and control chars removed
+        let multiline = "line1\r\nline2\nline3\t\x07end";
+        let clean = sanitize_cell(multiline, 40, false);
+        assert!(!clean.contains('\n'));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\x07'));
+        assert_eq!(clean, "line1 line2 line3 end");
+
+        // Wide Unicode (CJK = 2 cols each) truncates safely within max_cols
+        let cjk = "日本語テスト"; // 12 columns
+        let trunc_uni = sanitize_cell(cjk, 5, false);
+        assert!(
+            trunc_uni.width() <= 5,
+            "width was {}: {:?}",
+            trunc_uni.width(),
+            trunc_uni
+        );
+        assert_eq!(trunc_uni, "日本…");
+
+        // Straddling wide char dropped whole (budget 4 -> 3 for text + 1 for '…' -> only 1 CJK char = 2 cols + '…' = 3)
+        let trunc_even = sanitize_cell(cjk, 4, false);
+        assert!(trunc_even.width() <= 4);
+        assert_eq!(trunc_even, "日…");
+
+        // ASCII ellipsis mode
+        let trunc_ascii = sanitize_cell("abcdefghij", 6, true);
+        assert_eq!(trunc_ascii, "abc...");
+        assert!(trunc_ascii.width() <= 6);
+
+        // Zero max_cols never panics
+        assert_eq!(sanitize_cell("hello", 0, false), "");
+    }
+
+    #[test]
+    fn flatten_rows_expands_objects_to_depth_and_leaves_arrays_intact() {
+        let row = make_row(
+            "git",
+            Some("/repo"),
+            "meta",
+            json!({
+                "nested": {"a": 1, "b": 2},
+                "tags": ["x", "y"],
+                "empty": {}
+            }),
+        );
+
+        // depth 1: untouched
+        let d1 = flatten_rows(vec![row.clone()], 1);
+        assert_eq!(d1.len(), 1);
+        assert_eq!(d1[0].field, "meta");
+
+        // depth 2: one level down
+        let d2 = flatten_rows(vec![row.clone()], 2);
+        let d2_fields: Vec<&str> = d2.iter().map(|r| r.field.as_str()).collect();
+        assert_eq!(d2_fields, vec!["meta.empty", "meta.nested", "meta.tags"]);
+
+        // depth 0: unlimited
+        let d0 = flatten_rows(vec![row], 0);
+        let d0_fields: Vec<&str> = d0.iter().map(|r| r.field.as_str()).collect();
+        assert_eq!(
+            d0_fields,
+            vec!["meta.empty", "meta.nested.a", "meta.nested.b", "meta.tags"]
+        );
+    }
+
+    #[test]
+    fn format_age_and_format_ttl_match_status_conventions() {
+        assert_eq!(format_age(0), "0s");
+        assert_eq!(format_age(14_500), "14s");
+        assert_eq!(format_age(78_000), "1m18s");
+        assert_eq!(format_age(8_040_000), "2h14m");
+
+        let active = make_row("git", Some("/repo"), "branch", json!("main"));
+        let ttl_uni = format_ttl(&active, false);
+        assert!(ttl_uni.starts_with('★'), "got {ttl_uni:?}");
+        assert!(ttl_uni.contains("60s×12 (12m)"), "got {ttl_uni:?}");
+
+        let ttl_ascii = format_ttl(&active, true);
+        assert!(ttl_ascii.starts_with('*'), "got {ttl_ascii:?}");
+        assert!(ttl_ascii.contains("60sx12 (12m)"), "got {ttl_ascii:?}");
+
+        let mut static_row = active.clone();
+        static_row.kind = Some(RowKind::Static);
+        assert_eq!(format_ttl(&static_row, false), "---");
+
+        let mut failed = active.clone();
+        failed.failure = Some(FailureSnapshot {
+            consecutive_failures: 3,
+            suppressed_until_unix_ms: None,
+            stopped: false,
+            last_error: Some("err".into()),
+        });
+        assert!(format_ttl(&failed, false).contains("#03"));
+    }
+
+    #[test]
+    fn address_chain_and_mark_shadowed_work_for_nested_dirs() {
+        let chain = address_chain("/a/b");
+        assert_eq!(
+            chain,
+            vec![
+                Some("/a/b".to_string()),
+                Some("/a".to_string()),
+                Some("/".to_string()),
+                None
+            ]
+        );
+
+        let mut rows = vec![
+            make_row("git", Some("/a/b"), "branch", json!("feat")),
+            make_row("git", Some("/a"), "branch", json!("main")),
+        ];
+        let stack = vec![
+            LayerRecord {
+                label: "source(main)".into(),
+                facet: None,
+                path: Some("/a/b".into()),
+                value: json!("feat"),
+                age_ms: 10,
+                answered: true,
+            },
+            LayerRecord {
+                label: "source(main)".into(),
+                facet: None,
+                path: Some("/a".into()),
+                value: json!("main"),
+                age_ms: 20,
+                answered: false,
+            },
+        ];
+        mark_shadowed(&mut rows, &[Some(stack.clone()), Some(stack)], &chain);
+        assert!(!rows[0].shadowed);
+        assert!(rows[1].shadowed);
+    }
+}

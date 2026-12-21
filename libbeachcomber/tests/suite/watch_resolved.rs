@@ -39,6 +39,7 @@ fn inputs(env: &HashMap<String, String>) -> Inputs<'_> {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     }
 }
 

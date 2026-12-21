@@ -304,6 +304,7 @@ impl<'a> State<'a> {
             wait: libbeachcomber::Wait::Budget,
             allow_exec: false,
             now: self.now,
+            passive: false,
         };
         resolve(key, &inputs, &mut self.fetch)
             .unwrap_or_else(|e| panic!("{}: {key}@{width:?}: {e}", self.name))

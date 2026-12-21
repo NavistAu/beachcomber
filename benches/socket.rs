@@ -89,6 +89,7 @@ fn bench_socket_roundtrip_cold(c: &mut Criterion) {
                     wait: libbeachcomber::Wait::Budget,
                     allow_exec: true,
                     now: std::time::SystemTime::now(),
+                    passive: false,
                 };
                 let value = resolve("hostname.name", &inputs, &mut session).unwrap();
                 std::hint::black_box(value);

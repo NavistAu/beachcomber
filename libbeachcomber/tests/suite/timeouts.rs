@@ -112,6 +112,7 @@ fn a_resolution_keeps_the_transports_kind_over_a_client_and_a_session() {
         wait: Wait::Budget,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     };
 
     let mut over_client = &client;
@@ -161,6 +162,7 @@ fn a_read_that_waits_forever_outlasts_the_timeout() {
         wait,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     };
     let late = Some(serde_json::json!("late"));
 

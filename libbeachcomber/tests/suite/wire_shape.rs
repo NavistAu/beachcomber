@@ -40,6 +40,7 @@ fn requests() -> Vec<Request> {
             log: Some(Level::Debug),
             physical: true,
             fresh: true,
+            passive: true,
         },
         Request::Refresh {
             key: "p".into(),
@@ -78,6 +79,7 @@ fn requests() -> Vec<Request> {
             duration_secs: Some(1),
         },
         Request::Hello {},
+        Request::Events {},
         Request::Layers {
             key: "p".into(),
             path: Some("/p".into()),
@@ -108,6 +110,7 @@ fn op(request: &Request) -> &'static str {
         Request::Memo { .. } => "memo",
         Request::Introspect { .. } => "introspect",
         Request::Hello {} => "hello",
+        Request::Events {} => "events",
         Request::Layers { .. } => "layers",
         Request::History { .. } => "history",
     }
@@ -148,6 +151,28 @@ fn levels() -> Vec<Level> {
     for level in &all {
         match level {
             Level::Debug | Level::Info | Level::Warn | Level::Error | Level::Fatal => {}
+        }
+    }
+    all
+}
+
+fn event_kinds() -> Vec<EventKind> {
+    let all = vec![
+        EventKind::Connected,
+        EventKind::Write,
+        EventKind::Stats,
+        EventKind::Lifecycle,
+        EventKind::Reload,
+        EventKind::Resync,
+    ];
+    for kind in &all {
+        match kind {
+            EventKind::Connected
+            | EventKind::Write
+            | EventKind::Stats
+            | EventKind::Lifecycle
+            | EventKind::Reload
+            | EventKind::Resync => {}
         }
     }
     all
@@ -228,18 +253,26 @@ fn shape() -> Value {
         at: 1_700_000_000_000,
         value: json!("v"),
     };
+    let daemon_event = DaemonEvent {
+        generation: 1,
+        kind: EventKind::Write,
+        provider: Some("p".into()),
+        path: Some("/p".into()),
+    };
     let names = |values: Vec<Value>| -> Value { values.into() };
     json!({
         "request": ops,
         "response": shape_of(&to(&response)),
         "status_row": shape_of(&to(&row)),
         "history_entry": shape_of(&to(&history_entry)),
+        "daemon_event": shape_of(&to(&daemon_event)),
         "hello": shape_of(&to(&hello)),
         "introspect_daemon": shape_of(&to(&health)),
         "enums": {
             "level": names(levels().iter().map(to).collect()),
             "introspect_subject": names(IntrospectSubject::ALL.iter().map(to).collect()),
             "row_kind": names(row_kinds().iter().map(|k| shape_of(&to(k))).collect()),
+            "event_kind": names(event_kinds().iter().map(to).collect()),
             "wait": names([Wait::Budget, Wait::For(Duration::from_millis(1500)), Wait::Forever]
                 .iter().map(to).collect()),
         },

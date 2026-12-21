@@ -145,6 +145,7 @@ fn inputs(env: &HashMap<String, String>) -> Inputs<'_> {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     }
 }
 
@@ -2154,6 +2155,7 @@ fn a_templates_files_are_read_in_the_addressed_directory() {
             wait: libbeachcomber::Wait::Budget,
             allow_exec: false,
             now: std::time::SystemTime::now(),
+            passive: false,
         };
         resolve("t.m", &inputs, &mut f).unwrap()
     };

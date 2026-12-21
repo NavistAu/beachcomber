@@ -110,6 +110,9 @@ pub struct Inputs<'a> {
     /// The clock `_.now()`, `ago` and `spinner` read: one value for the whole
     /// resolution. Each surface sets it; a test fixes it.
     pub now: std::time::SystemTime,
+    /// When true, fetch cached nodes passively (never warming cold Sources or
+    /// signalling scheduler demand) and skip memo write-back.
+    pub passive: bool,
 }
 
 impl Inputs<'_> {
@@ -186,6 +189,18 @@ pub trait Fetch {
         wait: Wait,
     ) -> Result<Option<Got>, FetchError>;
 
+    /// Fetch one node passively (never warming cold Sources or signalling
+    /// scheduler demand). Defaults to [`Fetch::get`].
+    fn get_passive(
+        &mut self,
+        key: &str,
+        path: Option<&str>,
+        force: bool,
+        wait: Wait,
+    ) -> Result<Option<Got>, FetchError> {
+        self.get(key, path, force, wait)
+    }
+
     /// Store the memo a cached leaf rendered ([`MemoWrite`]): the `memo` op.
     fn memo(&mut self, write: &MemoWrite) -> Result<(), FetchError>;
 
@@ -238,6 +253,9 @@ pub fn write_back(memos: &[MemoWrite], fetch: &mut dyn Fetch) {
 /// resolution needed a variable it lacked: what that resolution computed may
 /// be wrong, and a memo of it would be served to every later read.
 pub fn write_back_for(inputs: &Inputs<'_>, memos: &[MemoWrite], fetch: &mut dyn Fetch) {
+    if inputs.passive {
+        return;
+    }
     if inputs
         .env
         .partial()
@@ -745,21 +763,24 @@ impl<'a> Resolver<'a> {
         if let Some(answer) = self.memo.get(&coord) {
             return answer.clone().map_err(rejected);
         }
-        let answer =
-            match self
-                .fetch
+        let raw = if self.inputs.passive {
+            self.fetch
+                .get_passive(key, coord.1.as_deref(), self.inputs.force, self.inputs.wait)
+        } else {
+            self.fetch
                 .get(key, coord.1.as_deref(), self.inputs.force, self.inputs.wait)
-            {
-                // Its lines are the resolution's, once: a node fetched again
-                // is answered from the memo, without them.
-                Ok(Some(mut got)) if !got.log.is_empty() => {
-                    crate::library::log::merge(&mut self.log, std::mem::take(&mut got.log));
-                    Ok((got != Got::default()).then_some(got))
-                }
-                Ok(got) => Ok(got),
-                Err(FetchError::Rejected(m)) => Err(m),
-                Err(e @ FetchError::Transport(_)) => return Err(ResolveError::Fetch(e)),
-            };
+        };
+        let answer = match raw {
+            // Its lines are the resolution's, once: a node fetched again
+            // is answered from the memo, without them.
+            Ok(Some(mut got)) if !got.log.is_empty() => {
+                crate::library::log::merge(&mut self.log, std::mem::take(&mut got.log));
+                Ok((got != Got::default()).then_some(got))
+            }
+            Ok(got) => Ok(got),
+            Err(FetchError::Rejected(m)) => Err(m),
+            Err(e @ FetchError::Transport(_)) => return Err(ResolveError::Fetch(e)),
+        };
         if let Ok(Some(got)) = &answer {
             self.note_vars(key, got);
         }

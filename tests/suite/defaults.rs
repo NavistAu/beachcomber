@@ -255,6 +255,7 @@ fn every_shipped_template_compiles() {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     };
     let mut checked = 0;
     for (name, body) in SHIPPED {
@@ -1110,6 +1111,7 @@ fn battery_defaults_compute_trend_rate_and_eta_from_history() {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now,
+        passive: false,
     };
 
     // 1. Discharging (-5% over 30m => -10%/hr, 50% remaining => 5h = 18000s).
@@ -1304,6 +1306,7 @@ fn github_defaults_load_disabled_and_parse_pseudo_rollup_templates() {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now,
+        passive: false,
     };
 
     let mut fetch = FixtureFetch::from_shipped("github.toml", "github");
@@ -1386,6 +1389,7 @@ fn github_defaults_warm_memo_hits_skip_history_queries() {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now,
+        passive: false,
     };
 
     let mut fetch = FixtureFetch::from_shipped("github.toml", "github");

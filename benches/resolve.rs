@@ -163,6 +163,7 @@ fn bench_resolve(c: &mut Criterion) {
                 wait: libbeachcomber::Wait::Budget,
                 allow_exec,
                 now: std::time::SystemTime::now(),
+                passive: false,
             };
             let value = resolve(key, &inputs, &mut fetch);
             assert!(matches!(value, Ok(Some(_))), "{key} resolves");

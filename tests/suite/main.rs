@@ -125,6 +125,7 @@ mod demand;
 mod docs_examples;
 mod e2e;
 mod e2e_providers;
+mod events;
 mod excise;
 mod exec_cache;
 mod facets;
