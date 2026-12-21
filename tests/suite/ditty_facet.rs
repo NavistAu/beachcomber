@@ -186,13 +186,13 @@ title = "beta-title"
         "layers() must list both ditties: {list:#?}"
     );
     assert!(
-        list.iter().any(|l| l["answered"] == true
-            && l["tier"].as_str() == Some("ditty(other/beta)")),
+        list.iter()
+            .any(|l| l["answered"] == true && l["tier"].as_str() == Some("ditty(other/beta)")),
         "beta must be the answering layer: {list:#?}"
     );
     assert!(
-        list.iter().any(|l| l["answered"] != true
-            && l["label"].as_str() == Some("ditty(cove/alpha)")),
+        list.iter()
+            .any(|l| l["answered"] != true && l["label"].as_str() == Some("ditty(cove/alpha)")),
         "alpha must be listed as shadowed: {list:#?}"
     );
 
@@ -302,7 +302,11 @@ result.s = "{{{{ data }}}}"
     // non-acting sibling still works.
     {
         let d = setup.daemon();
-        assert_eq!(get(&d, "risky.v"), None, "untrusted acting line must not run");
+        assert_eq!(
+            get(&d, "risky.v"),
+            None,
+            "untrusted acting line must not run"
+        );
         assert!(!evil_marker.exists(), "evil command must never execute");
         assert_eq!(get(&d, "risky.s"), Some(json!("read-only")));
 
@@ -536,10 +540,7 @@ card.project_key = "{{ 'project-card' }}"
         get_at(&d, "demo:config.val", &proj),
         Some(json!("{{ 'from-project' }}"))
     );
-    assert_eq!(
-        get(&d, "demo:config.val"),
-        Some(json!("{{ 'from-user' }}"))
-    );
+    assert_eq!(get(&d, "demo:config.val"), Some(json!("{{ 'from-user' }}")));
 }
 
 /// When user `config.toml` overrides a Source also defined by installed

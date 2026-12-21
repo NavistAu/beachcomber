@@ -723,8 +723,8 @@ impl Cache {
     ) -> Result<(), PutError> {
         // Every write is validated and flattened before the guard is taken, so
         // a malformed one refuses without having held a lock.
-        let mut planned: Vec<(Origin, Option<Arc<str>>, Vec<(String, Value)>)> =
-            Vec::with_capacity(writes.len());
+        type PlannedSeed = (Origin, Option<Arc<str>>, Vec<(String, Value)>);
+        let mut planned: Vec<PlannedSeed> = Vec::with_capacity(writes.len());
         for (origin, ditty, value) in writes {
             debug_assert!(matches!(origin, Origin::Config(_)), "a reseed writes seeds");
             if !matches!(value, Value::Object(_)) {

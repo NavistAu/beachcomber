@@ -579,8 +579,8 @@ impl Projects {
         let trusted = closure.standing() == Standing::Approved;
         warnings.extend(errors.iter().cloned());
         let origin = crate::config::Config::config_label(file);
-        let mut writes: HashMap<String, Vec<(Origin, Option<Arc<str>>, crate::provider::Value)>> =
-            HashMap::new();
+        type SeedWrite = (Origin, Option<Arc<str>>, crate::provider::Value);
+        let mut writes: HashMap<String, Vec<SeedWrite>> = HashMap::new();
         if errors.is_empty() {
             let config = crate::config::Config::from_layers(vec![(file.to_path_buf(), layer)]);
             let seed = crate::daemon::seed::plan(&config, registry);

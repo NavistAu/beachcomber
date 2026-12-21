@@ -59,7 +59,10 @@ pub fn dispatch(cli: &Cli, args: &[OsString]) -> Outcome {
         return handle_missing_official_ditty(name, cli, rest);
     }
 
-    crate::cli::report::error(name, format_args!("unknown command (comb-{name} not found)"));
+    crate::cli::report::error(
+        name,
+        format_args!("unknown command (comb-{name} not found)"),
+    );
     Outcome::Error
 }
 
@@ -316,7 +319,8 @@ fn handle_missing_official_ditty(name: &str, cli: &Cli, rest: &[OsString]) -> Ou
     if let Some(ditty_path) = ditty_bin
         && crate::trust::is_terminal()
     {
-        let question = format!("comb-{name} is not installed. Install official ditty '{name}' now?");
+        let question =
+            format!("comb-{name} is not installed. Install official ditty '{name}' now?");
         match crate::trust::confirm(&question) {
             Ok(true) => {
                 let mut install = Command::new(&ditty_path);
@@ -366,10 +370,7 @@ mod tests {
             );
         }
         for good in ["ui", "ditty", "my-tool", "foo_bar", "foo.bar"] {
-            assert_eq!(
-                validate_command_name(&OsString::from(good)).unwrap(),
-                good
-            );
+            assert_eq!(validate_command_name(&OsString::from(good)).unwrap(), good);
         }
     }
 

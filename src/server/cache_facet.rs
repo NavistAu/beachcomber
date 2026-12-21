@@ -471,7 +471,11 @@ fn tier_of_label(
     let home = libbeachcomber::path::Home::from_env();
     let expanded = home
         .dir()
-        .and_then(|h| shown.strip_prefix("~/").map(|rest| std::path::PathBuf::from(h).join(rest)))
+        .and_then(|h| {
+            shown
+                .strip_prefix("~/")
+                .map(|rest| std::path::PathBuf::from(h).join(rest))
+        })
         .unwrap_or_else(|| std::path::PathBuf::from(shown));
     if let Some(cfg) = config_path {
         if expanded.starts_with(crate::config::Config::defaults_dir_for(cfg)) {
@@ -534,7 +538,10 @@ fn attach_ditty_layers(
     match response.data.as_mut() {
         Some(serde_json::Value::Array(list)) => tag_tiers(list),
         Some(serde_json::Value::Object(tree)) => {
-            fn walk(node: &mut serde_json::Map<String, serde_json::Value>, f: &dyn Fn(&mut [serde_json::Value])) {
+            fn walk(
+                node: &mut serde_json::Map<String, serde_json::Value>,
+                f: &dyn Fn(&mut [serde_json::Value]),
+            ) {
                 for v in node.values_mut() {
                     match v {
                         serde_json::Value::Array(list) => f(list),
@@ -553,33 +560,39 @@ fn attach_ditty_layers(
 
     // Find all ditties declaring a Source that matches `field_path` (highest
     // precedence first) or shares the winning Source name.
-    let matching_ditties = |field_path: &[String]| -> Vec<(&crate::provider::registry::DittyLayer, Vec<String>)> {
-        let active_sources: std::collections::HashSet<&str> = registry
-            .sources_for_path(provider, field_path)
-            .into_iter()
-            .collect();
-        ditty_layers
-            .iter()
-            .rev()
-            .filter_map(|dl| {
-                let mut names: Vec<String> = dl
-                    .registry
-                    .sources_for_path(provider, field_path)
-                    .into_iter()
-                    .filter(|s| dl.declared_sources.contains(&(provider.to_string(), (*s).to_string())))
-                    .map(str::to_string)
-                    .collect();
-                for s in &active_sources {
-                    if dl.declared_sources.contains(&(provider.to_string(), (*s).to_string()))
-                        && !names.iter().any(|n| n == *s)
-                    {
-                        names.push((*s).to_string());
+    let matching_ditties =
+        |field_path: &[String]| -> Vec<(&crate::provider::registry::DittyLayer, Vec<String>)> {
+            let active_sources: std::collections::HashSet<&str> = registry
+                .sources_for_path(provider, field_path)
+                .into_iter()
+                .collect();
+            ditty_layers
+                .iter()
+                .rev()
+                .filter_map(|dl| {
+                    let mut names: Vec<String> = dl
+                        .registry
+                        .sources_for_path(provider, field_path)
+                        .into_iter()
+                        .filter(|s| {
+                            dl.declared_sources
+                                .contains(&(provider.to_string(), (*s).to_string()))
+                        })
+                        .map(str::to_string)
+                        .collect();
+                    for s in &active_sources {
+                        if dl
+                            .declared_sources
+                            .contains(&(provider.to_string(), (*s).to_string()))
+                            && !names.iter().any(|n| n == *s)
+                        {
+                            names.push((*s).to_string());
+                        }
                     }
-                }
-                (!names.is_empty()).then_some((dl, names))
-            })
-            .collect()
-    };
+                    (!names.is_empty()).then_some((dl, names))
+                })
+                .collect()
+        };
 
     let cached_ditty_value = |dl: &crate::provider::registry::DittyLayer,
                               field_path: &[String]|
@@ -627,15 +640,16 @@ fn attach_ditty_layers(
             let Some(label) = item.get("label").and_then(serde_json::Value::as_str) else {
                 continue;
             };
-            let Some(matched_src) = winner_srcs
-                .iter()
-                .find(|s| label == format!("source({s})"))
+            let Some(matched_src) = winner_srcs.iter().find(|s| label == format!("source({s})"))
             else {
                 continue;
             };
             if projects.project_defines_source(&plan.requested_path, provider, matched_src) {
                 if let Some(obj) = item.as_object_mut() {
-                    obj.insert("tier".to_string(), serde_json::Value::String("project".into()));
+                    obj.insert(
+                        "tier".to_string(),
+                        serde_json::Value::String("project".into()),
+                    );
                 }
                 insert_at = i + 1;
                 break;

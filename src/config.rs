@@ -93,10 +93,7 @@ fn merge_ditty_layer(base: &mut toml::Value, overlay: toml::Value) {
                         ) => {
                             for (p, p_val) in o_provs {
                                 match (b_provs.get_mut(&p), p_val) {
-                                    (
-                                        Some(toml::Value::Table(b_p)),
-                                        toml::Value::Table(o_p),
-                                    ) => {
+                                    (Some(toml::Value::Table(b_p)), toml::Value::Table(o_p)) => {
                                         for (pk, pv) in o_p {
                                             match (pk.as_str(), b_p.get_mut(&pk), pv) {
                                                 (
@@ -139,10 +136,7 @@ fn merge_ditty_layer(base: &mut toml::Value, overlay: toml::Value) {
                         ) => {
                             for (p, p_val) in o_provs {
                                 match (b_provs.get_mut(&p), p_val) {
-                                    (
-                                        Some(toml::Value::Table(b_p)),
-                                        toml::Value::Table(o_p),
-                                    ) => {
+                                    (Some(toml::Value::Table(b_p)), toml::Value::Table(o_p)) => {
                                         for (section, sval) in o_p {
                                             match (section.as_str(), b_p.get_mut(&section), sval) {
                                                 (
@@ -1027,7 +1021,8 @@ impl Config {
                 break;
             }
             changed_any = true;
-            let next = Self::composed_from((*self.layers).clone(), self.config_path.clone(), Vec::new());
+            let next =
+                Self::composed_from((*self.layers).clone(), self.config_path.clone(), Vec::new());
             self.daemon = next.daemon;
             self.client = next.client;
             self.composed = next.composed;

@@ -1182,7 +1182,10 @@ mod tests {
 
         assert_eq!(
             parse_facet("battery:latest:history"),
-            Err(format!("invalid facet key: battery:latest:history ({})", Facet::LIST))
+            Err(format!(
+                "invalid facet key: battery:latest:history ({})",
+                Facet::LIST
+            ))
         );
     }
 

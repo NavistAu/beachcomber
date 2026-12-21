@@ -279,7 +279,10 @@ fn remove_provider(layer: &mut toml::Value, root: &str, provider: &str) {
     let Some(section) = top.get_mut(root).and_then(toml::Value::as_table_mut) else {
         return;
     };
-    let Some(providers) = section.get_mut("providers").and_then(toml::Value::as_table_mut) else {
+    let Some(providers) = section
+        .get_mut("providers")
+        .and_then(toml::Value::as_table_mut)
+    else {
         return;
     };
     providers.remove(provider);
@@ -298,10 +301,16 @@ fn remove_source(layer: &mut toml::Value, provider: &str, source: &str) {
     let Some(daemon) = top.get_mut("daemon").and_then(toml::Value::as_table_mut) else {
         return;
     };
-    let Some(providers) = daemon.get_mut("providers").and_then(toml::Value::as_table_mut) else {
+    let Some(providers) = daemon
+        .get_mut("providers")
+        .and_then(toml::Value::as_table_mut)
+    else {
         return;
     };
-    let Some(prov) = providers.get_mut(provider).and_then(toml::Value::as_table_mut) else {
+    let Some(prov) = providers
+        .get_mut(provider)
+        .and_then(toml::Value::as_table_mut)
+    else {
         return;
     };
     let Some(sources) = prov.get_mut("sources").and_then(toml::Value::as_table_mut) else {
@@ -425,8 +434,16 @@ result.b = "2"
         cfg.ditties[0].apply_toggles(&mut layer);
         assert!(layer["daemon"]["providers"].get("muted").is_none());
         assert!(layer.get("client").is_none());
-        assert!(layer["daemon"]["providers"]["mixed"]["sources"].get("off").is_none());
-        assert!(layer["daemon"]["providers"]["mixed"]["sources"].get("on").is_some());
+        assert!(
+            layer["daemon"]["providers"]["mixed"]["sources"]
+                .get("off")
+                .is_none()
+        );
+        assert!(
+            layer["daemon"]["providers"]["mixed"]["sources"]
+                .get("on")
+                .is_some()
+        );
     }
 
     #[test]

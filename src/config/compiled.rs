@@ -750,11 +750,19 @@ mod tests {
 
         let trust_path = crate::trust::registry_path();
         std::fs::create_dir_all(trust_path.parent().unwrap()).unwrap();
-        std::fs::write(&trust_path, "{\"version\":1,\"approvals\":{},\"merged\":{}}").unwrap();
+        std::fs::write(
+            &trust_path,
+            "{\"version\":1,\"approvals\":{},\"merged\":{}}",
+        )
+        .unwrap();
         let trust_mtime = std::fs::metadata(&trust_path).unwrap().modified().unwrap();
         Config::load_from(&config);
         assert!(super::read(&config, &super::inputs(&config)).is_some());
-        std::fs::write(&trust_path, "{\"version\":1,\"approvals\":{},\"merged\":{ }}").unwrap();
+        std::fs::write(
+            &trust_path,
+            "{\"version\":1,\"approvals\":{},\"merged\":{ }}",
+        )
+        .unwrap();
         std::fs::File::options()
             .write(true)
             .open(&trust_path)

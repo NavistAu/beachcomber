@@ -177,25 +177,41 @@ fn resolution_order_sibling_official_managed_path() {
 
     // 1. Sibling wins over everything
     let out = env.cmd().arg("demo").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "from-sibling");
 
     // 2. Remove sibling -> official NavistAu ditty wins over managed bin and PATH
     fs::remove_file(&sibling_bin).unwrap();
     let out = env.cmd().arg("demo").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "from-official");
 
     // 3. Remove official -> other managed bin wins over PATH
     fs::remove_file(&official_bin).unwrap();
     let out = env.cmd().arg("demo").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "from-managed");
 
     // 4. Remove managed -> PATH wins (no trust.json approval needed)
     fs::remove_file(&managed_bin).unwrap();
     let out = env.cmd().arg("demo").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "from-path");
 }
 
@@ -218,7 +234,11 @@ fn managed_bin_symlink_to_approved_ditty_target_executes() {
     std::os::unix::fs::symlink(&target, &link).unwrap();
 
     let out = env.cmd().arg("symtool").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
         "from-symlink-target"
@@ -314,7 +334,10 @@ fn managed_bin_refused_when_untrusted_or_modified() {
 
     // 1. Missing from trust.json -> refused
     let out = env.cmd().arg("guarded").output().unwrap();
-    assert!(!out.status.success(), "untrusted managed bin must be refused");
+    assert!(
+        !out.status.success(),
+        "untrusted managed bin must be refused"
+    );
     assert!(
         out.stdout.is_empty(),
         "must not execute managed bin or fall through to PATH: {}",
@@ -329,7 +352,11 @@ fn managed_bin_refused_when_untrusted_or_modified() {
     // 2. Approved in trust.json -> executes
     approve_file(&env.state_home, &managed_bin);
     let out = env.cmd().arg("guarded").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "MANAGED_OK");
 
     // 3. Modified on disk after approval -> refused

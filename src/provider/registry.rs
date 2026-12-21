@@ -647,7 +647,8 @@ impl ProviderRegistry {
             crate::config::ConfigTier::User => {
                 // Pre-compose respecting ditty isolation so `Config::from_layers`
                 // preserves partial user overrides over `defaults/` and `:ditty`.
-                let composed = crate::config::compose_toml(cfg.composed_layers(), cfg.config_file());
+                let composed =
+                    crate::config::compose_toml(cfg.composed_layers(), cfg.config_file());
                 self.build_tier_registry(vec![(std::path::PathBuf::from("<composed>"), composed)])
             }
             _ => self.build_tier_registry(tier_layers.clone()),
@@ -713,9 +714,8 @@ impl ProviderRegistry {
         let plugins = plugins.unwrap_or_else(|| {
             Arc::new(PluginSet::new(Vec::new(), Arc::new(TrustedLoader::new())))
         });
-        let secrets = secrets.unwrap_or_else(|| {
-            SecretManager::from_daemon_load(&config.daemon().secrets, vars)
-        });
+        let secrets = secrets
+            .unwrap_or_else(|| SecretManager::from_daemon_load(&config.daemon().secrets, vars));
         let secret_prefix = config.daemon().secrets.env_prefix();
         let scrubbed_env: HashMap<String, String> = vars
             .iter()
@@ -3615,7 +3615,11 @@ result.y = "{{ data }}"
             "[client.providers.demo.template]\nval = \"{{ 'default' }}\"\n",
         )
         .unwrap();
-        std::fs::write(cfg_dir.join("ditties.toml"), "[[ditty]]\nid = \"cove/demo\"\n").unwrap();
+        std::fs::write(
+            cfg_dir.join("ditties.toml"),
+            "[[ditty]]\nid = \"cove/demo\"\n",
+        )
+        .unwrap();
         std::fs::write(
             cfg_dir.join("ditties/cove/demo/demo.toml"),
             "[daemon.providers.demo.sources.s]\n\
@@ -3639,6 +3643,9 @@ result.y = "{{ data }}"
         assert!(std::ptr::eq(u1, u2), "user_tier must reuse cached registry");
         let d1 = loaded.registry.default_tier().expect("default tier");
         let d2 = loaded.registry.default_tier().expect("default tier cached");
-        assert!(std::ptr::eq(d1, d2), "default_tier must reuse cached registry");
+        assert!(
+            std::ptr::eq(d1, d2),
+            "default_tier must reuse cached registry"
+        );
     }
 }
