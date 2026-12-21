@@ -1,0 +1,681 @@
+//! UI application state, local 1s countdown tick, selection/filter/sort
+//! preservation across snapshots and reconnects, and worker message types.
+
+use crate::rows::{LayerRecord, SortCol, address_chain, filter_rows, row_base, sort_rows};
+use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry};
+use std::collections::HashMap;
+
+/// Stable identity of a row in the table: `(provider, path, field, source)`.
+pub type RowKey = (String, Option<String>, String, String);
+
+/// Compute the [`RowKey`] for a [`CacheRow`].
+pub fn row_key(row: &CacheRow) -> RowKey {
+    (
+        row.provider.clone(),
+        row.path.clone(),
+        row.field.clone(),
+        row.source.clone(),
+    )
+}
+
+/// How `comb-ui` is currently connected to the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnectionMode {
+    /// Connected to a protocol 2.3+ daemon with live push events (`{"op":"events"}`).
+    Live,
+    /// Connected to an older daemon (e.g. protocol 2.2) without `events`; polling `status()`.
+    Polling,
+    /// Not connected to any daemon; waiting and retrying every 1s.
+    #[default]
+    Disconnected,
+}
+
+impl ConnectionMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ConnectionMode::Live => "live",
+            ConnectionMode::Polling => "polling",
+            ConnectionMode::Disconnected => "disconnected",
+        }
+    }
+}
+
+/// Active tab in the detail pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DetailTab {
+    #[default]
+    Value,
+    Layers,
+    Stats,
+    History,
+}
+
+impl DetailTab {
+    pub const ALL: [DetailTab; 4] = [
+        DetailTab::Value,
+        DetailTab::Layers,
+        DetailTab::Stats,
+        DetailTab::History,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DetailTab::Value => "Value",
+            DetailTab::Layers => "Layers",
+            DetailTab::Stats => "Stats",
+            DetailTab::History => "History",
+        }
+    }
+
+    pub fn next(self) -> DetailTab {
+        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> DetailTab {
+        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+/// Lazily fetched detail data for the selected row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetailData {
+    pub key: RowKey,
+    pub layers: Vec<LayerRecord>,
+    pub stats: Option<serde_json::Value>,
+    pub history: Vec<HistoryEntry>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// Full daemon status + health + active-chain layer snapshot delivered by the worker.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    pub rows: Vec<CacheRow>,
+    pub layer_stacks: HashMap<RowKey, Vec<LayerRecord>>,
+    pub health: Option<DaemonHealth>,
+    pub config_errors: Vec<String>,
+    pub now_unix_ms: u64,
+}
+
+/// Messages sent from the background daemon worker to the UI thread.
+#[derive(Debug, Clone)]
+pub enum WorkerMsg {
+    Connected {
+        mode: ConnectionMode,
+        hello: Option<HelloInfo>,
+        auto_templates: bool,
+    },
+    Disconnected {
+        reason: Option<String>,
+    },
+    Snapshot(Snapshot),
+    RenderedTemplates(Vec<CacheRow>),
+    Detail(DetailData),
+    StatusNotice(String),
+}
+
+/// Commands sent from the UI thread to the background daemon worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerCmd {
+    /// Request an immediate status + daemon health + active-chain layers snapshot.
+    ForceSnapshot,
+    /// Trigger `:template` rendering (manual `R`).
+    RenderTemplates,
+    /// Trigger `session.refresh(key, path)` for a row.
+    RefreshRow { key: String, path: Option<String> },
+    /// Lazily fetch `:stats`, `history()`, and `layers()` for the selected row.
+    FetchDetail {
+        key: RowKey,
+        provider: String,
+        field: String,
+        path: Option<String>,
+    },
+    /// Update the worker's working directory for `layers()` and `:template` rendering.
+    SetCwd(Option<String>),
+    /// Shut down the background worker thread cleanly.
+    Shutdown,
+}
+
+/// Core UI application state.
+#[derive(Debug, Clone, Default)]
+pub struct AppState {
+    pub connection: ConnectionMode,
+    pub hello: Option<HelloInfo>,
+    pub auto_templates: bool,
+    pub disconnect_reason: Option<String>,
+    pub health: Option<DaemonHealth>,
+    pub config_errors: Vec<String>,
+    pub now_unix_ms: u64,
+
+    pub daemon_rows: Vec<CacheRow>,
+    pub rendered_rows: Vec<CacheRow>,
+    pub rows: Vec<CacheRow>,
+    pub visible: Vec<usize>,
+    pub layer_stacks: HashMap<RowKey, Vec<LayerRecord>>,
+
+    pub filter_expr: String,
+    pub filter_editing: bool,
+    pub include_filters: Vec<String>,
+    pub exclude_filters: Vec<String>,
+    pub all: bool,
+    pub sort_col: SortCol,
+    pub sort_desc: bool,
+    pub cwd: Option<String>,
+    pub scope_to_cwd: bool,
+
+    pub selected: usize,
+    pub selected_key: Option<RowKey>,
+    pub detail_open: bool,
+    pub detail_tab: DetailTab,
+    pub detail: Option<DetailData>,
+
+    pub paused: bool,
+    pub pending_snapshot: Option<Snapshot>,
+    pub pending_rendered: Option<Vec<CacheRow>>,
+    pub notice: Option<String>,
+    pub help_open: bool,
+
+    poll_tick_accum_ms: u64,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Advance local countdowns (`age_ms`, `next_poll_in_secs`, `now_unix_ms`,
+    /// `health.uptime_secs`) without performing any socket I/O.
+    ///
+    /// When `paused` is true, this is a strict no-op so paused snapshots remain
+    /// completely frozen.
+    pub fn tick_local(&mut self, elapsed_ms: u64) {
+        if self.paused || elapsed_ms == 0 {
+            return;
+        }
+        self.now_unix_ms = self.now_unix_ms.saturating_add(elapsed_ms);
+        self.poll_tick_accum_ms = self.poll_tick_accum_ms.saturating_add(elapsed_ms);
+        let whole_secs = self.poll_tick_accum_ms / 1000;
+        self.poll_tick_accum_ms %= 1000;
+
+        let tick_slice = |rows: &mut [CacheRow]| {
+            for row in rows {
+                if let Some(age) = row.age_ms.as_mut() {
+                    *age = age.saturating_add(elapsed_ms as u128);
+                }
+                if whole_secs > 0
+                    && let Some(next_poll) = row.next_poll_in_secs.as_mut()
+                {
+                    *next_poll = next_poll.saturating_sub(whole_secs);
+                }
+            }
+        };
+
+        tick_slice(&mut self.rows);
+        tick_slice(&mut self.daemon_rows);
+        tick_slice(&mut self.rendered_rows);
+
+        if whole_secs > 0
+            && self.connection != ConnectionMode::Disconnected
+            && let Some(health) = self.health.as_mut()
+        {
+            health.uptime_secs = health.uptime_secs.saturating_add(whole_secs);
+        }
+    }
+
+    /// Apply a full daemon snapshot, preserving selection by [`RowKey`], filter,
+    /// sort, `--all`, and `cwd` scope.
+    ///
+    /// When `paused` is true, the snapshot is buffered in `pending_snapshot`
+    /// and applied when unpaused.
+    pub fn apply_snapshot(&mut self, snapshot: Snapshot) {
+        if self.paused {
+            self.pending_snapshot = Some(snapshot);
+            return;
+        }
+        self.poll_tick_accum_ms = 0;
+        self.daemon_rows = snapshot.rows;
+        self.layer_stacks = snapshot.layer_stacks;
+        self.health = snapshot.health;
+        self.config_errors = snapshot.config_errors;
+        if snapshot.now_unix_ms > 0 {
+            self.now_unix_ms = snapshot.now_unix_ms;
+        }
+        self.rebuild_view();
+    }
+
+    /// Apply passively rendered `:template` rows, preserving selection, filter,
+    /// sort, `--all`, and `cwd` scope.
+    pub fn apply_rendered_templates(&mut self, rendered: Vec<CacheRow>) {
+        if self.paused {
+            self.pending_rendered = Some(rendered);
+            return;
+        }
+        self.rendered_rows = rendered;
+        self.rebuild_view();
+    }
+
+    /// Handle a message emitted by the background daemon worker.
+    pub fn handle_worker_msg(&mut self, msg: WorkerMsg) {
+        match msg {
+            WorkerMsg::Connected {
+                mode,
+                hello,
+                auto_templates,
+            } => {
+                self.connection = mode;
+                self.hello = hello;
+                self.auto_templates = auto_templates;
+                self.disconnect_reason = None;
+            }
+            WorkerMsg::Disconnected { reason } => {
+                self.connection = ConnectionMode::Disconnected;
+                self.disconnect_reason = reason;
+            }
+            WorkerMsg::Snapshot(snapshot) => {
+                self.apply_snapshot(snapshot);
+            }
+            WorkerMsg::RenderedTemplates(rendered) => {
+                self.apply_rendered_templates(rendered);
+            }
+            WorkerMsg::Detail(detail) => {
+                if self.selected_key.as_ref() == Some(&detail.key) {
+                    self.detail = Some(detail);
+                }
+            }
+            WorkerMsg::StatusNotice(notice) => {
+                self.notice = Some(notice);
+            }
+        }
+    }
+
+    /// Re-merge `daemon_rows` and `rendered_rows`, sort, filter, and restore
+    /// selection by [`RowKey`].
+    pub fn rebuild_view(&mut self) {
+        let prev_key = self
+            .selected_key
+            .clone()
+            .or_else(|| self.selected_row().map(row_key));
+
+        self.rows = Vec::with_capacity(self.daemon_rows.len() + self.rendered_rows.len());
+        self.rows.extend(self.daemon_rows.iter().cloned());
+        self.rows.extend(self.rendered_rows.iter().cloned());
+
+        sort_rows(&mut self.rows, self.sort_col, self.sort_desc);
+
+        let scope_chain = if self.scope_to_cwd {
+            self.cwd.as_deref().map(canonical_chain)
+        } else {
+            None
+        };
+
+        self.visible = filter_rows(
+            &self.rows,
+            &self.filter_expr,
+            &self.include_filters,
+            &self.exclude_filters,
+            self.all,
+            scope_chain.as_deref(),
+        );
+
+        if self.visible.is_empty() {
+            self.selected = 0;
+            return;
+        }
+
+        if let Some(key) = prev_key
+            && let Some(pos) = self
+                .visible
+                .iter()
+                .position(|&idx| row_key(&self.rows[idx]) == key)
+        {
+            self.selected = pos;
+            self.selected_key = Some(key);
+            return;
+        }
+
+        self.selected = self.selected.min(self.visible.len() - 1);
+        self.selected_key = self.selected_row().map(row_key);
+    }
+
+    /// Move selection down by one row (`j` / `Down`). Safe on empty tables.
+    pub fn select_next(&mut self) {
+        if self.visible.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        if self.selected + 1 < self.visible.len() {
+            self.selected += 1;
+        }
+        self.selected_key = self.selected_row().map(row_key);
+    }
+
+    /// Move selection up by one row (`k` / `Up`). Safe on empty tables.
+    pub fn select_prev(&mut self) {
+        if self.visible.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        self.selected = self.selected.saturating_sub(1);
+        self.selected_key = self.selected_row().map(row_key);
+    }
+
+    /// Jump selection to the first visible row (`g` / `Home`).
+    pub fn select_first(&mut self) {
+        self.selected = 0;
+        self.selected_key = self.selected_row().map(row_key);
+    }
+
+    /// Jump selection to the last visible row (`G` / `End`).
+    pub fn select_last(&mut self) {
+        if self.visible.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        self.selected = self.visible.len() - 1;
+        self.selected_key = self.selected_row().map(row_key);
+    }
+
+    /// Move selection down by `page_size` rows. Safe on empty tables.
+    pub fn page_down(&mut self, page_size: usize) {
+        if self.visible.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        self.selected = (self.selected.saturating_add(page_size)).min(self.visible.len() - 1);
+        self.selected_key = self.selected_row().map(row_key);
+    }
+
+    /// Move selection up by `page_size` rows. Safe on empty tables.
+    pub fn page_up(&mut self, page_size: usize) {
+        if self.visible.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        self.selected = self.selected.saturating_sub(page_size);
+        self.selected_key = self.selected_row().map(row_key);
+    }
+
+    /// Currently selected visible row, if any.
+    pub fn selected_row(&self) -> Option<&CacheRow> {
+        let idx = *self.visible.get(self.selected)?;
+        self.rows.get(idx)
+    }
+
+    /// Layer stack for the currently selected row (from lazy detail or snapshot).
+    pub fn selected_layers(&self) -> &[LayerRecord] {
+        let Some(key) = self.selected_key.as_ref() else {
+            return &[];
+        };
+        if let Some(detail) = self.detail.as_ref()
+            && &detail.key == key
+            && !detail.layers.is_empty()
+        {
+            return &detail.layers;
+        }
+        self.layer_stacks.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    /// Build a [`WorkerCmd::FetchDetail`] for the currently selected row and
+    /// prime `self.detail` with loading state + any cached layer stack.
+    pub fn fetch_detail_cmd_for_selected(&mut self) -> Option<WorkerCmd> {
+        let row = self.selected_row()?.clone();
+        let key = row_key(&row);
+        let cached_layers = self.layer_stacks.get(&key).cloned().unwrap_or_default();
+        self.detail = Some(DetailData {
+            key: key.clone(),
+            layers: cached_layers,
+            stats: None,
+            history: Vec::new(),
+            loading: true,
+            error: None,
+        });
+        Some(WorkerCmd::FetchDetail {
+            key,
+            provider: row_base(&row.provider).to_string(),
+            field: row.field,
+            path: row.path,
+        })
+    }
+
+    /// Toggle the detail pane (`Enter`). Returns a [`WorkerCmd::FetchDetail`]
+    /// when opening on a selected row, or `None` when closing or when the table
+    /// is empty.
+    pub fn toggle_detail(&mut self) -> Option<WorkerCmd> {
+        if self.detail_open {
+            self.detail_open = false;
+            return None;
+        }
+        self.selected_row()?;
+        self.detail_open = true;
+        self.fetch_detail_cmd_for_selected()
+    }
+
+    /// Build a [`WorkerCmd::RefreshRow`] for the currently selected row (`r`),
+    /// or `None` when the table is empty.
+    pub fn request_refresh_selected(&self) -> Option<WorkerCmd> {
+        let row = self.selected_row()?;
+        let base = row_base(&row.provider);
+        let key = if row.field.is_empty() {
+            base.to_string()
+        } else {
+            libbeachcomber::key::join(base, &row.field)
+        };
+        Some(WorkerCmd::RefreshRow {
+            key,
+            path: row.path.clone(),
+        })
+    }
+
+    /// Toggle pause (`p` / `Space`). Unpausing immediately flushes any buffered
+    /// snapshot and rendered template updates.
+    pub fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+        if !self.paused {
+            if let Some(snap) = self.pending_snapshot.take() {
+                self.apply_snapshot(snap);
+            }
+            if let Some(rendered) = self.pending_rendered.take() {
+                self.apply_rendered_templates(rendered);
+            }
+        }
+    }
+
+    /// Cycle the sort column (`s`) and rebuild the visible view.
+    pub fn cycle_sort(&mut self) {
+        self.sort_col = self.sort_col.next();
+        self.sort_desc = false;
+        self.rebuild_view();
+    }
+
+    /// Flip sort direction (`S`) and rebuild the visible view.
+    pub fn toggle_sort_desc(&mut self) {
+        self.sort_desc = !self.sort_desc;
+        self.rebuild_view();
+    }
+
+    /// Toggle `--all` (`a`) and rebuild the visible view.
+    pub fn toggle_all(&mut self) {
+        self.all = !self.all;
+        self.rebuild_view();
+    }
+
+    /// Toggle `cwd` scoping (`c`) and rebuild the visible view.
+    pub fn toggle_scope(&mut self) {
+        self.scope_to_cwd = !self.scope_to_cwd;
+        self.rebuild_view();
+    }
+}
+
+fn canonical_chain(dir: &str) -> Vec<Option<String>> {
+    let canonical = std::fs::canonicalize(dir)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| dir.to_string());
+    address_chain(&canonical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libbeachcomber::protocol::RowKind;
+    use serde_json::json;
+
+    fn sample_row(
+        provider: &str,
+        path: Option<&str>,
+        field: &str,
+        age_ms: u128,
+        poll_in: u64,
+    ) -> CacheRow {
+        CacheRow {
+            provider: provider.to_string(),
+            path: path.map(str::to_string),
+            source: "source(main)".to_string(),
+            field: field.to_string(),
+            value: json!("val"),
+            age_ms: Some(age_ms),
+            kind: Some(RowKind::Lifecycle {
+                decay: 0,
+                depth: 4,
+                watches_files: false,
+            }),
+            poll_interval_secs: Some(60),
+            poll_count: Some(5),
+            polls_elapsed: Some(1),
+            next_poll_in_secs: Some(poll_in),
+            ..CacheRow::default()
+        }
+    }
+
+    #[test]
+    fn tick_local_advances_age_and_decrements_poll_clamping_at_zero_and_respects_pause() {
+        let mut app = AppState::new();
+        app.apply_snapshot(Snapshot {
+            rows: vec![
+                sample_row("git", Some("/repo"), "branch", 5_000, 2),
+                sample_row("aws", None, "profile", 10_000, 0),
+            ],
+            now_unix_ms: 1_000_000,
+            ..Snapshot::default()
+        });
+
+        // 1 second tick advances age_ms by 1000 and decrements next_poll_in_secs by 1 (clamping at 0).
+        app.tick_local(1_000);
+        let git = app.rows.iter().find(|r| r.provider == "git").unwrap();
+        let aws = app.rows.iter().find(|r| r.provider == "aws").unwrap();
+        assert_eq!(git.age_ms, Some(6_000));
+        assert_eq!(git.next_poll_in_secs, Some(1));
+        assert_eq!(aws.age_ms, Some(11_000));
+        assert_eq!(aws.next_poll_in_secs, Some(0));
+
+        // Another 3 seconds clamps git's next_poll_in_secs at 0.
+        app.tick_local(3_000);
+        let git = app.rows.iter().find(|r| r.provider == "git").unwrap();
+        assert_eq!(git.age_ms, Some(9_000));
+        assert_eq!(git.next_poll_in_secs, Some(0));
+
+        // When paused, tick_local must NOT mutate the paused snapshot.
+        app.toggle_pause();
+        assert!(app.paused);
+        app.tick_local(5_000);
+        let git = app.rows.iter().find(|r| r.provider == "git").unwrap();
+        assert_eq!(git.age_ms, Some(9_000));
+        assert_eq!(git.next_poll_in_secs, Some(0));
+
+        // Snapshots arriving while paused are deferred until unpaused.
+        app.apply_snapshot(Snapshot {
+            rows: vec![sample_row("git", Some("/repo"), "branch", 1_000, 59)],
+            now_unix_ms: 1_010_000,
+            ..Snapshot::default()
+        });
+        assert_eq!(app.rows.len(), 2);
+        app.toggle_pause();
+        assert!(!app.paused);
+        assert_eq!(app.rows.len(), 1);
+        assert_eq!(app.rows[0].age_ms, Some(1_000));
+        assert_eq!(app.rows[0].next_poll_in_secs, Some(59));
+    }
+
+    #[test]
+    fn empty_cache_handles_navigation_detail_and_refresh_without_panicking() {
+        let mut app = AppState::new();
+        app.apply_snapshot(Snapshot::default());
+
+        assert!(app.visible.is_empty());
+        assert!(app.selected_row().is_none());
+
+        // j / k / g / G / PgDn / PgUp / Enter / r on 0 rows must not panic.
+        app.select_next();
+        app.select_prev();
+        app.select_first();
+        app.select_last();
+        app.page_down(10);
+        app.page_up(10);
+        assert_eq!(app.toggle_detail(), None);
+        assert!(!app.detail_open);
+        assert_eq!(app.request_refresh_selected(), None);
+        assert_eq!(app.selected, 0);
+        assert!(app.selected_row().is_none());
+    }
+
+    #[test]
+    fn disconnect_and_reconnect_preserve_filter_sort_all_scope_and_selection() {
+        let mut app = AppState::new();
+        app.filter_expr = "provider=git".to_string();
+        app.include_filters = vec!["lifecycle!=static".to_string()];
+        app.exclude_filters = vec!["field=ignored".to_string()];
+        app.all = true;
+        app.sort_col = SortCol::Age;
+        app.sort_desc = true;
+        app.cwd = Some("/ws/app".to_string());
+        app.scope_to_cwd = true;
+
+        let r1 = sample_row("git", Some("/ws/app"), "branch", 1_000, 10);
+        let r2 = sample_row("git", Some("/ws/app"), "dirty", 5_000, 20);
+        app.apply_snapshot(Snapshot {
+            rows: vec![r1.clone(), r2.clone()],
+            ..Snapshot::default()
+        });
+        // Sorted by Age desc: r2 (5000ms) is index 0, r1 (1000ms) is index 1.
+        app.select_next();
+        assert_eq!(app.selected_row().map(|r| r.field.as_str()), Some("branch"));
+
+        // Disconnect.
+        app.handle_worker_msg(WorkerMsg::Disconnected {
+            reason: Some("daemon stopped".into()),
+        });
+        assert_eq!(app.connection, ConnectionMode::Disconnected);
+
+        // Reconnect.
+        app.handle_worker_msg(WorkerMsg::Connected {
+            mode: ConnectionMode::Live,
+            hello: None,
+            auto_templates: true,
+        });
+        assert_eq!(app.connection, ConnectionMode::Live);
+
+        // New snapshot arrives with reversed ages so "branch" moves to index 0.
+        let r1_newer = sample_row("git", Some("/ws/app"), "branch", 9_000, 5);
+        let r2_older = sample_row("git", Some("/ws/app"), "dirty", 2_000, 15);
+        let r_other = sample_row("git", Some("/other/dir"), "branch", 99_000, 1);
+        app.handle_worker_msg(WorkerMsg::Snapshot(Snapshot {
+            rows: vec![r1_newer, r2_older, r_other],
+            ..Snapshot::default()
+        }));
+
+        // Filter, sort, --all, cwd scope, and selection by RowKey all preserved.
+        assert_eq!(app.filter_expr, "provider=git");
+        assert_eq!(app.include_filters, vec!["lifecycle!=static".to_string()]);
+        assert_eq!(app.exclude_filters, vec!["field=ignored".to_string()]);
+        assert!(app.all);
+        assert_eq!(app.sort_col, SortCol::Age);
+        assert!(app.sort_desc);
+        assert_eq!(app.cwd.as_deref(), Some("/ws/app"));
+        assert!(app.scope_to_cwd);
+        // r_other was filtered out by cwd scope; selection tracked "branch" to index 0.
+        assert_eq!(app.visible.len(), 2);
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.selected_row().map(|r| r.field.as_str()), Some("branch"));
+    }
+}
