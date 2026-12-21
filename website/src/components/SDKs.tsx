@@ -43,65 +43,66 @@ export default function SDKs(): JSX.Element {
   const activeInstall = installTabs.find(t => t.id === activeTab);
 
   return (
-    <section className={`${styles.section} page`}>
-      <div
-        className={`${styles.container} ${isVisible ? styles.visible : ''}`}
-        ref={ref as React.RefObject<HTMLDivElement>}
-      >
-        <h2 className={styles.heading}>Get started</h2>
+    <div className={`${styles.lastPage} page`}>
+      <section className={styles.section}>
+        <div
+          className={`${styles.container} ${isVisible ? styles.visible : ''}`}
+          ref={ref as React.RefObject<HTMLDivElement>}
+        >
+          <h2 className={styles.heading}>Get started</h2>
 
-        <div className={styles.terminalWrapper}>
-          <div className={styles.terminalHeader}>
-            <div className={styles.dots}>
-              <span className={`${styles.dot} ${styles.dotRed}`} />
-              <span className={`${styles.dot} ${styles.dotYellow}`} />
-              <span className={`${styles.dot} ${styles.dotGreen}`} />
+          <div className={styles.terminalWrapper}>
+            <div className={styles.terminalHeader}>
+              <div className={styles.dots}>
+                <span className={`${styles.dot} ${styles.dotRed}`} />
+                <span className={`${styles.dot} ${styles.dotYellow}`} />
+                <span className={`${styles.dot} ${styles.dotGreen}`} />
+              </div>
+              <div className={styles.tabs}>
+                {installTabs.map(tab => (
+                  <button
+                    key={tab.id}
+                    className={`${styles.tab} ${activeTab === tab.id ? styles.tabActive : ''}`}
+                    onClick={() => setActiveTab(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className={styles.tabs}>
-              {installTabs.map(tab => (
-                <button
-                  key={tab.id}
-                  className={`${styles.tab} ${activeTab === tab.id ? styles.tabActive : ''}`}
-                  onClick={() => setActiveTab(tab.id)}
-                >
-                  {tab.label}
-                </button>
-              ))}
+            <div className={styles.terminalBody}>
+              <div>
+                <span className={styles.prompt}>$</span>
+                <span className={styles.command}> {activeInstall?.command}</span>
+              </div>
+              <CopyButton text={activeInstall?.command ?? ''} />
             </div>
           </div>
-          <div className={styles.terminalBody}>
-            <div>
-              <span className={styles.prompt}>$</span>
-              <span className={styles.command}> {activeInstall?.command}</span>
-            </div>
-            <CopyButton text={activeInstall?.command ?? ''} />
+
+          <div className={styles.links}>
+            <a className={styles.quickStart} href="/docs/getting-started/set-up">
+              Quick start &rarr;
+            </a>
           </div>
         </div>
+      </section>
 
-        <div className={styles.links}>
-          <a className={styles.quickStart} href="/docs/getting-started/set-up">
-            Quick start &rarr;
-          </a>
-        </div>
-
-        <div className={styles.pageFooter}>
-          <div className={styles.pageFooterInner}>
-            <div className={styles.footerCol}>
-              <div className={styles.footerColTitle}>Docs</div>
-              <a className={styles.footerColLink} href="/docs/getting-started/installation">Getting Started</a>
-              <a className={styles.footerColLink} href="/docs/reference/cli-commands">CLI Reference</a>
-              <a className={styles.footerColLink} href="/docs/providers/built-in-providers">Providers</a>
-            </div>
-            <div className={styles.footerCol}>
-              <div className={styles.footerColTitle}>Ecosystem</div>
-              <a className={styles.footerColLink} href="/docs/ecosystem/overview">SDKs</a>
-              <a className={styles.footerColLink} href="https://github.com/NavistAu/beachcomber" target="_blank" rel="noopener noreferrer">GitHub</a>
-              <a className={styles.footerColLink} href="https://crates.io/crates/beachcomber" target="_blank" rel="noopener noreferrer">crates.io</a>
-            </div>
+      <section className={styles.pageFooter}>
+        <div className={styles.pageFooterInner}>
+          <div className={styles.footerCol}>
+            <div className={styles.footerColTitle}>Docs</div>
+            <a className={styles.footerColLink} href="/docs/getting-started/installation">Getting Started</a>
+            <a className={styles.footerColLink} href="/docs/reference/cli-commands">CLI Reference</a>
+            <a className={styles.footerColLink} href="/docs/providers/built-in-providers">Providers</a>
+          </div>
+          <div className={styles.footerCol}>
+            <div className={styles.footerColTitle}>Ecosystem</div>
+            <a className={styles.footerColLink} href="/docs/ecosystem/overview">SDKs</a>
+            <a className={styles.footerColLink} href="https://github.com/NavistAu/beachcomber" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a className={styles.footerColLink} href="https://crates.io/crates/beachcomber" target="_blank" rel="noopener noreferrer">crates.io</a>
           </div>
         </div>
-
-      </div>
-    </section>
+      </section>
+    </div>
   );
 }
