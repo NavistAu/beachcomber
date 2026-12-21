@@ -1467,6 +1467,7 @@ impl Session {
 
 /// The `get` request every query sends, whichever [`resolve::Fetch`] builds
 /// it, on either transport.
+#[allow(clippy::too_many_arguments)]
 fn get_request(
     key: &str,
     path: Option<&str>,
@@ -2049,7 +2050,11 @@ mod tests {
                     writeln!(reader.get_mut(), "{answer}").unwrap();
                 } else {
                     seen.push(val);
-                    writeln!(reader.get_mut(), r#"{{"ok":true,"data":"main","age_ms":1}}"#).unwrap();
+                    writeln!(
+                        reader.get_mut(),
+                        r#"{{"ok":true,"data":"main","age_ms":1}}"#
+                    )
+                    .unwrap();
                 }
                 line.clear();
             }

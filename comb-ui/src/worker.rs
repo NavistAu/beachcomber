@@ -278,8 +278,7 @@ fn worker_main(
         let mut pending_reload = false;
         let mut next_poll_at =
             (negotiation.mode == ConnectionMode::Polling).then(|| Instant::now() + cfg.interval);
-        let mut next_template_at = negotiation
-            .auto_templates
+        let mut next_template_at = (negotiation.auto_templates && !cfg.template_interval.is_zero())
             .then(|| Instant::now() + cfg.template_interval);
 
         let disconnect_reason: Option<String> = loop {

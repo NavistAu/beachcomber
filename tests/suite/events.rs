@@ -86,7 +86,9 @@ async fn events_stream_emits_connected_write_and_stats() {
             ..Schedule::poll(60, 1)
         },
     );
-    registry.register_sources("demo", vec![Box::new(src)]).unwrap();
+    registry
+        .register_sources("demo", vec![Box::new(src)])
+        .unwrap();
     let registry = Arc::new(registry);
 
     let server = crate::common::scheduler::server(sock.clone(), cache, registry, watchers);
@@ -279,7 +281,8 @@ async fn events_stream_is_strictly_passive() {
     let mut saw_lifecycle = false;
     for _ in 0..20 {
         let mut line = String::new();
-        let res = tokio::time::timeout(Duration::from_millis(50), reader.read_line(&mut line)).await;
+        let res =
+            tokio::time::timeout(Duration::from_millis(50), reader.read_line(&mut line)).await;
         let Ok(Ok(n)) = res else { break };
         if n == 0 {
             break;
@@ -309,7 +312,8 @@ async fn events_stream_emits_resync_on_lag() {
     let cache = Arc::new(Cache::with_watchers(watchers.clone()));
     let registry = Arc::new(ProviderRegistry::new());
 
-    let server = crate::common::scheduler::idle_server(sock.clone(), cache, registry, watchers.clone());
+    let server =
+        crate::common::scheduler::idle_server(sock.clone(), cache, registry, watchers.clone());
     let server_handle = server.spawn().unwrap();
 
     let stream = UnixStream::connect(&sock).await.unwrap();
@@ -417,14 +421,7 @@ async fn passive_get_reads_warm_cache_without_warming_cold_or_sending_demand() {
     //    without executing the Source or sending QueryActivity.
     let mut fields = HashMap::new();
     fields.insert("n".to_string(), Value::Int(42));
-    cache.put_source(
-        "counted",
-        None,
-        "s",
-        fields,
-        &Schedule::poll(60, 2),
-        None,
-    );
+    cache.put_source("counted", None, "s", fields, &Schedule::poll(60, 2), None);
 
     line.clear();
     writer
@@ -472,17 +469,11 @@ async fn passive_get_skips_project_ensure_and_reload() {
     let cache = Arc::new(Cache::with_watchers(watchers.clone()));
     let home_path = tmp.path().canonicalize().unwrap();
     let home = beachcomber::query::Home::of(Some(&home_path.to_string_lossy()));
-    let registry = Arc::new(
-        crate::common::registry::with_shipped_defaults().with_home(home),
-    );
+    let registry = Arc::new(crate::common::registry::with_shipped_defaults().with_home(home));
     let registry_handle = beachcomber::provider::registry::RegistryHandle::new(registry.clone());
 
-    let (sched_handle, mut scheduler) = Scheduler::new(
-        cache.clone(),
-        registry,
-        Config::default(),
-        watchers.clone(),
-    );
+    let (sched_handle, mut scheduler) =
+        Scheduler::new(cache.clone(), registry, Config::default(), watchers.clone());
     scheduler.use_polling_watcher(Duration::from_millis(50));
     let sched_task = tokio::spawn(scheduler.run());
 

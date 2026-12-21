@@ -3,7 +3,11 @@
 
 use crate::rows::{LayerRecord, SortCol, address_chain, filter_rows, row_base, sort_rows};
 use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry};
-use std::collections::HashMap;
+use ratatui::widgets::TableState;
+use std::collections::{HashMap, HashSet};
+
+/// Duration (in milliseconds) that a recently updated row flashes in the table.
+pub const ROW_FLASH_TTL_MS: u64 = 1_500;
 
 /// Stable identity of a row in the table: `(provider, path, field, source)`.
 pub type RowKey = (String, Option<String>, String, String);
@@ -167,9 +171,17 @@ pub struct AppState {
 
     pub selected: usize,
     pub selected_key: Option<RowKey>,
+    pub table_state: TableState,
     pub detail_open: bool,
+    pub detail_focused: bool,
     pub detail_tab: DetailTab,
     pub detail: Option<DetailData>,
+    pub value_tree_selected: usize,
+    pub value_tree_collapsed: HashSet<String>,
+
+    pub flash_until_ms: HashMap<RowKey, u64>,
+    pub ascii: bool,
+    pub color: bool,
 
     pub paused: bool,
     pub pending_snapshot: Option<Snapshot>,
@@ -177,12 +189,16 @@ pub struct AppState {
     pub notice: Option<String>,
     pub help_open: bool,
 
+    has_initial_snapshot: bool,
     poll_tick_accum_ms: u64,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            color: true,
+            ..Self::default()
+        }
     }
 
     /// Advance local countdowns (`age_ms`, `next_poll_in_secs`, `now_unix_ms`,
@@ -222,6 +238,16 @@ impl AppState {
         {
             health.uptime_secs = health.uptime_secs.saturating_add(whole_secs);
         }
+
+        let now = self.now_unix_ms;
+        self.flash_until_ms.retain(|_, until| *until > now);
+    }
+
+    /// Returns `true` if `key` was recently updated and should be highlighted.
+    pub fn is_flashing(&self, key: &RowKey) -> bool {
+        self.flash_until_ms
+            .get(key)
+            .is_some_and(|&until| until > self.now_unix_ms)
     }
 
     /// Apply a full daemon snapshot, preserving selection by [`RowKey`], filter,
@@ -235,13 +261,44 @@ impl AppState {
             return;
         }
         self.poll_tick_accum_ms = 0;
+
+        let now = if snapshot.now_unix_ms > 0 {
+            snapshot.now_unix_ms
+        } else {
+            self.now_unix_ms
+        };
+        self.now_unix_ms = now;
+
+        if self.has_initial_snapshot {
+            let prev: HashMap<RowKey, &CacheRow> =
+                self.daemon_rows.iter().map(|r| (row_key(r), r)).collect();
+            for row in &snapshot.rows {
+                let key = row_key(row);
+                let changed = match prev.get(&key) {
+                    None => true,
+                    Some(old) => {
+                        old.value != row.value
+                            || old.failure != row.failure
+                            || old.warn != row.warn
+                            || (old.age_ms.is_some()
+                                && row.age_ms.is_some()
+                                && row.age_ms < old.age_ms)
+                    }
+                };
+                if changed {
+                    self.flash_until_ms
+                        .insert(key, now.saturating_add(ROW_FLASH_TTL_MS));
+                }
+            }
+            self.flash_until_ms.retain(|_, until| *until > now);
+        } else {
+            self.has_initial_snapshot = true;
+        }
+
         self.daemon_rows = snapshot.rows;
         self.layer_stacks = snapshot.layer_stacks;
         self.health = snapshot.health;
         self.config_errors = snapshot.config_errors;
-        if snapshot.now_unix_ms > 0 {
-            self.now_unix_ms = snapshot.now_unix_ms;
-        }
         self.rebuild_view();
     }
 
@@ -445,11 +502,18 @@ impl AppState {
     pub fn toggle_detail(&mut self) -> Option<WorkerCmd> {
         if self.detail_open {
             self.detail_open = false;
+            self.detail_focused = false;
             return None;
         }
         self.selected_row()?;
         self.detail_open = true;
+        self.value_tree_selected = 0;
         self.fetch_detail_cmd_for_selected()
+    }
+
+    /// Reset value-tree cursor when selection changes to a new row.
+    pub fn reset_value_tree_cursor(&mut self) {
+        self.value_tree_selected = 0;
     }
 
     /// Build a [`WorkerCmd::RefreshRow`] for the currently selected row (`r`),

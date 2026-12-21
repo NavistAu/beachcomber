@@ -771,16 +771,16 @@ impl<'a> Resolver<'a> {
                 .get(key, coord.1.as_deref(), self.inputs.force, self.inputs.wait)
         };
         let answer = match raw {
-                // Its lines are the resolution's, once: a node fetched again
-                // is answered from the memo, without them.
-                Ok(Some(mut got)) if !got.log.is_empty() => {
-                    crate::library::log::merge(&mut self.log, std::mem::take(&mut got.log));
-                    Ok((got != Got::default()).then_some(got))
-                }
-                Ok(got) => Ok(got),
-                Err(FetchError::Rejected(m)) => Err(m),
-                Err(e @ FetchError::Transport(_)) => return Err(ResolveError::Fetch(e)),
-            };
+            // Its lines are the resolution's, once: a node fetched again
+            // is answered from the memo, without them.
+            Ok(Some(mut got)) if !got.log.is_empty() => {
+                crate::library::log::merge(&mut self.log, std::mem::take(&mut got.log));
+                Ok((got != Got::default()).then_some(got))
+            }
+            Ok(got) => Ok(got),
+            Err(FetchError::Rejected(m)) => Err(m),
+            Err(e @ FetchError::Transport(_)) => return Err(ResolveError::Fetch(e)),
+        };
         if let Ok(Some(got)) = &answer {
             self.note_vars(key, got);
         }
