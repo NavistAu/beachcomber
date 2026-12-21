@@ -763,7 +763,7 @@ impl Client {
         key: &str,
         path: Option<&str>,
     ) -> Result<Option<serde_json::Value>, resolve::ResolveError> {
-        get_here(key, path, self.allow_exec(), &mut { self })
+        get_here(key, path, self.allow_exec(), false, &mut { self })
     }
 
     /// One node's two halves, as the resolver's [`Fetch`](resolve::Fetch)
@@ -1080,6 +1080,9 @@ impl resolve::Fetch for Session {
     }
 
     fn memo(&mut self, write: &resolve::MemoWrite) -> Result<(), resolve::FetchError> {
+        if self.passive {
+            return Ok(());
+        }
         stored(memo_request(write).and_then(|request| self.call(&request)))
     }
 
@@ -1342,7 +1345,8 @@ impl Session {
     ) -> Result<Option<serde_json::Value>, resolve::ResolveError> {
         let path = self.path_or_context(path).map(str::to_string);
         let allow_exec = self.allow_exec;
-        get_here(key, path.as_deref(), allow_exec, self)
+        let passive = self.passive;
+        get_here(key, path.as_deref(), allow_exec, passive, self)
     }
 
     /// Set this session's directory: every later request that names no path
@@ -1593,6 +1597,7 @@ fn get_here(
     key: &str,
     path: Option<&str>,
     allow_exec: bool,
+    passive: bool,
     fetch: &mut dyn resolve::Fetch,
 ) -> Result<Option<serde_json::Value>, resolve::ResolveError> {
     let transport = |e| resolve::ResolveError::Fetch(resolve::FetchError::Transport(e));
@@ -1610,7 +1615,7 @@ fn get_here(
         wait: Wait::Budget,
         allow_exec,
         now: crate::engine::clock_now(),
-        passive: false,
+        passive,
     };
     resolve::resolve(key, &inputs, fetch)
 }
@@ -1721,7 +1726,7 @@ mod tests {
                 unreachable!()
             }
         }
-        let read = || get_here("env.BC_LAZY_ENV_PROBE", None, false, &mut NoDaemon).unwrap();
+        let read = || get_here("env.BC_LAZY_ENV_PROBE", None, false, false, &mut NoDaemon).unwrap();
         assert_eq!(read(), None);
         // SAFETY: nextest runs each test in its own process.
         unsafe { std::env::set_var("BC_LAZY_ENV_PROBE", "later") };
@@ -2086,5 +2091,98 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0]["passive"], serde_json::json!(true));
         assert_eq!(seen[1]["passive"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn passive_mode_suppresses_memo_write_back() {
+        let (ours, daemon) = UnixStream::pair().expect("a pair");
+        let fake = std::thread::spawn(move || {
+            let mut reader = BufReader::new(daemon);
+            let mut ops = Vec::new();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 {
+                let val: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let op = val["op"].as_str().unwrap_or("").to_string();
+                if op == "hello" {
+                    let answer = serde_json::json!({
+                        "ok": true,
+                        "data": {
+                            "protocol_version": protocol::PROTOCOL_VERSION,
+                            "daemon_version": VERSION
+                        }
+                    });
+                    writeln!(reader.get_mut(), "{answer}").unwrap();
+                } else if op == "get" {
+                    ops.push(op);
+                    let answer = serde_json::json!({
+                        "ok": true,
+                        "template": "{{ 'cached' | cache() }}"
+                    });
+                    writeln!(reader.get_mut(), "{answer}").unwrap();
+                } else {
+                    ops.push(op);
+                    writeln!(reader.get_mut(), r#"{{"ok":true}}"#).unwrap();
+                }
+                line.clear();
+            }
+            ops
+        });
+
+        let mut session = Session::new(
+            Conn {
+                reader: BufReader::new(ours),
+                timeout: Duration::from_secs(5),
+            },
+            false,
+        );
+
+        // 1. Passive Session::get suppresses Request::Memo.
+        session.set_passive(true);
+        assert_eq!(
+            session.get("p.cached", None).unwrap(),
+            Some(serde_json::json!("cached"))
+        );
+
+        // 2. Direct Fetch::memo on a passive Session is a no-op (defense-in-depth).
+        let write = resolve::MemoWrite {
+            key: "p.cached".into(),
+            path: None,
+            hash: 1,
+            data: Some(serde_json::json!("cached")),
+            watch: Vec::new(),
+            ttl: None,
+            log: Vec::new(),
+            persist: None,
+            render_ms: None,
+        };
+        resolve::Fetch::memo(&mut session, &write).unwrap();
+
+        // 3. Inputs { passive: true } suppresses Request::Memo even when Session::passive is false.
+        session.set_passive(false);
+        let env = std::collections::HashMap::new();
+        let passive_inputs = resolve::Inputs {
+            cwd: "/",
+            env: &env,
+            slot: resolve::Slot::Global,
+            force: false,
+            wait: Wait::Budget,
+            allow_exec: false,
+            now: crate::engine::clock_now(),
+            passive: true,
+        };
+        assert_eq!(
+            resolve::resolve("p.cached", &passive_inputs, &mut session).unwrap(),
+            Some(serde_json::json!("cached"))
+        );
+
+        // 4. Control: non-passive Session::get emits Request::Memo.
+        assert_eq!(
+            session.get("p.cached", None).unwrap(),
+            Some(serde_json::json!("cached"))
+        );
+        drop(session);
+
+        let ops = fake.join().unwrap();
+        assert_eq!(ops, vec!["get", "get", "get", "memo"]);
     }
 }
