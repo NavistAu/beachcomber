@@ -2,6 +2,7 @@
 
 use super::Ctx;
 use super::cache_facet::handle_layers;
+use super::events::handle_events;
 use super::history::handle_history;
 use super::introspect::handle_introspect;
 use super::put::{handle_memo, put};
@@ -90,6 +91,12 @@ pub(super) async fn handle_connection(
                 handle_watch(&ctx, key, path, &mut reader, &mut writer).await;
                 return Ok(());
             }
+            Ok(Request::Events {}) => {
+                ctx.requests_total.fetch_add(1, Ordering::Relaxed);
+                // Events takes over the connection — enter passive streaming mode
+                handle_events(&ctx, &mut reader, &mut writer).await;
+                return Ok(());
+            }
             Ok(request) => {
                 ctx.requests_total.fetch_add(1, Ordering::Relaxed);
                 let response = handle_request(&ctx, &request).await;
@@ -125,7 +132,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             log,
             physical,
             fresh,
-            passive: _,
+            passive,
         } => {
             handle_get(
                 ctx,
@@ -137,6 +144,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
                 *log,
                 *physical,
                 *fresh,
+                *passive,
             )
             .await
         }
@@ -230,9 +238,9 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             });
             Response::ok(data, 0)
         }
-        // Watch is intercepted in handle_connection before reaching here
+        // Watch and Events are intercepted in handle_connection before reaching here
         Request::Watch { .. } => unreachable!("Watch handled before handle_request"),
-        Request::Events {} => Response::error("events not yet implemented"),
+        Request::Events {} => unreachable!("Events handled before handle_request"),
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::protocol::{DaemonEvent, EventKind};
 use dashmap::DashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,8 +23,14 @@ fn stats_watch_key(provider: &str, path: Option<&str>) -> WatchKey {
     format!("\u{1}{}", make_watch_key(provider, path))
 }
 
+/// Capacity of the global `events` broadcast channel. Slow subscribers that
+/// fall more than this many events behind receive `EventKind::Resync`.
+const GLOBAL_EVENTS_CAPACITY: usize = 256;
+
 pub struct WatcherRegistry {
     channels: DashMap<WatchKey, broadcast::Sender<()>>,
+    /// Global passive event stream for `{"op":"events"}` subscribers.
+    global_events: broadcast::Sender<DaemonEvent>,
     /// One more at every notification: two reads at one count saw no change
     /// a watch is told of between them.
     generation: AtomicU64,
@@ -70,10 +77,17 @@ impl Drop for Subscription {
 
 impl WatcherRegistry {
     pub fn new() -> Self {
+        let (global_events, _) = broadcast::channel(GLOBAL_EVENTS_CAPACITY);
         Self {
             channels: DashMap::new(),
+            global_events,
             generation: AtomicU64::new(0),
         }
+    }
+
+    /// Subscribe to the global passive event stream (`{"op":"events"}`).
+    pub fn subscribe_events(&self) -> broadcast::Receiver<DaemonEvent> {
+        self.global_events.subscribe()
     }
 
     /// Subscribe to notifications for the given provider/path pair. Requires the registry
@@ -108,7 +122,16 @@ impl WatcherRegistry {
     }
 
     pub fn notify(&self, provider: &str, path: Option<&str>) {
-        self.notify_key(make_watch_key(provider, path));
+        let generation = self.notify_key(make_watch_key(provider, path));
+        if self.global_events.receiver_count() == 0 {
+            return;
+        }
+        let _ = self.global_events.send(DaemonEvent {
+            generation,
+            kind: EventKind::Write,
+            provider: Some(provider.to_string()),
+            path: path.map(str::to_string),
+        });
     }
 
     /// A run of `provider`'s Source at `path` finished: what its `:stats`
@@ -116,18 +139,59 @@ impl WatcherRegistry {
     pub fn notify_stats(&self, provider: &str, path: Option<&str>) {
         // Every run passes here: with nothing watching, it neither allocates
         // nor moves the generation (which would void every watch's shared read).
-        if self.channels.is_empty() {
+        let mut generation = None;
+        if !self.channels.is_empty() {
+            let key = stats_watch_key(provider, path);
+            if self.channels.contains_key(&key) {
+                generation = Some(self.notify_key(key));
+            }
+        }
+        if self.global_events.receiver_count() == 0 {
             return;
         }
-        let key = stats_watch_key(provider, path);
-        if self.channels.contains_key(&key) {
-            self.notify_key(key);
-        }
+        let generation =
+            generation.unwrap_or_else(|| self.generation.fetch_add(1, Ordering::SeqCst) + 1);
+        let _ = self.global_events.send(DaemonEvent {
+            generation,
+            kind: EventKind::Stats,
+            provider: Some(provider.to_string()),
+            path: path.map(str::to_string),
+        });
     }
 
-    fn notify_key(&self, key: WatchKey) {
+    /// Emit a lifecycle transition event on the global `events` stream.
+    /// Zero overhead when no `events` client is subscribed.
+    pub fn notify_lifecycle(&self, provider: &str, path: Option<&str>) {
+        if self.global_events.receiver_count() == 0 {
+            return;
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.global_events.send(DaemonEvent {
+            generation,
+            kind: EventKind::Lifecycle,
+            provider: Some(provider.to_string()),
+            path: path.map(str::to_string),
+        });
+    }
+
+    /// Emit a config/registry reload event on the global `events` stream.
+    /// Zero overhead when no `events` client is subscribed.
+    pub fn notify_reload(&self) {
+        if self.global_events.receiver_count() == 0 {
+            return;
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.global_events.send(DaemonEvent {
+            generation,
+            kind: EventKind::Reload,
+            provider: None,
+            path: None,
+        });
+    }
+
+    fn notify_key(&self, key: WatchKey) -> u64 {
         // Before the send: a watch it wakes reads the new count.
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let had_err = self
             .channels
             .get(&key)
@@ -140,6 +204,7 @@ impl WatcherRegistry {
             self.channels
                 .remove_if(&key, |_, tx| tx.receiver_count() == 0);
         }
+        generation
     }
 
     pub fn gc(&self) {
@@ -245,5 +310,50 @@ mod tests {
 
         drop(_a);
         assert_eq!(registry.entry_count(), 0);
+    }
+
+    #[test]
+    fn global_events_fast_path_and_emissions() {
+        use crate::protocol::EventKind;
+        let registry = WatcherRegistry::new();
+
+        // With no events subscribers, stats/lifecycle/reload are no-ops and do not bump generation.
+        let gen0 = registry.generation();
+        registry.notify_stats("demo", None);
+        registry.notify_lifecycle("demo", Some("/repo"));
+        registry.notify_reload();
+        assert_eq!(registry.generation(), gen0);
+
+        // Once subscribed, all four event kinds emit with strictly increasing generations.
+        let mut rx = registry.subscribe_events();
+        registry.notify("demo", Some("/repo"));
+        registry.notify_stats("demo", Some("/repo"));
+        registry.notify_lifecycle("demo", Some("/repo"));
+        registry.notify_reload();
+
+        let e1 = rx.try_recv().unwrap();
+        let e2 = rx.try_recv().unwrap();
+        let e3 = rx.try_recv().unwrap();
+        let e4 = rx.try_recv().unwrap();
+
+        assert_eq!(e1.kind, EventKind::Write);
+        assert_eq!(e1.provider.as_deref(), Some("demo"));
+        assert_eq!(e1.path.as_deref(), Some("/repo"));
+
+        assert_eq!(e2.kind, EventKind::Stats);
+        assert_eq!(e2.provider.as_deref(), Some("demo"));
+        assert_eq!(e2.path.as_deref(), Some("/repo"));
+
+        assert_eq!(e3.kind, EventKind::Lifecycle);
+        assert_eq!(e3.provider.as_deref(), Some("demo"));
+        assert_eq!(e3.path.as_deref(), Some("/repo"));
+
+        assert_eq!(e4.kind, EventKind::Reload);
+        assert_eq!(e4.provider, None);
+        assert_eq!(e4.path, None);
+
+        assert!(e1.generation < e2.generation);
+        assert!(e2.generation < e3.generation);
+        assert!(e3.generation < e4.generation);
     }
 }

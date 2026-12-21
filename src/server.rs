@@ -3,6 +3,7 @@
 mod answer;
 mod cache_facet;
 mod connection;
+mod events;
 pub(crate) mod history;
 mod introspect;
 mod put;

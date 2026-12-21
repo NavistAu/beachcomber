@@ -1080,6 +1080,7 @@ impl Scheduler {
             }
         }
         registry.replace(Arc::clone(&self.registry));
+        self.watchers.notify_reload();
         watches
     }
 
@@ -1371,6 +1372,14 @@ impl Scheduler {
                                     registrar.retry(paths_of(&key, &watch_paths));
                                 }
 
+                                if matches!(
+                                    outcome.transition,
+                                    StateTransition::NewlyActive
+                                        | StateTransition::Reinstated { .. }
+                                ) {
+                                    self.watchers.notify_lifecycle(provider, root.as_deref());
+                                }
+
                                 if matches!(outcome.transition, StateTransition::NewlyActive) {
                                     // Cold → Active: execute to populate the cache,
                                     // at the instance the lifecycle key names.
@@ -1550,10 +1559,12 @@ impl Scheduler {
                         settling.drop_key(key);
                         drop_watches_for_key(key, &mut watch_paths, registrar.as_ref());
                         self.cache.tree_forget(&key.provider, key.path.as_deref(), key.source.name());
+                        self.watchers.notify_lifecycle(&key.provider, key.path.as_deref());
                     }
 
                     for (key, new_state) in &actions.transitions {
                         debug!("lifecycle: key {:?} -> {:?}", key, new_state);
+                        self.watchers.notify_lifecycle(&key.provider, key.path.as_deref());
                     }
 
                     // Idle shutdown: the daemon's own config seeds do not

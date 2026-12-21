@@ -613,6 +613,7 @@ pub(super) async fn handle_get(
     log: Option<Level>,
     physical: bool,
     fresh: bool,
+    passive: bool,
 ) -> Response {
     let (cache, scheduler) = (&ctx.cache, &ctx.scheduler);
     // One source-aware plan drives the whole request: provider, resolved
@@ -730,12 +731,20 @@ pub(super) async fn handle_get(
     // How long the read waits for each run it needs: its budgets
     // count from now.
     let read = Read::new(force, fresh, wait);
-    let debug_started = log == Some(Level::Debug) && registry.logs.want_debug(provider_name);
+    let debug_started =
+        !passive && log == Some(Level::Debug) && registry.logs.want_debug(provider_name);
 
     // The instance chains, climbed together nearest first ([`climb`]):
     // each instance is brought up to date and the merged read asked for
     // the address. A field read stops on a leaf; a namespace read has no
     // single address to satisfy, so it takes every level.
+    // Passive reads only select instances and read what is already cached,
+    // never executing cold or stale Sources.
+    let climb_mode = if passive {
+        Climb::Select
+    } else {
+        Climb::Warm(read)
+    };
     let Climbed {
         reached,
         visited,
@@ -745,7 +754,7 @@ pub(super) async fn handle_get(
         cache,
         &plan,
         &demanded,
-        Climb::Warm(read),
+        climb_mode,
         !force && plan.layers != crate::cache::Layers::Source,
     )
     .await
@@ -762,25 +771,27 @@ pub(super) async fn handle_get(
     // once. After the provider's own, so a callee that reads the
     // provider (`comb.<p>`) finds it warm. A provider whose lines call
     // nothing pays nothing.
-    let called =
-        if plan.layers != crate::cache::Layers::Put && registry.lines().has_calls(provider_name) {
-            match warm_called(registry, cache, provider_name, &plan.requested_path, read).await {
-                Ok((called, changed)) => {
-                    // The first read of the lines found no root resolved
-                    // for the called Sources, or them cold: read again.
-                    if changed {
-                        merged = read_chain_merged(cache, registry, &plan, &visited);
-                    }
-                    called
+    let called = if !passive
+        && plan.layers != crate::cache::Layers::Put
+        && registry.lines().has_calls(provider_name)
+    {
+        match warm_called(registry, cache, provider_name, &plan.requested_path, read).await {
+            Ok((called, changed)) => {
+                // The first read of the lines found no root resolved
+                // for the called Sources, or them cold: read again.
+                if changed {
+                    merged = read_chain_merged(cache, registry, &plan, &visited);
                 }
-                Err(msg) => {
-                    warn!("get {key}: {msg}");
-                    return Response::error(msg);
-                }
+                called
             }
-        } else {
-            Vec::new()
-        };
+            Err(msg) => {
+                warn!("get {key}: {msg}");
+                return Response::error(msg);
+            }
+        }
+    } else {
+        Vec::new()
+    };
 
     // A field the Source's last run left absent is absent until it runs
     // again, as a field it produced is present until then: the read is
@@ -802,21 +813,23 @@ pub(super) async fn handle_get(
             )
             .collect(),
     };
-    for (called_provider, instances) in called {
-        scheduler
-            .send(SchedulerMessage::QueryActivity {
-                provider: called_provider,
-                instances,
-            })
-            .await;
-    }
-    if !reached.is_empty() {
-        scheduler
-            .send(SchedulerMessage::QueryActivity {
-                provider: provider_name.to_string(),
-                instances: reached,
-            })
-            .await;
+    if !passive {
+        for (called_provider, instances) in called {
+            scheduler
+                .send(SchedulerMessage::QueryActivity {
+                    provider: called_provider,
+                    instances,
+                })
+                .await;
+        }
+        if !reached.is_empty() {
+            scheduler
+                .send(SchedulerMessage::QueryActivity {
+                    provider: provider_name.to_string(),
+                    instances: reached,
+                })
+                .await;
+        }
     }
 
     // The template half is what the provider's `return` attaches over
