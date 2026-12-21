@@ -118,10 +118,22 @@ pub fn negotiate_mode_from_events_result<'a>(
     }
 }
 
+#[derive(Debug)]
 enum Wake {
     Cmd(WorkerCmd),
-    Event(DaemonEvent),
-    StreamClosed(Option<String>),
+    Event(u64, DaemonEvent),
+    StreamClosed(u64, Option<String>),
+}
+
+/// Drop `Event` and `StreamClosed` wakes from stale `comb-ui-events` reader
+/// threads belonging to an earlier connection (`conn_id != current_conn_id`).
+fn filter_stream_wake(current_conn_id: u64, wake: Wake) -> Option<Wake> {
+    match wake {
+        Wake::Event(conn_id, _) | Wake::StreamClosed(conn_id, _) if conn_id != current_conn_id => {
+            None
+        }
+        other => Some(other),
+    }
 }
 
 /// Spawn the background daemon worker thread.
@@ -160,6 +172,7 @@ fn worker_main(
     msg_tx: mpsc::Sender<WorkerMsg>,
 ) {
     let mut disconnected_reported = false;
+    let mut next_conn_id: u64 = 0;
 
     loop {
         let client = build_client(&cfg);
@@ -219,12 +232,15 @@ fn worker_main(
             return;
         }
 
+        next_conn_id = next_conn_id.wrapping_add(1);
+        let current_conn_id = next_conn_id;
+
         // If live mode, hand the event stream to a reader thread feeding `wake_tx`.
         if let Some(stream) = live_stream {
             let ev_wake_tx = wake_tx.clone();
             let _ = std::thread::Builder::new()
                 .name("comb-ui-events".into())
-                .spawn(move || read_events_loop(stream, ev_wake_tx));
+                .spawn(move || read_events_loop(stream, current_conn_id, ev_wake_tx));
         }
 
         let mut cached_config_errors = Vec::new();
@@ -280,6 +296,14 @@ fn worker_main(
                 None => wake_rx
                     .recv()
                     .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+
+            let wake_result = match wake_result {
+                Ok(wake) => match filter_stream_wake(current_conn_id, wake) {
+                    Some(wake) => Ok(wake),
+                    None => continue,
+                },
+                Err(err) => Err(err),
             };
 
             match wake_result {
@@ -358,14 +382,14 @@ fn worker_main(
                     }
                 }
 
-                Ok(Wake::Event(ev)) => {
+                Ok(Wake::Event(_, ev)) => {
                     if ev.kind == EventKind::Reload {
                         pending_reload = true;
                     }
                     debounce_deadline.get_or_insert_with(|| Instant::now() + cfg.debounce);
                 }
 
-                Ok(Wake::StreamClosed(reason)) => {
+                Ok(Wake::StreamClosed(_, reason)) => {
                     break reason.or_else(|| Some("event stream closed".into()));
                 }
 
@@ -460,22 +484,23 @@ fn open_event_stream(client: &Client) -> Result<(ModeNegotiation, Option<EventSt
     }
 }
 
-fn read_events_loop(mut stream: EventStream, wake_tx: mpsc::Sender<Wake>) {
+fn read_events_loop(mut stream: EventStream, conn_id: u64, wake_tx: mpsc::Sender<Wake>) {
     loop {
         match stream.next_event() {
             Ok(Some(ev)) => {
-                if wake_tx.send(Wake::Event(ev)).is_err() {
+                if wake_tx.send(Wake::Event(conn_id, ev)).is_err() {
                     return;
                 }
             }
             Ok(None) => {
-                let _ = wake_tx.send(Wake::StreamClosed(Some(
-                    "daemon closed event stream".into(),
-                )));
+                let _ = wake_tx.send(Wake::StreamClosed(
+                    conn_id,
+                    Some("daemon closed event stream".into()),
+                ));
                 return;
             }
             Err(err) => {
-                let _ = wake_tx.send(Wake::StreamClosed(Some(err.to_string())));
+                let _ = wake_tx.send(Wake::StreamClosed(conn_id, Some(err.to_string())));
                 return;
             }
         }
@@ -927,5 +952,38 @@ mod tests {
         let _ = tx.send(WorkerCmd::Shutdown);
         drop(server);
         let _ = std::fs::remove_file(&sock_path);
+    }
+
+    #[test]
+    fn stale_conn_id_wakes_are_ignored() {
+        let ev = DaemonEvent {
+            generation: 7,
+            kind: EventKind::Write,
+            provider: Some("git".into()),
+            path: Some("/repo".into()),
+        };
+
+        // Stale event and stream-closed wakes from conn_id 1 must be ignored on conn_id 2.
+        assert!(filter_stream_wake(2, Wake::Event(1, ev.clone())).is_none());
+        assert!(
+            filter_stream_wake(2, Wake::StreamClosed(1, Some("old socket closed".into())))
+                .is_none()
+        );
+
+        // Current connection wakes (conn_id 2) must be honored.
+        assert!(matches!(
+            filter_stream_wake(2, Wake::Event(2, ev)),
+            Some(Wake::Event(2, _))
+        ));
+        assert!(matches!(
+            filter_stream_wake(2, Wake::StreamClosed(2, Some("closed".into()))),
+            Some(Wake::StreamClosed(2, Some(_)))
+        ));
+
+        // UI commands always pass through regardless of conn_id.
+        assert!(matches!(
+            filter_stream_wake(2, Wake::Cmd(WorkerCmd::ForceSnapshot)),
+            Some(Wake::Cmd(WorkerCmd::ForceSnapshot))
+        ));
     }
 }
