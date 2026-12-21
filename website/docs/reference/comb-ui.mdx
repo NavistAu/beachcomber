@@ -1,0 +1,93 @@
+---
+sidebar_position: 2
+title: comb-ui (combtop)
+---
+
+# `comb-ui` (`combtop`)
+
+`comb-ui` (titled `combtop` in the terminal) is a live interactive terminal UI for inspecting and filtering the Beachcomber daemon cache. It ships as a separate workspace binary so TUI dependencies (`ratatui` and `crossterm`) stay out of `comb` itself.
+
+```sh
+comb-ui                       # live view of the warm daemon cache
+comb-ui --inspect             # scoped to current directory's ancestor chain
+comb-ui -a -i provider=git    # include facets/shadowed/null rows for git
+```
+
+## Passive and live behaviour
+
+`comb-ui` is strictly a passive observer unless you trigger an explicit refresh:
+
+- **Never auto-starts a daemon:** Connects with `auto_start = false`. If no daemon is listening on the target socket, the UI opens immediately in `[disconnected]` mode and retries every `1s`, preserving your filter, sort, `--all` toggle, `cwd` scope, and selected row across disconnects and reconnects.
+- **`[live]` mode (Protocol `2.3+`):** Subscribes to the daemon's [`events`](./protocol-reference.mdx#events) stream (`{"op":"events"}`), refreshes `status`, daemon health, and active-chain `layers` on debounced events (`100ms`), and automatically renders visible `:template` rows using passive `get` (`passive: true`) with memo write-back disabled. Rows whose value, failure, warning, or age reset on an update flash yellow for `1.5s`.
+- **`[polling]` mode (Protocol `2.2` fallback):** Against older daemons without `events`, falls back to polling `status` every `--interval` (`1s` by default). Automatic `:template` rendering is disabled in polling mode to avoid warming cold Sources; press `R` to render templates manually.
+- **Local 1s countdown tick:** While unpaused, `AGE`, `POLL` countdowns, and daemon uptime advance locally without socket I/O. Pausing (`Space`) freezes both incoming snapshots and local ticks, buffering updates until unpaused.
+- **Zero mutation on inspection:** Opening the detail pane fetches `:stats` passively (`passive: true` on `2.3+`), so browsing rows never runs cold Sources, resets decay timers, or triggers `.comb.toml` loads.
+
+## CLI flags
+
+| Flag | Env | Default | Description |
+|---|---|---|---|
+| `--socket <PATH>` | `BEACHCOMBER_SOCKET` | — | Override daemon Unix socket path. |
+| `-p, --path <DIR>` | — | — | Start scoped to a directory's ancestor chain. |
+| `--inspect [<DIR>]` | — | `.` (when flag given) | Start in directory-scoped inspect mode (defaults to current directory). |
+| `-a, --all` | — | `false` | Show all rows on startup (facets, shadowed, and null values). |
+| `-i, --include <KEY=VALUE>` | — | — | Include filter predicate (repeatable, e.g. `provider=git`). |
+| `-e, --exclude <KEY=VALUE>` | — | — | Exclude filter predicate (repeatable, e.g. `lifecycle=static`). |
+| `-s, --sort <SORT>` | — | `default` | Initial sort column: `default`, `provider`, `path`, `field`, `value`, `age`, `lifecycle`, `poll_interval`, or `run`. |
+| `--interval <INTERVAL>` | — | `1s` | Local tick and polling-fallback cadence (e.g. `1s`, `500ms`; must be greater than `0`). |
+| `--template-interval <TEMPLATE_INTERVAL>` | — | `10s` | Auto-render cadence for visible `:template` rows (`0` disables auto re-render). |
+| `--no-exec` | `BEACHCOMBER_NO_EXEC` | `false` | Disable `_.exec()` when rendering `:template` rows. |
+| `--ascii` | `BEACHCOMBER_ASCII` | `false` | Use ASCII fallback glyphs only. |
+| `-c, --color <COLOR>` | — | `auto` | Color output mode: `auto` (respects `NO_COLOR` / `CLICOLOR_FORCE`), `always`, or `never`. |
+| `-h, --help` | — | — | Print help. |
+| `-V, --version` | — | — | Print version. |
+
+## Interface layout
+
+### Header bar
+
+The top bar summarizes daemon health and connection state:
+
+- **Title & daemon identity:** `combtop`, daemon version (`v...`), `pid`, and uptime (`up ...`).
+- **Watch backend & diagnostics:** `watch:<backend>` (highlighted as a warning when not `native`), `!N warn` when `introspect` reports non-`PASS` verdicts, and `cfg:N err` when the daemon has active configuration errors.
+- **Row count & scope:** Visible rows (`N rows` or `M/N rows` when filtered), plus `[global]` or `[cwd: <dir>]`.
+- **State badges:** `[paused]` when frozen, and one of `[live]`, `[polling]`, or `[disconnected]`.
+
+### Filter bar and main table
+
+The filter bar displays `/ filter: ...` on the left and `sort: <col> ↑/↓  [a]ll:on/off` on the right.
+
+- **Responsive columns:** On wide terminals (`>= 96` columns), the table shows `PROVIDER`, `FIELD`, `SOURCE`, `VALUE`, `PATH`, `AGE`, `POLL`, `TTL`, and `RUN`. On narrower terminals, it compacts to `PROVIDER`, `FIELD`, `VALUE`, `AGE`, `POLL`, and `TTL`.
+- **Default filters:** Unless `-a` / `a` is enabled or overridden by a matching filter key, `comb-ui` applies `facet=-`, `value!=-` (still showing failing Sources with `last_error`), and `shadowed=false`.
+- **Filter syntax:** Type `/` to enter space-separated tokens: `key=value`, `key!=value` (with `*` glob wildcards), or case-insensitive substring matches across provider, field, source, value, and path. Supported filter keys match [`comb status`](./cli-commands.mdx#filters): `provider`, `facet`, `path`, `field`, `source`, `value`, `shadowed`, and `lifecycle` (`active`, `decay<N>`, `once`, `static`, `rendered`, `transient`).
+
+### Detail pane
+
+Press `Enter` (or `1`, `2`, `3`) on a row to open the split detail pane at the bottom:
+
+| Tab | Key | Contents |
+|---|---|---|
+| `[1] Value` | `1` | Collapsible JSON tree for the row's value. Press `Enter` to focus the pane, `j`/`k` to move, and `Enter` to expand or collapse objects and arrays (`Esc` unfocuses). |
+| `[2] Layers` | `2` | Layer precedence stack (`●` / `○`, or `*` / `o` under `--ascii`) showing `(answered)` vs `(shadowed)` records, path, value, and age. |
+| `[3] Stats/History` | `3` | Passively fetched `:stats` timings (`last`, `p50`, `p95`, `max`, `runs`, `slow`, `failed`, `slow>...ms`), row warnings or failures, and persisted `history` samples (with a sparkline for numeric series). |
+
+## Keybindings
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `Down` / `Up` | Move selection down/up (or navigate the Value JSON tree when focused). |
+| `PageDown` / `PageUp` | Scroll table by one page. |
+| `g` / `Home`, `G` / `End` | Jump to first / last visible row. |
+| `Enter` | Open detail pane; when open, focus pane; on Value tab when focused, toggle JSON node. |
+| `1` / `2` / `3` | Switch to Value / Layers / Stats & History tab (opens detail pane if closed). |
+| `Tab` / `Shift+Tab` | Cycle detail tabs when detail pane is open. |
+| `Esc` | Unfocus detail pane -> close detail pane -> clear active filter. |
+| `/` | Edit live filter (`Enter` confirm, `Esc` revert, `Ctrl-U` clear, `Backspace` delete). |
+| `s` / `S` | Cycle sort column / reverse sort direction. |
+| `a` | Toggle showing all rows (facets, shadowed, and null values). |
+| `i` | Toggle directory ancestor-chain scoping (`[global]` vs `[cwd: ...]`). |
+| `Space` | Pause / unpause updates and local countdown ticks. |
+| `r` | Force-refresh the selected row (`refresh` op on the daemon). |
+| `R` | Render visible `:template` rows immediately (never writes memos back). |
+| `?` | Toggle the help and glyph legend modal. |
+| `q` / `Ctrl-C` | Quit `comb-ui`. |

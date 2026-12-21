@@ -521,7 +521,7 @@ agent     session  put     {"ctx_pct":42,"name":"claude"}  -     0s      -  ---
 - **Source warnings (`_.log.warn`):** Sources whose stored run logged a warning are listed once per instance on stderr below the table (`warning: git source(head) at ~/proj: index.lock present`). `-f json` rows include the warning under `warn`, and `comb check providers` reports each as `[WARN]` (`git.head warned at ~/proj: …`).
 - **Configuration errors:** If the running configuration has errors, stderr prints a summary below the table noting how many units were excised (`warning: config: the running configuration has 2 error(s): 2 unit(s) excised (comb check config lists them)`; see [Configuration Reference: Errors](./configuration-reference.mdx#errors)).
 
-The default output preset is `human` even when stdout is not a TTY; scripts expecting tab-separated output should pass `-f tsv` explicitly. Colour still follows `--color` (`auto` colours only on a TTY, so piping to a pager or live viewer requires `--color=always`).
+The default output preset is `human` even when stdout is not a TTY; scripts expecting tab-separated output should pass `-f tsv` explicitly. Colour still follows `--color` (`auto` colours only on a TTY, so piping to a pager or live viewer requires `--color=always`). For a live, interactive view instead of re-running `comb status`, use [`comb-ui` (`combtop`)](./comb-ui.mdx).
 
 For daemon health (PID, uptime, version, active watchers, request counts, and watch backend), run `comb check daemon`. Its watch backend line reports `native fs events` when the startup self-test confirmed kernel event delivery, or a `WARN` with `polling` if it fell back to a 1-second scan.
 

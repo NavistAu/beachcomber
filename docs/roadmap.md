@@ -13,6 +13,11 @@ git history.
 
 ### Target: 0.15?.?
 
+- [x] **`comb ui` / `combtop` — live TUI sister binary.** Essentially `comb status` with a live feed plus filter, sort,
+      and explore controls (drill into nested objects, inspect lifecycle state and run stats, force refresh). Keep TUI
+      dependencies out of `comb` itself: separate `comb-ui` binary (`comb-ui/` crate, backed by protocol `2.3`
+      passive `events` stream and `passive: true` `get`).
+
 ---
 
 ## Next
@@ -21,10 +26,6 @@ git history.
       (oh-my-tmux, p10k, starship, etc.) with both stock and beachcomber-integrated configs. Enables reproducible
       Hyperfine before/after benchmarks (published to the website), perf tuning, and side-by-side demos for upstream
       adoption PRs.
-- [ ] **`comb ui` / `combtop` — live TUI sister binary.** Essentially `comb status` with a live feed plus filter, sort,
-      and explore controls (drill into nested objects, inspect lifecycle state and run stats, force refresh). Keep TUI
-      dependencies out of `comb` itself: separate `comb-ui` binary, dispatched git-style (`comb ui` execs `comb-ui` from
-      `PATH`). Related to `comb inspect` — that's the one-shot form, this is the live form.
 - [ ] **CAAS — API binary & Docker image for infra stacks.** Ship `comb` as a network-facing service (e.g. a dedicated
       API binary + Docker image on `:2662`?) acting as a lightweight KV store with TTL options and automated data
       fetching — a middleware cache between apps and databases/services so apps don't have to manage polling,
