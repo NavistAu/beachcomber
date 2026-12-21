@@ -18,18 +18,36 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.parse.outputs.version }}
+      code: ${{ steps.changes.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Parse Rust version from mise.toml
         id: parse
         run: echo "version=$(grep '^rust' mise.toml | sed 's/.*"\(.*\)"/\1/')" >> "$GITHUB_OUTPUT"
+      - name: Check for code changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "origin/${BASE_REF}...HEAD" | grep -qvE '^(website/|docs/|README\.md$|CHANGELOG\.md$|LICENSE$|CODE_OF_CONDUCT\.md$|CONTRIBUTING\.md$|SECURITY\.md$)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
 
   check:
     name: Check
     needs: rust-version
-    runs-on: macos-latest
+    if: needs.rust-version.outputs.code == 'true'
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +71,7 @@ jobs:
   header-freshness:
     name: FFI header freshness
     needs: rust-version
+    if: needs.rust-version.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,6 +97,7 @@ jobs:
   check-linux:
     name: Check (Linux)
     needs: rust-version
+    if: needs.rust-version.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,7 +122,8 @@ jobs:
   test:
     name: Test
     needs: rust-version
-    runs-on: macos-latest
+    if: needs.rust-version.outputs.code == 'true'
+    runs-on: macos-15
     # Cold builds (cargo + llvm-cov instrumented compile) take 3-4 min alone;
     # 15 min gives enough headroom without masking genuine hangs.
     timeout-minutes: 15
@@ -136,8 +157,9 @@ jobs:
 
   coverage:
     name: Coverage gate
-    needs: [rust-version, test]
-    runs-on: macos-latest
+    needs: [rust-version, test-linux]
+    if: needs.rust-version.outputs.code == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,6 +183,7 @@ jobs:
   test-linux:
     name: Test (Linux)
     needs: rust-version
+    if: needs.rust-version.outputs.code == 'true'
     runs-on: ubuntu-latest
     # Cold builds (cargo + llvm-cov instrumented compile) take 3-4 min alone;
     # 15 min gives enough headroom without masking genuine hangs.
@@ -196,7 +219,7 @@ jobs:
   bench:
     name: Benchmark
     needs: rust-version
-    runs-on: macos-latest
+    runs-on: macos-15
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -221,6 +244,7 @@ jobs:
   build-sdk-artifacts:
     name: Build SDK binaries
     needs: rust-version
+    if: needs.rust-version.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -467,6 +491,8 @@ jobs:
 
   validate-npm-installer:
     name: Validate npm installer
+    needs: rust-version
+    if: needs.rust-version.outputs.code == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -487,6 +513,8 @@ jobs:
 
   validate-pypi-installer:
     name: Validate PyPI installer
+    needs: rust-version
+    if: needs.rust-version.outputs.code == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
