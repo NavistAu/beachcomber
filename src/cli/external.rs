@@ -188,25 +188,32 @@ fn verify_managed_bin(path: &Path) -> Result<PathBuf, String> {
     let closure = reg
         .closure(path)
         .map_err(|e| format!("could not verify {}: {e}", path.display()))?;
-    if closure.standing() == Standing::Approved {
-        return Ok(path.to_path_buf());
-    }
-
-    // Managed bins in `~/.local/share/beachcomber/bin/` are often symlinks to
-    // `~/.local/share/beachcomber/ditties/<repo>/<name>/bin/comb-<cmd>`, where
-    // `comb-ditty` records the approval against the canonical target path.
-    let is_symlink = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    if is_symlink && let Ok(canonical) = fs::canonicalize(path) && canonical != path {
-        let target_closure = reg
-            .closure(&canonical)
-            .map_err(|e| format!("could not verify {}: {e}", canonical.display()))?;
-        if target_closure.standing() == Standing::Approved {
-            return Ok(canonical);
+    match closure.standing() {
+        Standing::Approved => Ok(path.to_path_buf()),
+        Standing::New => {
+            // Managed bins in `~/.local/share/beachcomber/bin/` are often symlinks to
+            // `~/.local/share/beachcomber/ditties/<repo>/<name>/bin/comb-<cmd>`, where
+            // `comb-ditty` records the approval against the canonical target path.
+            // Only fall back when `path` itself has no approval (`Standing::New`): if
+            // `path` was previously approved and later replaced or repointed, its
+            // `Standing::Changed` refusal must never be bypassed.
+            let is_symlink = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+            if is_symlink
+                && let Ok(canonical) = fs::canonicalize(path)
+                && canonical != path
+            {
+                let target_closure = reg
+                    .closure(&canonical)
+                    .map_err(|e| format!("could not verify {}: {e}", canonical.display()))?;
+                if target_closure.standing() == Standing::Approved {
+                    return Ok(canonical);
+                }
+                return Err(standing_error(&canonical, target_closure.standing()));
+            }
+            Err(standing_error(path, Standing::New))
         }
-        return Err(standing_error(&canonical, target_closure.standing()));
+        changed @ Standing::Changed(_) => Err(standing_error(path, changed)),
     }
-
-    Err(standing_error(path, closure.standing()))
 }
 
 fn standing_error(path: &Path, standing: Standing) -> String {

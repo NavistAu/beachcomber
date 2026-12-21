@@ -226,6 +226,82 @@ fn managed_bin_symlink_to_approved_ditty_target_executes() {
 }
 
 #[test]
+fn repointed_approved_managed_bin_to_another_approved_binary_is_refused() {
+    let env = TestEnv::new();
+
+    // Target B is a separate approved binary elsewhere.
+    let target_b = env
+        .data_home
+        .join("beachcomber")
+        .join("ditties")
+        .join("other")
+        .join("b")
+        .join("bin")
+        .join("comb-other");
+    write_exec_script(&target_b, "echo FROM_TARGET_B");
+    approve_file(&env.state_home, &target_b);
+
+    // Case 1: Regular file approved at managed bin path, later replaced with a
+    // symlink to approved target B -> must be refused (`Standing::Changed`).
+    let managed = env.managed_bin_dir().join("comb-repoint");
+    write_exec_script(&managed, "echo FROM_ORIGINAL");
+    approve_file(&env.state_home, &managed);
+
+    fs::remove_file(&managed).unwrap();
+    std::os::unix::fs::symlink(&target_b, &managed).unwrap();
+
+    let out = env.cmd().arg("repoint").output().unwrap();
+    assert!(
+        !out.status.success(),
+        "replacing approved managed bin with symlink to another approved binary must be refused"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "repointed binary must not execute: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("modified since approval"),
+        "expected modified-since-approval error on stderr, got: {stderr}"
+    );
+
+    // Case 2: Symlink approved at managed bin path pointing to target A, later
+    // repointed to approved target B -> must also be refused (`Standing::Changed`).
+    let target_a = env
+        .data_home
+        .join("beachcomber")
+        .join("ditties")
+        .join("other")
+        .join("a")
+        .join("bin")
+        .join("comb-symrepoint");
+    write_exec_script(&target_a, "echo FROM_TARGET_A");
+    let managed_link = env.managed_bin_dir().join("comb-symrepoint");
+    std::os::unix::fs::symlink(&target_a, &managed_link).unwrap();
+    approve_file(&env.state_home, &managed_link);
+
+    fs::remove_file(&managed_link).unwrap();
+    std::os::unix::fs::symlink(&target_b, &managed_link).unwrap();
+
+    let out = env.cmd().arg("symrepoint").output().unwrap();
+    assert!(
+        !out.status.success(),
+        "repointing approved symlink to another approved binary must be refused"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "repointed symlink must not execute: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("modified since approval"),
+        "expected modified-since-approval error on stderr, got: {stderr}"
+    );
+}
+
+#[test]
 fn managed_bin_refused_when_untrusted_or_modified() {
     let env = TestEnv::new();
 
