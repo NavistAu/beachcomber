@@ -16,4 +16,5 @@ sha256sums_aarch64=('SKIP')
 
 package() {
     install -Dm755 "comb" "$pkgdir/usr/bin/comb"
+    install -Dm755 "comb-ditty" "$pkgdir/usr/bin/comb-ditty"
 }

@@ -42,9 +42,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-/// One namespace's writes: the `(file, tree)` pairs to apply in composition
-/// order.
-type Writes = Vec<(Origin, Value)>;
+/// One namespace's writes: the `(file, ditty_id, tree)` tuples to apply in
+/// composition order.
+type Writes = Vec<(Origin, Option<Arc<str>>, Value)>;
 
 /// The seed of a configuration's layers: the writes per facet namespace, and
 /// what is wrong with them. Planned once, by the load of the configuration
@@ -82,7 +82,7 @@ impl Seed {
             else {
                 continue;
             };
-            for (_, tree) in writes {
+            for (_, _, tree) in writes {
                 let mut fields = Vec::new();
                 leaves(
                     &serde_json::to_value(tree).unwrap_or_default(),
@@ -222,8 +222,9 @@ pub fn seed_facets(cache: &Cache, registry: &ProviderRegistry, seed: Seed) {
     let planned = seed.writes;
     for (namespace, writes) in planned {
         registry.register_static(&namespace);
-        for (label, value) in writes {
-            if let Err(e) = cache.write_static(&namespace, None, &label, "", value, None) {
+        for (label, ditty, value) in writes {
+            if let Err(e) = cache.write_static_in(&namespace, None, &label, "", value, None, ditty)
+            {
                 tracing::warn!("{label}: could not seed {namespace}: {e}");
             }
         }
@@ -240,7 +241,7 @@ fn apply_reseed(cache: &Cache, registry: &ProviderRegistry, mut planned: HashMap
 
     for (namespace, writes) in planned {
         registry.register_static(&namespace);
-        if let Err(e) = cache.reseed_static(&namespace, None, writes) {
+        if let Err(e) = cache.reseed_static_in(&namespace, None, writes) {
             tracing::warn!("could not re-seed {namespace}: {e}");
         }
     }
@@ -258,16 +259,17 @@ pub fn plan(config: &Config, registry: &ProviderRegistry) -> Seed {
     let layers: Vec<Layer<'_>> = config
         .composed_layers()
         .iter()
-        .map(|(file, value)| Layer::of(file, value))
+        .map(|(file, value)| Layer::of(config.config_file(), file, value))
         .collect();
     for layer in &layers {
         plan.errors.extend(layer.read.errors.iter().cloned());
         for (namespace, tree) in &layer.read.writes {
             let value = Value::from_json(tree).expect("TOML has no null");
-            plan.writes
-                .entry(namespace.clone())
-                .or_default()
-                .push((layer.label.clone(), value));
+            plan.writes.entry(namespace.clone()).or_default().push((
+                layer.label.clone(),
+                layer.ditty.clone(),
+                value,
+            ));
         }
     }
     let world = ClientWorld::new(config, registry, &layers);
@@ -281,6 +283,8 @@ pub fn plan(config: &Config, registry: &ProviderRegistry) -> Seed {
 struct Layer<'c> {
     /// Its file: what wrote its records.
     label: Origin,
+    /// Canonical ditty id when this layer comes from `ditties/<repo>/<name>/`.
+    ditty: Option<Arc<str>>,
     /// `config(<file>)`: what its errors and warnings are prefixed with.
     shown: String,
     value: &'c toml::Value,
@@ -288,10 +292,14 @@ struct Layer<'c> {
 }
 
 impl<'c> Layer<'c> {
-    fn of(file: &Path, value: &'c toml::Value) -> Self {
+    fn of(config_path: Option<&Path>, file: &Path, value: &'c toml::Value) -> Self {
         let shown = Config::error_label(file);
+        let ditty = config_path
+            .and_then(|cfg| crate::ditties::ditty_id_of_path(cfg, file))
+            .map(Arc::from);
         Self {
             label: Config::config_label(file),
+            ditty,
             read: crate::shape::seeded::read_labelled(shown.clone(), value),
             shown,
             value,
@@ -359,7 +367,11 @@ fn library_address(provider: &str, name: &str) -> String {
 fn plan_macros(layers: &[Layer<'_>], world: &ClientWorld, plan: &mut Seed) {
     use libbeachcomber::eval::{Finding, Line, lint};
     for Layer {
-        label, shown, read, ..
+        label,
+        ditty,
+        shown,
+        read,
+        ..
     } in layers
     {
         for (provider, libraries) in &read.macros {
@@ -393,7 +405,7 @@ fn plan_macros(layers: &[Layer<'_>], world: &ClientWorld, plan: &mut Seed) {
                         libbeachcomber::key::Facet::Macro,
                     ))
                     .or_default()
-                    .push((label.clone(), value));
+                    .push((label.clone(), ditty.clone(), value));
             }
         }
     }
@@ -424,6 +436,7 @@ fn plan_templates(
     for (index, layer) in layers.iter().enumerate() {
         let Layer {
             label,
+            ditty,
             shown,
             value,
             read,
@@ -512,7 +525,7 @@ fn plan_templates(
                     libbeachcomber::key::Facet::Template,
                 ))
                 .or_default()
-                .push((label.clone(), value));
+                .push((label.clone(), ditty.clone(), value));
         }
     }
 }
@@ -800,7 +813,7 @@ mod tests {
             ))
             .into_iter()
             .flatten()
-            .map(|(label, value)| (label.clone(), serde_json::to_value(value).unwrap()))
+            .map(|(label, _, value)| (label.clone(), serde_json::to_value(value).unwrap()))
             .collect()
     }
 
@@ -957,11 +970,11 @@ mod tests {
             "the layer with no client tree writes nothing"
         );
         assert_eq!(
-            writes[0].1,
+            writes[0].2,
             Value::from_json(&serde_json::json!({"a": "1"})).unwrap()
         );
         assert_eq!(
-            writes[1].1,
+            writes[1].2,
             Value::from_json(&serde_json::json!({"b": "2"})).unwrap()
         );
     }
@@ -994,7 +1007,7 @@ mod tests {
         let tree = |p: &str| -> Vec<serde_json::Value> {
             plan.writes[&format!("{p}:template")]
                 .iter()
-                .map(|(_, v)| serde_json::to_value(v).unwrap())
+                .map(|(_, _, v)| serde_json::to_value(v).unwrap())
                 .collect()
         };
         assert_eq!(

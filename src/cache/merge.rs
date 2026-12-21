@@ -23,6 +23,10 @@ pub struct LayerRecord {
     pub age_ms: u128,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answered: bool,
+    /// Config tier owning this record when ditties are installed
+    /// (e.g. `"project"`, `"user"`, `"ditty(cove/alpha)"`, `"default"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
 }
 
 impl LayerRecord {
@@ -40,6 +44,7 @@ impl LayerRecord {
             value: serde_json::to_value(value).unwrap_or(serde_json::Value::Null),
             age_ms,
             answered: false,
+            tier: None,
         }
     }
 }
@@ -69,6 +74,16 @@ pub enum Layers {
     Put,
     Persist,
     Config,
+    /// `:config` — composite of all four config tiers (`:project > :user > :ditty > :default`).
+    ConfigAll,
+    /// `:config:project` — project `.comb.toml` config tier.
+    ConfigProject,
+    /// `:config:user` — user `config.toml` / `conf.d/` config tier.
+    ConfigUser,
+    /// `:config:ditty` / `:ditty` / `:ditty:<name>` — installed ditty config tier.
+    ConfigDitty,
+    /// `:config:default` — managed `defaults/` config tier.
+    ConfigDefault,
     Source,
     /// Everything except runtime `comb put` records (config seeds, sources, memos, persists).
     NoPut,
@@ -104,6 +119,11 @@ impl Layers {
             Layers::All
                 | Layers::Comb
                 | Layers::Config
+                | Layers::ConfigAll
+                | Layers::ConfigProject
+                | Layers::ConfigUser
+                | Layers::ConfigDitty
+                | Layers::ConfigDefault
                 | Layers::NoPut
                 | Layers::Cache
                 | Layers::Stats
@@ -138,6 +158,11 @@ impl Layers {
             Layers::Put
                 | Layers::Persist
                 | Layers::Config
+                | Layers::ConfigAll
+                | Layers::ConfigProject
+                | Layers::ConfigUser
+                | Layers::ConfigDitty
+                | Layers::ConfigDefault
                 | Layers::Eval
                 | Layers::EvalLive
                 | Layers::SourcePersist
@@ -319,6 +344,9 @@ impl Cache {
     ) -> bool {
         let mut seeds = false;
         if layers.includes_configs() {
+            let mut ditty_fields: HashMap<String, Value> = HashMap::new();
+            let mut ditty_records: HashMap<String, RecordFreshness> = HashMap::new();
+            let mut ditty_owners: HashMap<String, Arc<str>> = HashMap::new();
             for (file, src) in &entry.configs {
                 if src.fields.is_empty() {
                     continue;
@@ -329,8 +357,47 @@ impl Cache {
                     last_refreshed: src.last_refreshed,
                     expected_interval_secs: src.expected_interval_secs,
                 };
-                merge_layer(&mut out.fields, &mut out.records, &src.fields, &fresh, "");
+                if let Some(ditty_id) = &src.ditty {
+                    for k in src.fields.keys() {
+                        if let Some(prev) = ditty_owners.get(k)
+                            && prev != ditty_id
+                        {
+                            ditty_fields.remove(k);
+                            forget_records(&mut ditty_records, &libbeachcomber::key::quote(k));
+                        }
+                        ditty_owners.insert(k.clone(), ditty_id.clone());
+                    }
+                    merge_layer(
+                        &mut ditty_fields,
+                        &mut ditty_records,
+                        &src.fields,
+                        &fresh,
+                        "",
+                    );
+                } else {
+                    if !ditty_fields.is_empty() {
+                        merge_read(
+                            &mut out.fields,
+                            &mut out.records,
+                            &ditty_fields,
+                            &ditty_records,
+                            "",
+                        );
+                        ditty_fields.clear();
+                        ditty_records.clear();
+                    }
+                    merge_layer(&mut out.fields, &mut out.records, &src.fields, &fresh, "");
+                }
                 seeds = true;
+            }
+            if !ditty_fields.is_empty() {
+                merge_read(
+                    &mut out.fields,
+                    &mut out.records,
+                    &ditty_fields,
+                    &ditty_records,
+                    "",
+                );
             }
         }
         let memos = layers.includes_configs() && Self::merge_memos(entry, at, out);
@@ -716,6 +783,7 @@ impl Cache {
                             value,
                             age_ms: stamp.age_ms(),
                             answered: false,
+                            tier: None,
                         },
                     ));
                 }
@@ -1092,5 +1160,83 @@ mod tests {
         let mut merged = base;
         libbeachcomber::merge::deep_merge(&mut merged, over);
         assert_eq!(layered, merged);
+    }
+
+    #[test]
+    fn merge_static_records_preserves_default_siblings_on_ditty_collision() {
+        let cache = Cache::new();
+        let make = |json: serde_json::Value| Value::from_json(&json).unwrap();
+        let default_origin = Origin::Config(Arc::from("defaults/a.toml"));
+        let alpha_origin = Origin::Config(Arc::from("ditties/cove/alpha/a.toml"));
+        let beta_origin = Origin::Config(Arc::from("ditties/other/beta/b.toml"));
+        let user_origin = Origin::Config(Arc::from("config.toml"));
+        cache
+            .write_static_in(
+                "demo:template",
+                None,
+                &default_origin,
+                "",
+                make(serde_json::json!({"card": {"default_only": "d"}})),
+                None,
+                None,
+            )
+            .unwrap();
+        cache
+            .write_static_in(
+                "demo:template",
+                None,
+                &alpha_origin,
+                "",
+                make(serde_json::json!({"card": {"title": "a", "alpha_only": "x"}})),
+                None,
+                Some(Arc::from("cove/alpha")),
+            )
+            .unwrap();
+        cache
+            .write_static_in(
+                "demo:template",
+                None,
+                &beta_origin,
+                "",
+                make(serde_json::json!({"card": {"title": "b"}})),
+                None,
+                Some(Arc::from("other/beta")),
+            )
+            .unwrap();
+        cache
+            .write_static_in(
+                "demo:template",
+                None,
+                &user_origin,
+                "",
+                make(serde_json::json!({"card": {"user_only": "u"}})),
+                None,
+                None,
+            )
+            .unwrap();
+        let reg = ProviderRegistry::new();
+        let merged = cache
+            .read_merged(
+                "demo:template",
+                &crate::query::Dir::Global,
+                &[],
+                &reg,
+                Layers::Config,
+            )
+            .expect("merged template");
+        assert_eq!(
+            serde_json::to_value(&merged.fields).unwrap(),
+            serde_json::json!({
+                "card": {
+                    "default_only": "d",
+                    "title": "b",
+                    "user_only": "u"
+                }
+            })
+        );
+        assert_eq!(merged.records["card.default_only"].source, default_origin);
+        assert_eq!(merged.records["card.title"].source, beta_origin);
+        assert_eq!(merged.records["card.user_only"].source, user_origin);
+        assert!(!merged.records.contains_key("card.alpha_only"));
     }
 }

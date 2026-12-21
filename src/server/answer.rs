@@ -542,6 +542,11 @@ pub(super) fn answer_read(
         | Layers::Put
         | Layers::Persist
         | Layers::Config
+        | Layers::ConfigAll
+        | Layers::ConfigProject
+        | Layers::ConfigUser
+        | Layers::ConfigDitty
+        | Layers::ConfigDefault
         | Layers::Source
         | Layers::NoPut
         | Layers::Cache

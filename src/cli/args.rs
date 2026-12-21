@@ -5,6 +5,7 @@ use crate::cli::output_format::{
 };
 use crate::cli::style::{ColorChoice, Glyphs};
 use clap::{Parser, Subcommand};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// The `comb status` help legend, rendered with the glyph set the user will
@@ -439,25 +440,46 @@ pub enum Commands {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Review a project file (.comb.toml) or a plugin library and approve it by its content.
-    /// Untrusted, a project file applies its read-only parts with its acting calls off, and a
-    /// plugin does not load. Asks on a terminal; refuses without one
+    /// Review a project file (.comb.toml) or a plugin library and approve it by its content,
+    /// or trust a ditty author scoped to a repository. Untrusted, a project file applies its
+    /// read-only parts with its acting calls off, and a plugin does not load. Asks on a
+    /// terminal; refuses without one
     Trust {
         /// The file to review
-        #[arg(value_name = "PATH", required_unless_present = "all")]
+        #[arg(
+            value_name = "PATH",
+            required_unless_present_any = ["all", "author"],
+            conflicts_with_all = ["all", "author"]
+        )]
         path: Option<PathBuf>,
         /// List every approval and whether it still holds
-        #[arg(short = 'a', long, visible_alias = "list", conflicts_with = "path")]
+        #[arg(short = 'a', long, visible_alias = "list", conflicts_with_all = ["path", "author", "repo"])]
         all: bool,
+        /// Trust a ditty author for future config and plugin updates
+        #[arg(long, value_name = "AUTHOR")]
+        author: Option<String>,
+        /// Repository scope for --author (default: NavistAu/beachcomber-cove)
+        #[arg(long, value_name = "REPO", requires = "author")]
+        repo: Option<String>,
         /// Show a plugin's sha256 whole
         #[arg(long)]
         no_trunc: bool,
     },
-    /// Withdraw the approval of a project file or plugin library
+    /// Withdraw the approval of a project file, plugin library, or ditty author
     Untrust {
         /// The file
-        #[arg(value_name = "PATH")]
-        path: PathBuf,
+        #[arg(
+            value_name = "PATH",
+            required_unless_present = "author",
+            conflicts_with = "author"
+        )]
+        path: Option<PathBuf>,
+        /// Untrust a ditty author
+        #[arg(long, value_name = "AUTHOR")]
+        author: Option<String>,
+        /// Repository scope for --author (default: NavistAu/beachcomber-cove)
+        #[arg(long, value_name = "REPO", requires = "author")]
+        repo: Option<String>,
     },
     /// Assign a query result to a shell variable without a subshell (requires the shell wrapper)
     Let {
@@ -478,6 +500,9 @@ pub enum Commands {
         )]
         timeout: std::time::Duration,
     },
+    /// Dispatch an unknown subcommand to an external `comb-<name>` executable
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 /// A trailing `[PATH]`: a directory only when it starts with `/`, `~` or

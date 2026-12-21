@@ -579,7 +579,8 @@ impl Projects {
         let trusted = closure.standing() == Standing::Approved;
         warnings.extend(errors.iter().cloned());
         let origin = crate::config::Config::config_label(file);
-        let mut writes: HashMap<String, Vec<(Origin, crate::provider::Value)>> = HashMap::new();
+        type SeedWrite = (Origin, Option<Arc<str>>, crate::provider::Value);
+        let mut writes: HashMap<String, Vec<SeedWrite>> = HashMap::new();
         if errors.is_empty() {
             let config = crate::config::Config::from_layers(vec![(file.to_path_buf(), layer)]);
             let seed = crate::daemon::seed::plan(&config, registry);
@@ -629,7 +630,7 @@ impl Projects {
         }
         for (namespace, list) in writes {
             registry.register_static(&namespace);
-            if let Err(e) = cache.reseed_static(&namespace, Some(&dir), list) {
+            if let Err(e) = cache.reseed_static_in(&namespace, Some(&dir), list) {
                 tracing::warn!("{}: could not seed {namespace}: {e}", file.display());
             }
         }
@@ -714,6 +715,56 @@ impl Projects {
             self.found.clear();
         }
         self.pending_drop(cache);
+    }
+
+    /// Presented labels (`config(<file>)`) of the project layers active on
+    /// `dir`'s chain, outer first.
+    pub fn project_origins(&self, dir: &Dir) -> Vec<String> {
+        let Dir::At(at) = dir else {
+            return Vec::new();
+        };
+        let Some(found) = self.found.get(at.as_str()) else {
+            return Vec::new();
+        };
+        found
+            .files
+            .iter()
+            .filter_map(|file| {
+                self.layers
+                    .get(file)
+                    .map(|layer| layer.origin.presented_label())
+            })
+            .collect()
+    }
+
+    /// Canonical directories of active project layers on `dir`'s chain that
+    /// define `daemon.providers.<provider>.sources.<source>`.
+    pub fn project_source_dirs(&self, dir: &Dir, provider: &str, source: &str) -> Vec<PathBuf> {
+        let Dir::At(at) = dir else {
+            return Vec::new();
+        };
+        let Some(found) = self.found.get(at.as_str()) else {
+            return Vec::new();
+        };
+        found
+            .files
+            .iter()
+            .filter_map(|file| {
+                let layer = self.layers.get(file)?;
+                layer
+                    .sources
+                    .get(provider)
+                    .and_then(|p| p.get("sources"))
+                    .and_then(|s| s.get(source))
+                    .map(|_| PathBuf::from(&layer.dir))
+            })
+            .collect()
+    }
+
+    /// Whether an active project layer on `dir`'s chain defines
+    /// `daemon.providers.<provider>.sources.<source>`.
+    pub fn project_defines_source(&self, dir: &Dir, provider: &str, source: &str) -> bool {
+        !self.project_source_dirs(dir, provider, source).is_empty()
     }
 
     /// The untrusted layers on `dir`'s chain, as a read's template half needs them.

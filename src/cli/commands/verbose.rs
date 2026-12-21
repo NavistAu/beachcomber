@@ -364,6 +364,7 @@ fn chain(stack: &[Value], count: u8, home: &Home) -> Vec<Row> {
                 value: Value::Null,
                 age_ms: 0,
                 answered: false,
+                tier: None,
             }),
             order,
             layer: layer.to_string(),

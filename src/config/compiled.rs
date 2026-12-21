@@ -23,23 +23,52 @@ struct Artifact {
     version: String,
     home: Option<String>,
     inputs: Vec<(PathBuf, Vec<i64>)>,
+    /// Content hashes for small policy/registry files (`trust.json`,
+    /// `ditties.toml`) so same-size edits within one mtime tick invalidate.
+    #[serde(default)]
+    hashes: Vec<(PathBuf, String)>,
     layers: Vec<(PathBuf, toml::Value)>,
     errors: Vec<String>,
     #[serde(default)]
     excised: Vec<super::excise::Excision>,
+    #[serde(default)]
+    ditties: crate::ditties::DittiesConfig,
 }
 
 /// Every file a load of `config_path` could read, with its stamp: each
-/// `*.toml` in `defaults/` and `conf.d/` and the main file if it exists. A
-/// missing shipped default is a missing name, so it changes the list too.
+/// `*.toml` in `defaults/`, `ditties.toml`, `ditties/<repo>/<name>/*.toml`,
+/// the main file if it exists, each `*.toml` in `conf.d/`, and `trust.json`.
+/// A missing shipped default is a missing name, so it changes the list too.
 pub(super) fn inputs(config_path: &Path) -> Vec<(PathBuf, Vec<i64>)> {
     let mut files = toml_files(&super::Config::defaults_dir_for(config_path));
+    files.push(crate::ditties::ditties_config_path_for(config_path));
+    files.extend(crate::ditties::all_ditty_toml_files(config_path));
     files.push(config_path.to_path_buf());
     files.extend(toml_files(&super::Config::conf_d_dir_for(config_path)));
+    files.push(crate::trust::registry_path());
     files
         .into_iter()
         .filter_map(|f| stamp(&f).map(|s| (f, s)))
         .collect()
+}
+
+/// SHA-256 digests of `ditties.toml` and `trust.json` (when present) so
+/// same-size edits within one mtime tick still invalidate the cache.
+fn hashes(config_path: &Path) -> Vec<(PathBuf, String)> {
+    use sha2::{Digest, Sha256};
+    let mut out = Vec::new();
+    for file in [
+        crate::ditties::ditties_config_path_for(config_path),
+        crate::trust::registry_path(),
+    ] {
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let digest = Sha256::digest(&bytes);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        out.push((file, hex));
+    }
+    out
 }
 
 fn toml_files(dir: &Path) -> Vec<PathBuf> {
@@ -89,18 +118,21 @@ fn home() -> Option<String> {
 }
 
 /// The layers kept for `config_path`, if they were read from exactly `inputs`
-/// by this binary under this `$HOME`.
+/// (and matching policy/registry hashes) by this binary under this `$HOME`.
 pub(super) fn read(config_path: &Path, inputs: &[(PathBuf, Vec<i64>)]) -> Option<ReadLayers> {
     let bytes = std::fs::read(path(config_path)).ok()?;
     let a: Artifact = serde_json::from_slice(&bytes).ok()?;
-    (a.version == env!("BEACHCOMBER_VERSION") && a.home == home() && a.inputs == inputs).then(
-        || ReadLayers {
-            layers: a.layers,
-            errors: a.errors,
-            excised: a.excised,
-            migrated: Vec::new(),
-        },
-    )
+    (a.version == env!("BEACHCOMBER_VERSION")
+        && a.home == home()
+        && a.inputs == inputs
+        && a.hashes == hashes(config_path))
+    .then(|| ReadLayers {
+        layers: a.layers,
+        errors: a.errors,
+        excised: a.excised,
+        migrated: Vec::new(),
+        ditties: a.ditties,
+    })
 }
 
 /// Keep `read`, stamped with `inputs` as they were before it was read: an
@@ -115,9 +147,11 @@ pub(super) fn write(config_path: &Path, inputs: Vec<(PathBuf, Vec<i64>)>, read: 
         version: env!("BEACHCOMBER_VERSION").to_string(),
         home: home(),
         inputs,
+        hashes: hashes(config_path),
         layers: read.layers.clone(),
         errors: read.errors.clone(),
         excised: read.excised.clone(),
+        ditties: read.ditties.clone(),
     };
     let Ok(bytes) = serde_json::to_vec(&artifact) else {
         return;
@@ -149,6 +183,7 @@ pub(super) fn write(config_path: &Path, inputs: Vec<(PathBuf, Vec<i64>)>, read: 
 type Remembered = Option<(
     PathBuf,
     Vec<(PathBuf, Vec<i64>)>,
+    Vec<(PathBuf, String)>,
     Option<String>,
     super::Config,
     Option<Watch>,
@@ -362,7 +397,37 @@ impl Watch {
         }
         let defaults = super::Config::defaults_dir_for(config_path);
         let conf_d = super::Config::conf_d_dir_for(config_path);
-        let mut paths: Vec<PathBuf> = vec![dir.to_path_buf(), defaults.clone(), conf_d.clone()];
+        let ditties_toml = crate::ditties::ditties_config_path_for(config_path);
+        let ditties_dir = crate::ditties::ditties_dir_for(config_path);
+        let trust_path = crate::trust::registry_path();
+        let mut paths: Vec<PathBuf> = vec![
+            dir.to_path_buf(),
+            defaults.clone(),
+            conf_d.clone(),
+            ditties_toml,
+            ditties_dir.clone(),
+        ];
+        if let Ok(repos) = std::fs::read_dir(&ditties_dir) {
+            for repo in repos.flatten() {
+                let repo_path = repo.path();
+                if repo_path.is_dir() {
+                    if let Ok(names) = std::fs::read_dir(&repo_path) {
+                        for name in names.flatten() {
+                            let name_path = name.path();
+                            if name_path.is_dir() {
+                                paths.push(name_path);
+                            }
+                        }
+                    }
+                    paths.push(repo_path);
+                }
+            }
+        }
+        paths.extend(crate::ditties::all_ditty_toml_files(config_path));
+        if let Some(trust_dir) = trust_path.parent() {
+            paths.push(trust_dir.to_path_buf());
+        }
+        paths.push(trust_path);
         paths.extend(toml_files(&defaults));
         paths.push(config_path.to_path_buf());
         paths.extend(toml_files(&conf_d));
@@ -419,7 +484,7 @@ pub(super) fn watched(config_path: &Path) -> Watched {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         return match kept.as_ref() {
-            Some((path, _, home_then, config, _, _))
+            Some((path, _, _, home_then, config, _, _))
                 if path == config_path && *home_then == home() && loaded.as_ref() == Some(&now) =>
             {
                 Watched::Quiet(config.clone())
@@ -431,7 +496,7 @@ pub(super) fn watched(config_path: &Path) -> Watched {
     let mut kept = REMEMBERED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some((path, _, home_then, config, Some(watch), changed)) = kept.as_mut() else {
+    let Some((path, _, _, home_then, config, Some(watch), changed)) = kept.as_mut() else {
         return Watched::Unwatched;
     };
     if path != config_path || *home_then != home() {
@@ -455,8 +520,12 @@ pub(super) fn remembered(
     let mut kept = REMEMBERED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (path, at, home_then, config, watch, _) = kept.as_mut()?;
-    if !(path == config_path && at == inputs && *home_then == home()) {
+    let (path, at, at_hashes, home_then, config, watch, _) = kept.as_mut()?;
+    if !(path == config_path
+        && at == inputs
+        && *at_hashes == hashes(config_path)
+        && *home_then == home())
+    {
         return None;
     }
     // The stamps say nothing changed (an event that changed nothing, a
@@ -478,6 +547,7 @@ pub(super) fn remember(
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((
         config_path.to_path_buf(),
         inputs,
+        hashes(config_path),
         home(),
         config.clone(),
         watch,
@@ -651,6 +721,57 @@ mod tests {
         assert!(
             super::read(&config, &inputs).is_some(),
             "the miss rewrote it"
+        );
+    }
+
+    #[test]
+    fn a_same_size_ditties_toml_or_trust_json_hash_change_invalidates_cache() {
+        let (tmp, config) = dir();
+        write(&config, "[daemon]\n");
+        let ditties = tmp.path().join("ditties.toml");
+        std::fs::write(&ditties, "[[ditty]]\nid = \"cove/aaaa\"\n").unwrap();
+        let mtime = std::fs::metadata(&ditties).unwrap().modified().unwrap();
+        Config::load_from(&config);
+        let inputs_before = super::inputs(&config);
+        assert!(super::read(&config, &inputs_before).is_some());
+
+        // Same byte length, same mtime: only the content hash catches it.
+        std::fs::write(&ditties, "[[ditty]]\nid = \"cove/bbbb\"\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&ditties)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert!(
+            super::read(&config, &super::inputs(&config)).is_none(),
+            "ditties.toml hash change must invalidate compiled cache"
+        );
+
+        let trust_path = crate::trust::registry_path();
+        std::fs::create_dir_all(trust_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &trust_path,
+            "{\"version\":1,\"approvals\":{},\"merged\":{}}",
+        )
+        .unwrap();
+        let trust_mtime = std::fs::metadata(&trust_path).unwrap().modified().unwrap();
+        Config::load_from(&config);
+        assert!(super::read(&config, &super::inputs(&config)).is_some());
+        std::fs::write(
+            &trust_path,
+            "{\"version\":1,\"approvals\":{},\"merged\":{ }}",
+        )
+        .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&trust_path)
+            .unwrap()
+            .set_modified(trust_mtime)
+            .unwrap();
+        assert!(
+            super::read(&config, &super::inputs(&config)).is_none(),
+            "trust.json hash change must invalidate compiled cache"
         );
     }
 }

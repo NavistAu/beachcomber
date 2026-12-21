@@ -269,6 +269,11 @@ async fn put_inner(
             Facet::Eval
             | Facet::EvalLive
             | Facet::TemplateConfig
+            | Facet::Config
+            | Facet::ConfigProject
+            | Facet::ConfigUser
+            | Facet::ConfigDitty
+            | Facet::ConfigDefault
             | Facet::SourcePersist
             | Facet::History
             | Facet::Stats,

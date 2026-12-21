@@ -932,6 +932,7 @@ mod tests {
             value: "v".into(),
             age_ms: 0,
             answered,
+            tier: None,
         };
         let (display, marks) = tree_display_rows(
             &[row],
@@ -961,6 +962,7 @@ mod tests {
             value: "{{ 'v' | cache() | default(_.log.warn('computed')) }}".into(),
             age_ms: 0,
             answered,
+            tier: None,
         };
         let (display, marks) = tree_display_rows(
             &[row],

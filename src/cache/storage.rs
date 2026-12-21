@@ -119,6 +119,10 @@ pub struct CacheSourceEntry {
     /// What a read checks before answering from a Source's record; `None`
     /// for a static record and a Source with no stat inputs.
     pub validity: Option<Validity>,
+    /// Canonical ditty id (`"<repo>/<name>"`) when this config map came from
+    /// an installed ditty, so colliding top-level template/macro/var keys
+    /// across different ditties replace whole instead of half-merging.
+    pub ditty: Option<Arc<str>>,
 }
 
 impl CacheSourceEntry {
@@ -130,6 +134,7 @@ impl CacheSourceEntry {
             last_refreshed: now,
             expected_interval_secs: None,
             validity: None,
+            ditty: None,
         }
     }
 
@@ -658,6 +663,7 @@ impl Cache {
                         last_refreshed: now,
                         expected_interval_secs: None,
                         validity: None,
+                        ditty: None,
                     },
                 );
             }
@@ -696,6 +702,7 @@ impl Cache {
                 last_refreshed: now,
                 expected_interval_secs: schedule.expected_interval_secs(),
                 validity,
+                ditty: None,
             },
         );
         if renewal {
@@ -1409,6 +1416,7 @@ mod tests {
             last_refreshed: Instant::now(),
             expected_interval_secs: None,
             validity: None,
+            ditty: None,
         }));
         entry.sources.insert(
             "head".into(),
@@ -1417,6 +1425,7 @@ mod tests {
                 last_refreshed: Instant::now(),
                 expected_interval_secs: None,
                 validity: None,
+                ditty: None,
             },
         );
 
@@ -1446,6 +1455,7 @@ mod tests {
                     last_refreshed: Instant::now(),
                     expected_interval_secs: None,
                     validity: None,
+                    ditty: None,
                 },
             );
         }

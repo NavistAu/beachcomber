@@ -136,11 +136,11 @@ jobs:
 
       - name: Build (native)
         if: ${{ !matrix.cross }}
-        run: cargo build --frozen --release --target ${{ matrix.target }}
+        run: cargo build --frozen --release --target ${{ matrix.target }} -p beachcomber -p comb-ditty
 
       - name: Build (cross)
         if: matrix.cross
-        run: cross build --locked --release --target ${{ matrix.target }}
+        run: cross build --locked --release --target ${{ matrix.target }} -p beachcomber -p comb-ditty
 
       - name: Build cdylib (native)
         if: ${{ !matrix.cross && !matrix.musl }}
@@ -162,7 +162,7 @@ jobs:
       - name: Package
         run: |
           cd target/${{ matrix.target }}/release
-          tar czf ../../../beachcomber-${{ needs.gate.outputs.tag }}-${{ matrix.target }}.tar.gz comb libbeachcomber.${{ matrix.lib_ext }}
+          tar czf ../../../beachcomber-${{ needs.gate.outputs.tag }}-${{ matrix.target }}.tar.gz comb comb-ditty libbeachcomber.${{ matrix.lib_ext }}
           cd ../../..
 
       - name: Upload artifact
@@ -350,7 +350,7 @@ jobs:
       - name: Test install in container
         run: |
           docker run --rm -v ${{ github.workspace }}/pkg:/pkg ${{ matrix.image }} \
-            bash -c 'pkg_file=$(find /pkg -name "*.${{ matrix.format }}" -type f); echo "Installing $pkg_file"; if [ "${{ matrix.format }}" = "deb" ]; then dpkg -i "$pkg_file"; else dnf install -y "$pkg_file"; fi && comb --version'
+            bash -c 'pkg_file=$(find /pkg -name "*.${{ matrix.format }}" -type f); echo "Installing $pkg_file"; if [ "${{ matrix.format }}" = "deb" ]; then dpkg -i "$pkg_file"; else dnf install -y "$pkg_file"; fi && comb --version && comb-ditty --version'
 
   release:
     name: Create Release
@@ -591,11 +591,13 @@ jobs:
 
             def install
               bin.install "comb"
+              bin.install "comb-ditty"
               lib.install "libbeachcomber.dylib"
             end
 
             test do
               assert_match "beachcomber", shell_output("#{bin}/comb --version")
+              assert_match "comb-ditty", shell_output("#{bin}/comb-ditty --version")
             end
           end
           FORMULA

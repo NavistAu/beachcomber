@@ -439,12 +439,343 @@ pub(super) async fn handle_layers(
         }
     };
     let mut response = layers_response(cache, registry, &plan, &instances);
+    if !registry.ditty_layers().is_empty() {
+        let project_origins = ctx.projects.project_origins(&plan.requested_path);
+        attach_ditty_layers(
+            &mut response,
+            registry,
+            &ctx.projects,
+            &plan,
+            &project_origins,
+        );
+    }
     if super::history::provider_has_persist(registry, &plan.provider)
         && let Some(mgr) = cache.persist_manager()
     {
         attach_latest_layers(&mut response, &mgr, registry, &plan).await;
     }
     response
+}
+
+/// Classify a `config(<file>)` layer label into its `:config` tier when
+/// ditties are installed.
+fn tier_of_label(
+    label: &str,
+    config_path: Option<&std::path::Path>,
+    project_origins: &[String],
+) -> Option<String> {
+    let shown = label.strip_prefix("config(")?.strip_suffix(')')?;
+    if project_origins.iter().any(|o| o == label) {
+        return Some("project".to_string());
+    }
+    let home = libbeachcomber::path::Home::from_env();
+    let expanded = home
+        .dir()
+        .and_then(|h| {
+            shown
+                .strip_prefix("~/")
+                .map(|rest| std::path::PathBuf::from(h).join(rest))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from(shown));
+    if let Some(cfg) = config_path {
+        if expanded.starts_with(crate::config::Config::defaults_dir_for(cfg)) {
+            return Some("default".to_string());
+        }
+        if let Some(id) = crate::ditties::ditty_id_of_path(cfg, &expanded) {
+            return Some(format!("ditty({id})"));
+        }
+    }
+    Some("user".to_string())
+}
+
+/// Whether a user-tier config file (`config.toml` or `conf.d/*.toml`) defines
+/// `daemon.providers.<provider>.sources.<source>`.
+fn user_defines_source(
+    config: Option<&crate::config::Config>,
+    provider: &str,
+    source: &str,
+) -> bool {
+    let Some(cfg) = config else {
+        return false;
+    };
+    let config_path = cfg.config_file();
+    cfg.composed_layers().iter().any(|(file, val)| {
+        crate::config::Config::tier_of(config_path, file) == crate::config::ConfigTier::User
+            && val
+                .get("daemon")
+                .and_then(|d| d.get("providers"))
+                .and_then(|p| p.get(provider))
+                .and_then(|p| p.get("sources"))
+                .and_then(|s| s.get(source))
+                .is_some()
+    })
+}
+
+/// Annotate config-tier records and attach shadowed ditty Source layers when
+/// ditties are installed (`registry.ditty_layers()` is non-empty).
+fn attach_ditty_layers(
+    response: &mut Response,
+    registry: &ProviderRegistry,
+    projects: &crate::project::Projects,
+    plan: &QueryPlan,
+    project_origins: &[String],
+) {
+    let config_path = registry.config().and_then(|c| c.config_file());
+    let tag_tiers = |list: &mut [serde_json::Value]| {
+        for item in list.iter_mut() {
+            let Some(label) = item.get("label").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if let Some(tier) = tier_of_label(label, config_path, project_origins)
+                && let Some(obj) = item.as_object_mut()
+            {
+                obj.entry("tier".to_string())
+                    .or_insert(serde_json::Value::String(tier));
+            }
+        }
+    };
+
+    match response.data.as_mut() {
+        Some(serde_json::Value::Array(list)) => tag_tiers(list),
+        Some(serde_json::Value::Object(tree)) => {
+            fn walk(
+                node: &mut serde_json::Map<String, serde_json::Value>,
+                f: &dyn Fn(&mut [serde_json::Value]),
+            ) {
+                for v in node.values_mut() {
+                    match v {
+                        serde_json::Value::Array(list) => f(list),
+                        serde_json::Value::Object(sub) => walk(sub, f),
+                        _ => {}
+                    }
+                }
+            }
+            walk(tree, &tag_tiers);
+        }
+        _ => {}
+    }
+
+    let provider = plan.provider.as_str();
+    let ditty_layers = registry.ditty_layers();
+
+    // Find all ditties declaring a Source that matches `field_path` (highest
+    // precedence first) or shares the winning Source name.
+    let matching_ditties =
+        |field_path: &[String]| -> Vec<(&crate::provider::registry::DittyLayer, Vec<String>)> {
+            let active_sources: std::collections::HashSet<&str> = registry
+                .sources_for_path(provider, field_path)
+                .into_iter()
+                .collect();
+            ditty_layers
+                .iter()
+                .rev()
+                .filter_map(|dl| {
+                    let mut names: Vec<String> = dl
+                        .registry
+                        .sources_for_path(provider, field_path)
+                        .into_iter()
+                        .filter(|s| {
+                            dl.declared_sources
+                                .contains(&(provider.to_string(), (*s).to_string()))
+                        })
+                        .map(str::to_string)
+                        .collect();
+                    for s in &active_sources {
+                        if dl
+                            .declared_sources
+                            .contains(&(provider.to_string(), (*s).to_string()))
+                            && !names.iter().any(|n| n == *s)
+                        {
+                            names.push((*s).to_string());
+                        }
+                    }
+                    (!names.is_empty()).then_some((dl, names))
+                })
+                .collect()
+        };
+
+    let cached_ditty_value = |dl: &crate::provider::registry::DittyLayer,
+                              field_path: &[String]|
+     -> (serde_json::Value, u128) {
+        let visited: Vec<Instance> = dl
+            .declared_sources
+            .iter()
+            .filter(|(p, _)| p == provider)
+            .map(|(_, s)| Instance {
+                source: s.clone(),
+                root: Dir::Global,
+            })
+            .collect();
+        let merged = dl.cache.read_merged(
+            provider,
+            &plan.requested_path,
+            &visited,
+            &dl.registry,
+            Layers::All,
+        );
+        let Some(merged) = merged else {
+            return (serde_json::Value::Null, 0);
+        };
+        let val = crate::provider::lookup_segments(&merged.fields, field_path)
+            .and_then(|v| serde_json::to_value(v).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let tail = libbeachcomber::key::format_address(field_path);
+        let age = merged.records.get(&tail).map_or(0, |r| r.age_ms());
+        (val, age)
+    };
+
+    let apply_to_list = |list: &mut Vec<serde_json::Value>, field_path: &[String]| {
+        let matched = matching_ditties(field_path);
+        if matched.is_empty() {
+            return;
+        }
+        let mut insert_at = list.len();
+        let (winner, winner_srcs) = &matched[0];
+        let winner_tier = format!("ditty({})", winner.id);
+        let mut winner_marked = false;
+        for (i, item) in list.iter_mut().enumerate() {
+            if item.get("facet").is_some() {
+                continue;
+            }
+            let Some(label) = item.get("label").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(matched_src) = winner_srcs.iter().find(|s| label == format!("source({s})"))
+            else {
+                continue;
+            };
+            if projects.project_defines_source(&plan.requested_path, provider, matched_src) {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert(
+                        "tier".to_string(),
+                        serde_json::Value::String("project".into()),
+                    );
+                }
+                insert_at = i + 1;
+                break;
+            }
+            if user_defines_source(registry.config(), provider, matched_src) {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("tier".to_string(), serde_json::Value::String("user".into()));
+                }
+                insert_at = i + 1;
+                break;
+            }
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert(
+                    "tier".to_string(),
+                    serde_json::Value::String(winner_tier.clone()),
+                );
+            }
+            insert_at = i + 1;
+            winner_marked = true;
+            break;
+        }
+        let mut extra = Vec::new();
+        let start = usize::from(winner_marked);
+        for (dl, _) in &matched[start..] {
+            let (value, age_ms) = cached_ditty_value(dl, field_path);
+            let tier = format!("ditty({})", dl.id);
+            let rec = crate::cache::LayerRecord {
+                label: tier.clone(),
+                facet: None,
+                path: None,
+                value,
+                age_ms,
+                answered: false,
+                tier: Some(tier),
+            };
+            if let Ok(v) = serde_json::to_value(rec) {
+                extra.push(v);
+            }
+        }
+        if !extra.is_empty() {
+            list.splice(insert_at..insert_at, extra);
+        }
+    };
+
+    if plan.target.is_field() {
+        let matched = matching_ditties(&plan.target.path);
+        if matched.is_empty() {
+            return;
+        }
+        match response.data.as_mut() {
+            Some(serde_json::Value::Array(list)) => apply_to_list(list, &plan.target.path),
+            None => {
+                let mut list = Vec::new();
+                apply_to_list(&mut list, &plan.target.path);
+                if !list.is_empty() {
+                    *response = Response::ok(serde_json::Value::Array(list), 0);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    let mut fields: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for dl in ditty_layers {
+        if let Some(srcs) = dl.registry.provider_sources(provider) {
+            for sm in srcs {
+                if dl
+                    .declared_sources
+                    .contains(&(provider.to_string(), sm.name.clone()))
+                {
+                    for f in &sm.fields {
+                        if !crate::provider::is_sentinel(&f.name) {
+                            fields.insert(f.name.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if fields.is_empty() {
+        return;
+    }
+    let mut tree = match response.data.take() {
+        Some(serde_json::Value::Object(map)) => map,
+        other => {
+            response.data = other;
+            serde_json::Map::new()
+        }
+    };
+    fn ensure_and_apply(
+        node: &mut serde_json::Map<String, serde_json::Value>,
+        rest: &[String],
+        full: &[String],
+        apply: &dyn Fn(&mut Vec<serde_json::Value>, &[String]),
+    ) {
+        let Some((head, tail)) = rest.split_first() else {
+            return;
+        };
+        if tail.is_empty() {
+            let entry = node
+                .entry(head.clone())
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+            if let serde_json::Value::Array(list) = entry {
+                apply(list, full);
+            }
+            return;
+        }
+        let entry = node
+            .entry(head.clone())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let serde_json::Value::Object(child) = entry {
+            ensure_and_apply(child, tail, full, apply);
+        }
+    }
+
+    for field in fields {
+        let segs: Vec<String> = libbeachcomber::key::segments(&field)
+            .into_iter()
+            .map(|s| s.into_owned())
+            .collect();
+        ensure_and_apply(&mut tree, &segs, &segs, &apply_to_list);
+    }
+    if !tree.is_empty() {
+        *response = Response::ok(serde_json::Value::Object(tree), 0);
+    }
 }
 
 /// Append `:comb:source:persist` provenance records from SQLite into a `layers`
@@ -488,6 +819,7 @@ async fn attach_latest_layers(
             value: val,
             age_ms,
             answered: false,
+            tier: None,
         };
         match response.data {
             Some(serde_json::Value::Array(ref mut list)) => {
@@ -561,6 +893,7 @@ async fn attach_latest_layers(
             value: val,
             age_ms,
             answered: false,
+            tier: None,
         };
         let segs = libbeachcomber::key::segments(&field);
         append_layer_at(&mut tree, &segs, record);

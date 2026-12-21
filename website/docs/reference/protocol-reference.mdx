@@ -114,8 +114,8 @@ The address is a sequence of segments below the head. Segments use Jinja's synta
 
 - Only a colon in the head names a facet. Below the head, a colon is an ordinary character, so `git.branch:age` is simply a miss.
 - Facets form a closed hierarchical set:
-  - Base facets: `:final`, `:eval`, `:comb`, `:template`, `:macro`, `:memo`, `:memo:persist`, `:put`, `:persist`, `:source`, `:source:persist`, `:history`, `:cache`, and `:stats`.
-  - Chained layer addresses: `:final:put`, `:final:put:persist` (`:final:persist`), `:eval:memo`, `:eval:memo:persist`, `:eval:live`, `:template:put`, `:template:put:persist` (`:template:persist`), `:template:config`, `:comb:put`, `:comb:put:persist` (`:comb:persist`), `:comb:source`, and `:comb:source:persist`.
+  - Base facets: `:final`, `:eval`, `:comb`, `:config`, `:ditty`, `:template`, `:macro`, `:memo`, `:memo:persist`, `:put`, `:persist`, `:source`, `:source:persist`, `:history`, `:cache`, and `:stats`.
+  - Chained layer addresses: `:final:put`, `:final:put:persist` (`:final:persist`), `:eval:memo`, `:eval:memo:persist`, `:eval:live`, `:config:project`, `:config:user`, `:config:ditty` (shorthands `:ditty`, `:ditty:<name>`, `:ditty:<repo>/<name>`, `:config:ditty:<name>`, `:config:ditty:<repo>/<name>`), `:config:default`, `:template:put`, `:template:put:persist` (`:template:persist`), `:template:config`, `:comb:put`, `:comb:put:persist` (`:comb:persist`), `:comb:source`, and `:comb:source:persist`.
   - Read-only per-layer suffixes: `:cache` and `:history` (plus `:stats` on the three heads documented in [The `:stats` facet](#the-stats-facet)).
 - Any unknown facet name or empty provider before the colon returns `invalid facet key: <head> (…)` on every operation.
 - Any other malformed key returns `invalid key: <key>`. This includes an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, or a non-canonical decimal index such as `[01]`.

@@ -104,6 +104,32 @@ Each stage has a distinct job in the chain:
 
 *(Value facets `:final`, `:eval*`, and `:comb*` return values; code facets `:template*` return template source text.)*
 
+## The `:config` cascade \{#the-config-cascade\}
+
+Configuration layers compose through their own `:config` facet in precedence order:
+
+```text
+:config( :project > :user > :ditty > :default )
+```
+
+| Facet | What it reads |
+|---|---|
+| `:config` | Composite of all four config tiers |
+| `:config:project` | Project `.comb.toml` files |
+| `:config:user` | Your `config.toml` and `conf.d/*.toml` |
+| `:config:ditty` (shorthand `:ditty`) | Installed [ditties](../ditties/overview.md) in `ditties.toml` order |
+| `:ditty:<name>` / `:config:ditty:<repo>/<name>` | One specific installed ditty |
+| `:config:default` | Built-in `defaults/*.toml` shipped with comb |
+
+`:ditty` is dormant when no ditties are installed. When multiple ditties are installed, each ditty is its own layer ordered by `ditties.toml`: colliding Sources or templates across two ditties never half-merge — the higher-precedence ditty wins cleanly, and only the winning Source runs on normal reads. You can inspect any tier directly:
+
+```shell-session
+# Built-in default definition vs. a specific installed ditty
+$ comb get git:config:default.branch
+$ comb get github:ditty.prs
+$ comb get github:ditty:cove/github.prs
+```
+
 ## Read-only inspection facets
 
 Three read-only suffix facets let you inspect cache metadata, execution timing, and persisted history without changing state.
@@ -164,6 +190,7 @@ For the complete facet grammar, sub-facet chaining rules, and wire protocol deta
 You've covered all of comb's core concepts: one tree of values resolved across paths (the cascade) and layers (the flow), caching, configuration, trust, custom providers, and facets.
 
 - [Built-in Providers](../providers/built-in-providers.mdx): every provider that ships out of the box.
+- [Ditties](../ditties/overview.md): install community providers, native plugins, and external commands.
 - [Custom Providers](../custom-providers/overview.md): recipes for building your own Sources and templates.
 - [Template library](../reference/template-library.mdx): every filter and helper function.
 - [Command reference](../reference/cli-commands.mdx): every CLI command and flag.

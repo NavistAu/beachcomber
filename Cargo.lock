@@ -545,6 +545,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "comb-ditty"
+version = "0.14.0"
+dependencies = [
+ "beachcomber",
+ "clap",
+ "mockito",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "ureq",
+ "xdg",
+]
+
+[[package]]
 name = "comb-ui"
 version = "0.14.0"
 dependencies = [

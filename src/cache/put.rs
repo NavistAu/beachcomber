@@ -134,6 +134,7 @@ fn apply_static_write(
     leaves: Vec<(String, Value)>,
     interval_secs: Option<u64>,
     now: Instant,
+    ditty: Option<Arc<str>>,
 ) {
     let is_overlay = matches!(*origin, Origin::Put | Origin::Persist);
     if is_overlay {
@@ -196,7 +197,11 @@ fn apply_static_write(
         // The `put`/`persist` map's freshness is its address stamps' to own.
         expected_interval_secs: (!is_overlay).then_some(interval_secs).flatten(),
         validity: None,
+        ditty: None,
     });
+    if matches!(origin, Origin::Config(_)) {
+        src.ditty = ditty;
+    }
     for (tail, v) in leaves {
         crate::provider::insert_path(&mut src.fields, &tail, v);
     }
@@ -314,6 +319,22 @@ impl Cache {
         value: Value,
         interval_secs: Option<u64>,
     ) -> Result<(), PutError> {
+        self.write_static_in(namespace, path, origin, node, value, interval_secs, None)
+    }
+
+    /// [`Self::write_static`], tagging a config seed with its owning ditty id
+    /// so colliding top-level keys across different ditties do not half-merge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_static_in(
+        &self,
+        namespace: &str,
+        path: Option<&str>,
+        origin: &Origin,
+        node: &str,
+        value: Value,
+        interval_secs: Option<u64>,
+        ditty: Option<Arc<str>>,
+    ) -> Result<(), PutError> {
         if node.is_empty() && !matches!(value, Value::Object(_)) {
             return Err(PutError::RootNotObject);
         }
@@ -332,7 +353,15 @@ impl Cache {
 
         match self.entries.entry(key) {
             dashmap::Entry::Occupied(mut occupied) => {
-                apply_static_write(occupied.get_mut(), origin, node, leaves, interval_secs, now);
+                apply_static_write(
+                    occupied.get_mut(),
+                    origin,
+                    node,
+                    leaves,
+                    interval_secs,
+                    now,
+                    ditty,
+                );
                 if occupied.get().holds_no_map() {
                     occupied.remove();
                 }
@@ -345,7 +374,7 @@ impl Cache {
                     return Ok(());
                 }
                 let mut fresh = CacheEntry::empty(now);
-                apply_static_write(&mut fresh, origin, node, leaves, interval_secs, now);
+                apply_static_write(&mut fresh, origin, node, leaves, interval_secs, now, ditty);
                 vacant.insert(fresh);
             }
         }
@@ -677,17 +706,33 @@ impl Cache {
         path: Option<&str>,
         writes: Vec<(Origin, Value)>,
     ) -> Result<(), PutError> {
+        let writes = writes
+            .into_iter()
+            .map(|(origin, value)| (origin, None, value))
+            .collect();
+        self.reseed_static_in(namespace, path, writes)
+    }
+
+    /// [`Self::reseed_static`], tagging each config seed with its owning ditty
+    /// id when loaded from `ditties/<repo>/<name>/*.toml`.
+    pub fn reseed_static_in(
+        &self,
+        namespace: &str,
+        path: Option<&str>,
+        writes: Vec<(Origin, Option<Arc<str>>, Value)>,
+    ) -> Result<(), PutError> {
         // Every write is validated and flattened before the guard is taken, so
         // a malformed one refuses without having held a lock.
-        let mut planned: Vec<(Origin, Vec<(String, Value)>)> = Vec::with_capacity(writes.len());
-        for (origin, value) in writes {
+        type PlannedSeed = (Origin, Option<Arc<str>>, Vec<(String, Value)>);
+        let mut planned: Vec<PlannedSeed> = Vec::with_capacity(writes.len());
+        for (origin, ditty, value) in writes {
             debug_assert!(matches!(origin, Origin::Config(_)), "a reseed writes seeds");
             if !matches!(value, Value::Object(_)) {
                 return Err(PutError::RootNotObject);
             }
             let mut leaves = Vec::new();
             walk_leaves("", value, &mut leaves);
-            planned.push((origin, leaves));
+            planned.push((origin, ditty, leaves));
         }
         let key = make_cache_key(namespace, path);
         let now = Instant::now();
@@ -700,9 +745,9 @@ impl Cache {
                 let entry = occupied.get_mut();
                 let before = std::mem::take(&mut entry.configs);
                 changed |= !before.is_empty();
-                for (origin, leaves) in planned {
+                for (origin, ditty, leaves) in planned {
                     changed |= !leaves.is_empty();
-                    apply_static_write(entry, &origin, "", leaves, None, now);
+                    apply_static_write(entry, &origin, "", leaves, None, now, ditty);
                 }
                 let was_of = |file: &Arc<str>| before.iter().find(|(f, _)| f == file);
                 for (file, src) in entry.configs.iter_mut() {
@@ -741,9 +786,9 @@ impl Cache {
             }
             dashmap::Entry::Vacant(vacant) => {
                 let mut fresh = CacheEntry::empty(now);
-                for (origin, leaves) in planned {
+                for (origin, ditty, leaves) in planned {
                     changed |= !leaves.is_empty();
-                    apply_static_write(&mut fresh, &origin, "", leaves, None, now);
+                    apply_static_write(&mut fresh, &origin, "", leaves, None, now, ditty);
                 }
                 moved.extend(
                     fresh

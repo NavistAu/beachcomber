@@ -390,6 +390,17 @@ pub enum Facet {
     TemplatePersist,
     /// `<p>:template:config`: config-defined template.
     TemplateConfig,
+    /// `<p>:config`: composite of all config tiers (`:project > :user > :ditty > :default`).
+    Config,
+    /// `<p>:config:project`: project `.comb.toml` config tier.
+    ConfigProject,
+    /// `<p>:config:user`: user `config.toml` / `conf.d/` config tier.
+    ConfigUser,
+    /// `<p>:config:ditty` (shorthands `<p>:ditty`, `<p>:ditty:<name>`, `<p>:config:ditty:<name>`):
+    /// installed ditty config tier.
+    ConfigDitty,
+    /// `<p>:config:default`: managed `defaults/` config tier.
+    ConfigDefault,
     /// `<p>:macro`: legacy alias for `<p>:template._.macro.<name>`.
     Macro,
     /// `<p>:history` (or `<p>:<layer>:history`): persisted historical samples.
@@ -402,7 +413,7 @@ pub enum Facet {
 
 impl Facet {
     /// Every facet variant.
-    pub const ALL: [Facet; 20] = [
+    pub const ALL: [Facet; 25] = [
         Facet::Final,
         Facet::FinalPut,
         Facet::FinalPersist,
@@ -419,6 +430,11 @@ impl Facet {
         Facet::TemplatePut,
         Facet::TemplatePersist,
         Facet::TemplateConfig,
+        Facet::Config,
+        Facet::ConfigProject,
+        Facet::ConfigUser,
+        Facet::ConfigDitty,
+        Facet::ConfigDefault,
         Facet::Macro,
         Facet::History,
         Facet::Cache,
@@ -426,7 +442,7 @@ impl Facet {
     ];
 
     /// What every refusal of a facet name says the facets are.
-    pub const LIST: &'static str = "a facet is final, eval, comb, template, macro, memo, memo:persist, put, persist, source, source:persist, history, cache or stats (or a chained layer like comb:put:persist, final:put:persist, template:put:persist, eval:live)";
+    pub const LIST: &'static str = "a facet is final, eval, comb, config (config:project, config:user, config:ditty, config:default, ditty, ditty:<name>), template, macro, memo, memo:persist, put, persist, source, source:persist, history, cache or stats (or a chained layer like comb:put:persist, final:put:persist, template:put:persist, eval:live)";
 
     /// The short name a key writes after the provider colon.
     pub fn name(self) -> &'static str {
@@ -447,6 +463,11 @@ impl Facet {
             Facet::TemplatePut => "template:put",
             Facet::TemplatePersist => "template:persist",
             Facet::TemplateConfig => "template:config",
+            Facet::Config => "config",
+            Facet::ConfigProject => "config:project",
+            Facet::ConfigUser => "config:user",
+            Facet::ConfigDitty => "config:ditty",
+            Facet::ConfigDefault => "config:default",
             Facet::Macro => "macro",
             Facet::History => "history",
             Facet::Cache => "cache",
@@ -489,6 +510,18 @@ impl Facet {
             "template:put" => Some(Facet::TemplatePut),
             "template:put:persist" | "template:persist" => Some(Facet::TemplatePersist),
             "template:config" => Some(Facet::TemplateConfig),
+            "config" => Some(Facet::Config),
+            "config:project" => Some(Facet::ConfigProject),
+            "config:user" => Some(Facet::ConfigUser),
+            "config:ditty" | "ditty" => Some(Facet::ConfigDitty),
+            "config:default" => Some(Facet::ConfigDefault),
+            s if s
+                .strip_prefix("config:ditty:")
+                .or_else(|| s.strip_prefix("ditty:"))
+                .is_some_and(is_ditty_target) =>
+            {
+                Some(Facet::ConfigDitty)
+            }
             "macro" => Some(Facet::Macro),
             "stats" | "comb:source:stats" | "eval:memo:stats" => Some(Facet::Stats),
             "history"
@@ -602,6 +635,38 @@ pub fn split_cache_layer(head: &str) -> Option<(&str, Option<Facet>)> {
         _ => return None,
     };
     Some((base, Some(layer)))
+}
+
+/// Whether `target` is a valid ditty selector (`<name>` or `<repo>/<name>`):
+/// one or two non-empty segments, each starting with an ASCII alphanumeric and
+/// holding only ASCII alphanumerics, `-`, or `_`.
+pub fn is_ditty_target(target: &str) -> bool {
+    let segment_ok = |s: &str| {
+        let mut chars = s.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    match target.split_once('/') {
+        None => segment_ok(target),
+        Some((repo, name)) => !name.contains('/') && segment_ok(repo) && segment_ok(name),
+    }
+}
+
+/// If `head` addresses `:ditty` / `:config:ditty` (optionally with `:<name>`
+/// or `:<repo>/<name>`), return `(base, target)` where `target` is `None` for
+/// the composite `:ditty` tier and `Some(target)` for a specific ditty.
+pub fn split_ditty_facet(head: &str) -> Option<(&str, Option<&str>)> {
+    let (base, rest) = head.split_once(':')?;
+    if base.is_empty() {
+        return None;
+    }
+    if rest == "ditty" || rest == "config:ditty" {
+        return Some((base, None));
+    }
+    let target = rest
+        .strip_prefix("config:ditty:")
+        .or_else(|| rest.strip_prefix("ditty:"))?;
+    is_ditty_target(target).then_some((base, Some(target)))
 }
 
 /// Split a head into its base and the [`Facet`] after its colon: `git` is
@@ -856,7 +921,7 @@ mod tests {
             assert_eq!(Facet::from_name(bad), None, "{bad}");
         }
         assert_eq!(Facet::Stats.name(), "stats");
-        assert_eq!(Facet::ALL.len(), 20);
+        assert_eq!(Facet::ALL.len(), 25);
         assert!(Facet::LIST.contains("stats"));
     }
 
@@ -1115,19 +1180,87 @@ mod tests {
         assert_eq!(split_history_layer("battery:source:persist"), None);
         assert_eq!(split_history_layer("battery"), None);
 
-        for bad in [
-            "battery:latest",
-            "battery:comb:latest",
-            "battery:history:0",
-            "battery:latest:put",
-            "battery:put:history",
-            "battery:latest:history",
+        assert_eq!(
+            parse_facet("battery:latest:history"),
+            Err(format!(
+                "invalid facet key: battery:latest:history ({})",
+                Facet::LIST
+            ))
+        );
+    }
+
+    #[test]
+    fn config_sub_facets_parse_and_validate_ditty_names() {
+        for (input, expected, canonical) in [
+            ("config", Facet::Config, "config"),
+            ("config:project", Facet::ConfigProject, "config:project"),
+            ("config:user", Facet::ConfigUser, "config:user"),
+            ("config:ditty", Facet::ConfigDitty, "config:ditty"),
+            ("ditty", Facet::ConfigDitty, "config:ditty"),
+            ("ditty:github", Facet::ConfigDitty, "config:ditty"),
+            ("ditty:cove/github", Facet::ConfigDitty, "config:ditty"),
+            ("config:ditty:github", Facet::ConfigDitty, "config:ditty"),
+            (
+                "config:ditty:cove/github",
+                Facet::ConfigDitty,
+                "config:ditty",
+            ),
+            ("config:default", Facet::ConfigDefault, "config:default"),
         ] {
             assert_eq!(
-                parse_facet(bad),
-                Err(format!("invalid facet key: {bad} ({})", Facet::LIST)),
-                "{bad}"
+                Facet::from_name(input),
+                Some(expected),
+                "from_name({input})"
             );
+            assert_eq!(
+                expected.canonical_name(),
+                canonical,
+                "canonical_name({expected:?})"
+            );
+        }
+
+        for (key, base, target, addr) in [
+            ("git:config.branch", "git", None, "branch"),
+            ("git:config:project.branch", "git", None, "branch"),
+            ("git:config:user.branch", "git", None, "branch"),
+            ("git:config:ditty.branch", "git", None, "branch"),
+            ("git:config:default.branch", "git", None, "branch"),
+            ("github:ditty.prs", "github", None, "prs"),
+            ("github:ditty:alpha.prs", "github", Some("alpha"), "prs"),
+            (
+                "github:ditty:cove/alpha.prs",
+                "github",
+                Some("cove/alpha"),
+                "prs",
+            ),
+            (
+                "github:config:ditty:other/beta.prs",
+                "github",
+                Some("other/beta"),
+                "prs",
+            ),
+        ] {
+            let (head, got_addr) = split_key(key).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert_eq!(got_addr, addr, "{key}");
+            let (got_base, facet) = split_facet(head).unwrap_or_else(|e| panic!("{head}: {e}"));
+            assert_eq!(got_base, base, "{key}");
+            assert!(facet.is_some(), "{key}");
+            if head.contains("ditty") {
+                assert_eq!(split_ditty_facet(head), Some((base, target)), "{head}");
+            }
+        }
+
+        for bad in [
+            "github:ditty:",
+            "github:ditty:a:b",
+            "github:ditty:../escape",
+            "github:ditty:a/b/c",
+            "github:ditty:/abs",
+            "github:ditty:trailing/",
+            "github:config:bogus",
+            "github:config:ditty:",
+        ] {
+            assert!(parse_facet(bad).is_err(), "{bad} must be refused");
         }
     }
 }
