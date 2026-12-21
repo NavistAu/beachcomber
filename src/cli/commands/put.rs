@@ -132,6 +132,11 @@ pub fn run_rm(
             Facet::Source
             | Facet::SourcePersist
             | Facet::TemplateConfig
+            | Facet::Config
+            | Facet::ConfigProject
+            | Facet::ConfigUser
+            | Facet::ConfigDitty
+            | Facet::ConfigDefault
             | Facet::Eval
             | Facet::EvalLive
             | Facet::History

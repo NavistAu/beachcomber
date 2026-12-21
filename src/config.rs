@@ -33,6 +33,155 @@ pub fn deep_merge_toml(base: &mut toml::Value, overlay: toml::Value) {
     }
 }
 
+/// Compose configuration layers respecting `:config` tier rules:
+/// - `defaults/` files deep-merge with each other.
+/// - Files belonging to the *same* ditty deep-merge with each other.
+/// - Across *different* ditties (in `ditties.toml` install order), colliding
+///   Sources (`daemon.providers.<p>.sources.<s>`), provider non-`sources` keys,
+///   and top-level `client.providers.<p>.{template,macro,var}.<k>` subtrees
+///   replace whole rather than half-merging.
+/// - User layers (`config.toml`, `conf.d/`) deep-merge on top of `:ditty`.
+pub fn compose_toml(layers: &[(PathBuf, toml::Value)], config_path: Option<&Path>) -> toml::Value {
+    let mut defaults_merged = empty_table();
+    let mut ditties_in_order: Vec<(String, toml::Value)> = Vec::new();
+    let mut user_layers: Vec<&toml::Value> = Vec::new();
+
+    for (file, layer) in layers {
+        match Config::tier_of(config_path, file) {
+            ConfigTier::Default => deep_merge_toml(&mut defaults_merged, layer.clone()),
+            ConfigTier::Ditty(id) => {
+                if let Some((last_id, last_val)) = ditties_in_order.last_mut()
+                    && *last_id == id
+                {
+                    deep_merge_toml(last_val, layer.clone());
+                } else {
+                    ditties_in_order.push((id, layer.clone()));
+                }
+            }
+            ConfigTier::User | ConfigTier::Project => user_layers.push(layer),
+        }
+    }
+
+    let mut ditties_merged = empty_table();
+    for (_, ditty_val) in ditties_in_order {
+        merge_ditty_layer(&mut ditties_merged, ditty_val);
+    }
+
+    let mut merged = defaults_merged;
+    deep_merge_toml(&mut merged, ditties_merged);
+    for user in user_layers {
+        deep_merge_toml(&mut merged, user.clone());
+    }
+    merged
+}
+
+/// Merge one ditty's combined TOML onto earlier ditties without half-merging
+/// colliding Sources, provider keys, or top-level client template/macro/var keys.
+fn merge_ditty_layer(base: &mut toml::Value, overlay: toml::Value) {
+    let (toml::Value::Table(base_top), toml::Value::Table(overlay_top)) = (base, overlay) else {
+        return;
+    };
+    for (root, val) in overlay_top {
+        match (root.as_str(), base_top.get_mut(&root), val) {
+            ("daemon", Some(toml::Value::Table(b_daemon)), toml::Value::Table(o_daemon)) => {
+                for (k, v) in o_daemon {
+                    match (k.as_str(), b_daemon.get_mut(&k), v) {
+                        (
+                            "providers",
+                            Some(toml::Value::Table(b_provs)),
+                            toml::Value::Table(o_provs),
+                        ) => {
+                            for (p, p_val) in o_provs {
+                                match (b_provs.get_mut(&p), p_val) {
+                                    (
+                                        Some(toml::Value::Table(b_p)),
+                                        toml::Value::Table(o_p),
+                                    ) => {
+                                        for (pk, pv) in o_p {
+                                            match (pk.as_str(), b_p.get_mut(&pk), pv) {
+                                                (
+                                                    "sources",
+                                                    Some(toml::Value::Table(b_srcs)),
+                                                    toml::Value::Table(o_srcs),
+                                                ) => {
+                                                    // Replace each colliding Source whole.
+                                                    for (s, sv) in o_srcs {
+                                                        b_srcs.insert(s, sv);
+                                                    }
+                                                }
+                                                (_, _, pv) => {
+                                                    // Replace provider keys whole (no half-merge).
+                                                    b_p.insert(pk, pv);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    (_, p_val) => {
+                                        b_provs.insert(p, p_val);
+                                    }
+                                }
+                            }
+                        }
+                        (_, Some(existing), v) => deep_merge_toml(existing, v),
+                        (_, None, v) => {
+                            b_daemon.insert(k, v);
+                        }
+                    }
+                }
+            }
+            ("client", Some(toml::Value::Table(b_client)), toml::Value::Table(o_client)) => {
+                for (k, v) in o_client {
+                    match (k.as_str(), b_client.get_mut(&k), v) {
+                        (
+                            "providers",
+                            Some(toml::Value::Table(b_provs)),
+                            toml::Value::Table(o_provs),
+                        ) => {
+                            for (p, p_val) in o_provs {
+                                match (b_provs.get_mut(&p), p_val) {
+                                    (
+                                        Some(toml::Value::Table(b_p)),
+                                        toml::Value::Table(o_p),
+                                    ) => {
+                                        for (section, sval) in o_p {
+                                            match (section.as_str(), b_p.get_mut(&section), sval) {
+                                                (
+                                                    "template" | "macro" | "var",
+                                                    Some(toml::Value::Table(b_sec)),
+                                                    toml::Value::Table(o_sec),
+                                                ) => {
+                                                    // Replace each colliding top-level key whole.
+                                                    for (leaf, lv) in o_sec {
+                                                        b_sec.insert(leaf, lv);
+                                                    }
+                                                }
+                                                (_, _, sval) => {
+                                                    b_p.insert(section, sval);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    (_, p_val) => {
+                                        b_provs.insert(p, p_val);
+                                    }
+                                }
+                            }
+                        }
+                        (_, Some(existing), v) => deep_merge_toml(existing, v),
+                        (_, None, v) => {
+                            b_client.insert(k, v);
+                        }
+                    }
+                }
+            }
+            (_, Some(existing), v) => deep_merge_toml(existing, v),
+            (_, None, v) => {
+                base_top.insert(root, v);
+            }
+        }
+    }
+}
+
 /// The one duration grammar ([`libbeachcomber::duration`]): every flag,
 /// `[daemon]` key, decorator and keyword argument that takes a duration reads
 /// it, and every refusal states it.
@@ -107,6 +256,16 @@ fn deserialize_duration_text<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+/// Which tier of the `:config( :project > :user > :ditty > :default )` cascade
+/// a configuration file belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigTier {
+    Default,
+    Ditty(String),
+    User,
+    Project,
+}
+
 /// The configuration: settings composed from layers, and everything wrong
 /// with them. Built only by [`Config::load_from`], [`Config::from_layers`] and
 /// [`Config::from_toml`] (or `Default`, which is valid by construction), so
@@ -157,6 +316,8 @@ pub struct Config {
     /// The layers of the configuration in force before this one, when this is
     /// a reload's: where a unit that broke keeps its last good definition.
     last: Option<std::sync::Arc<excise::Layers>>,
+    /// The parsed `ditties.toml` registry loaded alongside `config_path`.
+    ditties: std::sync::Arc<crate::ditties::DittiesConfig>,
 }
 
 /// What the composed layers deserialize to: the two roots. Private, so the
@@ -191,6 +352,8 @@ pub struct ReadLayers {
     pub migrated: Vec<migrate::Change>,
     /// One per error: the file it took out, or kept as it was last loaded.
     pub excised: Vec<excise::Excision>,
+    /// The parsed `ditties.toml` registry, when loaded beside a `config_path`.
+    pub ditties: crate::ditties::DittiesConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -476,6 +639,7 @@ impl Default for Config {
             migrated: Vec::new(),
             excised: Vec::new(),
             last: None,
+            ditties: Default::default(),
         }
     }
 }
@@ -743,7 +907,8 @@ impl Config {
             }
         };
         let migrated = !read.migrated.is_empty();
-        let config = Self::compose(read, Some(config_path.to_path_buf()), None);
+        let mut config = Self::compose(read, Some(config_path.to_path_buf()), None);
+        config.gate_ditties(config_path);
         if !migrated {
             compiled::remember(config_path, inputs, &config, watch);
         }
@@ -762,7 +927,9 @@ impl Config {
             None,
             None,
         );
-        Self::compose(read, Some(config_path.to_path_buf()), None)
+        let mut config = Self::compose(read, Some(config_path.to_path_buf()), None);
+        config.gate_ditties(config_path);
+        config
     }
 
     /// [`Self::load_from`] for a reload of `running`, the configuration in
@@ -778,7 +945,9 @@ impl Config {
             None,
             Some(&last),
         );
-        Self::compose(read, Some(config_path.to_path_buf()), Some(last))
+        let mut config = Self::compose(read, Some(config_path.to_path_buf()), Some(last));
+        config.gate_ditties(config_path);
+        config
     }
 
     /// The configuration `layers` compose to, in order, with no file behind
@@ -805,6 +974,7 @@ impl Config {
             errors,
             migrated,
             excised,
+            ditties,
         } = read;
         // A file's `schema` is about the file: it does not compose.
         for (_, layer) in &mut layers {
@@ -813,6 +983,7 @@ impl Config {
             }
         }
         let mut config = Self::composed_from(layers, config_path, migrated);
+        config.ditties = std::sync::Arc::new(ditties);
         let own = std::mem::replace(&mut config.errors, errors);
         config.excised = excised;
         config.last = last;
@@ -856,7 +1027,7 @@ impl Config {
                 break;
             }
             changed_any = true;
-            let next = Self::composed_from((*self.layers).clone(), None, Vec::new());
+            let next = Self::composed_from((*self.layers).clone(), self.config_path.clone(), Vec::new());
             self.daemon = next.daemon;
             self.client = next.client;
             self.composed = next.composed;
@@ -867,6 +1038,62 @@ impl Config {
                 .collect();
         }
         changed_any
+    }
+
+    /// Gate acting lines (`exec`, `execa`, `url`, `plugin`, `sql`, `persist`,
+    /// remote `listening`) in `ditties/<repo>/<name>/*.toml` on every load
+    /// (cold daemon startup and live reload).
+    ///
+    /// Any acting call in a ditty file not approved at its current content in
+    /// `trust.json` is excised without grafting a prior version, so untrusted,
+    /// tampered, or revoked acting lines never execute.
+    pub fn gate_ditties(&mut self, config_path: &Path) {
+        use crate::trust::{Standing, review};
+
+        let trust_reg = crate::trust::load().ok();
+        let home = libbeachcomber::path::Home::from_env();
+        let mut errors = Vec::new();
+        for (file, layer) in self.layers.iter() {
+            if crate::ditties::ditty_id_of_path(config_path, file).is_none() {
+                continue;
+            }
+            let acts: Vec<review::Item> = crate::project::items(layer, None)
+                .into_iter()
+                .filter(|it| it.class == review::Class::Acts)
+                .collect();
+            if acts.is_empty() {
+                continue;
+            }
+            let approved = trust_reg
+                .as_ref()
+                .and_then(|r| r.open(file).ok())
+                .is_some_and(|v| v.standing == Standing::Approved);
+            if approved {
+                continue;
+            }
+            let label = Self::error_label(file);
+            let shown = home.compact_path(file);
+            for item in acts {
+                let Some((leaf, table)) = item.key.split_last() else {
+                    continue;
+                };
+                if table.is_empty() {
+                    continue;
+                }
+                let table_name = table.join(".");
+                let leaf = libbeachcomber::key::quote(leaf);
+                errors.push(format!(
+                    "{label}: [{table_name}] {leaf}: acting call in ditty is not trusted \
+                     (run: comb trust {shown})"
+                ));
+            }
+        }
+        if !errors.is_empty() {
+            // Never graft a prior version of a tampered or revoked ditty acting line.
+            let saved_last = self.last.take();
+            self.excise(&errors);
+            self.last = saved_last;
+        }
     }
 
     /// Gate live-reloaded acting-call edits (`exec`, `execa`, `url`, `plugin`,
@@ -882,6 +1109,7 @@ impl Config {
         use crate::trust::{Standing, review};
 
         let defaults_dir = Self::defaults_dir_for(config_path);
+        let ditties_dir = crate::ditties::ditties_dir_for(config_path);
         let prev_by_path: HashMap<&Path, &toml::Value> = running
             .layers
             .iter()
@@ -892,7 +1120,7 @@ impl Config {
 
         let mut errors = Vec::new();
         for (file, layer) in self.layers.iter() {
-            if file.starts_with(&defaults_dir) {
+            if file.starts_with(&defaults_dir) || file.starts_with(&ditties_dir) {
                 continue;
             }
             let cur_acts: Vec<review::Item> = crate::project::items(layer, None)
@@ -950,6 +1178,24 @@ impl Config {
         }
     }
 
+    /// Classify which `:config` tier `file` belongs to.
+    pub fn tier_of(config_path: Option<&Path>, file: &Path) -> ConfigTier {
+        if let Some(cfg) = config_path {
+            if file.starts_with(Self::defaults_dir_for(cfg)) {
+                return ConfigTier::Default;
+            }
+            if let Some(id) = crate::ditties::ditty_id_of_path(cfg, file) {
+                return ConfigTier::Ditty(id);
+            }
+            return ConfigTier::User;
+        }
+        if file.starts_with("/defaults/") {
+            ConfigTier::Default
+        } else {
+            ConfigTier::User
+        }
+    }
+
     /// One composition of `layers`, its errors its own checks': the rules
     /// each file breaks, a value the composition cannot hold, the watchdog.
     fn composed_from(
@@ -958,10 +1204,7 @@ impl Config {
         migrated: Vec<migrate::Change>,
     ) -> Self {
         let mut errors = Self::validate_layers(&layers);
-        let mut merged = empty_table();
-        for (_, layer) in &layers {
-            deep_merge_toml(&mut merged, layer.clone());
-        }
+        let merged = compose_toml(&layers, config_path.as_deref());
         let composed = match Composed::deserialize(merged.clone()) {
             Ok(composed) => composed,
             Err(e) => {
@@ -1001,6 +1244,7 @@ impl Config {
             migrated,
             excised: Vec::new(),
             last: None,
+            ditties: Default::default(),
         };
         errors.extend(config.watchdog_errors());
         errors.extend(
@@ -1074,6 +1318,11 @@ impl Config {
     /// The `[daemon]` settings.
     pub fn daemon(&self) -> &DaemonConfig {
         &self.daemon
+    }
+
+    /// The parsed `ditties.toml` registry (empty when no ditties are installed).
+    pub fn ditties(&self) -> &crate::ditties::DittiesConfig {
+        &self.ditties
     }
 
     /// `[client]`, as the value it composed to.
@@ -1258,22 +1507,54 @@ impl Config {
         only: Option<&str>,
         last: Option<&excise::Layers>,
     ) -> ReadLayers {
-        let mut files: Vec<(PathBuf, Option<&str>)> = Vec::new();
+        enum EntryKind {
+            Default,
+            Ditty(usize),
+            User,
+        }
+        let mut files: Vec<(PathBuf, Option<&str>, EntryKind)> = Vec::new();
         let plan =
             defaults.map(|d| crate::daemon::defaults::plan(d, crate::daemon::defaults::VERSION));
         if let Some(plan) = &plan {
-            files.extend(plan.loaded());
+            files.extend(
+                plan.loaded()
+                    .into_iter()
+                    .map(|(p, text)| (p, text, EntryKind::Default)),
+            );
         }
-        let defaults_count = files.len();
+        let mut out = ReadLayers::default();
         if let Some(p) = config_path {
-            files.push((p.to_path_buf(), None));
+            let ditties_path = crate::ditties::ditties_config_path_for(p);
+            match crate::ditties::load(&ditties_path) {
+                Ok(cfg) => out.ditties = cfg,
+                Err(e) => {
+                    let label = Self::error_label(&ditties_path);
+                    let error = format!("{label}: {e}");
+                    out.excised.push(excise::Excision {
+                        error: error.clone(),
+                        unit: excise::Unit::File(label),
+                        kept: false,
+                    });
+                    out.errors.push(error);
+                }
+            }
+            for (idx, entry) in out.ditties.ditties.iter().enumerate() {
+                if !entry.enabled {
+                    continue;
+                }
+                files.extend(
+                    crate::ditties::ditty_files_for(p, entry)
+                        .into_iter()
+                        .map(|file| (file, None, EntryKind::Ditty(idx))),
+                );
+            }
+            files.push((p.to_path_buf(), None, EntryKind::User));
         }
         files.extend(
             Self::conf_d_files(conf_d)
                 .into_iter()
-                .map(|file| (file, None)),
+                .map(|file| (file, None, EntryKind::User)),
         );
-        let mut out = ReadLayers::default();
         let excise_file = |out: &mut ReadLayers, file: PathBuf, error: String| {
             let kept = last
                 .and_then(|last| last.iter().find(|(f, _)| *f == file))
@@ -1289,7 +1570,7 @@ impl Config {
             }
         };
         let mut inherited = true;
-        for (i, (file, text)) in files.into_iter().enumerate() {
+        for (file, text, kind) in files {
             let content = match text {
                 Some(text) => text.to_string(),
                 None => match std::fs::read_to_string(&file) {
@@ -1309,7 +1590,7 @@ impl Config {
             {
                 continue;
             }
-            let shipped = (i < defaults_count)
+            let shipped = matches!(kind, EntryKind::Default)
                 .then(|| file.file_name().and_then(|n| n.to_str()))
                 .flatten()
                 .and_then(|name| crate::daemon::defaults::parsed_as_written(name, &content));
@@ -1317,7 +1598,7 @@ impl Config {
                 Some(layer) => Ok(layer),
                 None => toml::from_str::<toml::Value>(&content),
             };
-            let layer = match parsed {
+            let mut layer = match parsed {
                 Ok(layer) => layer,
                 Err(e) => {
                     let error = Self::parse_error(&file, &e, &content);
@@ -1325,9 +1606,18 @@ impl Config {
                     continue;
                 }
             };
-            if i < defaults_count {
-                out.layers.push((file, layer));
-                continue;
+            match kind {
+                EntryKind::Default => {
+                    out.layers.push((file, layer));
+                    continue;
+                }
+                EntryKind::Ditty(idx) => {
+                    // Ditty files are immutable installed artifacts; never migrate on disk.
+                    out.ditties.ditties[idx].apply_toggles(&mut layer);
+                    out.layers.push((file, layer));
+                    continue;
+                }
+                EntryKind::User => {}
             }
             let main = config_path == Some(file.as_path());
             if main {

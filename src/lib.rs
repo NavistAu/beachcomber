@@ -4,6 +4,7 @@ pub mod cli;
 pub mod client;
 pub mod config;
 pub mod daemon;
+pub mod ditties;
 pub mod engine;
 #[cfg(target_os = "macos")]
 mod fsevents;

@@ -27,6 +27,8 @@ pub struct Key {
     /// `path` in canonical form, which records, memos and the template
     /// half are keyed by.
     address: String,
+    /// Optional ditty selector from `:ditty:<name>` or `:config:ditty:<name>`.
+    pub ditty_target: Option<String>,
 }
 
 impl Key {
@@ -62,15 +64,23 @@ impl Key {
             Some(Facet::TemplatePut) => (format!("{base}:template"), Layers::Put),
             Some(Facet::TemplatePersist) => (format!("{base}:template"), Layers::Persist),
             Some(Facet::TemplateConfig) => (format!("{base}:template"), Layers::Config),
+            Some(Facet::Config) => (base.to_string(), Layers::ConfigAll),
+            Some(Facet::ConfigProject) => (base.to_string(), Layers::ConfigProject),
+            Some(Facet::ConfigUser) => (base.to_string(), Layers::ConfigUser),
+            Some(Facet::ConfigDitty) => (base.to_string(), Layers::ConfigDitty),
+            Some(Facet::ConfigDefault) => (base.to_string(), Layers::ConfigDefault),
             Some(Facet::Macro) => (format!("{base}:macro"), Layers::All),
             Some(Facet::Cache) => (base.to_string(), Layers::Cache),
             Some(Facet::History) => (base.to_string(), Layers::History),
             Some(Facet::Stats) => (base.to_string(), Layers::Stats),
         };
+        let ditty_target = libbeachcomber::key::split_ditty_facet(head)
+            .and_then(|(_, target)| target.map(str::to_string));
         let key = Key {
             provider,
             address: libbeachcomber::key::format_address(&path),
             path,
+            ditty_target,
         };
         Ok((key, layers))
     }

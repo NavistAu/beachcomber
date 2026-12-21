@@ -692,6 +692,17 @@ pub(super) async fn handle_get(
     if plan.layers == crate::cache::Layers::MemoPersist {
         return super::history::handle_memo_persist_facet(ctx, &plan).await;
     }
+    if matches!(
+        plan.layers,
+        crate::cache::Layers::ConfigAll
+            | crate::cache::Layers::ConfigProject
+            | crate::cache::Layers::ConfigUser
+            | crate::cache::Layers::ConfigDitty
+            | crate::cache::Layers::ConfigDefault
+    ) {
+        let read = Read::new(force, fresh, wait);
+        return handle_config_tier_get(ctx, registry, &plan, read).await;
+    }
 
     // The two halves are addressed from different places. A template is
     // a static record, and static records resolve up the chain from the
@@ -1121,6 +1132,267 @@ pub(super) async fn handle_get(
         }
     }
     response
+}
+
+/// Answer a `:config` / `:config:project` / `:config:user` / `:config:ditty` /
+/// `:config:default` / `:ditty` / `:ditty:<name>` read directly from the
+/// requested config tier without mixing in runtime `put`/`persist` overlays.
+async fn handle_config_tier_get(
+    ctx: &Ctx,
+    registry: &Arc<ProviderRegistry>,
+    plan: &QueryPlan,
+    read: Read,
+) -> Response {
+    use crate::cache::Layers;
+    use crate::config::ConfigTier;
+
+    match plan.layers {
+        Layers::ConfigDitty => {
+            if let Some(target) = &plan.target.ditty_target {
+                let matches: Vec<_> = registry
+                    .ditty_layers()
+                    .iter()
+                    .filter(|dl| crate::ditties::matches_target(&dl.id, target))
+                    .collect();
+                match matches.as_slice() {
+                    [] => Response::miss(),
+                    [dl] => query_ditty_layer(dl, plan, read).await,
+                    many => {
+                        let ids: Vec<&str> = many.iter().map(|dl| dl.id.as_str()).collect();
+                        Response::error(format!(
+                            "ambiguous ditty '{target}': matches {}; use <repo>/<name>",
+                            ids.join(", ")
+                        ))
+                    }
+                }
+            } else {
+                for dl in registry.ditty_layers().iter().rev() {
+                    let resp = query_ditty_layer(dl, plan, read).await;
+                    if resp.data.is_some() || !resp.ok {
+                        return resp;
+                    }
+                }
+                Response::miss()
+            }
+        }
+        Layers::ConfigProject => query_project_tier(&ctx.cache, &ctx.projects, registry, plan),
+        Layers::ConfigUser => {
+            query_named_tier(registry, registry.tier_layers(ConfigTier::User), plan, read).await
+        }
+        Layers::ConfigDefault => {
+            query_named_tier(
+                registry,
+                registry.tier_layers(ConfigTier::Default),
+                plan,
+                read,
+            )
+            .await
+        }
+        Layers::ConfigAll => {
+            let proj = query_project_tier(&ctx.cache, &ctx.projects, registry, plan);
+            if proj.data.is_some() {
+                return proj;
+            }
+            let user =
+                query_named_tier(registry, registry.tier_layers(ConfigTier::User), plan, read)
+                    .await;
+            if user.data.is_some() {
+                return user;
+            }
+            for dl in registry.ditty_layers().iter().rev() {
+                let resp = query_ditty_layer(dl, plan, read).await;
+                if resp.data.is_some() {
+                    return resp;
+                }
+            }
+            query_named_tier(
+                registry,
+                registry.tier_layers(ConfigTier::Default),
+                plan,
+                read,
+            )
+            .await
+        }
+        _ => Response::miss(),
+    }
+}
+
+/// Look up `client.providers.<provider>.template.<path>` across `layers`
+/// (deep-merged in order), returning JSON if found.
+fn lookup_template_in_layers(
+    layers: &[(std::path::PathBuf, toml::Value)],
+    provider: &str,
+    path: &[String],
+) -> Option<serde_json::Value> {
+    let mut merged = toml::Value::Table(toml::Table::new());
+    for (_, layer) in layers {
+        crate::config::deep_merge_toml(&mut merged, layer.clone());
+    }
+    let mut node = merged
+        .get("client")?
+        .get("providers")?
+        .get(provider)?
+        .get("template")?;
+    for seg in path {
+        node = node.get(seg)?;
+    }
+    serde_json::to_value(node).ok()
+}
+
+/// Query a single isolated [`crate::provider::registry::DittyLayer`].
+async fn query_ditty_layer(
+    dl: &crate::provider::registry::DittyLayer,
+    plan: &QueryPlan,
+    read: Read,
+) -> Response {
+    let provider = plan.provider.as_str();
+    if let Some(val) = lookup_template_in_layers(&dl.layers, provider, &plan.target.path) {
+        return Response::ok(val, 0);
+    }
+    let declared: Vec<String> = if plan.target.is_field() {
+        dl.registry
+            .sources_for_path(provider, &plan.target.path)
+            .into_iter()
+            .filter(|s| {
+                dl.declared_sources
+                    .contains(&(provider.to_string(), (*s).to_string()))
+            })
+            .map(str::to_string)
+            .collect()
+    } else {
+        dl.registry
+            .provider_sources(provider)
+            .map(|srcs| {
+                srcs.iter()
+                    .filter(|sm| {
+                        dl.declared_sources
+                            .contains(&(provider.to_string(), sm.name.clone()))
+                    })
+                    .map(|sm| sm.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if declared.is_empty() {
+        return Response::miss();
+    }
+    let sub_plan = QueryPlan {
+        provider: plan.provider.clone(),
+        requested_path: plan.requested_path.clone(),
+        walked: plan.walked.clone(),
+        target: plan.target.clone(),
+        demand: crate::query::SourceDemand::Sources(declared.clone()),
+        layers: crate::cache::Layers::All,
+    };
+    match climb(
+        &dl.registry,
+        &dl.cache,
+        &sub_plan,
+        &declared,
+        Climb::Warm(read),
+        false,
+    )
+    .await
+    {
+        Ok(climbed) => resolve_halves(
+            &climbed.merged,
+            &sub_plan.target,
+            super::answer::TemplateHalf::default(),
+        ),
+        Err(msg) => Response::error(msg),
+    }
+}
+
+/// Query `Default` or `User` tier layers: checks static templates first, then
+/// runs Sources declared in that tier in an isolated on-demand registry.
+async fn query_named_tier(
+    registry: &Arc<ProviderRegistry>,
+    layers: Vec<(std::path::PathBuf, toml::Value)>,
+    plan: &QueryPlan,
+    read: Read,
+) -> Response {
+    if layers.is_empty() {
+        return Response::miss();
+    }
+    let provider = plan.provider.as_str();
+    if let Some(val) = lookup_template_in_layers(&layers, provider, &plan.target.path) {
+        return Response::ok(val, 0);
+    }
+    let mut declared_sources = std::collections::HashSet::new();
+    for (_, val) in &layers {
+        let Some(srcs) = val
+            .get("daemon")
+            .and_then(|d| d.get("providers"))
+            .and_then(|p| p.get(provider))
+            .and_then(|p| p.get("sources"))
+            .and_then(toml::Value::as_table)
+        else {
+            continue;
+        };
+        for s in srcs.keys() {
+            if s != "_" {
+                declared_sources.insert((provider.to_string(), s.clone()));
+            }
+        }
+    }
+    if declared_sources.is_empty() {
+        return Response::miss();
+    }
+    let (tier_reg, tier_cache) = registry.build_tier_registry(layers.clone());
+    let dl = crate::provider::registry::DittyLayer {
+        id: String::new(),
+        declared_sources,
+        layers,
+        registry: tier_reg,
+        cache: tier_cache,
+    };
+    query_ditty_layer(&dl, plan, read).await
+}
+
+/// Query the `:config:project` tier from `.comb.toml` template records active
+/// on `plan.requested_path`'s chain.
+fn query_project_tier(
+    cache: &Cache,
+    projects: &crate::project::Projects,
+    registry: &ProviderRegistry,
+    plan: &QueryPlan,
+) -> Response {
+    let origins = projects.project_origins(&plan.requested_path);
+    if origins.is_empty() {
+        return Response::miss();
+    }
+    let template_ns = crate::cache::facet_of(&plan.provider, libbeachcomber::key::Facet::Template);
+    let Some(merged) = cache.read_merged(
+        &template_ns,
+        &plan.requested_path,
+        &[],
+        registry,
+        crate::cache::Layers::Config,
+    ) else {
+        return Response::miss();
+    };
+    let origin_set: std::collections::HashSet<&str> = origins.iter().map(String::as_str).collect();
+    if plan.target.is_field() {
+        let Some(rec) = merged.records.get(plan.target.rest()) else {
+            return Response::miss();
+        };
+        if !origin_set.contains(rec.source.presented_label().as_str()) {
+            return Response::miss();
+        }
+        let age_ms = rec.age_ms();
+        return lookup_merged(&Some(merged), &plan.target.path)
+            .map_or_else(Response::miss, |v| Response::ok(v, age_ms));
+    }
+    let any_project = merged
+        .records
+        .values()
+        .any(|r| origin_set.contains(r.source.presented_label().as_str()));
+    if !any_project {
+        return Response::miss();
+    }
+    serde_json::to_value(&merged.fields)
+        .ok()
+        .map_or_else(Response::miss, |v| Response::ok(v, 0))
 }
 
 /// The lines behind a read of `instances`, at `level` and above: each

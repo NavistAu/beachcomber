@@ -3223,6 +3223,7 @@ fn tree_dims_a_shadowed_layer_when_colour_is_on() {
         value: serde_json::json!(label),
         age_ms: 0,
         answered,
+        tier: None,
     };
     let rows = vec![sample_rows()[0].clone()];
     let children = vec![vec![layer("taken", true), layer("hidden", false)]];
@@ -3255,6 +3256,7 @@ fn tree_does_not_repeat_the_row_as_its_own_layer() {
         value: row.value.clone(),
         age_ms: 0,
         answered: true,
+        tier: None,
     };
     let opts = RenderOpts {
         no_color: true,

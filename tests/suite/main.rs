@@ -122,6 +122,7 @@ mod daemon_lifecycle;
 mod daemon_singleton;
 mod defaults;
 mod demand;
+mod ditty_facet;
 mod docs_examples;
 mod e2e;
 mod e2e_providers;

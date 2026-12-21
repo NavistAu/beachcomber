@@ -105,6 +105,7 @@ impl Cache {
                     last_refreshed: Instant::now(),
                     expected_interval_secs: None,
                     validity: None,
+                    ditty: None,
                 },
             );
         }

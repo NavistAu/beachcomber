@@ -23,6 +23,10 @@ pub struct LayerRecord {
     pub age_ms: u128,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answered: bool,
+    /// Config tier owning this record when ditties are installed
+    /// (e.g. `"project"`, `"user"`, `"ditty(cove/alpha)"`, `"default"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
 }
 
 impl LayerRecord {
@@ -40,6 +44,7 @@ impl LayerRecord {
             value: serde_json::to_value(value).unwrap_or(serde_json::Value::Null),
             age_ms,
             answered: false,
+            tier: None,
         }
     }
 }
@@ -69,6 +74,16 @@ pub enum Layers {
     Put,
     Persist,
     Config,
+    /// `:config` — composite of all four config tiers (`:project > :user > :ditty > :default`).
+    ConfigAll,
+    /// `:config:project` — project `.comb.toml` config tier.
+    ConfigProject,
+    /// `:config:user` — user `config.toml` / `conf.d/` config tier.
+    ConfigUser,
+    /// `:config:ditty` / `:ditty` / `:ditty:<name>` — installed ditty config tier.
+    ConfigDitty,
+    /// `:config:default` — managed `defaults/` config tier.
+    ConfigDefault,
     Source,
     /// Everything except runtime `comb put` records (config seeds, sources, memos, persists).
     NoPut,
@@ -104,6 +119,11 @@ impl Layers {
             Layers::All
                 | Layers::Comb
                 | Layers::Config
+                | Layers::ConfigAll
+                | Layers::ConfigProject
+                | Layers::ConfigUser
+                | Layers::ConfigDitty
+                | Layers::ConfigDefault
                 | Layers::NoPut
                 | Layers::Cache
                 | Layers::Stats
@@ -138,6 +158,11 @@ impl Layers {
             Layers::Put
                 | Layers::Persist
                 | Layers::Config
+                | Layers::ConfigAll
+                | Layers::ConfigProject
+                | Layers::ConfigUser
+                | Layers::ConfigDitty
+                | Layers::ConfigDefault
                 | Layers::Eval
                 | Layers::EvalLive
                 | Layers::SourcePersist
@@ -319,9 +344,21 @@ impl Cache {
     ) -> bool {
         let mut seeds = false;
         if layers.includes_configs() {
+            let mut ditty_owners: HashMap<String, Arc<str>> = HashMap::new();
             for (file, src) in &entry.configs {
                 if src.fields.is_empty() {
                     continue;
+                }
+                if let Some(ditty_id) = &src.ditty {
+                    for k in src.fields.keys() {
+                        if let Some(prev) = ditty_owners.get(k)
+                            && prev != ditty_id
+                        {
+                            out.fields.remove(k);
+                            forget_records(&mut out.records, &libbeachcomber::key::quote(k));
+                        }
+                        ditty_owners.insert(k.clone(), ditty_id.clone());
+                    }
                 }
                 let fresh = RecordFreshness {
                     source: Origin::Config(file.clone()),
@@ -716,6 +753,7 @@ impl Cache {
                             value,
                             age_ms: stamp.age_ms(),
                             answered: false,
+                            tier: None,
                         },
                     ));
                 }
