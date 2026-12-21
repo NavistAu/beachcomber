@@ -626,10 +626,15 @@ pub(super) async fn handle_get(
     };
     // The project files on the read's chain are in force before anything is read: when that
     // put their Sources in force, the read is planned again under the registry that has them.
-    let swapped = ctx
-        .projects
-        .ensure(&plan.requested_path, plan.walked.as_ref(), cache, registry)
-        .await;
+    // Passive reads skip `ensure` so they never mutate project layer timestamps, sweep layers,
+    // or trigger a registry reload.
+    let swapped = if passive {
+        None
+    } else {
+        ctx.projects
+            .ensure(&plan.requested_path, plan.walked.as_ref(), cache, registry)
+            .await
+    };
     let registry = match &swapped {
         Some(next) => {
             plan = match QueryPlan::build_with(key, requested, physical, next) {

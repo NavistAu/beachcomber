@@ -453,3 +453,139 @@ async fn passive_get_reads_warm_cache_without_warming_cold_or_sending_demand() {
     drop(reader);
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn passive_get_skips_project_ensure_and_reload() {
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("passive-project.sock");
+    let proj_dir = tmp.path().join("proj");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    std::fs::write(
+        proj_dir.join(".comb.toml"),
+        "[daemon.providers.projdemo.sources.s]\n\
+         data = \"{{ 'from-project' }}\"\n\
+         result.v = \"{{ data }}\"\n",
+    )
+    .unwrap();
+
+    let watchers = Arc::new(WatcherRegistry::new());
+    let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    let home_path = tmp.path().canonicalize().unwrap();
+    let home = beachcomber::query::Home::of(Some(&home_path.to_string_lossy()));
+    let registry = Arc::new(
+        crate::common::registry::with_shipped_defaults().with_home(home),
+    );
+    let registry_handle = beachcomber::provider::registry::RegistryHandle::new(registry.clone());
+
+    let (sched_handle, mut scheduler) = Scheduler::new(
+        cache.clone(),
+        registry,
+        Config::default(),
+        watchers.clone(),
+    );
+    scheduler.use_polling_watcher(Duration::from_millis(50));
+    let sched_task = tokio::spawn(scheduler.run());
+
+    let projects = Arc::new(beachcomber::project::Projects::new(
+        tmp.path().join("trust.json"),
+    ));
+    projects.wire(
+        &cache,
+        &registry_handle,
+        &sched_handle,
+        Some(Duration::from_millis(50)),
+    );
+
+    let server = Server::new(
+        sock.clone(),
+        cache,
+        registry_handle,
+        sched_handle,
+        watchers.clone(),
+    )
+    .with_projects(Arc::clone(&projects));
+    let server_handle = server.spawn().unwrap();
+
+    // Subscribe to events stream first.
+    let ev_stream = UnixStream::connect(&sock).await.unwrap();
+    let (ev_reader, mut ev_writer) = ev_stream.into_split();
+    let mut ev_reader = BufReader::new(ev_reader);
+    ev_writer.write_all(b"{\"op\":\"events\"}\n").await.unwrap();
+    let connected = read_event(&mut ev_reader, Duration::from_secs(2)).await;
+    assert_eq!(connected.kind, EventKind::Connected);
+
+    // Issue passive get inside proj_dir (which contains .comb.toml).
+    let req_stream = UnixStream::connect(&sock).await.unwrap();
+    let (req_reader, mut req_writer) = req_stream.into_split();
+    let mut req_reader = BufReader::new(req_reader);
+    let passive_req = serde_json::json!({
+        "op": "get",
+        "key": "projdemo.v",
+        "path": proj_dir.to_string_lossy(),
+        "passive": true,
+    });
+    req_writer
+        .write_all(format!("{passive_req}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    req_reader.read_line(&mut line).await.unwrap();
+    let resp: Response = serde_json::from_str(&line).unwrap();
+    assert!(resp.ok, "passive get should be ok: {resp:?}");
+    assert_eq!(
+        resp.data, None,
+        "passive get must not load .comb.toml or execute its source"
+    );
+    assert!(
+        projects.applied().is_empty(),
+        "passive get must not load project layers"
+    );
+
+    // Send a sentinel write notification and confirm no Reload event arrived before it.
+    watchers.notify("sentinel", None);
+    let next = read_event(&mut ev_reader, Duration::from_secs(2)).await;
+    assert_eq!(
+        next.kind,
+        EventKind::Write,
+        "expected sentinel Write with no Reload event from passive get, got {next:?}"
+    );
+    assert_eq!(next.provider.as_deref(), Some("sentinel"));
+
+    // Contrast: a non-passive get at the same directory DOES load the project layer
+    // and triggers EventKind::Reload.
+    let active_req = serde_json::json!({
+        "op": "get",
+        "key": "projdemo.v",
+        "path": proj_dir.to_string_lossy(),
+    });
+    req_writer
+        .write_all(format!("{active_req}\n").as_bytes())
+        .await
+        .unwrap();
+    line.clear();
+    req_reader.read_line(&mut line).await.unwrap();
+    let resp: Response = serde_json::from_str(&line).unwrap();
+    assert!(resp.ok, "active get should be ok: {resp:?}");
+    assert_eq!(resp.data, Some(serde_json::json!("from-project")));
+    assert!(
+        !projects.applied().is_empty(),
+        "active get should load project layer"
+    );
+
+    let mut saw_reload = false;
+    for _ in 0..20 {
+        let ev = read_event(&mut ev_reader, Duration::from_secs(2)).await;
+        if ev.kind == EventKind::Reload {
+            saw_reload = true;
+            break;
+        }
+    }
+    assert!(saw_reload, "active get at .comb.toml should emit Reload");
+
+    drop(ev_writer);
+    drop(ev_reader);
+    drop(req_writer);
+    drop(req_reader);
+    server_handle.abort();
+    sched_task.abort();
+}
