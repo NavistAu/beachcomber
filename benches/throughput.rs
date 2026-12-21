@@ -90,6 +90,7 @@ fn bench_concurrent_throughput(c: &mut Criterion) {
                                     wait: libbeachcomber::Wait::Budget,
                                     allow_exec: true,
                                     now: std::time::SystemTime::now(),
+                                    passive: false,
                                 };
                                 // Each client does 10 gets, as `comb get` does.
                                 for _ in 0..10 {

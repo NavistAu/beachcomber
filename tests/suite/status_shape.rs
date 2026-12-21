@@ -3305,6 +3305,7 @@ fn render_status_template(template: &str, rows: &[CacheRow]) -> String {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     };
     let mut render = |src: &str, locals: &serde_json::Map<String, serde_json::Value>| {
         eval_with(src, "-f", &inputs, &mut NoDaemon, locals)

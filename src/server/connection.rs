@@ -125,6 +125,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
             log,
             physical,
             fresh,
+            passive: _,
         } => {
             handle_get(
                 ctx,
@@ -231,6 +232,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
         }
         // Watch is intercepted in handle_connection before reaching here
         Request::Watch { .. } => unreachable!("Watch handled before handle_request"),
+        Request::Events {} => Response::error("events not yet implemented"),
     }
 }
 

@@ -203,5 +203,6 @@ pub fn inputs<'a>(
         wait,
         allow_exec: !NO_EXEC.load(Ordering::Relaxed),
         now: libbeachcomber::engine::clock_now(),
+        passive: false,
     }
 }

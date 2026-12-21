@@ -1,7 +1,21 @@
 {
-  "protocol_version": "2.2",
+  "protocol_version": "2.3",
   "shape": {
+    "daemon_event": {
+      "generation": "number",
+      "kind": "write",
+      "path": "string",
+      "provider": "string"
+    },
     "enums": {
+      "event_kind": [
+        "connected",
+        "write",
+        "stats",
+        "lifecycle",
+        "reload",
+        "resync"
+      ],
       "introspect_subject": [
         "daemon",
         "providers",
@@ -81,12 +95,16 @@
       "watch_backend": "string"
     },
     "request": {
+      "events": {
+        "op": "events"
+      },
       "get": {
         "force": "bool",
         "fresh": "bool",
         "key": "string",
         "log": "string",
         "op": "get",
+        "passive": "bool",
         "path": "string",
         "physical": "bool",
         "wait": "string"

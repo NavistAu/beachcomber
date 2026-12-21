@@ -50,6 +50,7 @@ impl ResolveCtx<'_> {
             wait: libbeachcomber::Wait::Budget,
             allow_exec: false,
             now: std::time::SystemTime::now(),
+            passive: false,
         }
     }
 
