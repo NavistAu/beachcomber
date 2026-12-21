@@ -2,7 +2,7 @@
 
 use crate::fetch::{
     FetchError, StagedDitty, Transport, fetch_manifest, fetch_manifest_for_update, parse_spec,
-    resolve_index_url, resolve_origin, stage_from_manifest,
+    resolve_index_url, resolve_origin, resolve_subpath, stage_from_manifest,
 };
 use crate::manifest::is_official_auto_trusted;
 use crate::registry::{
@@ -118,6 +118,7 @@ pub fn cmd_add(
     err: &mut dyn Write,
 ) -> Result<(), CommandError> {
     let parsed = parse_spec(spec)?;
+    let subpath = resolve_subpath(&parsed);
     let (origin, base) = resolve_origin(&parsed, env.repo_override.as_deref())?;
     let (manifest, manifest_bytes) = fetch_manifest(&base, &origin, env.transport)?;
 
@@ -150,7 +151,15 @@ pub fn cmd_add(
         &staging_parent,
     )?;
 
-    install_staged(env, &staged, existing.as_ref(), official, out, err)?;
+    install_staged(
+        env,
+        &staged,
+        subpath.as_deref(),
+        existing.as_ref(),
+        official,
+        out,
+        err,
+    )?;
     let _ = writeln!(out, "Installed {id} ({}).", staged.manifest.version);
     Ok(())
 }
@@ -362,8 +371,12 @@ pub fn cmd_update(
 
     let staging_parent = env.store.data_dir().join("staging");
     for existing in &targets {
-        let (base, manifest, manifest_bytes) =
-            fetch_manifest_for_update(&existing.origin, &existing.name, env.transport)?;
+        let (base, manifest, manifest_bytes) = fetch_manifest_for_update(
+            &existing.origin,
+            existing.subpath.as_deref(),
+            &existing.name,
+            env.transport,
+        )?;
         if manifest.name != existing.name {
             return Err(CommandError::Refused(format!(
                 "refusing update for '{}': remote manifest name changed to '{}'",
@@ -398,7 +411,15 @@ pub fn cmd_update(
             continue;
         }
 
-        install_staged(env, &staged, Some(existing), official, out, err)?;
+        install_staged(
+            env,
+            &staged,
+            existing.subpath.as_deref(),
+            Some(existing),
+            official,
+            out,
+            err,
+        )?;
         let _ = writeln!(
             out,
             "Updated {} ({} -> {}).",
@@ -585,6 +606,7 @@ pub fn cmd_run(env: &Env<'_>, target: &str, args: &[OsString]) -> Result<(), Com
 fn install_staged(
     env: &Env<'_>,
     staged: &StagedDitty,
+    subpath: Option<&str>,
     existing: Option<&InstalledRecord>,
     official: bool,
     out: &mut dyn Write,
@@ -712,37 +734,8 @@ fn install_staged(
             atomic_symlink(link_path, target_path)?;
         }
 
-        // 6. Open closures, verify SHA-256 against staged digests (TOCTOU defense), and approve.
-        if let Some(how) = how_opt {
-            let mut closures = Vec::new();
-            for (dest, idx) in &plan.configs {
-                let c = reg.closure(dest).map_err(|e| {
-                    CommandError::Trust(format!("could not read {}: {e}", dest.display()))
-                })?;
-                verify_closure_hash(&c, &staged.configs[*idx].sha256)?;
-                closures.push(c);
-            }
-            for (dest, idx) in &plan.plugins {
-                let c = reg.closure(dest).map_err(|e| {
-                    CommandError::Trust(format!("could not read {}: {e}", dest.display()))
-                })?;
-                verify_closure_hash(&c, &staged.plugins[*idx].sha256)?;
-                closures.push(c);
-            }
-            for (dest, idx) in &plan.bins {
-                let c = reg.closure(dest).map_err(|e| {
-                    CommandError::Trust(format!("could not read {}: {e}", dest.display()))
-                })?;
-                verify_closure_hash(&c, &staged.bins[*idx].sha256)?;
-                closures.push(c);
-            }
-            if !closures.is_empty() {
-                reg.approve_all(closures.iter().map(|c| (c, how.clone())), true)
-                    .map_err(|e| CommandError::Trust(e.to_string()))?;
-            }
-        }
-
-        // 7. Save record.json and register in ditties.toml.
+        // 6. Save record.json and register in ditties.toml before mutating trust.json,
+        // so failures in steps 1-6 leave trust.json completely untouched.
         backup_path(&mut backups, &old_record_path)?;
         let record = InstalledRecord {
             id: plan.id.clone(),
@@ -757,6 +750,7 @@ fn install_staged(
             },
             source: staged.manifest.source.clone(),
             origin: staged.origin.clone(),
+            subpath: subpath.map(str::to_string),
             installed_at: unix_now(),
             configs: plan
                 .configs
@@ -788,6 +782,36 @@ fn install_staged(
         };
         env.store.save_record(&record)?;
         env.store.register_ditty(&plan.id)?;
+
+        // 7. Open closures, verify SHA-256 against staged digests (TOCTOU defense), and approve.
+        if let Some(how) = how_opt {
+            let mut closures = Vec::new();
+            for (dest, idx) in &plan.configs {
+                let c = reg.closure(dest).map_err(|e| {
+                    CommandError::Trust(format!("could not read {}: {e}", dest.display()))
+                })?;
+                verify_closure_hash(&c, &staged.configs[*idx].sha256)?;
+                closures.push(c);
+            }
+            for (dest, idx) in &plan.plugins {
+                let c = reg.closure(dest).map_err(|e| {
+                    CommandError::Trust(format!("could not read {}: {e}", dest.display()))
+                })?;
+                verify_closure_hash(&c, &staged.plugins[*idx].sha256)?;
+                closures.push(c);
+            }
+            for (dest, idx) in &plan.bins {
+                let c = reg.closure(dest).map_err(|e| {
+                    CommandError::Trust(format!("could not read {}: {e}", dest.display()))
+                })?;
+                verify_closure_hash(&c, &staged.bins[*idx].sha256)?;
+                closures.push(c);
+            }
+            if !closures.is_empty() {
+                reg.approve_all(closures.iter().map(|c| (c, how.clone())), true)
+                    .map_err(|e| CommandError::Trust(e.to_string()))?;
+            }
+        }
 
         // 8. Remove stale files previously owned by this ditty and revoke their trust entries.
         if let Some(old) = existing {

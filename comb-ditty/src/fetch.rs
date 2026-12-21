@@ -342,11 +342,18 @@ pub fn resolve_origin(
     }
 }
 
-/// Derive candidate [`SourceBase`] locations for an already-installed record's [`ManifestOrigin`].
-///
-/// For `CustomRepo` GitHub shorthand (`owner/repo`), `ManifestOrigin` does not record
-/// whether the ditty lived at the repo root or under `<name>/`; callers try the root
-/// first and fall back to `<name>/` only on HTTP 404.
+/// Resolve the relative repository subdirectory (`subpath`) persisted on
+/// [`crate::registry::InstalledRecord`] so `update` never guesses between root
+/// and `<name>/` layouts.
+pub fn resolve_subpath(spec: &TargetSpec) -> Option<String> {
+    match spec {
+        TargetSpec::Bare(name) => Some(name.clone()),
+        TargetSpec::GitHub { name, .. } => name.clone(),
+        TargetSpec::HttpsUrl(_) | TargetSpec::LocalPath(_) => None,
+    }
+}
+
+/// Derive the root [`SourceBase`] for an already-installed record's [`ManifestOrigin`].
 pub fn source_base_for_origin(origin: &ManifestOrigin) -> Result<SourceBase, FetchError> {
     match origin {
         ManifestOrigin::OfficialCove { repo, branch } => Ok(SourceBase::HttpDir(format!(
@@ -370,45 +377,45 @@ pub fn source_base_for_origin(origin: &ManifestOrigin) -> Result<SourceBase, Fet
     }
 }
 
-/// Fetch manifest bytes for an installed record's origin, returning the matching [`SourceBase`].
+/// Fetch manifest bytes for an installed record's origin and recorded `subpath`,
+/// returning the exact [`SourceBase`] to use for its config files.
 pub(crate) fn fetch_manifest_for_update(
     origin: &ManifestOrigin,
+    subpath: Option<&str>,
     ditty_name: &str,
     transport: &dyn Transport,
 ) -> Result<(SourceBase, DittyManifest, Vec<u8>), FetchError> {
-    match origin {
+    let base = match origin {
         ManifestOrigin::OfficialCove { repo, branch } => {
-            let base = SourceBase::HttpDir(format!(
-                "{DEFAULT_RAW_GITHUB_BASE}/{repo}/{branch}/{ditty_name}"
-            ));
-            let (manifest, bytes) = fetch_manifest(&base, origin, transport)?;
-            Ok((base, manifest, bytes))
-        }
-        ManifestOrigin::LocalPath { path } => {
-            let base = SourceBase::LocalDir(path.clone());
-            let (manifest, bytes) = fetch_manifest(&base, origin, transport)?;
-            Ok((base, manifest, bytes))
-        }
-        ManifestOrigin::CustomRepo { repo, .. } => {
-            let root = source_base_for_origin(origin)?;
-            if repo.starts_with("https://") {
-                let (manifest, bytes) = fetch_manifest(&root, origin, transport)?;
-                return Ok((root, manifest, bytes));
+            let sub = subpath.unwrap_or(ditty_name);
+            if !is_safe_segment(sub) {
+                return Err(FetchError::InvalidSpec(format!(
+                    "invalid recorded ditty subpath '{sub}'"
+                )));
             }
-            match fetch_manifest(&root, origin, transport) {
-                Ok((manifest, bytes)) => Ok((root, manifest, bytes)),
-                Err(FetchError::HttpStatus { status: 404, .. }) => {
+            SourceBase::HttpDir(format!("{DEFAULT_RAW_GITHUB_BASE}/{repo}/{branch}/{sub}"))
+        }
+        ManifestOrigin::LocalPath { path } => SourceBase::LocalDir(path.clone()),
+        ManifestOrigin::CustomRepo { .. } => {
+            let root = source_base_for_origin(origin)?;
+            match subpath {
+                Some(sub) => {
+                    if !is_safe_segment(sub) {
+                        return Err(FetchError::InvalidSpec(format!(
+                            "invalid recorded ditty subpath '{sub}'"
+                        )));
+                    }
                     let SourceBase::HttpDir(root_url) = root else {
                         unreachable!()
                     };
-                    let sub = SourceBase::HttpDir(format!("{root_url}/{ditty_name}"));
-                    let (manifest, bytes) = fetch_manifest(&sub, origin, transport)?;
-                    Ok((sub, manifest, bytes))
+                    SourceBase::HttpDir(format!("{root_url}/{sub}"))
                 }
-                Err(e) => Err(e),
+                None => root,
             }
         }
-    }
+    };
+    let (manifest, bytes) = fetch_manifest(&base, origin, transport)?;
+    Ok((base, manifest, bytes))
 }
 
 /// Resolve the `index.toml` URL for `comb-ditty search`.

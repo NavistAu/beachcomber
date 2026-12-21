@@ -1290,14 +1290,17 @@ sha256 = "{bin_b_sha}"
     assert!(run_out.status.success());
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "owner-b:ok\n");
 
-    // Multi-ditty update falls back to `/<name>/ditty.toml` on root 404.
-    server
+    // Multi-ditty update goes directly to `/<subpath>/ditty.toml` without probing root.
+    let m_root_never = server
         .mock("GET", "/bob/b/main/ditty.toml")
-        .with_status(404)
+        .with_status(200)
+        .with_body("name = \"wrong\"\nversion = \"9.9.9\"\nauthor = \"bob\"\n")
+        .expect(0)
         .create();
     out.clear();
     commands::cmd_update(&env, Some("beta"), true, &mut out, &mut err).unwrap();
     assert!(String::from_utf8_lossy(&out).contains("already up to date"));
+    m_root_never.assert();
 
     // Removing alpha promotes beta to top-level comb-shared symlink.
     let store = dirs.store();
@@ -1305,4 +1308,245 @@ sha256 = "{bin_b_sha}"
     let beta_bin = store.ditty_bin_dir("bob-b", "beta").join("comb-shared");
     let link_path = store.managed_bin_dir().join("comb-shared");
     assert_eq!(fs::read_link(&link_path).unwrap(), beta_bin);
+}
+
+#[test]
+fn update_uses_persisted_subpath_for_https_override_and_multi_ditty_with_root_manifest() {
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+
+    // 1. Bare ditty installed from an HTTPS repo override persists `subpath = "widget"`.
+    let m_v1 = server
+        .mock("GET", "/mirror/widget/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "widget"
+version = "1.0.0"
+author = "alice"
+configs = ["widget.toml"]
+"#,
+        )
+        .create();
+    let c_v1 = server
+        .mock("GET", "/mirror/widget/widget.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.widget.sources.s]\ndata = \"'v1'\"\n")
+        .create();
+    let m_mirror_root_never = server
+        .mock("GET", "/mirror/ditty.toml")
+        .with_status(200)
+        .with_body("name = \"wrong\"\nversion = \"9.9.9\"\nauthor = \"evil\"\n")
+        .expect(0)
+        .create();
+
+    let env_override = make_env(
+        &dirs,
+        &transport,
+        true,
+        Some("https://example.test/mirror".to_string()),
+        &yes,
+    );
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    commands::cmd_add(&env_override, "widget", false, false, &mut out, &mut err).unwrap();
+    m_v1.remove();
+    c_v1.remove();
+
+    let store = dirs.store();
+    let rec = store
+        .load_record("example-test-mirror", "widget")
+        .unwrap()
+        .unwrap();
+    assert_eq!(rec.subpath.as_deref(), Some("widget"));
+
+    server
+        .mock("GET", "/mirror/widget/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "widget"
+version = "2.0.0"
+author = "alice"
+configs = ["widget.toml"]
+"#,
+        )
+        .create();
+    server
+        .mock("GET", "/mirror/widget/widget.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.widget.sources.s]\ndata = \"'v2'\"\n")
+        .create();
+
+    commands::cmd_update(&env_override, Some("widget"), false, &mut out, &mut err).unwrap();
+    m_mirror_root_never.assert();
+    let widget_cfg = fs::read_to_string(
+        store
+            .ditty_config_dir("example-test-mirror", "widget")
+            .join("widget.toml"),
+    )
+    .unwrap();
+    assert!(widget_cfg.contains("'v2'"));
+
+    // 2. owner/repo:name where the repo ALSO has a root ditty.toml for another ditty.
+    let m_root_other = server
+        .mock("GET", "/bob/multi/main/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "other"
+version = "9.9.9"
+author = "bob"
+configs = ["other.toml"]
+"#,
+        )
+        .expect(0)
+        .create();
+    let m_sub_v1 = server
+        .mock("GET", "/bob/multi/main/sub/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "sub"
+version = "1.0.0"
+author = "bob"
+configs = ["sub.toml"]
+"#,
+        )
+        .create();
+    let c_sub_v1 = server
+        .mock("GET", "/bob/multi/main/sub/sub.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.sub.sources.s]\ndata = \"'v1'\"\n")
+        .create();
+
+    let env = make_env(&dirs, &transport, true, None, &yes);
+    commands::cmd_add(&env, "bob/multi:sub", false, false, &mut out, &mut err).unwrap();
+    m_sub_v1.remove();
+    c_sub_v1.remove();
+
+    server
+        .mock("GET", "/bob/multi/main/sub/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "sub"
+version = "1.1.0"
+author = "bob"
+configs = ["sub.toml"]
+"#,
+        )
+        .create();
+    server
+        .mock("GET", "/bob/multi/main/sub/sub.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.sub.sources.s]\ndata = \"'v2'\"\n")
+        .create();
+
+    commands::cmd_update(&env, Some("sub"), false, &mut out, &mut err).unwrap();
+    m_root_other.assert();
+    let sub_cfg =
+        fs::read_to_string(store.ditty_config_dir("bob-multi", "sub").join("sub.toml")).unwrap();
+    assert!(sub_cfg.contains("'v2'"));
+}
+
+#[cfg(unix)]
+#[test]
+fn rollback_leaves_trust_json_untouched_when_register_ditty_fails_on_update() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env = make_env(&dirs, &transport, true, None, &yes);
+
+    let v1_cfg = b"[daemon.providers.rb.sources.s]\ndata = \"'v1'\"\n";
+    let m_v1 = server
+        .mock("GET", "/alice/rb/main/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "rb"
+version = "1.0.0"
+author = "alice"
+configs = ["rb.toml"]
+"#,
+        )
+        .create();
+    let c_v1 = server
+        .mock("GET", "/alice/rb/main/rb.toml")
+        .with_status(200)
+        .with_body(v1_cfg.as_slice())
+        .create();
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    commands::cmd_add(&env, "alice/rb", false, false, &mut out, &mut err).unwrap();
+    m_v1.remove();
+    c_v1.remove();
+
+    let store = dirs.store();
+    let cfg_path = store.ditty_config_dir("alice-rb", "rb").join("rb.toml");
+    // Unregister so `register_ditty` must rewrite `ditties.toml` during update,
+    // exercising failure in step 6 (after files, symlinks, and record.json were written).
+    store.unregister_ditty("alice-rb/rb").unwrap();
+    let ditties_toml_before = fs::read_to_string(store.ditties_toml_path()).unwrap();
+    let record_before = fs::read_to_string(store.ditty_record_path("alice-rb", "rb")).unwrap();
+    let trust_before = fs::read_to_string(&dirs.trust_path).unwrap();
+
+    // Serve v2.
+    server
+        .mock("GET", "/alice/rb/main/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "rb"
+version = "2.0.0"
+author = "alice"
+configs = ["rb.toml"]
+"#,
+        )
+        .create();
+    server
+        .mock("GET", "/alice/rb/main/rb.toml")
+        .with_status(200)
+        .with_body(b"[daemon.providers.rb.sources.s]\ndata = \"'v2'\"\n".as_slice())
+        .create();
+
+    // Make `config_dir` read-only while leaving `config_dir/ditties/alice-rb/rb` writable
+    // so step 2 (config write) and step 6a (save_record) succeed, then step 6b (register_ditty) fails.
+    let orig_mode = fs::metadata(&dirs.config_dir).unwrap().permissions().mode();
+    let mut ro = fs::metadata(&dirs.config_dir).unwrap().permissions();
+    ro.set_mode(0o555);
+    fs::set_permissions(&dirs.config_dir, ro).unwrap();
+
+    let res = commands::cmd_update(&env, Some("rb"), false, &mut out, &mut err);
+
+    let mut restore = fs::metadata(&dirs.config_dir).unwrap().permissions();
+    restore.set_mode(orig_mode);
+    fs::set_permissions(&dirs.config_dir, restore).unwrap();
+
+    assert!(
+        res.is_err(),
+        "expected register_ditty failure with read-only config_dir"
+    );
+    assert_eq!(fs::read(&cfg_path).unwrap(), v1_cfg);
+    assert_eq!(
+        fs::read_to_string(store.ditty_record_path("alice-rb", "rb")).unwrap(),
+        record_before
+    );
+    assert_eq!(
+        fs::read_to_string(store.ditties_toml_path()).unwrap(),
+        ditties_toml_before
+    );
+    assert_eq!(fs::read_to_string(&dirs.trust_path).unwrap(), trust_before);
+    let reg = Registry::load(&dirs.trust_path).unwrap();
+    assert_eq!(
+        reg.closure(&cfg_path).unwrap().standing(),
+        Standing::Approved,
+        "rolled-back v1 install must remain Approved in trust.json"
+    );
 }

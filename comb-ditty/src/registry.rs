@@ -63,6 +63,10 @@ pub struct InstalledRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub origin: ManifestOrigin,
+    /// Relative ditty subdirectory inside `origin` when installed from a
+    /// multi-ditty repo (`owner/repo:name`) or bare-name repo lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subpath: Option<String>,
     pub installed_at: u64,
     #[serde(default)]
     pub configs: Vec<InstalledFile>,
@@ -736,6 +740,7 @@ mod tests {
             description: Some("GitHub provider".into()),
             source: None,
             origin: ManifestOrigin::official_cove(),
+            subpath: Some("github".into()),
             installed_at: 1_700_000_000,
             configs: vec![InstalledFile {
                 path: store.ditty_config_dir("cove", "github").join("github.toml"),
