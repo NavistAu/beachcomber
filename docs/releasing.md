@@ -3,12 +3,21 @@
 Step-by-step process for cutting a new beachcomber release.
 
 > **Branch model:** `main` is the default/integration branch (protected; requires green CI via PR).
-> Releases are prepared via a version-bump PR into `main`, then cut by pushing a `release/vX.Y.Z`
-> branch from `main`. **Pushing `release/*` triggers the release workflow:** `release.yml` tags
-> `vX.Y.Z` on that commit and publishes. No manual tagging.
+> Feature branches for an upcoming release may be integrated locally on a rolling `release` (or
+> `prep/vX.Y.Z`) branch off `main` before opening the version-bump PR into `main`. Once merged to
+> `main`, cut the release by pushing a `release/vX.Y.Z` branch from `main`. **Pushing `release/*`
+> triggers the release workflow:** `release.yml` tags `vX.Y.Z` on that commit and publishes. No
+> manual tagging.
 > **A release is not complete until all 7 steps finish** — including monitoring `release.yml` to green,
-> verifying published artifacts (step 6), and opening/merging the post-release `docs/roadmap.md` grooming PR (step 7).
+> verifying published artifacts (step 6), opening/merging the post-release `docs/roadmap.md` grooming
+> PR, and cleaning up stale `release` / `prep/vX.Y.Z` / feature branches and worktrees (step 7).
 > See `CONTRIBUTING.md` → "Branch Workflow".
+
+## `docs/roadmap.md` Rules
+
+- **Selecting work:** Move items targeted for the upcoming release under `### Target: <version>` (use `<major>.<minor>?.?`, e.g. `0.15?.?`, when the version bump is not yet decided).
+- **Completing work:** Tick items `[x]` as they land. **Never delete ticked target items before the release is cut** — Step 4 uses both `CHANGELOG.md` and the ticked target section to write the end-user release PR body.
+- **Post-release (Step 7):** Only *after* `release.yml` is green and publishes are verified, clear the completed `[x]` items and advance the `### Target:` heading via a `chore/post-release-vX.Y.Z` PR into `main`.
 
 ## Prerequisites
 
@@ -134,7 +143,14 @@ After the release workflow completes, verify packages are live:
 
 ## 7. Post-Release
 
+**Do not skip this step** — the release is not done until `docs/roadmap.md` is groomed and stale branches/worktrees are removed:
+
 - Check the release workflow run for any publish failures (`gh run view <id> --repo NavistAu/beachcomber`). If any publish job failed, re-run it individually (`gh run rerun <id> --failed`).
 - Verify website deployed (auto-triggers on push to `main`).
-- Clear the completed `[x]` items under `### Target: X.Y` in `docs/roadmap.md` and advance the heading for the next release (use `<major>.<minor>?.?`, e.g. `0.14?.?`, if the next version bump is not yet decided). Since `main` is protected, commit this on a `chore/post-release-vX.Y.Z` branch, open a PR into `main`, and merge it once CI is green.
-- Clean up merged feature branches and temporary worktrees (`git worktree list`, `git branch`).
+- **Groom `docs/roadmap.md`:** Clear every completed `[x]` item under `### Target: X.Y` and advance the heading for the next release (use `<major>.<minor>?.?`, e.g. `0.15?.?`, if the next version bump is not yet decided). Since `main` is protected, commit this on a `chore/post-release-vX.Y.Z` branch, open a PR into `main`, and merge it once CI is green.
+- **Clean up branches & worktrees:** After the post-release PR merges, remove temporary worktrees and delete all merged feature branches *and* stale local release/prep branches (`release`, `prep/vX.Y.Z`, `chore/post-release-vX.Y.Z`) so the next release starts cleanly from `main`:
+  ```sh
+  git checkout main && git pull --ff-only
+  git worktree list                 # remove merged worktrees with `git worktree remove <path>`
+  git branch -d release prep/vX.Y.Z chore/post-release-vX.Y.Z  # plus merged feat/* branches
+  ```
