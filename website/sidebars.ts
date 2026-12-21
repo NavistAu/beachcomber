@@ -43,6 +43,7 @@ const sidebars: SidebarsConfig = {
       ],
     },
     section('Built-in Providers', 'providers'),
+    section('Ditties', 'ditties'),
     section('Guides', 'custom-providers'),
     section('Integrations', 'integrations'),
     section('Recipes', 'recipes'),

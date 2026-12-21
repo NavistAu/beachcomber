@@ -24,7 +24,7 @@
 
           nativeBuildInputs = [ pkgs.pkg-config ];
 
-          cargoBuildFlags = [ "-p" "beachcomber" "-p" "libbeachcomber-ffi" ];
+          cargoBuildFlags = [ "-p" "beachcomber" "-p" "comb-ditty" "-p" "libbeachcomber-ffi" ];
 
           postInstall = ''
             mkdir -p "$out/lib" "$out/include"

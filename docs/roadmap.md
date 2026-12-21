@@ -13,6 +13,13 @@ git history.
 
 ### Target: 0.15?.?
 
+- [x] **`comb ditty` & git-style external command dispatch.** Separate `comb-ditty` sister binary shipped alongside
+      `comb` for pulling community and custom ditties (configs, native plugins, and `comb-<name>` binaries) with
+      SHA-256 verification, unified trust review, `--allow-bin`, official `NavistAu` auto-trust, `ditties.toml`
+      ordering/toggles, and the `:config( :project > :user > :ditty > :default )` / `:ditty` facet cascade. Git-style
+      external command dispatch (`comb <name>` → `comb-<name>`) with managed-bin trust verification and interactive
+      first-run handoff for official ditties like `comb ui`.
+
 ---
 
 ## Next
