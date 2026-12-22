@@ -954,7 +954,20 @@ mod tests {
         let screen = draw_text(&mut terminal, &mut app);
         assert!(screen.contains("▸ value"), "{screen}");
 
-        // Move to `value` (last selectable row) and expand its 6-line Level-2 body via Enter.
+        // Move to `:cache` (last selectable row) and expand its Level-2 body via Enter.
+        // Give the row a 6-key cache object so its children overflow the 5-line viewport.
+        let last_key = comb_ui::app::row_key(&app.rows[*app.visible.last().unwrap()]);
+        app.details.insert(
+            last_key.clone(),
+            comb_ui::app::DetailData {
+                key: last_key,
+                cache: Some(serde_json::json!({
+                    "k1": "c1", "k2": "c2", "k3": "c3", "k4": "c4", "k5": "c5", "k6": "c6"
+                })),
+                loading: false,
+                ..comb_ui::app::DetailData::default()
+            },
+        );
         handle_key(
             &mut app,
             KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE),
@@ -962,7 +975,7 @@ mod tests {
             &mut saved_filter,
             &cmd_tx,
         );
-        assert_eq!(app.selected_sub, Some(SubRowId::Value));
+        assert_eq!(app.selected_sub, Some(SubRowId::Cache));
         handle_key(
             &mut app,
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
@@ -971,11 +984,11 @@ mod tests {
             &cmd_tx,
         );
         let screen = draw_text(&mut terminal, &mut app);
-        assert!(screen.contains("▾ value"), "{screen}");
-        assert!(screen.contains("├─ c4"), "{screen}");
-        assert!(!screen.contains("└─ c6"), "{screen}");
+        assert!(screen.contains("▾ :cache"), "{screen}");
+        assert!(screen.contains("k4: \"c4\""), "{screen}");
+        assert!(!screen.contains("k6: \"c6\""), "{screen}");
 
-        // Pressing j / Down at the last selectable row scrolls down to reveal c5 and c6.
+        // Pressing j / Down at the last selectable row scrolls down to reveal k5 and k6.
         handle_key(
             &mut app,
             KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
@@ -984,7 +997,7 @@ mod tests {
             &cmd_tx,
         );
         let screen = draw_text(&mut terminal, &mut app);
-        assert!(screen.contains("├─ c5"), "{screen}");
+        assert!(screen.contains("k5: \"c5\""), "{screen}");
 
         handle_key(
             &mut app,
@@ -994,8 +1007,8 @@ mod tests {
             &cmd_tx,
         );
         let screen = draw_text(&mut terminal, &mut app);
-        assert!(screen.contains("└─ c6"), "{screen}");
-        assert_eq!(app.selected_sub, Some(SubRowId::Value));
+        assert!(screen.contains("k6: \"c6\""), "{screen}");
+        assert_eq!(app.selected_sub, Some(SubRowId::Cache));
     }
 
     #[test]

@@ -1368,6 +1368,7 @@ fn build_full_width_subrows(
 
     // Collect ordered Level-1 node IDs so only the very last node gets `└─`.
     let mut nodes: Vec<SubRowId> = Vec::new();
+    nodes.push(SubRowId::Value);
     if template_expr.is_some() {
         nodes.push(SubRowId::Template);
     }
@@ -1387,7 +1388,6 @@ fn build_full_width_subrows(
     if row.failure.is_some() {
         nodes.push(SubRowId::Error);
     }
-    nodes.push(SubRowId::Value);
 
     let has_source_col = cols.contains(&TableCol::Optional(OptionalCol::Source));
 
@@ -1398,19 +1398,59 @@ fn build_full_width_subrows(
             SubRowId::Template => {
                 if let Some((expr, tpl_path)) = template_expr.as_ref() {
                     let open = is_open(MetaKind::Template);
-                    let path_summary = shown_path(tpl_path.as_deref(), home);
-                    let summary = vec![Span::styled(
-                        path_summary,
-                        if muted { dim } else { Style::default() },
-                    )];
-                    writer.push_meta_header(
-                        id,
-                        is_last,
-                        open,
-                        ":template",
-                        theme.facet("template"),
-                        summary,
+                    let path_clean = shown_path(tpl_path.as_deref(), home);
+                    let line_count = expr.lines().count().max(1);
+                    let expr_summary = if line_count == 1 {
+                        format!("(1 line, {} chars)", expr.chars().count())
+                    } else {
+                        format!("({line_count} lines)")
+                    };
+                    let lead = format!(
+                        "  {}{} ",
+                        writer.glyphs.conn(is_last),
+                        writer.glyphs.chev(open)
                     );
+                    let tpl_style = if muted { dim } else { theme.facet("template") };
+                    let path_style = if muted { dim } else { Style::default() };
+
+                    let mut spans = Vec::with_capacity(cols.len() * 2);
+                    let mut used_w = 0usize;
+                    for (col_idx, (&col, &w)) in cols.iter().zip(widths.iter()).enumerate() {
+                        if col_idx > 0 {
+                            spans.push(Span::raw(" "));
+                            used_w += 1;
+                        }
+                        match col {
+                            TableCol::Key => {
+                                let segs =
+                                    vec![(lead.clone(), dim), (":template".into(), tpl_style)];
+                                push_padded_segments(&mut spans, &segs, w, ascii);
+                                used_w += w;
+                            }
+                            TableCol::Optional(OptionalCol::Path) => {
+                                push_padded_cell(&mut spans, &path_clean, w, path_style, ascii);
+                                used_w += w;
+                            }
+                            TableCol::Optional(OptionalCol::Source) => {
+                                push_padded_cell(&mut spans, "template", w, dim, ascii);
+                                used_w += w;
+                            }
+                            TableCol::Value => {
+                                let rem = full_w.saturating_sub(used_w).max(w);
+                                let clipped = sanitize_cell(&expr_summary, rem, ascii);
+                                if !clipped.is_empty() {
+                                    spans.push(Span::styled(clipped, dim));
+                                }
+                                break;
+                            }
+                            _ => {
+                                spans.push(Span::raw(" ".repeat(w)));
+                                used_w += w;
+                            }
+                        }
+                    }
+                    writer.out.push((spans, id, false));
+
                     if open {
                         let l2_avail = full_w.saturating_sub(8).max(8);
                         let mut children: Vec<Vec<(String, Style)>> = Vec::new();
@@ -1421,13 +1461,7 @@ fn build_full_width_subrows(
                                 if muted { dim } else { theme.facet("template") },
                             ),
                         ]);
-                        children.push(vec![
-                            ("path:     ".into(), dim),
-                            (
-                                shown_path(tpl_path.as_deref(), home),
-                                if muted { dim } else { Style::default() },
-                            ),
-                        ]);
+                        children.push(vec![("path:     ".into(), dim), (path_clean, path_style)]);
                         for raw_line in expr.split('\n') {
                             for wrapped in wrap_single_line(raw_line, l2_avail) {
                                 children.push(vec![(
@@ -2459,7 +2493,7 @@ mod tests {
         assert!(screen.contains("├─ ▸ :history"), "{screen}");
         assert!(screen.contains("├─ ▸ :cache"), "{screen}");
         assert!(screen.contains("decay=0"), "{screen}");
-        assert!(screen.contains("└─ ▸ value"), "{screen}");
+        assert!(screen.contains("├─ ▸ value"), "{screen}");
         // Stats summary tokens
         assert!(screen.contains("last 12ms"), "{screen}");
         assert!(screen.contains("p50 9ms"), "{screen}");
@@ -2498,7 +2532,7 @@ mod tests {
             expanded_l2.contains("hash: \"9c6001d328a94690\""),
             "{expanded_l2}"
         );
-        assert!(expanded_l2.contains("└─ ▾ value"), "{expanded_l2}");
+        assert!(expanded_l2.contains("├─ ▾ value"), "{expanded_l2}");
         assert!(expanded_l2.contains("branch: \"main\""), "{expanded_l2}");
         assert!(expanded_l2.contains("dirty: true"), "{expanded_l2}");
 
@@ -2520,7 +2554,7 @@ mod tests {
             "{ascii_screen}"
         );
         assert!(ascii_screen.contains("|- v :stats"), "{ascii_screen}");
-        assert!(ascii_screen.contains("\\- v value"), "{ascii_screen}");
+        assert!(ascii_screen.contains("|- v value"), "{ascii_screen}");
     }
 
     #[test]
@@ -2560,16 +2594,16 @@ mod tests {
         // Both short scalar "prod" and long_str emit a "value" sub-row.
         assert!(screen.contains("last 5ms"), "{screen}");
         assert!(screen.contains("last 11ms"), "{screen}");
-        assert!(screen.contains("└─ ▸ value      prod"), "{screen}");
+        assert!(screen.contains("├─ ▸ value      prod"), "{screen}");
         assert!(
-            screen.contains("└─ ▸ value      this-is-a-very-long"),
+            screen.contains("├─ ▸ value      this-is-a-very-long"),
             "{screen}"
         );
         assert!(screen.contains("by-a-lot"), "{screen}");
         // Level-2 expanded long value renders full wrapped text with no truncation.
         app.expanded_meta.insert((k2, MetaKind::Value));
         let l2 = render_to_string(&mut app, 120, 30);
-        assert!(l2.contains("└─ ▾ value"), "{l2}");
+        assert!(l2.contains("├─ ▾ value"), "{l2}");
         assert!(
             l2.contains("exceeds-the-value-column-width-by-a-lot"),
             "{l2}"
@@ -2842,14 +2876,16 @@ mod tests {
             }
             text.push('\n');
         }
-        assert!(
-            text.contains("├─ ▸ :template  /ws/app"),
-            "collapsed :template should show clean path summary:\n{text}"
-        );
         let tpl_line = text
             .lines()
             .find(|l| l.contains("▸ :template"))
             .expect(":template sub-row line");
+        assert!(
+            tpl_line.contains("/ws/app")
+                && tpl_line.contains("template")
+                && tpl_line.contains("line"),
+            "collapsed :template should align path, source, and summary in columns:\n{tpl_line}"
+        );
         assert!(
             !tpl_line.contains("{{ comb.git.branch }}"),
             "collapsed :template should not dump template body:\n{tpl_line}"
@@ -2863,7 +2899,7 @@ mod tests {
             "layer row on Rendered should omit raw template body:\n{layer_line}"
         );
         assert!(
-            text.contains("└─ ▸ product    main"),
+            text.contains("├─ ▸ product    main"),
             "Rendered row value node should be labeled `product`:\n{text}"
         );
 
@@ -2939,14 +2975,14 @@ mod tests {
             "expanded children revealed:\n{screen}"
         );
 
-        // Navigate to `value` (last selectable row at visual idx 10) and expand its 6-line body.
+        // Navigate to `value` (first sub-row at visual idx 8) and expand its 6-line body.
         // Because 1 header + 6 children = 7 > viewport_height (5), scroll_offset clamps to
-        // selected_visual_idx (10) so the `▾ value` header stays at the top of the viewport.
-        app.select_last();
+        // selected_visual_idx (8) so the `▾ value` header stays at the top of the viewport.
+        app.select_next();
         assert_eq!(app.selected_sub, Some(SubRowId::Value));
         assert!(app.expand_meta_selected());
         let l2_screen = render_to_string(&mut app, 120, 9);
-        assert_eq!(app.scroll_offset, 10);
+        assert_eq!(app.scroll_offset, 8);
         assert!(l2_screen.contains("▾ value"), "{l2_screen}");
         assert!(l2_screen.contains("line1"), "{l2_screen}");
         assert!(l2_screen.contains("line4"), "{l2_screen}");
@@ -2968,11 +3004,11 @@ mod tests {
         app.expanded.insert(key.clone());
 
         let collapsed = render_to_string(&mut app, 120, 20);
-        assert!(collapsed.contains("└─ ▸ value      (null)"), "{collapsed}");
+        assert!(collapsed.contains("├─ ▸ value      (null)"), "{collapsed}");
 
         app.expanded_meta.insert((key, MetaKind::Value));
         let expanded = render_to_string(&mut app, 120, 20);
-        assert!(expanded.contains("└─ ▾ value      (null)"), "{expanded}");
+        assert!(expanded.contains("├─ ▾ value      (null)"), "{expanded}");
         assert!(expanded.contains("└─ (null)"), "{expanded}");
     }
 

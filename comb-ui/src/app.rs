@@ -705,6 +705,7 @@ impl AppState {
         let key = row_key(row);
         let detail = self.details.get(&key);
 
+        out.push(SubRowId::Value);
         if self.template_expr_for(row).is_some() {
             out.push(SubRowId::Template);
         }
@@ -725,7 +726,6 @@ impl AppState {
         if row.failure.is_some() {
             out.push(SubRowId::Error);
         }
-        out.push(SubRowId::Value);
         out
     }
 
@@ -1520,12 +1520,12 @@ mod tests {
         assert_eq!(app.expand_selected(), None);
 
         app.select_next();
-        assert_eq!(app.selected_sub, Some(SubRowId::Stats));
+        assert_eq!(app.selected_sub, Some(SubRowId::Value));
         assert_eq!(app.selected_row().map(row_key), Some(k2.clone()));
         app.select_next();
-        assert_eq!(app.selected_sub, Some(SubRowId::Cache));
+        assert_eq!(app.selected_sub, Some(SubRowId::Stats));
         app.select_next();
-        assert_eq!(app.selected_sub, Some(SubRowId::Value));
+        assert_eq!(app.selected_sub, Some(SubRowId::Cache));
         app.select_next();
         assert_eq!(app.selected_sub, None);
         assert_eq!(app.selected_row().map(row_key), Some(k1.clone()));
@@ -1672,7 +1672,9 @@ mod tests {
             ..DetailData::default()
         }));
 
-        // Navigate: parent -> Template -> Stats -> History
+        // Navigate: parent -> Value -> Template -> Stats -> History
+        app.select_next();
+        assert_eq!(app.selected_sub, Some(SubRowId::Value));
         app.select_next();
         assert_eq!(app.selected_sub, Some(SubRowId::Template));
         app.select_next();
@@ -1703,7 +1705,8 @@ mod tests {
 
         // Re-expand parent + meta, then collapse_all clears both.
         let _ = app.expand_selected();
-        app.select_next();
+        app.select_next(); // Value
+        app.select_next(); // Template
         assert!(app.expand_meta_selected());
         assert!(app.is_meta_expanded(&prod_key, MetaKind::Template));
         app.collapse_all();
