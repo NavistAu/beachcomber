@@ -10,7 +10,6 @@ use libbeachcomber::{render, term};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::str::FromStr;
-use std::time::Duration;
 
 use unicode_width::UnicodeWidthStr;
 
@@ -507,15 +506,58 @@ const TTL_P_MAX: u64 = 999_999;
 const TTL_TOTAL_MAX_SECS: u64 = 8_639_999;
 const TTL_SECONDS_MAX: u64 = 999_999;
 
-/// Format an age in milliseconds as a human-readable duration (`0s`, `14s`,
-/// `3m`, `2h14m`).
-pub fn format_age(ms: u128) -> String {
-    let secs = u64::try_from(ms / 1000).unwrap_or(u64::MAX);
-    render::duration(Duration::from_secs(secs))
+/// Format `secs` as a 2-digit zero-padded human duration with up to two
+/// consecutive units (`00s`, `01s`, `09s`, `14s`, `02m`, `01m18s`, `01h`,
+/// `02h14m`).
+fn format_duration_padded(secs: u64) -> String {
+    const UNITS: [(u64, &str); 4] = [(86_400, "d"), (3_600, "h"), (60, "m"), (1, "s")];
+    let mut rest = secs;
+    let mut shown: Vec<(u64, &str)> = Vec::with_capacity(2);
+    for (unit_secs, name) in UNITS {
+        let n = rest / unit_secs;
+        rest %= unit_secs;
+        if shown.is_empty() && n == 0 {
+            continue;
+        }
+        shown.push((n, name));
+        if shown.len() == 2 {
+            break;
+        }
+    }
+    while shown.last().is_some_and(|(n, _)| *n == 0) {
+        shown.pop();
+    }
+    if shown.is_empty() {
+        return "00s".to_string();
+    }
+    let mut out = String::new();
+    for (n, name) in shown {
+        use std::fmt::Write;
+        let _ = write!(out, "{n:02}{name}");
+    }
+    out
 }
 
-/// Format an AGE cell with optional poll-elapsed suffix (`4s×2` / `4sx2`),
-/// or `-` when `age_ms` is `None`.
+/// Format seconds for the `CYCLE` `rem/interval` pair, keeping `<= 60` as
+/// `{n:02}s` (`00s`, `09s`, `14s`, `60s`) and using 2-digit padded units above
+/// 60s (`02m`, `01m30s`, `01h`).
+fn format_cycle_secs(secs: u64) -> String {
+    if secs <= 60 {
+        format!("{secs:02}s")
+    } else {
+        format_duration_padded(secs)
+    }
+}
+
+/// Format an age in milliseconds as a 2-digit zero-padded human duration
+/// (`00s`, `04s`, `14s`, `01m18s`, `02h14m`).
+pub fn format_age(ms: u128) -> String {
+    let secs = u64::try_from(ms / 1000).unwrap_or(u64::MAX);
+    format_duration_padded(secs)
+}
+
+/// Format an AGE cell with optional 2-digit zero-padded poll-elapsed suffix
+/// (`04s×02` / `04sx02`), or `-` when `age_ms` is `None`.
 pub fn format_age_with_polls(
     age_ms: Option<u128>,
     polls_elapsed: Option<u32>,
@@ -527,8 +569,85 @@ pub fn format_age_with_polls(
     let base = format_age(ms);
     let times = if ascii { "x" } else { "\u{00d7}" };
     match polls_elapsed {
-        Some(n) => format!("{base}{times}{n}"),
+        Some(n) => format!("{base}{times}{n:02}"),
         None => base,
+    }
+}
+
+/// Format the unified Option A `CYCLE` cell (~18 cols) combining lifecycle
+/// state, poll countdown/interval, remaining rounds, file-watch indicator,
+/// failure backoff, or static/once age.
+pub fn format_cycle(row: &CacheRow, now_unix_ms: u64, ascii: bool) -> String {
+    let (star, warn, arrow, dot) = if ascii {
+        ("*", "!", "->", "-")
+    } else {
+        ("\u{2605}", "\u{26a0}", "\u{2192}", "\u{2219}")
+    };
+
+    if let Some(f) = &row.failure {
+        if f.stopped {
+            return format!("{warn} stop");
+        }
+        let count = f.consecutive_failures.min(99);
+        let retry_secs = match f.suppressed_until_unix_ms {
+            Some(until) => until.saturating_sub(now_unix_ms) / 1000,
+            None => row.next_poll_in_secs.unwrap_or(0),
+        }
+        .min(TTL_SECONDS_MAX);
+        let retry = format_duration_padded(retry_secs);
+        return format!("{warn} #{count:02} {arrow} {retry}");
+    }
+
+    match &row.kind {
+        Some(RowKind::Lifecycle {
+            decay,
+            depth,
+            watches_files,
+        }) => {
+            let lead = if *decay == 0 {
+                star.to_string()
+            } else {
+                depth.saturating_sub(*decay).to_string()
+            };
+            let watch_ind = if *watches_files && *decay == 0 {
+                format!(" {dot}")
+            } else {
+                String::new()
+            };
+            if let Some(interval) = row.poll_interval_secs {
+                let rem_secs = row.next_poll_in_secs.unwrap_or(0).min(TTL_SECONDS_MAX);
+                let rem_str = format_cycle_secs(rem_secs);
+                let int_str = format_cycle_secs(interval.min(TTL_P_MAX));
+                let rounds = match row.poll_count {
+                    Some(total) => {
+                        let rem = total.saturating_sub(row.polls_elapsed.unwrap_or(0)).min(99);
+                        format!(" {rem:02}/{:02}", total.min(99))
+                    }
+                    None => String::new(),
+                };
+                format!("{lead} {rem_str}/{int_str}{rounds}{watch_ind}")
+            } else {
+                let age = row
+                    .age_ms
+                    .map(format_age)
+                    .unwrap_or_else(|| "-".to_string());
+                format!("{lead} {age}{watch_ind}")
+            }
+        }
+        Some(RowKind::Once) => {
+            let age = row
+                .age_ms
+                .map(format_age)
+                .unwrap_or_else(|| "-".to_string());
+            format!("once {age}")
+        }
+        Some(RowKind::Static) | Some(RowKind::Rendered) | Some(RowKind::Transient) | None => {
+            let age = row
+                .age_ms
+                .map(format_age)
+                .unwrap_or_else(|| "-".to_string());
+            format!("--- {age}")
+        }
     }
 }
 
@@ -573,9 +692,9 @@ pub fn format_ttl(row: &CacheRow, ascii: bool) -> String {
             match (row.poll_interval_secs, row.poll_count) {
                 (Some(p), Some(k)) => {
                     let total_secs = p.saturating_mul(k as u64).min(TTL_TOTAL_MAX_SECS);
-                    let total = render::duration(Duration::from_secs(total_secs));
+                    let total = format_duration_padded(total_secs);
                     format!(
-                        "{lead} {}s{times}{:02} ({total}){ind}",
+                        "{lead} {:02}s{times}{:02} ({total}){ind}",
                         p.min(TTL_P_MAX),
                         k.min(99)
                     )
@@ -600,18 +719,18 @@ pub fn format_poll(row: &CacheRow, now_unix_ms: u64) -> String {
             None => row.next_poll_in_secs.unwrap_or(0),
         }
         .min(TTL_SECONDS_MAX);
-        return render::duration(Duration::from_secs(retry));
+        return format_duration_padded(retry);
     }
     match row.next_poll_in_secs {
-        Some(n) => render::duration(Duration::from_secs(n.min(TTL_SECONDS_MAX))),
+        Some(n) => format_duration_padded(n.min(TTL_SECONDS_MAX)),
         None => "-".to_string(),
     }
 }
 
-/// Format a row's RUN timing cell (`12ms`, `-`).
+/// Format a row's RUN timing cell (`00ms`, `04ms`, `12ms`, `-`).
 pub fn format_run(row: &CacheRow) -> String {
     match row.run_ms {
-        Some(ms) => format!("{ms}ms"),
+        Some(ms) => format!("{ms:02}ms"),
         None => "-".to_string(),
     }
 }
@@ -980,12 +1099,35 @@ mod tests {
 
     #[test]
     fn format_age_and_format_ttl_match_status_conventions() {
-        assert_eq!(format_age(0), "0s");
+        assert_eq!(format_age(0), "00s");
+        assert_eq!(format_age(1_000), "01s");
+        assert_eq!(format_age(9_000), "09s");
         assert_eq!(format_age(14_500), "14s");
-        assert_eq!(format_age(78_000), "1m18s");
-        assert_eq!(format_age(8_040_000), "2h14m");
+        assert_eq!(format_age(78_000), "01m18s");
+        assert_eq!(format_age(120_000), "02m");
+        assert_eq!(format_age(3_600_000), "01h");
+        assert_eq!(format_age(8_040_000), "02h14m");
 
-        let active = make_row("git", Some("/repo"), "branch", json!("main"));
+        assert_eq!(format_age_with_polls(Some(4_000), Some(2), false), "04s×02");
+        assert_eq!(format_age_with_polls(Some(4_000), Some(2), true), "04sx02");
+        assert_eq!(format_age_with_polls(None, None, false), "-");
+
+        let mut active = make_row("git", Some("/repo"), "branch", json!("main"));
+        active.run_ms = Some(4);
+        assert_eq!(format_run(&active), "04ms");
+        active.run_ms = Some(0);
+        assert_eq!(format_run(&active), "00ms");
+        active.run_ms = Some(125);
+        assert_eq!(format_run(&active), "125ms");
+        active.run_ms = None;
+        assert_eq!(format_run(&active), "-");
+
+        let mut short_poll = active.clone();
+        short_poll.poll_interval_secs = Some(5);
+        short_poll.next_poll_in_secs = Some(3);
+        assert_eq!(format_poll(&short_poll, 0), "03s");
+        assert_eq!(format_ttl(&short_poll, false), "★ 05s×12 (01m)");
+
         let ttl_uni = format_ttl(&active, false);
         assert!(ttl_uni.starts_with('★'), "got {ttl_uni:?}");
         assert!(ttl_uni.contains("60s×12 (12m)"), "got {ttl_uni:?}");
@@ -1006,6 +1148,90 @@ mod tests {
             last_error: Some("err".into()),
         });
         assert!(format_ttl(&failed, false).contains("#03"));
+    }
+
+    #[test]
+    fn format_cycle_covers_all_six_cases_and_zero_padding() {
+        // 1. Polled active with file watch (Unicode & ASCII)
+        let mut polled_active = make_row("git", Some("/repo"), "branch", json!("main"));
+        polled_active.kind = Some(RowKind::Lifecycle {
+            decay: 0,
+            depth: 4,
+            watches_files: true,
+        });
+        polled_active.poll_interval_secs = Some(15);
+        polled_active.next_poll_in_secs = Some(9);
+        polled_active.poll_count = Some(8);
+        polled_active.polls_elapsed = Some(2);
+        assert_eq!(format_cycle(&polled_active, 0, false), "★ 09s/15s 06/08 ∙");
+        assert_eq!(format_cycle(&polled_active, 0, true), "* 09s/15s 06/08 -");
+
+        // 2. Polled decaying (watch dot hidden when decay > 0)
+        let mut polled_decay = polled_active.clone();
+        polled_decay.kind = Some(RowKind::Lifecycle {
+            decay: 2,
+            depth: 4,
+            watches_files: true,
+        });
+        polled_decay.poll_interval_secs = Some(60);
+        polled_decay.next_poll_in_secs = Some(22);
+        polled_decay.polls_elapsed = Some(1);
+        assert_eq!(format_cycle(&polled_decay, 0, false), "2 22s/60s 07/08");
+
+        // 3. Pure watch (active with dot, decaying without dot)
+        let mut pure_watch = make_row("fs", Some("/repo"), "changed", json!("yes"));
+        pure_watch.kind = Some(RowKind::Lifecycle {
+            decay: 0,
+            depth: 4,
+            watches_files: true,
+        });
+        pure_watch.poll_interval_secs = None;
+        pure_watch.poll_count = None;
+        pure_watch.age_ms = Some(240_000);
+        assert_eq!(format_cycle(&pure_watch, 0, false), "★ 04m ∙");
+        assert_eq!(format_cycle(&pure_watch, 0, true), "* 04m -");
+
+        pure_watch.kind = Some(RowKind::Lifecycle {
+            decay: 2,
+            depth: 4,
+            watches_files: true,
+        });
+        assert_eq!(format_cycle(&pure_watch, 0, false), "2 04m");
+
+        // 4. Failing (retry backoff & fatal/stopped)
+        let mut failing = polled_active.clone();
+        failing.failure = Some(FailureSnapshot {
+            consecutive_failures: 9,
+            suppressed_until_unix_ms: Some(1_004_000),
+            stopped: false,
+            last_error: Some("timeout".into()),
+        });
+        assert_eq!(format_cycle(&failing, 1_000_000, false), "⚠ #09 → 04s");
+        assert_eq!(format_cycle(&failing, 1_000_000, true), "! #09 -> 04s");
+
+        failing.failure.as_mut().unwrap().stopped = true;
+        assert_eq!(format_cycle(&failing, 1_000_000, false), "⚠ stop");
+        assert_eq!(format_cycle(&failing, 1_000_000, true), "! stop");
+
+        // 5. Once row
+        let mut once_row = make_row("host", None, "name", json!("mac"));
+        once_row.kind = Some(RowKind::Once);
+        once_row.age_ms = Some(9_000);
+        assert_eq!(format_cycle(&once_row, 0, false), "once 09s");
+
+        // 6. Static / Rendered / Transient (including age_ms == None)
+        let mut static_row = make_row("env", None, "user", json!("jh"));
+        static_row.kind = Some(RowKind::Static);
+        static_row.age_ms = Some(120_000);
+        assert_eq!(format_cycle(&static_row, 0, false), "--- 02m");
+
+        static_row.kind = Some(RowKind::Rendered);
+        static_row.age_ms = None;
+        assert_eq!(format_cycle(&static_row, 0, false), "--- -");
+
+        static_row.kind = Some(RowKind::Transient);
+        static_row.age_ms = Some(0);
+        assert_eq!(format_cycle(&static_row, 0, false), "--- 00s");
     }
 
     #[test]

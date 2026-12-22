@@ -44,6 +44,77 @@ impl ConnectionMode {
     }
 }
 
+/// Optional (toggleable) table columns rendered between `KEY` and `VALUE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OptionalCol {
+    Source,
+    Path,
+    Cycle,
+    Age,
+    Poll,
+    Ttl,
+    Run,
+}
+
+impl OptionalCol {
+    pub const ALL: [OptionalCol; 7] = [
+        OptionalCol::Source,
+        OptionalCol::Path,
+        OptionalCol::Cycle,
+        OptionalCol::Age,
+        OptionalCol::Poll,
+        OptionalCol::Ttl,
+        OptionalCol::Run,
+    ];
+
+    pub fn header(self) -> &'static str {
+        match self {
+            OptionalCol::Source => "SOURCE",
+            OptionalCol::Path => "PATH",
+            OptionalCol::Cycle => "CYCLE",
+            OptionalCol::Age => "AGE",
+            OptionalCol::Poll => "POLL",
+            OptionalCol::Ttl => "TTL",
+            OptionalCol::Run => "RUN",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OptionalCol::Source => "SOURCE  (origin / source)",
+            OptionalCol::Path => "PATH    (scope directory)",
+            OptionalCol::Cycle => "CYCLE   (unified lifecycle)",
+            OptionalCol::Age => "AGE     (time since refresh)",
+            OptionalCol::Poll => "POLL    (next poll countdown)",
+            OptionalCol::Ttl => "TTL     (legacy lifecycle)",
+            OptionalCol::Run => "RUN     (last execution time)",
+        }
+    }
+
+    pub fn sort_col(self) -> SortCol {
+        match self {
+            OptionalCol::Source => SortCol::Source,
+            OptionalCol::Path => SortCol::Path,
+            OptionalCol::Cycle => SortCol::Lifecycle,
+            OptionalCol::Age => SortCol::Age,
+            OptionalCol::Poll => SortCol::PollInterval,
+            OptionalCol::Ttl => SortCol::Lifecycle,
+            OptionalCol::Run => SortCol::Run,
+        }
+    }
+
+    pub fn default_visible(self, wide: bool) -> bool {
+        if wide {
+            matches!(
+                self,
+                OptionalCol::Source | OptionalCol::Path | OptionalCol::Cycle | OptionalCol::Run
+            )
+        } else {
+            matches!(self, OptionalCol::Cycle)
+        }
+    }
+}
+
 /// Expandable Level-1 metadata node inside an expanded parent row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MetaKind {
@@ -193,9 +264,15 @@ pub struct AppState {
     pub filter_area: Rect,
     pub table_area: Rect,
     pub help_area: Option<Rect>,
+    pub columns_area: Option<Rect>,
     pub column_bounds: Vec<(u16, u16, SortCol)>,
     pub rendered_visual_rows: Vec<RenderedRow>,
     pub last_value_width: usize,
+    pub last_table_wide: bool,
+
+    pub col_overrides: HashMap<OptionalCol, bool>,
+    pub columns_open: bool,
+    pub columns_cursor: usize,
 
     pub flash_until_ms: HashMap<RowKey, u64>,
     pub ascii: bool,
@@ -218,8 +295,49 @@ impl AppState {
         Self {
             color: true,
             last_value_width: 24,
+            last_table_wide: true,
             ..Self::default()
         }
+    }
+
+    /// Returns whether `col` is currently visible for a table of width mode `wide`.
+    pub fn is_col_visible(&self, col: OptionalCol, wide: bool) -> bool {
+        self.col_overrides
+            .get(&col)
+            .copied()
+            .unwrap_or_else(|| col.default_visible(wide))
+    }
+
+    /// Toggle visibility of `col` relative to the last rendered width mode.
+    pub fn toggle_col(&mut self, col: OptionalCol) {
+        let currently_visible = self.is_col_visible(col, self.last_table_wide);
+        self.col_overrides.insert(col, !currently_visible);
+    }
+
+    /// Toggle visibility of the column highlighted by `columns_cursor`.
+    pub fn toggle_selected_col(&mut self) {
+        if let Some(&col) = OptionalCol::ALL.get(self.columns_cursor) {
+            self.toggle_col(col);
+        }
+    }
+
+    /// Reset all column overrides back to smart width-based defaults.
+    pub fn reset_cols(&mut self) {
+        self.col_overrides.clear();
+    }
+
+    /// Move the column-picker cursor down (wrapping around).
+    pub fn columns_move_down(&mut self) {
+        self.columns_cursor = (self.columns_cursor + 1) % OptionalCol::ALL.len();
+    }
+
+    /// Move the column-picker cursor up (wrapping around).
+    pub fn columns_move_up(&mut self) {
+        self.columns_cursor = if self.columns_cursor == 0 {
+            OptionalCol::ALL.len() - 1
+        } else {
+            self.columns_cursor - 1
+        };
     }
 
     /// Advance local countdowns (`age_ms`, `next_poll_in_secs`, `now_unix_ms`,
@@ -1713,5 +1831,47 @@ mod tests {
         // Clamps at max_scroll (6 - 4 = 2).
         app.select_next();
         assert_eq!(app.scroll_offset, 2);
+    }
+
+    #[test]
+    fn optional_column_defaults_toggle_and_reset_work() {
+        let mut app = AppState::new();
+        assert!(app.col_overrides.is_empty());
+
+        // Wide defaults: SOURCE, PATH, CYCLE, RUN on; AGE, POLL, TTL off.
+        assert!(app.is_col_visible(OptionalCol::Source, true));
+        assert!(app.is_col_visible(OptionalCol::Path, true));
+        assert!(app.is_col_visible(OptionalCol::Cycle, true));
+        assert!(!app.is_col_visible(OptionalCol::Age, true));
+        assert!(!app.is_col_visible(OptionalCol::Poll, true));
+        assert!(!app.is_col_visible(OptionalCol::Ttl, true));
+        assert!(app.is_col_visible(OptionalCol::Run, true));
+
+        // Narrow defaults: only CYCLE on.
+        assert!(!app.is_col_visible(OptionalCol::Source, false));
+        assert!(!app.is_col_visible(OptionalCol::Path, false));
+        assert!(app.is_col_visible(OptionalCol::Cycle, false));
+        assert!(!app.is_col_visible(OptionalCol::Run, false));
+
+        // Toggle overrides persist across wide/narrow checks.
+        app.last_table_wide = true;
+        app.toggle_col(OptionalCol::Age);
+        assert!(app.is_col_visible(OptionalCol::Age, true));
+        assert!(app.is_col_visible(OptionalCol::Age, false));
+        app.toggle_col(OptionalCol::Source);
+        assert!(!app.is_col_visible(OptionalCol::Source, true));
+
+        // Cursor wraps cleanly up and down.
+        app.columns_cursor = 0;
+        app.columns_move_up();
+        assert_eq!(app.columns_cursor, OptionalCol::ALL.len() - 1);
+        app.columns_move_down();
+        assert_eq!(app.columns_cursor, 0);
+
+        // Reset restores smart defaults.
+        app.reset_cols();
+        assert!(app.col_overrides.is_empty());
+        assert!(!app.is_col_visible(OptionalCol::Age, true));
+        assert!(app.is_col_visible(OptionalCol::Source, true));
     }
 }

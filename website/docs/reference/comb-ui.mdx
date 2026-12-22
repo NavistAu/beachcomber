@@ -57,7 +57,8 @@ The top bar summarizes daemon health and connection state:
 
 The filter bar displays `/ filter: ...` on the left and `sort: <col> ↑/↓  [a]ll:on/off` on the right.
 
-- **Responsive columns:** On wide terminals (`>= 100` columns), the table shows `PATH`, `KEY` (`provider.field`, with `:template` and facet portions distinctly styled), `SOURCE`, `TTL`, `POLL`, `AGE`, `RUN`, and `VALUE` (rightmost, taking all remaining horizontal width). On narrower terminals, it compacts to `KEY`, `TTL`, `POLL`, `AGE`, and `VALUE`.
+- **Responsive columns (`KEY` first, `VALUE` last):** On wide terminals (`>= 100` columns), the default columns are `KEY` (`provider.field`, with `:template` and facet portions distinctly styled), `SOURCE`, `PATH`, `CYCLE`, `RUN`, and `VALUE` (rightmost, taking all remaining horizontal width). On narrower terminals (`< 100` columns), it compacts to `KEY`, `CYCLE`, and `VALUE`. Press `C` to open the column picker and toggle any optional column (`SOURCE`, `PATH`, `CYCLE`, `AGE`, `POLL`, `TTL`, `RUN`) or press `r` inside the picker to reset to auto defaults.
+- **Unified `CYCLE` column:** Combines lifecycle state, 2-digit zero-padded countdown/interval and remaining rounds (`★ 14s/15s 06/08 ∙`, `2 22s/60s 07/08`), pure-watch age (`★ 04m ∙`), failure backoff (`⚠ #09 → 04s`, `⚠ stop`), or static/once age (`--- 02m`, `once 09s`). All numeric counters and durations are zero-padded to 2 digits across `CYCLE`, `AGE`, `POLL`, `TTL`, and `RUN` to prevent horizontal jitter as timers tick.
 - **Default filters:** Unless `-a` / `a` is enabled or overridden by a matching filter key, `comb-ui` applies `facet=-`, `value!=-` (still showing failing Sources with `last_error`), and `shadowed=false`.
 - **Filter syntax:** Type `/` to enter space-separated tokens: `key=value`, `key!=value` (with `*` glob wildcards), or case-insensitive substring matches across key (`provider.field`), source, value, and path. Supported filter keys match [`comb status`](./cli-commands.mdx#filters): `provider`, `facet`, `path`, `field`, `source`, `value`, `shadowed`, and `lifecycle` (`active`, `decay<N>`, `once`, `static`, `product` / `rendered`, `transient`).
 
@@ -85,6 +86,7 @@ Press `Enter` (or `l` / `Right`) on any row to expand it inline directly underne
 | `p` / `P` | Toggle filter to include (`provider=<p>`) or exclude (`provider!=<p>`) the selected row's provider. |
 | `d` / `D` | Toggle filter to include (`path=<dir>`) or exclude (`path!=<dir>`) the selected row's path. |
 | `c` | Clear active filter. |
+| `C` | Open the column hide/show picker (`1`–`7` / `Space` / `Enter` toggle, `r` reset auto, `Esc`/`C`/`q` close). |
 | `s` / `S` | Cycle sort column / reverse sort direction. |
 | `a` | Toggle showing all rows (facets, shadowed, and null values). |
 | `i` | Toggle directory ancestor-chain scoping (`[global]` vs `[cwd: ...]`). |

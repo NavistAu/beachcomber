@@ -2,10 +2,12 @@
 //! main table with row-flash highlights and inline multi-row tree expansion,
 //! and `?` help modal.
 
-use crate::app::{AppState, ConnectionMode, DetailData, MetaKind, RenderedRow, SubRowId, row_key};
+use crate::app::{
+    AppState, ConnectionMode, DetailData, MetaKind, OptionalCol, RenderedRow, SubRowId, row_key,
+};
 use crate::rows::{
-    SortCol, format_age, format_age_with_polls, format_poll, format_run, format_ttl, row_facet,
-    sanitize_cell, shown_path, shown_value,
+    SortCol, format_age, format_age_with_polls, format_cycle, format_poll, format_run, format_ttl,
+    row_facet, sanitize_cell, shown_path, shown_value,
 };
 use libbeachcomber::path::Home;
 use libbeachcomber::protocol::{CacheRow, RowKind};
@@ -228,6 +230,13 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
     } else {
         app.help_area = None;
     }
+
+    if app.columns_open {
+        let cols_area = render_columns_modal(frame, area, app, &theme);
+        app.columns_area = Some(cols_area);
+    } else {
+        app.columns_area = None;
+    }
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, home: &Home) {
@@ -411,75 +420,103 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     frame.render_widget(right, cols[1]);
 }
 
+#[derive(Clone, Copy)]
+enum TableCol {
+    Key,
+    Optional(OptionalCol),
+    Value,
+}
+
 struct TableLayout {
     wide: bool,
+    cols: Vec<TableCol>,
     headers: Vec<&'static str>,
     widths: Vec<usize>,
     value_w: usize,
     column_bounds: Vec<(u16, u16, SortCol)>,
 }
 
-fn compute_table_layout(area: Rect) -> TableLayout {
+fn compute_table_layout(area: Rect, app: &AppState) -> TableLayout {
     let wide = area.width >= 100;
     let usable_w = area.width.saturating_sub(2) as usize;
 
-    let (headers, widths, sort_cols, value_w): (
-        Vec<&'static str>,
-        Vec<usize>,
-        Vec<SortCol>,
-        usize,
-    ) = if wide {
-        let source_w = if usable_w >= 114 {
-            17
-        } else if usable_w >= 106 {
-            15
-        } else {
-            13
-        };
-        let fixed = source_w + 16 + 6 + 7 + 7; // SOURCE + TTL + POLL + AGE + RUN
-        let flex = usable_w.saturating_sub(fixed + 7); // 7 gaps across 8 columns
-        let path_w = (flex * 28 / 100).clamp(12, 24);
-        let key_w = (flex * 32 / 100).clamp(14, 26);
-        let value_w = flex.saturating_sub(path_w + key_w).max(12);
-        (
-            vec![
-                "PATH", "KEY", "SOURCE", "TTL", "POLL", "AGE", "RUN", "VALUE",
-            ],
-            vec![path_w, key_w, source_w, 16, 6, 7, 7, value_w],
-            vec![
-                SortCol::Path,
-                SortCol::Default,
-                SortCol::Source,
-                SortCol::Lifecycle,
-                SortCol::PollInterval,
-                SortCol::Age,
-                SortCol::Run,
-                SortCol::Value,
-            ],
-            value_w,
-        )
+    let visible_opt: Vec<OptionalCol> = OptionalCol::ALL
+        .into_iter()
+        .filter(|&c| app.is_col_visible(c, wide))
+        .collect();
+    let has_path = visible_opt.contains(&OptionalCol::Path);
+
+    let source_w = if usable_w >= 114 {
+        17
+    } else if usable_w >= 106 {
+        15
     } else {
-        let fixed = 11 + 5 + 6; // TTL + POLL + AGE
-        let flex = usable_w.saturating_sub(fixed + 4); // 4 gaps across 5 columns
-        let key_w = if flex >= 22 {
-            (flex * 38 / 100).clamp(14, 24)
-        } else {
-            (flex / 2).max(1)
-        };
-        let value_w = flex.saturating_sub(key_w).max(1);
-        (
-            vec!["KEY", "TTL", "POLL", "AGE", "VALUE"],
-            vec![key_w, 11, 5, 6, value_w],
-            vec![
-                SortCol::Default,
-                SortCol::Lifecycle,
-                SortCol::PollInterval,
-                SortCol::Age,
-                SortCol::Value,
-            ],
-            value_w,
-        )
+        13
     };
+    let fixed_opt_w = |col: OptionalCol| -> usize {
+        match col {
+            OptionalCol::Source => source_w,
+            OptionalCol::Path => 0, // flex
+            OptionalCol::Cycle => 18,
+            OptionalCol::Age => 8,
+            OptionalCol::Poll => 6,
+            OptionalCol::Ttl => 17,
+            OptionalCol::Run => 7,
+        }
+    };
+
+    let fixed_sum: usize = visible_opt.iter().map(|&c| fixed_opt_w(c)).sum();
+    let num_cols = 2 + visible_opt.len();
+    let gaps = num_cols.saturating_sub(1);
+    let flex = usable_w.saturating_sub(fixed_sum + gaps);
+
+    let (key_w, path_w, value_w) = if has_path {
+        if flex >= 30 {
+            let k = (flex * 34 / 100).clamp(12, 28);
+            let p = (flex * 28 / 100).clamp(10, 24);
+            let v = flex.saturating_sub(k + p).max(8);
+            (k, p, v)
+        } else {
+            let k = (flex / 3).max(1);
+            let p = (flex / 3).max(1);
+            let v = flex.saturating_sub(k + p).max(1);
+            (k, p, v)
+        }
+    } else if flex >= 20 {
+        let k = (flex * 40 / 100).clamp(12, 26);
+        let v = flex.saturating_sub(k).max(1);
+        (k, 0, v)
+    } else {
+        let k = (flex / 2).max(1);
+        let v = flex.saturating_sub(k).max(1);
+        (k, 0, v)
+    };
+
+    let mut cols = Vec::with_capacity(num_cols);
+    let mut headers = Vec::with_capacity(num_cols);
+    let mut widths = Vec::with_capacity(num_cols);
+    let mut sort_cols = Vec::with_capacity(num_cols);
+
+    cols.push(TableCol::Key);
+    headers.push("KEY");
+    widths.push(key_w);
+    sort_cols.push(SortCol::Default);
+
+    for opt in visible_opt {
+        cols.push(TableCol::Optional(opt));
+        headers.push(opt.header());
+        widths.push(if opt == OptionalCol::Path {
+            path_w
+        } else {
+            fixed_opt_w(opt)
+        });
+        sort_cols.push(opt.sort_col());
+    }
+
+    cols.push(TableCol::Value);
+    headers.push("VALUE");
+    widths.push(value_w);
+    sort_cols.push(SortCol::Value);
 
     let mut x = area.x.saturating_add(2); // highlight gutter width ("▶ " / "> ")
     let mut column_bounds = Vec::with_capacity(widths.len());
@@ -492,6 +529,7 @@ fn compute_table_layout(area: Rect) -> TableLayout {
 
     TableLayout {
         wide,
+        cols,
         headers,
         widths,
         value_w,
@@ -718,8 +756,8 @@ fn finalize_body_line(
 }
 
 fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme, home: &Home) {
-    let layout = compute_table_layout(area);
-    let wide = layout.wide;
+    let layout = compute_table_layout(area, app);
+    let cols = layout.cols;
     let widths = layout.widths;
     let highlight_sym = if app.ascii { "> " } else { "▶ " };
     let total_w = area.width as usize;
@@ -730,6 +768,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
     app.viewport_height = viewport_height;
     app.column_bounds = layout.column_bounds;
     app.last_value_width = layout.value_w;
+    app.last_table_wide = layout.wide;
     app.rendered_visual_rows.clear();
 
     if area.height > 0 {
@@ -789,52 +828,59 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
         let muted = disconnected || row.shadowed;
 
         let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
-        let age_raw = format_age_with_polls(row.age_ms, row.polls_elapsed, ascii);
-        let poll_raw = format_poll(row, now_unix_ms);
-        let ttl_raw = format_ttl(row, ascii);
-
         let key_segs = key_cell_segments(&row.provider, &row.field, muted, theme);
         let src_s = source_cell_style(row, muted, theme);
         let val_s = value_cell_style(row, &val_raw, muted, flashing, theme);
         let path_s = if muted { theme.dim() } else { Style::default() };
-        let age_s = if muted || age_raw == "-" {
-            theme.dim()
-        } else {
-            Style::default()
-        };
-        let poll_s = poll_cell_style(row, &poll_raw, muted, theme);
-        let ttl_s = ttl_cell_style(row, muted, theme);
+        let lifecycle_s = ttl_cell_style(row, muted, theme);
 
-        let mut spans = Vec::with_capacity(if wide { 16 } else { 10 });
-        if wide {
-            let path_raw = shown_path(row.path.as_deref(), home);
-            let run_raw = format_run(row);
-            let run_s = run_cell_style(row, &run_raw, muted, theme);
-            push_padded_cell(&mut spans, &path_raw, widths[0], path_s, ascii);
-            spans.push(Span::raw(" "));
-            push_padded_segments(&mut spans, &key_segs, widths[1], ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &row.source, widths[2], src_s, ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &ttl_raw, widths[3], ttl_s, ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &poll_raw, widths[4], poll_s, ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &age_raw, widths[5], age_s, ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &run_raw, widths[6], run_s, ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &val_raw, widths[7], val_s, ascii);
-        } else {
-            push_padded_segments(&mut spans, &key_segs, widths[0], ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &ttl_raw, widths[1], ttl_s, ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &poll_raw, widths[2], poll_s, ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &age_raw, widths[3], age_s, ascii);
-            spans.push(Span::raw(" "));
-            push_padded_cell(&mut spans, &val_raw, widths[4], val_s, ascii);
+        let mut spans = Vec::with_capacity(cols.len() * 2);
+        for (col_idx, (&col, &w)) in cols.iter().zip(widths.iter()).enumerate() {
+            if col_idx > 0 {
+                spans.push(Span::raw(" "));
+            }
+            match col {
+                TableCol::Key => {
+                    push_padded_segments(&mut spans, &key_segs, w, ascii);
+                }
+                TableCol::Optional(OptionalCol::Source) => {
+                    push_padded_cell(&mut spans, &row.source, w, src_s, ascii);
+                }
+                TableCol::Optional(OptionalCol::Path) => {
+                    let path_raw = shown_path(row.path.as_deref(), home);
+                    push_padded_cell(&mut spans, &path_raw, w, path_s, ascii);
+                }
+                TableCol::Optional(OptionalCol::Cycle) => {
+                    let cycle_raw = format_cycle(row, now_unix_ms, ascii);
+                    push_padded_cell(&mut spans, &cycle_raw, w, lifecycle_s, ascii);
+                }
+                TableCol::Optional(OptionalCol::Age) => {
+                    let age_raw = format_age_with_polls(row.age_ms, row.polls_elapsed, ascii);
+                    let age_s = if muted || age_raw == "-" {
+                        theme.dim()
+                    } else {
+                        Style::default()
+                    };
+                    push_padded_cell(&mut spans, &age_raw, w, age_s, ascii);
+                }
+                TableCol::Optional(OptionalCol::Poll) => {
+                    let poll_raw = format_poll(row, now_unix_ms);
+                    let poll_s = poll_cell_style(row, &poll_raw, muted, theme);
+                    push_padded_cell(&mut spans, &poll_raw, w, poll_s, ascii);
+                }
+                TableCol::Optional(OptionalCol::Ttl) => {
+                    let ttl_raw = format_ttl(row, ascii);
+                    push_padded_cell(&mut spans, &ttl_raw, w, lifecycle_s, ascii);
+                }
+                TableCol::Optional(OptionalCol::Run) => {
+                    let run_raw = format_run(row);
+                    let run_s = run_cell_style(row, &run_raw, muted, theme);
+                    push_padded_cell(&mut spans, &run_raw, w, run_s, ascii);
+                }
+                TableCol::Value => {
+                    push_padded_cell(&mut spans, &val_raw, w, val_s, ascii);
+                }
+            }
         }
 
         let is_selected = vis_pos == selected_vis && selected_sub.is_none();
@@ -1819,18 +1865,81 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     let text = if let Some(notice) = app.notice.as_deref() {
         format!(" {notice}  |  [?] help  [q] quit")
     } else if app.ascii {
-        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     } else {
-        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     };
     let footer =
         Paragraph::new(sanitize_cell(&text, area.width as usize, app.ascii)).style(theme.dim());
     frame.render_widget(footer, area);
 }
 
+fn render_columns_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) -> Rect {
+    let width = area.width.saturating_sub(4).clamp(24, 48).min(area.width);
+    let height = (OptionalCol::ALL.len() as u16 + 4).min(area.height);
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + (area.height.saturating_sub(height)) / 2;
+    let modal_area = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+
+    let marker = if app.ascii { "> " } else { "▶ " };
+    let inner_w = width.saturating_sub(2) as usize;
+    let mut lines = Vec::with_capacity(OptionalCol::ALL.len() + 2);
+    for (idx, col) in OptionalCol::ALL.iter().enumerate() {
+        let selected = idx == app.columns_cursor;
+        let visible = app.is_col_visible(*col, app.last_table_wide);
+        let check = if visible { "[x]" } else { "[ ]" };
+        let prefix = if selected { marker } else { "  " };
+        let text = format!("{prefix}{} {check} {}", idx + 1, col.label());
+        let clipped = sanitize_cell(&text, inner_w, app.ascii);
+        let used = UnicodeWidthStr::width(clipped.as_str());
+        let padded = if used < inner_w {
+            format!("{clipped}{}", " ".repeat(inner_w - used))
+        } else {
+            clipped
+        };
+        let style = if selected {
+            theme.selected()
+        } else if visible {
+            Style::default()
+        } else {
+            theme.dim()
+        };
+        lines.push(Line::from(Span::styled(padded, style)));
+    }
+
+    lines.push(Line::from(""));
+    let hint = if app.ascii {
+        " Space/1-7 toggle | r reset | Esc close"
+    } else {
+        " Space/1-7 toggle · r reset · Esc close"
+    };
+    lines.push(Line::from(Span::styled(
+        sanitize_cell(hint, inner_w, app.ascii),
+        theme.dim(),
+    )));
+
+    frame.render_widget(Clear, modal_area);
+    let title = if width >= 36 {
+        " Columns (KEY & VALUE pinned) "
+    } else {
+        " Columns "
+    };
+    let block = bordered_block(app.ascii)
+        .title(title)
+        .border_style(theme.title());
+    let body = Paragraph::new(lines).block(block);
+    frame.render_widget(body, modal_area);
+    modal_area
+}
+
 fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) -> Rect {
     let width = area.width.saturating_sub(6).clamp(20, 78).min(area.width);
-    let height = area.height.saturating_sub(4).clamp(10, 29).min(area.height);
+    let height = area.height.saturating_sub(4).clamp(10, 30).min(area.height);
     let x = area.x + (area.width.saturating_sub(width)) / 2;
     let y = area.y + (area.height.saturating_sub(height)) / 2;
     let modal_area = Rect {
@@ -1854,6 +1963,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         Line::from("  Esc                            Collapse all expanded rows or clear filter"),
         Line::from("  /                              Filter (text, key=val, key!=val; * globs)"),
         Line::from("  p / P, d / D, c                Quick filter provider / path / clear"),
+        Line::from("  C                              Toggle column picker (show/hide columns)"),
         Line::from("  s / S                          Cycle sort column / reverse direction"),
         Line::from("  a / i / Space                  Toggle --all / cwd scope / pause"),
         Line::from("  r / R                          Force-refresh row / render templates"),
@@ -2051,16 +2161,14 @@ mod tests {
 
         let wide = render_to_string(&mut app, 120, 30);
         let header_line = wide.lines().nth(2).expect("table header line");
-        let positions: Vec<usize> = [
-            "PATH", "KEY", "SOURCE", "TTL", "POLL", "AGE", "RUN", "VALUE",
-        ]
-        .into_iter()
-        .map(|h| {
-            header_line
-                .find(h)
-                .unwrap_or_else(|| panic!("missing {h} in {header_line}"))
-        })
-        .collect();
+        let positions: Vec<usize> = ["KEY", "SOURCE", "PATH", "CYCLE", "RUN", "VALUE"]
+            .into_iter()
+            .map(|h| {
+                header_line
+                    .find(h)
+                    .unwrap_or_else(|| panic!("missing {h} in {header_line}"))
+            })
+            .collect();
         assert!(
             positions.windows(2).all(|w| w[0] < w[1]),
             "unexpected wide column order in header: {header_line}"
@@ -2080,7 +2188,7 @@ mod tests {
 
         let narrow = render_to_string(&mut app, 70, 20);
         let nheader = narrow.lines().nth(2).expect("narrow table header line");
-        let npositions: Vec<usize> = ["KEY", "TTL", "POLL", "AGE", "VALUE"]
+        let npositions: Vec<usize> = ["KEY", "CYCLE", "VALUE"]
             .into_iter()
             .map(|h| {
                 nheader
@@ -2400,7 +2508,7 @@ mod tests {
             "missing [disconnected] badge at 70 cols:\n{disc_70}"
         );
 
-        // At 112 cols (wide breakpoint), TTL includes watch dot `∙` and RUN column is not clipped.
+        // At 112 cols (wide breakpoint), CYCLE includes watch dot `∙` and RUN column is not clipped.
         app.scope_to_cwd = false;
         app.rebuild_view();
         let wide_112 = render_to_string(&mut app, 112, 24);
@@ -2409,9 +2517,48 @@ mod tests {
             "RUN header clipped at 112 cols:\n{wide_112}"
         );
         assert!(
-            wide_112.contains("★ 60s×12 (12m) ∙"),
-            "TTL watch dot truncated at 112 cols:\n{wide_112}"
+            wide_112.contains("★ 56s/60s 12/12 ∙"),
+            "CYCLE watch dot truncated at 112 cols:\n{wide_112}"
         );
+    }
+
+    #[test]
+    fn columns_picker_overlay_renders_and_toggled_columns_update_table_headers() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        app.apply_snapshot(Snapshot {
+            rows: vec![sample_row("git", "branch", json!("main"))],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+
+        // Open column picker and verify overlay checkboxes render.
+        app.columns_open = true;
+        let overlay = render_to_string(&mut app, 120, 24);
+        assert!(overlay.contains("Columns"), "{overlay}");
+        assert!(overlay.contains("1 [x] SOURCE"), "{overlay}");
+        assert!(overlay.contains("3 [x] CYCLE"), "{overlay}");
+        assert!(overlay.contains("4 [ ] AGE"), "{overlay}");
+        assert!(overlay.contains("[C] cols"), "{overlay}");
+
+        // Toggle AGE on and SOURCE off, close overlay, and verify table header updates.
+        app.toggle_col(OptionalCol::Age);
+        app.toggle_col(OptionalCol::Source);
+        app.columns_open = false;
+        let updated = render_to_string(&mut app, 120, 24);
+        let header = updated.lines().nth(2).expect("header line");
+        assert!(header.contains("KEY"), "{header}");
+        assert!(!header.contains("SOURCE"), "{header}");
+        assert!(header.contains("AGE"), "{header}");
+        assert!(header.contains("VALUE"), "{header}");
+
+        // Reset restores defaults.
+        app.reset_cols();
+        let reset = render_to_string(&mut app, 120, 24);
+        let reset_header = reset.lines().nth(2).expect("header line");
+        assert!(reset_header.contains("SOURCE"), "{reset_header}");
+        assert!(!reset_header.contains("AGE"), "{reset_header}");
     }
 
     #[test]

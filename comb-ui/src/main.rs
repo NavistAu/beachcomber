@@ -1,7 +1,7 @@
 //! `comb-ui` (`combtop`) — live interactive terminal UI for the beachcomber daemon.
 
 use clap::{Parser, ValueEnum};
-use comb_ui::app::{AppState, WorkerCmd};
+use comb_ui::app::{AppState, OptionalCol, WorkerCmd};
 use comb_ui::rows::SortCol;
 use comb_ui::ui::render;
 use comb_ui::worker::{WorkerConfig, spawn_worker};
@@ -288,6 +288,32 @@ fn handle_key(
         return false;
     }
 
+    if app.columns_open {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('C') | KeyCode::Char('q') => {
+                app.columns_open = false;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                app.columns_move_down();
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                app.columns_move_up();
+            }
+            KeyCode::Char(' ') | KeyCode::Enter => {
+                app.toggle_selected_col();
+            }
+            KeyCode::Char('r') => {
+                app.reset_cols();
+            }
+            KeyCode::Char(c @ '1'..='7') => {
+                app.columns_cursor = (c as usize) - ('1' as usize);
+                app.toggle_selected_col();
+            }
+            _ => {}
+        }
+        return false;
+    }
+
     if app.filter_editing {
         match key.code {
             KeyCode::Enter => {
@@ -418,6 +444,9 @@ fn handle_key(
         KeyCode::Char('c') => {
             app.clear_filter();
         }
+        KeyCode::Char('C') => {
+            app.columns_open = true;
+        }
         KeyCode::Char(' ') => {
             for cmd in app.toggle_pause() {
                 let _ = cmd_tx.send(cmd);
@@ -451,13 +480,30 @@ fn handle_mouse(
     };
 
     match mouse.kind {
-        MouseEventKind::ScrollUp if !app.help_open => {
+        MouseEventKind::ScrollUp if !app.help_open && !app.columns_open => {
             app.scroll_view_up(1);
         }
-        MouseEventKind::ScrollDown if !app.help_open => {
+        MouseEventKind::ScrollDown if !app.help_open && !app.columns_open => {
             app.scroll_view_down(1);
         }
         MouseEventKind::Down(MouseButton::Left) => {
+            if app.columns_open {
+                match app.columns_area {
+                    Some(area) if area.contains(pos) => {
+                        let first_row = area.y.saturating_add(1);
+                        let last_row = first_row.saturating_add(OptionalCol::ALL.len() as u16);
+                        if mouse.row >= first_row && mouse.row < last_row {
+                            app.columns_cursor = (mouse.row - first_row) as usize;
+                            app.toggle_selected_col();
+                        }
+                    }
+                    _ => {
+                        app.columns_open = false;
+                    }
+                }
+                return;
+            }
+
             if app.help_open {
                 if app.help_area.is_none_or(|r| !r.contains(pos)) {
                     app.help_open = false;
@@ -726,19 +772,19 @@ mod tests {
         handle_mouse(&mut app, click(5, 1), &mut saved_filter, &cmd_tx);
         assert!(app.filter_editing);
 
-        // Click AGE column header (y == 2) exits filter editing and sorts by Age; second click reverses.
-        let age_x = app
+        // Click CYCLE column header (y == 2) exits filter editing and sorts by Lifecycle; second click reverses.
+        let cycle_x = app
             .column_bounds
             .iter()
-            .find(|&&(_, _, col)| col == SortCol::Age)
-            .expect("AGE column bounds")
+            .find(|&&(_, _, col)| col == SortCol::Lifecycle)
+            .expect("CYCLE column bounds")
             .0;
-        handle_mouse(&mut app, click(age_x, 2), &mut saved_filter, &cmd_tx);
+        handle_mouse(&mut app, click(cycle_x, 2), &mut saved_filter, &cmd_tx);
         assert!(!app.filter_editing);
-        assert_eq!(app.sort_col, SortCol::Age);
+        assert_eq!(app.sort_col, SortCol::Lifecycle);
         assert!(!app.sort_desc);
-        handle_mouse(&mut app, click(age_x, 2), &mut saved_filter, &cmd_tx);
-        assert_eq!(app.sort_col, SortCol::Age);
+        handle_mouse(&mut app, click(cycle_x, 2), &mut saved_filter, &cmd_tx);
+        assert_eq!(app.sort_col, SortCol::Lifecycle);
         assert!(app.sort_desc);
 
         // Sort back to Default so aws is first (y == 3).
@@ -947,5 +993,97 @@ mod tests {
         let screen = draw_text(&mut terminal, &mut app);
         assert!(screen.contains("└─ c6"), "{screen}");
         assert_eq!(app.selected_sub, Some(SubRowId::Value));
+    }
+
+    #[test]
+    fn column_picker_keybindings_and_click_outside_close_without_quitting() {
+        use comb_ui::ui::render;
+        use ratatui::backend::TestBackend;
+
+        let mut app = AppState::new();
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let mut saved_filter = String::new();
+        let draw = |app: &mut AppState| {
+            let backend = TestBackend::new(120, 24);
+            let mut terminal = Terminal::new(backend).expect("test terminal");
+            terminal.draw(|f| render(f, app)).expect("draw");
+        };
+
+        // 'C' opens the column picker.
+        assert!(!handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('C'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        ));
+        assert!(app.columns_open);
+        draw(&mut app);
+        assert!(app.columns_area.is_some());
+
+        // '4' directly toggles AGE (index 3, off by default -> on).
+        assert!(!handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        ));
+        assert!(app.is_col_visible(OptionalCol::Age, true));
+
+        // 'j' moves to POLL (index 4), Space toggles it on.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.is_col_visible(OptionalCol::Poll, true));
+
+        // 'r' resets back to auto defaults.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.col_overrides.is_empty());
+        assert!(!app.is_col_visible(OptionalCol::Age, true));
+        assert!(!app.is_col_visible(OptionalCol::Poll, true));
+
+        // 'q' closes the picker without quitting the app.
+        assert!(!handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        ));
+        assert!(!app.columns_open);
+
+        // Re-open and click outside to close.
+        app.columns_open = true;
+        draw(&mut app);
+        handle_mouse(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(!app.columns_open);
     }
 }
