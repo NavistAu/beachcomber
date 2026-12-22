@@ -155,7 +155,9 @@ fn every_command_describes_the_path_in_the_same_words() {
         assert_eq!(line(&text, "-g, --global"), global_line, "{cmd}");
     }
     let positional = line(&help("put"), "[PATH]");
-    for cmd in ["refresh", "watch", "eval"] {
+    // `get` and `watch` take variadic `<KEYS>...` with an optional trailing path
+    // rather than a separate `[PATH]` positional.
+    for cmd in ["refresh", "eval"] {
         assert_eq!(line(&help(cmd), "[PATH]"), positional, "{cmd}");
     }
 }
@@ -196,8 +198,9 @@ fn a_template_reads_files_in_the_directory_it_is_addressed_at() {
 }
 
 /// One rule on every command: an argument is a directory only when it starts
-/// with `/`, `~` or `.`. For `get` a bare word is another key; for the commands
-/// whose last argument can only be a directory, it is refused with the fix.
+/// with `/`, `~` or `.`. For `get` and `watch` a bare word is another key; for
+/// the commands whose last argument can only be a directory, it is refused with
+/// the fix.
 #[test]
 fn a_trailing_directory_starts_with_slash_tilde_or_dot_on_every_command() {
     let d = TestDaemon::serve();
@@ -207,7 +210,6 @@ fn a_trailing_directory_starts_with_slash_tilde_or_dot_on_every_command() {
     for args in [
         &["put", "p.k", "1", "project"][..],
         &["refresh", "git", "project"][..],
-        &["watch", "git.branch", "project"][..],
         &["eval", "{{ 1 }}", "project"][..],
     ] {
         d.comb(ws)

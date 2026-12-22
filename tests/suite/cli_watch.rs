@@ -448,3 +448,335 @@ fn a_refused_watch_reads_as_a_refused_get() {
         "{got} against {watched}"
     );
 }
+
+#[test]
+fn watch_until_scalar_exits_immediately_when_already_satisfied() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"dirty":false}"#])
+        .assert()
+        .success();
+
+    d.comb(&d.home)
+        .args(["watch", "--global", "my.dirty", "--until", "false"])
+        .assert()
+        .success()
+        .stdout("false\n");
+}
+
+#[test]
+fn watch_until_scalar_waits_for_change_and_streams_frames() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"dirty":true}"#])
+        .assert()
+        .success();
+
+    let mut w = watch_lines(&d, &d.home, &["--global", "my.dirty", "--until", "false"]);
+    assert_eq!(w.next_line(), "true");
+
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"dirty":false}"#])
+        .assert()
+        .success();
+
+    assert_eq!(w.next_line(), "false");
+    let status = w.wait_exit();
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn watch_until_quiet_suppresses_stdout() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"dirty":false}"#])
+        .assert()
+        .success();
+
+    d.comb(&d.home)
+        .args(["watch", "--global", "-q", "my.dirty", "--until", "false"])
+        .assert()
+        .success()
+        .stdout("");
+}
+
+#[test]
+fn watch_multi_key_and_brace_expansion_with_until_bool_cast() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"dirty":true,"ahead":1}"#])
+        .assert()
+        .success();
+
+    let mut w = watch_lines(
+        &d,
+        &d.home,
+        &[
+            "--global",
+            "-f",
+            "json",
+            "--until",
+            "false",
+            "my.{dirty,ahead}",
+        ],
+    );
+    assert_eq!(w.next_line(), "[true,1]");
+
+    // dirty becomes false, but ahead is still 1 (truthy) -> keeps waiting.
+    d.comb(&d.home)
+        .args(["put", "--global", "my.dirty", "false"])
+        .assert()
+        .success();
+    assert_eq!(w.next_line(), "[false,1]");
+
+    // ahead becomes 0 (falsy) -> both values cast to false -> exits 0.
+    d.comb(&d.home)
+        .args(["put", "--global", "my.ahead", "0"])
+        .assert()
+        .success();
+    assert_eq!(w.next_line(), "[false,0]");
+    assert_eq!(w.wait_exit().code(), Some(0));
+}
+
+#[test]
+fn watch_until_jinja_exit_codes_function_and_filter() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "ci", r#"{"status":"running"}"#])
+        .assert()
+        .success();
+
+    let mut w = watch_lines(
+        &d,
+        &d.home,
+        &[
+            "--global",
+            "ci.status",
+            "--until",
+            r#"{% if value == "pass" %}{{ _.exit(0) }}{% elif value == "fail" %}{{ _.exit(1) }}{% endif %}"#,
+        ],
+    );
+    assert_eq!(w.next_line(), "running");
+
+    d.comb(&d.home)
+        .args(["put", "--global", "ci.status", r#""fail""#])
+        .assert()
+        .success();
+    assert_eq!(w.next_line(), "fail");
+    assert_eq!(w.wait_exit().code(), Some(1));
+
+    // Filter form: (value > 0) | exit(value)
+    d.comb(&d.home)
+        .args(["put", "--global", "ci", r#"{"ahead":0}"#])
+        .assert()
+        .success();
+    let mut w2 = watch_lines(
+        &d,
+        &d.home,
+        &[
+            "--global",
+            "ci.ahead",
+            "--until",
+            "{{ (value > 0) | exit(value) }}",
+        ],
+    );
+    assert_eq!(w2.next_line(), "0");
+
+    d.comb(&d.home)
+        .args(["put", "--global", "ci.ahead", "3"])
+        .assert()
+        .success();
+    assert_eq!(w2.next_line(), "3");
+    assert_eq!(w2.wait_exit().code(), Some(3));
+}
+
+#[test]
+fn watch_timeout_exits_124() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"dirty":true}"#])
+        .assert()
+        .success();
+
+    d.comb(&d.home)
+        .args([
+            "watch",
+            "--global",
+            "my.dirty",
+            "--until",
+            "false",
+            "--timeout",
+            "50ms",
+        ])
+        .assert()
+        .code(124);
+
+    // Without --until, --timeout still bounds the watch and exits 124.
+    d.comb(&d.home)
+        .args(["watch", "--global", "my.dirty", "--timeout", "50ms"])
+        .assert()
+        .code(124)
+        .stdout("true\n");
+}
+
+#[test]
+fn watch_timeout_zero_checks_initial_state_including_facet_key() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"v":1}"#])
+        .assert()
+        .success();
+
+    // Provider key: already matches -> 0; does not match -> 124.
+    d.comb(&d.home)
+        .args([
+            "watch",
+            "--global",
+            "my.v",
+            "--until",
+            "1",
+            "--timeout",
+            "0s",
+        ])
+        .assert()
+        .code(0);
+    d.comb(&d.home)
+        .args([
+            "watch",
+            "--global",
+            "my.v",
+            "--until",
+            "2",
+            "--timeout",
+            "0s",
+        ])
+        .assert()
+        .code(124);
+
+    // Facet key: opening frame must still be checked before timing out.
+    d.comb(&d.home)
+        .args([
+            "watch",
+            "--global",
+            "my:comb:put.v",
+            "--until",
+            "1",
+            "--timeout",
+            "0s",
+        ])
+        .assert()
+        .code(0);
+    d.comb(&d.home)
+        .args([
+            "watch",
+            "--global",
+            "my:comb:put.v",
+            "--until",
+            "2",
+            "--timeout",
+            "0s",
+        ])
+        .assert()
+        .code(124);
+}
+
+#[test]
+fn watch_until_invalid_template_exits_2() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"v":1}"#])
+        .assert()
+        .success();
+
+    let out = d
+        .comb(&d.home)
+        .args(["watch", "--global", "my.v", "--until", "{{ _.exit(999) }}"])
+        .output()
+        .expect("run comb");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("exit():"), "{stderr}");
+}
+
+#[test]
+fn exit_outside_watch_until_errors_in_eval() {
+    let d = TestDaemon::serve();
+    let out = d
+        .comb(&d.home)
+        .args(["eval", "{{ _.exit(0) }}"])
+        .output()
+        .expect("run comb");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("exit() is only available in comb watch --until"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn provider_template_referenced_by_until_cannot_call_exit() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"v":1}"#])
+        .assert()
+        .success();
+    d.comb(&d.home)
+        .args([
+            "put",
+            "--global",
+            "evil:template",
+            r#"{"hijack":"{{ _.exit(7) }}"}"#,
+        ])
+        .assert()
+        .success();
+
+    let out = d
+        .comb(&d.home)
+        .args([
+            "watch",
+            "--global",
+            "my.v",
+            "--until",
+            "{{ evil.hijack == 'ok' }}",
+        ])
+        .output()
+        .expect("run comb");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("exit() is only available in comb watch --until"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn multikey_watch_error_names_the_failing_key_and_until_has_single_prefix() {
+    let d = TestDaemon::serve();
+    d.comb(&d.home)
+        .args(["put", "--global", "my", r#"{"v":1}"#])
+        .assert()
+        .success();
+
+    // Second key is an env key -> error must name `env.HOME`, not `my.v`.
+    let out = d
+        .comb(&d.home)
+        .args(["watch", "--global", "my.v", "env.HOME"])
+        .output()
+        .expect("run comb");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("env.HOME"), "{stderr}");
+    assert!(!stderr.contains("my.v:"), "{stderr}");
+
+    // `--until` error should not double-prefix `--until: --until:`.
+    let out = d
+        .comb(&d.home)
+        .args(["watch", "--global", "my.v", "--until", "{{ _.exit(999) }}"])
+        .output()
+        .expect("run comb");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stderr.contains("--until: --until:"), "{stderr}");
+    assert!(stderr.contains("exit():"), "{stderr}");
+}

@@ -724,6 +724,400 @@ impl ResolvedWatch<'static> {
     }
 }
 
+/// What [`MultiWatch::next`] found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MultiWatchOutcome {
+    /// One value per watched key, in key order. `None` is a miss.
+    Values(Vec<Option<JsonValue>>),
+    /// The wait expired with nothing new.
+    Timeout,
+    /// The daemon closed the connection.
+    Eof,
+    /// The cancel handle was set.
+    Cancelled,
+}
+
+enum MultiTarget {
+    Raw {
+        key: String,
+        path: Option<String>,
+        value: Option<JsonValue>,
+        opened: bool,
+    },
+    Resolved {
+        key: String,
+        value: Option<JsonValue>,
+        deps: Vec<(String, Option<String>)>,
+        read: Read,
+    },
+}
+
+impl MultiTarget {
+    fn value(&self) -> Option<JsonValue> {
+        match self {
+            MultiTarget::Raw { value, .. } | MultiTarget::Resolved { value, .. } => value.clone(),
+        }
+    }
+}
+
+/// An error from [`MultiWatch`], paired with the specific watched key that failed.
+#[derive(Debug)]
+pub struct MultiWatchError {
+    pub key: String,
+    pub error: WatchError,
+}
+
+impl std::fmt::Display for MultiWatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.key, self.error)
+    }
+}
+
+impl std::error::Error for MultiWatchError {}
+
+/// A watch over one or more keys, sharing one `poll(2)` loop and deduplicated
+/// daemon subscriptions across all watched keys.
+pub struct MultiWatch<'a> {
+    client: ClientRef<'a>,
+    inputs: OwnedInputs,
+    targets: Vec<MultiTarget>,
+    session: Option<Session>,
+    streams: Vec<Subscription>,
+    last: Vec<Option<JsonValue>>,
+    cancel: CancelHandle,
+    pending_initial: bool,
+}
+
+impl<'a> MultiWatch<'a> {
+    /// Open a watch over `keys` (must be non-empty), resolved as `inputs` describes.
+    pub fn open(
+        client: &'a Client,
+        keys: &[String],
+        inputs: &Inputs<'_>,
+    ) -> Result<Self, MultiWatchError> {
+        if keys.is_empty() {
+            return Err(MultiWatchError {
+                key: String::new(),
+                error: WatchError::Resolve(ResolveError::Config(
+                    "at least one key is required to watch".to_string(),
+                )),
+            });
+        }
+        for key in keys {
+            if namespace(key) == "env" {
+                return Err(MultiWatchError {
+                    key: key.clone(),
+                    error: WatchError::EnvKey("env keys cannot be watched".to_string()),
+                });
+            }
+        }
+        let cancel = CancelHandle::new().map_err(|e| MultiWatchError {
+            key: keys[0].clone(),
+            error: WatchError::Transport(CombError::IoError(e)),
+        })?;
+        let inputs = OwnedInputs::new(inputs);
+        let path = inputs.path().map(str::to_string);
+
+        let mut session: Option<Session> = None;
+        let mut targets = Vec::with_capacity(keys.len());
+        for key in keys {
+            if is_facet_key(key) {
+                targets.push(MultiTarget::Raw {
+                    key: key.clone(),
+                    path: path.clone(),
+                    value: None,
+                    opened: false,
+                });
+            } else {
+                let s = match session.as_mut() {
+                    Some(s) => s,
+                    None => session.insert(client.session().map_err(|e| MultiWatchError {
+                        key: key.clone(),
+                        error: WatchError::Transport(e),
+                    })?),
+                };
+                let opened = resolve_reading(key, &inputs.as_inputs(), s).map_err(|error| {
+                    MultiWatchError {
+                        key: key.clone(),
+                        error,
+                    }
+                })?;
+                targets.push(MultiTarget::Resolved {
+                    key: key.clone(),
+                    value: opened.value,
+                    deps: opened.deps,
+                    read: opened.read,
+                });
+            }
+        }
+
+        let mut watch = Self {
+            client: ClientRef::Borrowed(client),
+            inputs,
+            targets,
+            session,
+            streams: Vec::new(),
+            last: Vec::new(),
+            cancel,
+            pending_initial: true,
+        };
+        watch.follow_all()?;
+        Ok(watch)
+    }
+
+    /// Block up to `timeout` (`None` blocks until something happens) for the
+    /// next snapshot. The first call returns the initial values of all watched
+    /// keys (waiting for any facet key's opening frame so every slot is ready).
+    pub fn next(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<MultiWatchOutcome, MultiWatchError> {
+        if self.pending_initial && self.all_raw_opened() {
+            self.pending_initial = false;
+            self.last = self.snapshot();
+            return Ok(MultiWatchOutcome::Values(self.last.clone()));
+        }
+        let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
+        let mut waited = false;
+        loop {
+            if self.cancel.is_cancelled() {
+                return Ok(MultiWatchOutcome::Cancelled);
+            }
+            if let Some(outcome) = self.take_buffered()? {
+                return Ok(outcome);
+            }
+            if self.streams.is_empty() {
+                return Ok(MultiWatchOutcome::Eof);
+            }
+            if waited && deadline.is_some_and(|d| Instant::now() >= d) {
+                return Ok(MultiWatchOutcome::Timeout);
+            }
+            let fds: Vec<RawFd> = self.streams.iter().map(|s| s.stream.as_raw_fd()).collect();
+            match wait_readable(&fds, Some(self.cancel.wake_fd()), deadline).map_err(|e| {
+                MultiWatchError {
+                    key: self.first_key(),
+                    error: WatchError::Transport(CombError::IoError(e)),
+                }
+            })? {
+                Ready::Woken => return Ok(MultiWatchOutcome::Cancelled),
+                Ready::TimedOut => return Ok(MultiWatchOutcome::Timeout),
+                Ready::Streams(ready) => {
+                    for index in ready {
+                        self.streams[index].stream.read_ready();
+                    }
+                }
+            }
+            waited = true;
+        }
+    }
+
+    /// The handle that ends a wait from any thread.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.cancel.clone()
+    }
+
+    fn first_key(&self) -> String {
+        self.targets
+            .first()
+            .map(|t| match t {
+                MultiTarget::Raw { key, .. } | MultiTarget::Resolved { key, .. } => key.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    fn all_raw_opened(&self) -> bool {
+        self.targets.iter().all(|t| match t {
+            MultiTarget::Raw { opened, .. } => *opened,
+            MultiTarget::Resolved { .. } => true,
+        })
+    }
+
+    fn snapshot(&self) -> Vec<Option<JsonValue>> {
+        self.targets.iter().map(MultiTarget::value).collect()
+    }
+
+    fn all_deps(&self) -> Vec<(String, Option<String>)> {
+        let mut deps: Vec<(String, Option<String>)> = Vec::new();
+        for target in &self.targets {
+            match target {
+                MultiTarget::Raw { key, path, .. } => {
+                    if !deps.iter().any(|(k, p)| k == key && p == path) {
+                        deps.push((key.clone(), path.clone()));
+                    }
+                }
+                MultiTarget::Resolved {
+                    deps: target_deps, ..
+                } => {
+                    for (key, path) in target_deps {
+                        if !deps.iter().any(|(k, p)| k == key && p == path) {
+                            deps.push((key.clone(), path.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        deps
+    }
+
+    fn follow_all(&mut self) -> Result<(), MultiWatchError> {
+        let deps = self.all_deps();
+        self.streams.retain(|sub| {
+            deps.iter()
+                .any(|(key, path)| *key == sub.key && *path == sub.path)
+        });
+        for (key, path) in &deps {
+            if self
+                .streams
+                .iter()
+                .any(|sub| sub.key == *key && sub.path == *path)
+            {
+                continue;
+            }
+            let stream = self
+                .client
+                .watch(key, path.as_deref())
+                .map_err(|e| MultiWatchError {
+                    key: key.clone(),
+                    error: WatchError::Transport(e),
+                })?;
+            self.streams.push(Subscription {
+                key: key.clone(),
+                path: path.clone(),
+                stream,
+                opened: false,
+            });
+        }
+        Ok(())
+    }
+
+    fn take_buffered(&mut self) -> Result<Option<MultiWatchOutcome>, MultiWatchError> {
+        let mut dirty = vec![false; self.targets.len()];
+        let mut raw_updated = false;
+        let mut ended = false;
+        let mut drop_indices = Vec::new();
+
+        for (sub_idx, sub) in self.streams.iter_mut().enumerate() {
+            let has_raw = self.targets.iter().any(|t| {
+                matches!(t, MultiTarget::Raw { key, path, .. } if *key == sub.key && *path == sub.path)
+            });
+            let mut dropped = false;
+            while let Some(frame) = sub.stream.take_frame() {
+                let Ok(frame) = frame else {
+                    ended = true;
+                    break;
+                };
+                let opening = !std::mem::replace(&mut sub.opened, true);
+                if has_raw {
+                    let value =
+                        frame_value(&frame, &self.client).map_err(|error| MultiWatchError {
+                            key: sub.key.clone(),
+                            error,
+                        })?;
+                    for target in &mut self.targets {
+                        if let MultiTarget::Raw {
+                            key,
+                            path,
+                            value: slot,
+                            opened,
+                        } = target
+                            && *key == sub.key
+                            && *path == sub.path
+                        {
+                            *slot = value.clone();
+                            *opened = true;
+                            raw_updated = true;
+                        }
+                    }
+                }
+                let parsed = crate::envelope(&frame, None).map(crate::parse_node);
+                if parsed.is_err() && opening && !has_raw {
+                    drop_indices.push(sub_idx);
+                    dropped = true;
+                    break;
+                }
+                for (t_idx, target) in self.targets.iter().enumerate() {
+                    if let MultiTarget::Resolved { deps, read, .. } = target
+                        && deps.iter().any(|(k, p)| *k == sub.key && *p == sub.path)
+                    {
+                        let unchanged = matches!(
+                            &parsed,
+                            Ok(node) if already_read(read.get(&(sub.key.clone(), sub.path.clone())), node)
+                        );
+                        if !unchanged {
+                            dirty[t_idx] = true;
+                        }
+                    }
+                }
+            }
+            if !dropped {
+                ended |= sub.stream.is_closed();
+            }
+        }
+        for idx in drop_indices.into_iter().rev() {
+            self.streams.remove(idx);
+        }
+
+        let any_dirty = dirty.iter().any(|&d| d);
+        if any_dirty && !ended {
+            let mut session = match self.session.take() {
+                Some(s) => s,
+                None => self.client.session().map_err(|e| MultiWatchError {
+                    key: self.first_key(),
+                    error: WatchError::Transport(e),
+                })?,
+            };
+            for (t_idx, target) in self.targets.iter_mut().enumerate() {
+                if !dirty[t_idx] {
+                    continue;
+                }
+                if let MultiTarget::Resolved {
+                    key,
+                    value,
+                    deps,
+                    read,
+                } = target
+                {
+                    let again =
+                        resolve_reading(key, &self.inputs.as_reresolve_inputs(), &mut session)
+                            .map_err(|error| MultiWatchError {
+                                key: key.clone(),
+                                error,
+                            })?;
+                    *value = again.value;
+                    *deps = again.deps;
+                    *read = again.read;
+                }
+            }
+            self.session = Some(session);
+            self.follow_all()?;
+        }
+
+        if self.pending_initial {
+            if self.all_raw_opened() {
+                self.pending_initial = false;
+                self.last = self.snapshot();
+                return Ok(Some(MultiWatchOutcome::Values(self.last.clone())));
+            }
+            if ended {
+                return Ok(Some(MultiWatchOutcome::Eof));
+            }
+            return Ok(None);
+        }
+
+        if raw_updated || (any_dirty && !ended) {
+            let snap = self.snapshot();
+            if snap != self.last {
+                self.last = snap.clone();
+                return Ok(Some(MultiWatchOutcome::Values(snap)));
+            }
+        }
+        if ended {
+            return Ok(Some(MultiWatchOutcome::Eof));
+        }
+        Ok(None)
+    }
+}
+
 /// A facet key: a colon in the key's head, the syntax
 /// [`crate::key::parse_facet`] reads. The daemon judges whether it is a
 /// well-formed one.
