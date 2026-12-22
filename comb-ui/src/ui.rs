@@ -372,9 +372,29 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 filter_style,
             ))
         }
+    } else if app.filter_editing {
+        let prefix = " / filter: ";
+        let chars: Vec<char> = app.filter_expr.chars().collect();
+        let cur = app.filter_cursor.min(chars.len());
+        let before: String = chars[..cur].iter().collect();
+        let caret_style = filter_style.add_modifier(Modifier::REVERSED);
+        let mut spans = vec![
+            Span::styled(prefix, filter_style),
+            Span::styled(before, filter_style),
+        ];
+        if cur < chars.len() {
+            let at: String = chars[cur..cur + 1].iter().collect();
+            let after: String = chars[cur + 1..].iter().collect();
+            spans.push(Span::styled(at, caret_style));
+            if !after.is_empty() {
+                spans.push(Span::styled(after, filter_style));
+            }
+        } else {
+            spans.push(Span::styled("_", filter_style));
+        }
+        Line::from(spans)
     } else {
-        let cursor = if app.filter_editing { "_" } else { "" };
-        let text = format!(" / filter: {}{cursor}", app.filter_expr);
+        let text = format!(" / filter: {}", app.filter_expr);
         Line::from(Span::styled(
             sanitize_cell(&text, cols[0].width as usize, app.ascii),
             filter_style,

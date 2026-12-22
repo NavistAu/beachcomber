@@ -122,6 +122,8 @@ pub struct AppState {
     pub layer_stacks: HashMap<RowKey, Vec<LayerRecord>>,
 
     pub filter_expr: String,
+    /// Character index of the caret inside `filter_expr` while `filter_editing` is true.
+    pub filter_cursor: usize,
     pub filter_editing: bool,
     pub include_filters: Vec<String>,
     pub exclude_filters: Vec<String>,
@@ -676,8 +678,96 @@ impl AppState {
     pub fn clear_filter(&mut self) {
         if !self.filter_expr.is_empty() {
             self.filter_expr.clear();
+            self.filter_cursor = 0;
             self.rebuild_view();
         }
+    }
+
+    /// Byte index in `filter_expr` corresponding to char index `self.filter_cursor` (clamped).
+    fn filter_cursor_byte(&self) -> usize {
+        self.filter_expr
+            .char_indices()
+            .nth(self.filter_cursor)
+            .map_or(self.filter_expr.len(), |(idx, _)| idx)
+    }
+
+    pub fn filter_move_left(&mut self) {
+        self.filter_cursor = self.filter_cursor.saturating_sub(1);
+    }
+
+    pub fn filter_move_right(&mut self) {
+        let len = self.filter_expr.chars().count();
+        if self.filter_cursor < len {
+            self.filter_cursor += 1;
+        }
+    }
+
+    pub fn filter_move_home(&mut self) {
+        self.filter_cursor = 0;
+    }
+
+    pub fn filter_move_end(&mut self) {
+        self.filter_cursor = self.filter_expr.chars().count();
+    }
+
+    pub fn filter_insert_char(&mut self, c: char) {
+        let byte_idx = self.filter_cursor_byte();
+        self.filter_expr.insert(byte_idx, c);
+        self.filter_cursor += 1;
+        self.rebuild_view();
+    }
+
+    pub fn filter_backspace(&mut self) {
+        if self.filter_cursor == 0 {
+            return;
+        }
+        let end = self.filter_cursor_byte();
+        self.filter_cursor -= 1;
+        let start = self.filter_cursor_byte();
+        self.filter_expr.drain(start..end);
+        self.rebuild_view();
+    }
+
+    pub fn filter_delete(&mut self) {
+        let len = self.filter_expr.chars().count();
+        if self.filter_cursor >= len {
+            return;
+        }
+        let start = self.filter_cursor_byte();
+        let ch_len = self.filter_expr[start..]
+            .chars()
+            .next()
+            .map_or(0, char::len_utf8);
+        self.filter_expr.drain(start..start + ch_len);
+        self.rebuild_view();
+    }
+
+    pub fn filter_clear_before_cursor(&mut self) {
+        let end = self.filter_cursor_byte();
+        if end > 0 {
+            self.filter_expr.drain(..end);
+            self.filter_cursor = 0;
+            self.rebuild_view();
+        }
+    }
+
+    pub fn filter_delete_word(&mut self) {
+        if self.filter_cursor == 0 {
+            return;
+        }
+        let chars: Vec<char> = self.filter_expr.chars().collect();
+        let mut new_cur = self.filter_cursor.min(chars.len());
+        while new_cur > 0 && chars[new_cur - 1].is_whitespace() {
+            new_cur -= 1;
+        }
+        while new_cur > 0 && !chars[new_cur - 1].is_whitespace() {
+            new_cur -= 1;
+        }
+        let end = self.filter_cursor_byte();
+        self.filter_cursor = new_cur;
+        let start = self.filter_cursor_byte();
+        self.filter_expr.drain(start..end);
+        self.rebuild_view();
     }
 
     /// Toggle `key=val` (include) or `key!=val` (exclude) in `filter_expr`.

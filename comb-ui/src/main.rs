@@ -279,20 +279,42 @@ fn handle_key(
             }
             KeyCode::Esc => {
                 app.filter_expr = saved_filter.clone();
+                app.filter_move_end();
                 app.filter_editing = false;
                 app.rebuild_view();
             }
-            KeyCode::Backspace => {
-                app.filter_expr.pop();
-                app.rebuild_view();
+            KeyCode::Left => {
+                app.filter_move_left();
+            }
+            KeyCode::Right => {
+                app.filter_move_right();
+            }
+            KeyCode::Home => {
+                app.filter_move_home();
+            }
+            KeyCode::End => {
+                app.filter_move_end();
+            }
+            KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.filter_move_home();
+            }
+            KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.filter_move_end();
             }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                app.filter_expr.clear();
-                app.rebuild_view();
+                app.filter_clear_before_cursor();
             }
-            KeyCode::Char(c) => {
-                app.filter_expr.push(c);
-                app.rebuild_view();
+            KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.filter_delete_word();
+            }
+            KeyCode::Backspace => {
+                app.filter_backspace();
+            }
+            KeyCode::Delete => {
+                app.filter_delete();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.filter_insert_char(c);
             }
             _ => {}
         }
@@ -308,6 +330,7 @@ fn handle_key(
         }
         KeyCode::Char('/') => {
             *saved_filter = app.filter_expr.clone();
+            app.filter_move_end();
             app.filter_editing = true;
         }
         KeyCode::Down | KeyCode::Char('j') => {
