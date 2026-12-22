@@ -46,6 +46,12 @@ pub struct DittyManifest {
     pub plugins: Vec<PluginSpec>,
     #[serde(default)]
     pub bins: Vec<BinSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// One `[[plugins]]` entry in `ditty.toml`.
@@ -168,6 +174,12 @@ pub enum ManifestError {
         name: String,
         target: String,
     },
+    #[error(
+        "invalid moved_to target '{0}': expected a safe relative ditty path (1 to 4 slug segments)"
+    )]
+    InvalidMovedTo(String),
+    #[error("invalid deprecated notice '{0}': must be non-empty and contain no control characters")]
+    InvalidDeprecated(String),
     #[error("rejected spoofed official author '{author}' from non-official origin '{origin}'")]
     SpoofedOfficialAuthor { author: String, origin: String },
     #[error(
@@ -214,6 +226,17 @@ pub fn validate_manifest(manifest: &DittyManifest) -> Result<(), ManifestError> 
         return Err(ManifestError::InvalidVersion(manifest.version.clone()));
     }
     validate_ditty_author(&manifest.author)?;
+
+    if let Some(target) = &manifest.moved_to
+        && !beachcomber::ditties::is_valid_rel_path(target)
+    {
+        return Err(ManifestError::InvalidMovedTo(target.clone()));
+    }
+    if let Some(msg) = &manifest.deprecated
+        && (msg.trim().is_empty() || msg.chars().any(char::is_control))
+    {
+        return Err(ManifestError::InvalidDeprecated(msg.clone()));
+    }
 
     let mut seen_configs = BTreeSet::new();
     for cfg in &manifest.configs {
@@ -551,6 +574,9 @@ sha256 = "{VALID_SHA}"
                 configs: vec!["ok.toml".into()],
                 plugins: vec![],
                 bins: vec![],
+                moved_to: None,
+                deprecated: None,
+                archived: false,
             };
             assert!(
                 matches!(validate_manifest(&m), Err(ManifestError::InvalidName(_))),
@@ -580,6 +606,9 @@ sha256 = "{VALID_SHA}"
                 configs: vec![bad.to_string()],
                 plugins: vec![],
                 bins: vec![],
+                moved_to: None,
+                deprecated: None,
+                archived: false,
             };
             assert!(
                 matches!(
@@ -627,6 +656,9 @@ sha256 = "{VALID_SHA}"
                         },
                     )]),
                 }],
+                moved_to: None,
+                deprecated: None,
+                archived: false,
             };
             assert!(
                 matches!(
@@ -658,6 +690,9 @@ sha256 = "{VALID_SHA}"
                 )]),
             }],
             bins: vec![],
+            moved_to: None,
+            deprecated: None,
+            archived: false,
         };
         assert_eq!(
             validate_manifest(&missing_source),
@@ -848,6 +883,63 @@ sha256 = "{VALID_SHA}"
                 branch: None,
             };
             assert_eq!(origin.repo_slug(), expected, "repo={repo}");
+        }
+    }
+
+    #[test]
+    fn lifecycle_metadata_validates_redirect_stubs_and_rejects_bad_fields() {
+        let stub = parse_manifest(
+            r#"
+name = "ui"
+version = "0.15.0"
+description = "Moved to comb/ui"
+author = "NavistAu"
+moved_to = "comb/ui"
+"#,
+        )
+        .unwrap();
+        validate_manifest_for_origin(&stub, &ManifestOrigin::official_cove()).unwrap();
+        assert_eq!(stub.moved_to.as_deref(), Some("comb/ui"));
+
+        let dep_arch = parse_manifest(
+            r#"
+name = "old"
+version = "0.1.0"
+author = "alice"
+deprecated = "Use comb/new instead"
+archived = true
+"#,
+        )
+        .unwrap();
+        validate_manifest(&dep_arch).unwrap();
+        assert!(dep_arch.archived);
+        assert_eq!(dep_arch.deprecated.as_deref(), Some("Use comb/new instead"));
+
+        for bad in [
+            "../escape",
+            ".hidden/ui",
+            "/comb/ui",
+            "comb//ui",
+            "comb/ui/",
+            "a/b/c/d/e",
+        ] {
+            let mut m = stub.clone();
+            m.moved_to = Some(bad.into());
+            assert!(
+                matches!(validate_manifest(&m), Err(ManifestError::InvalidMovedTo(_))),
+                "expected InvalidMovedTo for {bad:?}"
+            );
+        }
+        for bad_dep in ["", "   ", "bad\x1b[31m"] {
+            let mut m = dep_arch.clone();
+            m.deprecated = Some(bad_dep.into());
+            assert!(
+                matches!(
+                    validate_manifest(&m),
+                    Err(ManifestError::InvalidDeprecated(_))
+                ),
+                "expected InvalidDeprecated for {bad_dep:?}"
+            );
         }
     }
 }

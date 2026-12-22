@@ -48,8 +48,11 @@ sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 `comb-ditty` validates every manifest before staging or installing:
 
-- **`name`:** lowercase ASCII alphanumeric with `-` or `_`, starting with a letter or digit. Flat name in the community repo.
+- **`name`:** lowercase ASCII alphanumeric with `-` or `_`, starting with a letter or digit. The directory path inside a multi-ditty repository may use 1–4 safe slug segments (for example `comb/ui` or `contrib/comb`; max 5 segments total in `<repo-slug>/<path...>`).
 - **`version` and `author`:** non-empty, no control characters (`version` cannot contain whitespace; `author` cannot contain `/` or `\`).
+- **`moved_to` (optional):** safe relative ditty path (1–4 slug segments) marking this manifest as a redirect stub. Redirect stubs may omit `configs`, `plugins`, and `bins`, are refused by `comb ditty add`, trigger a migration notice on `comb ditty update`, and are recorded in `[renames]`.
+- **`deprecated` (optional):** non-empty deprecation notice (no control characters). Prints warnings on `add`/`update` and shows `[deprecated]` in `search`/`list`.
+- **`archived` (optional boolean):** marks a ditty as unmaintained. Hidden from `comb ditty search` and the [Cove Explorer](/cove) unless `--all` / "Show archived" is enabled.
 - **`configs`:** relative `.toml` file paths inside the ditty directory. Absolute paths, `.` / `..` traversal, backslashes, and duplicates are rejected.
 - **`source`:** must be a valid `https://` URL when present, and is **required** whenever `[[plugins]]` or `[[bins]]` is non-empty.
 - **`[[plugins]]`:** lowercase identifier `name`; at least one target entry with a valid target triple, `https://` URL, and 64-character hex `sha256`.
@@ -70,14 +73,14 @@ Run `comb ditty check` to validate a single ditty directory or an entire multi-d
 # Validate a single ditty directory (defaults to '.')
 $ comb ditty check ./my-ditty
 
-# Validate all ditties in a cove repository (supports <name>/ and <topic>/<name>/)
+# Validate all ditties in a cove repository (walks safe nested subpaths up to 4 segments deep)
 $ comb ditty check
 
 # Validate official NavistAu ditties (checks NavistAu release URL prefix)
 $ comb ditty check --official
 ```
 
-`comb ditty check` verifies `ditty.toml` schema rules, config file existence, traversal/basename-collision safety, TOML syntax, top-level config tables (`daemon`/`client` only), HTTPS URLs, and 64-character hex SHA-256 digests. In repository mode it also rejects duplicate ditty names across subdirectories.
+`comb ditty check` verifies `ditty.toml` schema rules (including `moved_to`, `deprecated`, and `archived`), config file existence, traversal/basename-collision safety, TOML syntax, top-level config tables (`daemon`/`client` only), HTTPS URLs, and 64-character hex SHA-256 digests. In repository mode it also rejects duplicate `name` values across non-stub ditties while allowing a `moved_to` redirect stub to coexist with its target.
 
 ## Testing locally
 
@@ -102,17 +105,19 @@ $ comb get myprovider:ditty:local/my-ditty
 $ comb check config --origins
 ```
 
-## Generating and verifying `index.toml` (`comb ditty index`)
+## Generating and verifying `index.toml` and `index.json` (`comb ditty index`)
 
-Multi-ditty repositories (including `NavistAu/beachcomber-cove`) expose a root `index.toml` consumed by `comb ditty search`:
+Multi-ditty repositories (including `NavistAu/beachcomber-cove`) expose both a root `index.toml` (consumed by `comb ditty search` and rename lookups in `comb ditty update`) and a mirrored pretty-printed `index.json` (consumed by the [Cove Explorer](/cove)):
 
 ```shell-session
-# Generate (or regenerate) index.toml in the current repository
+# Generate (or regenerate) index.toml and index.json in the current repository
 $ comb ditty index
 
-# CI drift check: exits non-zero with a diff if index.toml is missing or out of date
+# CI drift check: exits non-zero with a diff if either file is missing or out of date
 $ comb ditty index --check
 ```
+
+Both index files record `path`, `name`, `version`, `description`, `author`, `source`, `assets`, `deprecated`, `archived`, `moved_to`, and an optional `[renames]` table mapping old paths to their `moved_to` targets.
 
 ## Contributing to `NavistAu/beachcomber-cove`
 

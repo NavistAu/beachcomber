@@ -637,8 +637,8 @@ pub fn split_cache_layer(head: &str) -> Option<(&str, Option<Facet>)> {
     Some((base, Some(layer)))
 }
 
-/// Whether `target` is a valid ditty selector (`<name>` or `<repo>/<name>`):
-/// one or two non-empty segments, each starting with an ASCII alphanumeric and
+/// Whether `target` is a valid ditty selector (`<name>` or `<repo>/<path...>`):
+/// 1 to 5 non-empty segments, each starting with an ASCII alphanumeric and
 /// holding only ASCII alphanumerics, `-`, or `_`.
 pub fn is_ditty_target(target: &str) -> bool {
     let segment_ok = |s: &str| {
@@ -646,15 +646,19 @@ pub fn is_ditty_target(target: &str) -> bool {
         chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     };
-    match target.split_once('/') {
-        None => segment_ok(target),
-        Some((repo, name)) => !name.contains('/') && segment_ok(repo) && segment_ok(name),
+    let mut count = 0usize;
+    for seg in target.split('/') {
+        count += 1;
+        if count > 5 || !segment_ok(seg) {
+            return false;
+        }
     }
+    count >= 1
 }
 
 /// If `head` addresses `:ditty` / `:config:ditty` (optionally with `:<name>`
-/// or `:<repo>/<name>`), return `(base, target)` where `target` is `None` for
-/// the composite `:ditty` tier and `Some(target)` for a specific ditty.
+/// or `:<repo>/<path...>`), return `(base, target)` where `target` is `None`
+/// for the composite `:ditty` tier and `Some(target)` for a specific ditty.
 pub fn split_ditty_facet(head: &str) -> Option<(&str, Option<&str>)> {
     let (base, rest) = head.split_once(':')?;
     if base.is_empty() {
@@ -1239,6 +1243,18 @@ mod tests {
                 Some("other/beta"),
                 "prs",
             ),
+            (
+                "ui:ditty:cove/comb/ui.status",
+                "ui",
+                Some("cove/comb/ui"),
+                "status",
+            ),
+            (
+                "tool:config:ditty:owner-tool/contrib/comb.val",
+                "tool",
+                Some("owner-tool/contrib/comb"),
+                "val",
+            ),
         ] {
             let (head, got_addr) = split_key(key).unwrap_or_else(|e| panic!("{key}: {e}"));
             assert_eq!(got_addr, addr, "{key}");
@@ -1254,7 +1270,9 @@ mod tests {
             "github:ditty:",
             "github:ditty:a:b",
             "github:ditty:../escape",
-            "github:ditty:a/b/c",
+            "github:ditty:.hidden/a",
+            "github:ditty:a//b",
+            "github:ditty:a/b/c/d/e/f",
             "github:ditty:/abs",
             "github:ditty:trailing/",
             "github:config:bogus",

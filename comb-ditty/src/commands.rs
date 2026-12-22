@@ -3,7 +3,8 @@
 use crate::fetch::{
     FetchError, SourceBase, StagedDitty, Transport, config_basename, fetch_config_digests,
     fetch_manifest, fetch_manifest_for_update, join_safe_relative, parse_spec, plugin_file_name,
-    resolve_index_url, resolve_origin, resolve_subpath, stage_from_manifest,
+    resolve_index_url, resolve_index_url_for_origin, resolve_origin, resolve_subpath,
+    stage_from_manifest,
 };
 use crate::manifest::{
     DittyManifest, ManifestOrigin, is_official_auto_trusted, parse_manifest, validate_ditty_author,
@@ -71,18 +72,30 @@ pub enum CommandError {
 pub struct IndexFile {
     #[serde(default, rename = "ditty")]
     pub ditties: Vec<IndexEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub renames: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexEntry {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
     pub name: String,
     pub version: String,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
     pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(default)]
     pub assets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
 }
 
 /// Backup of a single destination file or symlink used to roll back partial installs.
@@ -102,6 +115,7 @@ enum Backup {
 /// Install plan computed before touching the filesystem or prompting.
 struct InstallPlan {
     repo_slug: String,
+    rel_path: String,
     id: String,
     official: bool,
     manifest_dest: PathBuf,
@@ -128,7 +142,18 @@ pub fn cmd_add(
     let (manifest, manifest_bytes) = fetch_manifest(&base, &origin, env.transport)?;
 
     let repo_slug = origin.repo_slug();
-    let id = format!("{repo_slug}/{}", manifest.name);
+    let rel_path = subpath.as_deref().unwrap_or(&manifest.name).to_string();
+    let id = format!("{repo_slug}/{rel_path}");
+
+    if let Some(target) = &manifest.moved_to {
+        return Err(CommandError::Refused(format!(
+            "ditty '{id}' has moved to '{}' — run: comb ditty add {}",
+            sanitize_terminal_text(target),
+            sanitize_terminal_text(target)
+        )));
+    }
+    warn_lifecycle(&id, &manifest, err);
+
     let official = is_official_auto_trusted(&manifest, &origin);
 
     // Refuse non-official bins before downloading any binary assets.
@@ -138,7 +163,7 @@ pub fn cmd_add(
         )));
     }
 
-    let existing = env.store.load_record(&repo_slug, &manifest.name)?;
+    let existing = env.store.load_record(&repo_slug, &rel_path)?;
     if existing.is_some() && !force {
         return Err(CommandError::Refused(format!(
             "ditty '{id}' is already installed (use --force to reinstall or 'comb ditty update {id}')"
@@ -169,7 +194,7 @@ pub fn cmd_add(
     Ok(())
 }
 
-/// Remove an installed ditty by `<name>` or `<repo>/<name>`.
+/// Remove an installed ditty by `<name>`, `<subpath>`, or `<repo>/<subpath>`.
 pub fn cmd_rm(
     env: &Env<'_>,
     name: &str,
@@ -228,28 +253,25 @@ pub fn cmd_rm(
         }
     }
 
+    let rel_path = record.rel_path();
     remove_if_exists(
         &env.store
-            .ditty_manifest_path(&record.repo_slug, &record.name),
+            .ditty_manifest_path(&record.repo_slug, rel_path),
     )?;
-    env.store.remove_record(&record.repo_slug, &record.name)?;
+    env.store.remove_record(&record.repo_slug, rel_path)?;
     env.store.unregister_ditty(&record.id)?;
 
     // Remove directories only when empty so unmanaged user files are never deleted.
-    prune_empty_dir(&env.store.ditty_config_dir(&record.repo_slug, &record.name));
-    prune_empty_dir(
-        &env.store
-            .config_dir()
-            .join(beachcomber::ditties::DIR_NAME)
-            .join(&record.repo_slug),
+    let cfg_root = env.store.config_dir().join(beachcomber::ditties::DIR_NAME);
+    prune_empty_ancestors(
+        &env.store.ditty_config_dir(&record.repo_slug, rel_path),
+        &cfg_root,
     );
-    prune_empty_dir(&env.store.ditty_bin_dir(&record.repo_slug, &record.name));
-    prune_empty_dir(&env.store.ditty_data_dir(&record.repo_slug, &record.name));
-    prune_empty_dir(
-        &env.store
-            .data_dir()
-            .join(beachcomber::ditties::DIR_NAME)
-            .join(&record.repo_slug),
+    let data_root = env.store.data_dir().join(beachcomber::ditties::DIR_NAME);
+    prune_empty_dir(&env.store.ditty_bin_dir(&record.repo_slug, rel_path));
+    prune_empty_ancestors(
+        &env.store.ditty_data_dir(&record.repo_slug, rel_path),
+        &data_root,
     );
 
     if !trust_errors.is_empty() {
@@ -296,17 +318,23 @@ pub fn cmd_list(env: &Env<'_>, out: &mut dyn Write) -> Result<(), CommandError> 
         } else {
             kinds.join(",")
         };
-        let standing = if !enabled {
-            "disabled"
+        let mut standing = if !enabled {
+            "disabled".to_string()
         } else {
-            record_trust_label(&reg, rec)
+            record_trust_label(&reg, rec).to_string()
         };
+        if rec.deprecated.is_some() {
+            standing.push_str(" [deprecated]");
+        }
+        if rec.archived {
+            standing.push_str(" [archived]");
+        }
         rows.push([
             sanitize_terminal_text(&rec.id),
             sanitize_terminal_text(&rec.version),
             sanitize_terminal_text(&rec.author),
             assets,
-            standing.to_string(),
+            standing,
             sanitize_terminal_text(&rec.origin.repo_key()),
         ]);
     }
@@ -375,13 +403,47 @@ pub fn cmd_update(
     };
 
     let staging_parent = env.store.data_dir().join("staging");
+    let mut index_cache: BTreeMap<String, Option<IndexFile>> = BTreeMap::new();
     for existing in &targets {
-        let (base, manifest, manifest_bytes) = fetch_manifest_for_update(
+        let (base, manifest, manifest_bytes) = match fetch_manifest_for_update(
             &existing.origin,
             existing.subpath.as_deref(),
             &existing.name,
             env.transport,
-        )?;
+        ) {
+            Ok(fetched) => fetched,
+            Err(orig @ FetchError::HttpStatus { status: 404, .. }) => {
+                if let Some(target) =
+                    lookup_rename_for_record(&mut index_cache, existing, env.transport)
+                {
+                    let _ = writeln!(
+                        err,
+                        "notice: ditty '{}' has moved to '{}' — run: comb ditty add {} && comb ditty rm {}",
+                        existing.id,
+                        sanitize_terminal_text(&target),
+                        sanitize_terminal_text(&target),
+                        existing.id
+                    );
+                    continue;
+                }
+                return Err(orig.into());
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        if let Some(target) = &manifest.moved_to {
+            let _ = writeln!(
+                err,
+                "notice: ditty '{}' has moved to '{}' — run: comb ditty add {} && comb ditty rm {}",
+                existing.id,
+                sanitize_terminal_text(target),
+                sanitize_terminal_text(target),
+                existing.id
+            );
+            continue;
+        }
+        warn_lifecycle(&existing.id, &manifest, err);
+
         if manifest.name != existing.name {
             return Err(CommandError::Refused(format!(
                 "refusing update for '{}': remote manifest name changed to '{}'",
@@ -422,6 +484,14 @@ pub fn cmd_update(
         )?;
 
         if is_unchanged(existing, &staged) {
+            if existing.deprecated != staged.manifest.deprecated
+                || existing.archived != staged.manifest.archived
+            {
+                let mut refreshed = existing.clone();
+                refreshed.deprecated = staged.manifest.deprecated.clone();
+                refreshed.archived = staged.manifest.archived;
+                env.store.save_record(&refreshed)?;
+            }
             let _ = writeln!(
                 out,
                 "{} is already up to date ({}).",
@@ -449,9 +519,12 @@ pub fn cmd_update(
 }
 
 /// Fetch `index.toml` from the community repository and filter by `query`.
+///
+/// Archived and `moved_to` entries are hidden by default unless `all` is `true`.
 pub fn cmd_search(
     env: &Env<'_>,
     query: Option<&str>,
+    all: bool,
     out: &mut dyn Write,
 ) -> Result<(), CommandError> {
     let url = resolve_index_url(env.repo_override.as_deref())?;
@@ -465,10 +538,12 @@ pub fn cmd_search(
     let matches: Vec<&IndexEntry> = index
         .ditties
         .iter()
+        .filter(|entry| all || (!entry.archived && entry.moved_to.is_none()))
         .filter(|entry| match &needle {
             None => true,
             Some(q) => {
-                entry.name.to_ascii_lowercase().contains(q)
+                entry.path.to_ascii_lowercase().contains(q)
+                    || entry.name.to_ascii_lowercase().contains(q)
                     || entry.description.to_ascii_lowercase().contains(q)
                     || entry.author.to_ascii_lowercase().contains(q)
             }
@@ -492,17 +567,40 @@ pub fn cmd_search(
                     .collect::<Vec<_>>()
                     .join(",")
             };
+            let display_path = if e.path.is_empty() {
+                &e.name
+            } else {
+                &e.path
+            };
+            let mut desc_tags = Vec::new();
+            if let Some(target) = &e.moved_to {
+                desc_tags.push(format!("[moved -> {}]", sanitize_terminal_text(target)));
+            }
+            if e.deprecated.is_some() {
+                desc_tags.push("[deprecated]".to_string());
+            }
+            if e.archived {
+                desc_tags.push("[archived]".to_string());
+            }
+            let raw_desc = sanitize_terminal_text(&e.description);
+            let description = if desc_tags.is_empty() {
+                raw_desc
+            } else if raw_desc.is_empty() {
+                desc_tags.join(" ")
+            } else {
+                format!("{} {raw_desc}", desc_tags.join(" "))
+            };
             [
-                sanitize_terminal_text(&e.name),
+                sanitize_terminal_text(display_path),
                 sanitize_terminal_text(&e.version),
                 sanitize_terminal_text(&e.author),
                 assets,
-                sanitize_terminal_text(&e.description),
+                description,
             ]
         })
         .collect();
 
-    let headers = ["NAME", "VERSION", "AUTHOR", "ASSETS", "DESCRIPTION"];
+    let headers = ["PATH", "VERSION", "AUTHOR", "ASSETS", "DESCRIPTION"];
     let mut widths: [usize; 5] = headers.map(str::len);
     for row in &rows {
         for (i, cell) in row.iter().enumerate() {
@@ -541,24 +639,35 @@ pub fn cmd_search(
     Ok(())
 }
 
-/// Verify and execute a specific ditty's managed binary (`<repo>/<ditty>/<cmd>` or `<ditty>/<cmd>`).
+/// Verify and execute a specific ditty's managed binary
+/// (`<repo>/<subpath...>/<cmd>` or `<subpath...>/<cmd>` or `<name>/<cmd>`).
 ///
 /// On Unix this replaces the current process on success and only returns on error.
 pub fn cmd_run(env: &Env<'_>, target: &str, args: &[OsString]) -> Result<(), CommandError> {
-    let parts: Vec<&str> = target.split('/').collect();
-    let (ditty_target, cmd_name) = match parts.as_slice() {
-        [repo, ditty, cmd] if !repo.is_empty() && !ditty.is_empty() && !cmd.is_empty() => {
-            (format!("{repo}/{ditty}"), *cmd)
-        }
-        [ditty, cmd] if !ditty.is_empty() && !cmd.is_empty() => ((*ditty).to_string(), *cmd),
-        _ => {
-            return Err(CommandError::InvalidInput(format!(
-                "invalid run target '{target}': expected '<repo>/<ditty>/<cmd>' or '<ditty>/<cmd>'"
-            )));
-        }
+    let invalid = || {
+        CommandError::InvalidInput(format!(
+            "invalid run target '{target}': expected '<repo>/<subpath...>/<cmd>' or '<name>/<cmd>'"
+        ))
     };
+    let (ditty_target, cmd_name) = target.rsplit_once('/').ok_or_else(invalid)?;
+    if cmd_name.is_empty()
+        || cmd_name == "."
+        || cmd_name == ".."
+        || cmd_name.contains(['\\', '\0'])
+        || cmd_name.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(invalid());
+    }
+    let seg_count = ditty_target.split('/').count();
+    if seg_count == 0
+        || seg_count > beachcomber::ditties::MAX_ID_SEGMENTS
+        || (seg_count == 1 && !beachcomber::ditties::is_valid_rel_path(ditty_target))
+        || (seg_count > 1 && beachcomber::ditties::parse_id(ditty_target).is_err())
+    {
+        return Err(invalid());
+    }
 
-    let record = resolve_single_record(&env.store, &ditty_target)?;
+    let record = resolve_single_record(&env.store, ditty_target)?;
     let normalized = if cmd_name.starts_with("comb-") {
         cmd_name.to_string()
     } else {
@@ -764,7 +873,9 @@ pub fn cmd_check(
     for (rel_id, ditty_dir) in &discovered {
         match validate_single_ditty_dir(ditty_dir, official) {
             Ok(manifest) => {
-                if let Some(first) = seen_names.insert(manifest.name.clone(), rel_id.clone()) {
+                if manifest.moved_to.is_none()
+                    && let Some(first) = seen_names.insert(manifest.name.clone(), rel_id.clone())
+                {
                     failures += 1;
                     let _ = writeln!(
                         err,
@@ -798,7 +909,7 @@ pub fn cmd_check(
     Ok(())
 }
 
-/// Generate or verify `index.toml` for a multi-ditty repository directory.
+/// Generate or verify `index.toml` and `index.json` for a multi-ditty repository directory.
 pub fn cmd_index(
     dir: Option<&Path>,
     check: bool,
@@ -816,6 +927,7 @@ pub fn cmd_index(
     let discovered = discover_ditty_dirs(root)?;
     let mut seen_names: BTreeMap<String, String> = BTreeMap::new();
     let mut entries: Vec<IndexEntry> = Vec::with_capacity(discovered.len());
+    let mut renames: BTreeMap<String, String> = BTreeMap::new();
 
     for (rel_id, ditty_dir) in &discovered {
         let manifest_path = ditty_dir.join("ditty.toml");
@@ -827,61 +939,90 @@ pub fn cmd_index(
             .map_err(|e| CommandError::InvalidInput(format!("{rel_id}: {e}")))?;
         validate_manifest(&manifest)
             .map_err(|e| CommandError::InvalidInput(format!("{rel_id}: {e}")))?;
-        if let Some(first) = seen_names.insert(manifest.name.clone(), rel_id.clone()) {
+        if manifest.moved_to.is_none()
+            && let Some(first) = seen_names.insert(manifest.name.clone(), rel_id.clone())
+        {
             return Err(CommandError::InvalidInput(format!(
                 "{rel_id}: duplicate ditty name '{}' (already defined in {first})",
                 manifest.name
             )));
         }
+        if let Some(target) = &manifest.moved_to {
+            renames.insert(rel_id.clone(), target.clone());
+        }
         entries.push(IndexEntry {
+            path: rel_id.clone(),
             name: manifest.name.clone(),
             version: manifest.version.clone(),
             description: manifest.description.clone(),
             author: manifest.author.clone(),
+            source: manifest.source.clone(),
             assets: manifest_asset_kinds(&manifest),
+            deprecated: manifest.deprecated.clone(),
+            archived: manifest.archived,
+            moved_to: manifest.moved_to.clone(),
         });
     }
 
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
     let count = entries.len();
-    let rendered = render_index_toml(&IndexFile { ditties: entries })?;
-    let index_path = root.join("index.toml");
+    let index = IndexFile {
+        ditties: entries,
+        renames,
+    };
+    let rendered_toml = render_index_toml(&index)?;
+    let rendered_json = render_index_json(&index)?;
+    let toml_path = root.join("index.toml");
+    let json_path = root.join("index.json");
 
     if check {
-        let existing = match fs::read_to_string(&index_path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(CommandError::InvalidInput(format!(
-                    "{} is missing; run 'comb ditty index' to generate it",
-                    index_path.display()
-                )));
+        let mut stale = Vec::new();
+        for (label, path, expected) in [
+            ("index.toml", &toml_path, &rendered_toml),
+            ("index.json", &json_path, &rendered_json),
+        ] {
+            match fs::read_to_string(path) {
+                Ok(existing) if existing == *expected => {}
+                Ok(existing) => {
+                    write_line_diff(err, label, &existing, expected);
+                    stale.push(format!("{} is out of date", path.display()));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    stale.push(format!("{} is missing", path.display()));
+                }
+                Err(source) => {
+                    return Err(CommandError::Io {
+                        path: path.clone(),
+                        source,
+                    });
+                }
             }
-            Err(source) => {
-                return Err(CommandError::Io {
-                    path: index_path,
-                    source,
-                });
-            }
-        };
-        if existing == rendered {
-            let noun = if count == 1 { "ditty" } else { "ditties" };
-            let _ = writeln!(
-                out,
-                "{} is up to date ({count} {noun}).",
-                index_path.display()
-            );
-            return Ok(());
         }
-        write_line_diff(err, &existing, &rendered);
-        return Err(CommandError::InvalidInput(format!(
-            "{} is out of date; run 'comb ditty index' to regenerate it",
-            index_path.display()
-        )));
+        if !stale.is_empty() {
+            return Err(CommandError::InvalidInput(format!(
+                "{}; run 'comb ditty index' to regenerate",
+                stale.join("; ")
+            )));
+        }
+        let noun = if count == 1 { "ditty" } else { "ditties" };
+        let _ = writeln!(
+            out,
+            "{} and {} are up to date ({count} {noun}).",
+            toml_path.display(),
+            json_path.display()
+        );
+        return Ok(());
     }
 
-    atomic_write_file(&index_path, rendered.as_bytes(), false)?;
+    atomic_write_file(&toml_path, rendered_toml.as_bytes(), false)?;
+    atomic_write_file(&json_path, rendered_json.as_bytes(), false)?;
     let noun = if count == 1 { "ditty" } else { "ditties" };
-    let _ = writeln!(out, "Wrote {} ({count} {noun}).", index_path.display());
+    let _ = writeln!(
+        out,
+        "Wrote {} and {} ({count} {noun}).",
+        toml_path.display(),
+        json_path.display()
+    );
     Ok(())
 }
 
@@ -957,22 +1098,37 @@ fn validate_single_ditty_dir(dir: &Path, official: bool) -> Result<DittyManifest
     Ok(manifest)
 }
 
-/// Discover ditty directories under `root`, supporting both 1-level `<name>/ditty.toml`
-/// and 2-level `<topic>/<name>/ditty.toml`, skipping hidden directories.
+/// Discover ditty directories under `root`, walking arbitrary safe relative
+/// subdirectories up to [`beachcomber::ditties::MAX_REL_PATH_SEGMENTS`] deep,
+/// skipping hidden directories and stopping inside any directory that contains `ditty.toml`.
 fn discover_ditty_dirs(root: &Path) -> Result<Vec<(String, PathBuf)>, CommandError> {
     let mut found = Vec::new();
-    for (name, path) in sorted_visible_subdirs(root)? {
-        if path.join("ditty.toml").is_file() {
-            found.push((name, path));
+    discover_ditty_dirs_rec(root, Vec::new(), &mut found)?;
+    Ok(found)
+}
+
+fn discover_ditty_dirs_rec(
+    dir: &Path,
+    segs: Vec<String>,
+    found: &mut Vec<(String, PathBuf)>,
+) -> Result<(), CommandError> {
+    if segs.len() >= beachcomber::ditties::MAX_REL_PATH_SEGMENTS {
+        return Ok(());
+    }
+    for (name, path) in sorted_visible_subdirs(dir)? {
+        let mut next = segs.clone();
+        next.push(name);
+        let rel_id = next.join("/");
+        if !beachcomber::ditties::is_valid_rel_path(&rel_id) {
             continue;
         }
-        for (sub_name, sub_path) in sorted_visible_subdirs(&path)? {
-            if sub_path.join("ditty.toml").is_file() {
-                found.push((format!("{name}/{sub_name}"), sub_path));
-            }
+        if path.join("ditty.toml").is_file() {
+            found.push((rel_id, path));
+        } else {
+            discover_ditty_dirs_rec(&path, next, found)?;
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 fn sorted_visible_subdirs(dir: &Path) -> Result<Vec<(String, PathBuf)>, CommandError> {
@@ -1027,12 +1183,19 @@ fn render_index_toml(index: &IndexFile) -> Result<String, CommandError> {
     ))
 }
 
-fn write_line_diff(err: &mut dyn Write, existing: &str, expected: &str) {
+fn render_index_json(index: &IndexFile) -> Result<String, CommandError> {
+    let mut body = serde_json::to_string_pretty(index)
+        .map_err(|e| CommandError::InvalidInput(format!("failed to serialize index.json: {e}")))?;
+    body.push('\n');
+    Ok(body)
+}
+
+fn write_line_diff(err: &mut dyn Write, label: &str, existing: &str, expected: &str) {
     let old_lines: Vec<&str> = existing.lines().collect();
     let new_lines: Vec<&str> = expected.lines().collect();
     let max_len = old_lines.len().max(new_lines.len());
-    let _ = writeln!(err, "--- index.toml (existing)");
-    let _ = writeln!(err, "+++ index.toml (expected)");
+    let _ = writeln!(err, "--- {label} (existing)");
+    let _ = writeln!(err, "+++ {label} (expected)");
     for i in 0..max_len {
         let old = old_lines.get(i).copied();
         let new = new_lines.get(i).copied();
@@ -1047,6 +1210,43 @@ fn write_line_diff(err: &mut dyn Write, existing: &str, expected: &str) {
     }
 }
 
+fn warn_lifecycle(id: &str, manifest: &DittyManifest, err: &mut dyn Write) {
+    if let Some(msg) = &manifest.deprecated {
+        let _ = writeln!(
+            err,
+            "warning: ditty '{id}' is deprecated: {}",
+            sanitize_terminal_text(msg)
+        );
+    }
+    if manifest.archived {
+        let _ = writeln!(
+            err,
+            "warning: ditty '{id}' is archived and no longer maintained"
+        );
+    }
+}
+
+fn lookup_rename_for_record(
+    cache: &mut BTreeMap<String, Option<IndexFile>>,
+    record: &InstalledRecord,
+    transport: &dyn Transport,
+) -> Option<String> {
+    let key = record.origin.repo_key();
+    let index_opt = cache.entry(key).or_insert_with(|| {
+        let url = resolve_index_url_for_origin(&record.origin).ok()??;
+        let bytes = transport.get_bytes(&url).ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        toml::from_str::<IndexFile>(text).ok()
+    });
+    let index = index_opt.as_ref()?;
+    if let Some(sub) = record.subpath.as_deref()
+        && let Some(target) = index.renames.get(sub)
+    {
+        return Some(target.clone());
+    }
+    index.renames.get(record.rel_path()).cloned()
+}
+
 fn install_staged(
     env: &Env<'_>,
     staged: &StagedDitty,
@@ -1057,7 +1257,15 @@ fn install_staged(
     err: &mut dyn Write,
 ) -> Result<(), CommandError> {
     let all_records = env.store.list_records()?;
-    let plan = build_install_plan(&env.store, staged, existing, &all_records, official)?;
+    let rel_path = subpath.unwrap_or(&staged.manifest.name);
+    let plan = build_install_plan(
+        &env.store,
+        staged,
+        rel_path,
+        existing,
+        &all_records,
+        official,
+    )?;
 
     let mut reg = load_trust(&env.trust_path)?;
     let authors = AuthorTrustStore::load(env.store.author_trust_path())?;
@@ -1140,9 +1348,7 @@ fn install_staged(
             });
         }
     };
-    let old_record_path = env
-        .store
-        .ditty_record_path(&plan.repo_slug, &staged.manifest.name);
+    let old_record_path = env.store.ditty_record_path(&plan.repo_slug, &plan.rel_path);
 
     let install_res = (|| -> Result<(), CommandError> {
         let mut all_new_paths: BTreeSet<PathBuf> = BTreeSet::new();
@@ -1205,6 +1411,8 @@ fn install_staged(
             source: staged.manifest.source.clone(),
             origin: staged.origin.clone(),
             subpath: subpath.map(str::to_string),
+            deprecated: staged.manifest.deprecated.clone(),
+            archived: staged.manifest.archived,
             installed_at: unix_now(),
             configs: plan
                 .configs
@@ -1356,13 +1564,13 @@ fn install_staged(
 fn build_install_plan(
     store: &DittyStore,
     staged: &StagedDitty,
+    rel_path: &str,
     existing: Option<&InstalledRecord>,
     all_records: &[InstalledRecord],
     official: bool,
 ) -> Result<InstallPlan, CommandError> {
     let repo_slug = staged.origin.repo_slug();
-    let name = &staged.manifest.name;
-    let id = format!("{repo_slug}/{name}");
+    let id = format!("{repo_slug}/{rel_path}");
 
     let own_configs: BTreeSet<&Path> = existing
         .into_iter()
@@ -1391,8 +1599,8 @@ fn build_install_plan(
 
     let mut warnings = Vec::new();
 
-    // Config destinations (flat basenames inside ditties/<repo>/<name>/).
-    let cfg_dir = store.ditty_config_dir(&repo_slug, name);
+    // Config destinations (flat basenames inside ditties/<repo>/<rel_path>/).
+    let cfg_dir = store.ditty_config_dir(&repo_slug, rel_path);
     let mut configs = Vec::with_capacity(staged.configs.len());
     for (idx, cfg) in staged.configs.iter().enumerate() {
         let dest = cfg_dir.join(&cfg.file_name);
@@ -1428,7 +1636,7 @@ fn build_install_plan(
     }
 
     // Bin destinations and top-level symlink ownership rules.
-    let bin_dir = store.ditty_bin_dir(&repo_slug, name);
+    let bin_dir = store.ditty_bin_dir(&repo_slug, rel_path);
     let managed_bin_dir = store.managed_bin_dir();
     let mut bins = Vec::with_capacity(staged.bins.len());
     let mut symlinks = Vec::new();
@@ -1501,9 +1709,10 @@ fn build_install_plan(
 
     Ok(InstallPlan {
         repo_slug,
+        rel_path: rel_path.to_string(),
         id,
         official,
-        manifest_dest: store.ditty_manifest_path(&staged.origin.repo_slug(), name),
+        manifest_dest: store.ditty_manifest_path(&staged.origin.repo_slug(), rel_path),
         configs,
         plugins,
         bins,
@@ -2109,6 +2318,19 @@ fn remove_if_exists(path: &Path) -> Result<(), CommandError> {
 
 fn prune_empty_dir(path: &Path) {
     let _ = fs::remove_dir(path);
+}
+
+fn prune_empty_ancestors(start: &Path, stop_before: &Path) {
+    let mut cur = start;
+    while cur != stop_before && cur.starts_with(stop_before) {
+        if fs::remove_dir(cur).is_err() {
+            break;
+        }
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent;
+    }
 }
 
 /// Strip ANSI escape sequences and C0/C1 control characters from untrusted

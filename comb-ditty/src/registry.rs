@@ -62,9 +62,13 @@ pub struct InstalledRecord {
     pub source: Option<String>,
     pub origin: ManifestOrigin,
     /// Relative ditty subdirectory inside `origin` when installed from a
-    /// multi-ditty repo (`owner/repo:name`) or bare-name repo lookup.
+    /// multi-ditty repo (`owner/repo:sub/path`) or cove lookup (`comb/ui`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subpath: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     pub installed_at: u64,
     #[serde(default)]
     pub configs: Vec<InstalledFile>,
@@ -72,6 +76,16 @@ pub struct InstalledRecord {
     pub plugins: Vec<InstalledFile>,
     #[serde(default)]
     pub bins: Vec<InstalledFile>,
+}
+
+impl InstalledRecord {
+    /// Relative ditty path under `ditties/<repo_slug>/` (e.g. `"comb/ui"`, `"spotify"`).
+    pub fn rel_path(&self) -> &str {
+        self.id
+            .split_once('/')
+            .map(|(_, rel)| rel)
+            .unwrap_or(&self.name)
+    }
 }
 
 /// Errors from registry and author-trust store operations.
@@ -205,34 +219,39 @@ impl DittyStore {
         self.config_dir.join(beachcomber::ditties::FILE_NAME)
     }
 
-    pub fn ditty_config_dir(&self, repo_slug: &str, name: &str) -> PathBuf {
-        self.config_dir
-            .join(beachcomber::ditties::DIR_NAME)
-            .join(repo_slug)
-            .join(name)
+    pub fn ditty_config_dir(&self, repo_slug: &str, rel_path: &str) -> PathBuf {
+        join_rel_path(
+            self.config_dir
+                .join(beachcomber::ditties::DIR_NAME)
+                .join(repo_slug),
+            rel_path,
+        )
     }
 
     pub fn plugins_dir(&self) -> PathBuf {
         self.config_dir.join("plugins")
     }
 
-    pub fn ditty_data_dir(&self, repo_slug: &str, name: &str) -> PathBuf {
-        self.data_dir
-            .join(beachcomber::ditties::DIR_NAME)
-            .join(repo_slug)
-            .join(name)
+    pub fn ditty_data_dir(&self, repo_slug: &str, rel_path: &str) -> PathBuf {
+        join_rel_path(
+            self.data_dir
+                .join(beachcomber::ditties::DIR_NAME)
+                .join(repo_slug),
+            rel_path,
+        )
     }
 
-    pub fn ditty_record_path(&self, repo_slug: &str, name: &str) -> PathBuf {
-        self.ditty_data_dir(repo_slug, name).join(RECORD_FILE_NAME)
+    pub fn ditty_record_path(&self, repo_slug: &str, rel_path: &str) -> PathBuf {
+        self.ditty_data_dir(repo_slug, rel_path)
+            .join(RECORD_FILE_NAME)
     }
 
-    pub fn ditty_manifest_path(&self, repo_slug: &str, name: &str) -> PathBuf {
-        self.ditty_data_dir(repo_slug, name).join("ditty.toml")
+    pub fn ditty_manifest_path(&self, repo_slug: &str, rel_path: &str) -> PathBuf {
+        self.ditty_data_dir(repo_slug, rel_path).join("ditty.toml")
     }
 
-    pub fn ditty_bin_dir(&self, repo_slug: &str, name: &str) -> PathBuf {
-        self.ditty_data_dir(repo_slug, name).join("bin")
+    pub fn ditty_bin_dir(&self, repo_slug: &str, rel_path: &str) -> PathBuf {
+        self.ditty_data_dir(repo_slug, rel_path).join("bin")
     }
 
     pub fn managed_bin_dir(&self) -> PathBuf {
@@ -318,7 +337,7 @@ impl DittyStore {
 
     /// Atomically persist an [`InstalledRecord`].
     pub fn save_record(&self, record: &InstalledRecord) -> Result<(), RegistryError> {
-        let path = self.ditty_record_path(&record.repo_slug, &record.name);
+        let path = self.ditty_record_path(&record.repo_slug, record.rel_path());
         let bytes = serde_json::to_vec_pretty(record).map_err(|e| RegistryError::InvalidData {
             path: path.clone(),
             message: e.to_string(),
@@ -326,9 +345,9 @@ impl DittyStore {
         atomic_write(&path, &bytes, false)
     }
 
-    /// Delete `<data_dir>/ditties/<repo_slug>/<name>/record.json`.
-    pub fn remove_record(&self, repo_slug: &str, name: &str) -> Result<bool, RegistryError> {
-        let path = self.ditty_record_path(repo_slug, name);
+    /// Delete `<data_dir>/ditties/<repo_slug>/<rel_path>/record.json`.
+    pub fn remove_record(&self, repo_slug: &str, rel_path: &str) -> Result<bool, RegistryError> {
+        let path = self.ditty_record_path(repo_slug, rel_path);
         match fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -344,8 +363,8 @@ impl DittyStore {
         let mut seen = BTreeSet::new();
 
         for entry in &cfg.ditties {
-            if let Some((repo_slug, name)) = entry.split_id()
-                && let Some(rec) = self.load_record(repo_slug, name)?
+            if let Some((repo_slug, rel_path)) = entry.split_id()
+                && let Some(rec) = self.load_record(repo_slug, rel_path)?
             {
                 seen.insert(rec.id.clone());
                 records.push(rec);
@@ -354,32 +373,15 @@ impl DittyStore {
 
         let root = self.data_dir.join(beachcomber::ditties::DIR_NAME);
         let mut extras = Vec::new();
-        if let Ok(repos) = fs::read_dir(&root) {
-            for repo_entry in repos.flatten() {
-                let repo_path = repo_entry.path();
-                if !repo_path.is_dir() {
-                    continue;
-                }
-                let Some(repo_slug) = repo_entry.file_name().to_str().map(str::to_string) else {
-                    continue;
-                };
-                let Ok(names) = fs::read_dir(&repo_path) else {
-                    continue;
-                };
-                for name_entry in names.flatten() {
-                    let name_path = name_entry.path();
-                    if !name_path.is_dir() {
-                        continue;
-                    }
-                    let Some(name) = name_entry.file_name().to_str().map(str::to_string) else {
-                        continue;
-                    };
-                    if let Some(rec) = self.load_record(&repo_slug, &name)?
-                        && seen.insert(rec.id.clone())
-                    {
-                        extras.push(rec);
-                    }
-                }
+        let mut record_dirs = Vec::new();
+        collect_record_dirs(&root, Vec::new(), &mut record_dirs);
+        for segs in record_dirs {
+            let repo_slug = &segs[0];
+            let rel_path = segs[1..].join("/");
+            if let Some(rec) = self.load_record(repo_slug, &rel_path)?
+                && seen.insert(rec.id.clone())
+            {
+                extras.push(rec);
             }
         }
         extras.sort_by(|a, b| a.id.cmp(&b.id));
@@ -387,12 +389,20 @@ impl DittyStore {
         Ok(records)
     }
 
-    /// Find installed records matching `target` (`"<name>"` or `"<repo-slug>/<name>"`).
+    /// Find installed records matching `target` (`"<name>"`, `"<subpath>"`, or `"<repo-slug>/<subpath>"`).
     pub fn find_records(&self, target: &str) -> Result<Vec<InstalledRecord>, RegistryError> {
-        Ok(self
-            .list_records()?
-            .into_iter()
+        let all = self.list_records()?;
+        let exact: Vec<InstalledRecord> = all
+            .iter()
             .filter(|rec| beachcomber::ditties::matches_target(&rec.id, target))
+            .cloned()
+            .collect();
+        if !exact.is_empty() || !target.contains('/') {
+            return Ok(exact);
+        }
+        Ok(all
+            .into_iter()
+            .filter(|rec| rec.rel_path() == target)
             .collect())
     }
 }
@@ -512,6 +522,45 @@ impl AuthorTrustStore {
             message: e.to_string(),
         })?;
         atomic_write(&self.path, &bytes, true)
+    }
+}
+
+fn join_rel_path(mut base: PathBuf, rel_path: &str) -> PathBuf {
+    for seg in rel_path.split('/') {
+        if !seg.is_empty() && seg != "." && seg != ".." {
+            base.push(seg);
+        }
+    }
+    base
+}
+
+fn collect_record_dirs(dir: &Path, segs: Vec<String>, out: &mut Vec<Vec<String>>) {
+    if segs.len() >= beachcomber::ditties::MAX_ID_SEGMENTS {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if name.is_empty() || name.starts_with('.') {
+                return None;
+            }
+            Some((name, e.path()))
+        })
+        .collect();
+    subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, path) in subdirs {
+        let mut next = segs.clone();
+        next.push(name);
+        if next.len() >= 2 && path.join(RECORD_FILE_NAME).is_file() {
+            out.push(next);
+        } else {
+            collect_record_dirs(&path, next, out);
+        }
     }
 }
 
@@ -715,6 +764,8 @@ mod tests {
             source: None,
             origin: ManifestOrigin::official_cove(),
             subpath: Some("github".into()),
+            deprecated: None,
+            archived: false,
             installed_at: 1_700_000_000,
             configs: vec![InstalledFile {
                 path: store.ditty_config_dir("cove", "github").join("github.toml"),
@@ -737,5 +788,43 @@ mod tests {
         assert!(store.load_record("cove", "github").unwrap().is_none());
         assert!(store.unregister_ditty("cove/github").unwrap());
         assert_eq!(store.load_config().unwrap().ditties.len(), 1);
+    }
+
+    #[test]
+    fn ditty_store_handles_nested_subpaths_and_subpath_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DittyStore::new(dir.path().join("config"), dir.path().join("data"));
+
+        store.register_ditty("cove/comb/ui").unwrap();
+        let rec = InstalledRecord {
+            id: "cove/comb/ui".into(),
+            repo_slug: "cove".into(),
+            name: "ui".into(),
+            version: "0.15.0".into(),
+            author: "NavistAu".into(),
+            description: None,
+            source: None,
+            origin: ManifestOrigin::official_cove(),
+            subpath: Some("comb/ui".into()),
+            deprecated: None,
+            archived: false,
+            installed_at: 1_700_000_000,
+            configs: vec![],
+            plugins: vec![],
+            bins: vec![],
+        };
+        store.save_record(&rec).unwrap();
+        assert_eq!(
+            store.ditty_config_dir("cove", "comb/ui"),
+            dir.path().join("config/ditties/cove/comb/ui")
+        );
+        assert_eq!(
+            store.ditty_data_dir("cove", "comb/ui"),
+            dir.path().join("data/ditties/cove/comb/ui")
+        );
+        assert_eq!(store.list_records().unwrap(), vec![rec.clone()]);
+        assert_eq!(store.find_records("ui").unwrap(), vec![rec.clone()]);
+        assert_eq!(store.find_records("comb/ui").unwrap(), vec![rec.clone()]);
+        assert_eq!(store.find_records("cove/comb/ui").unwrap(), vec![rec]);
     }
 }

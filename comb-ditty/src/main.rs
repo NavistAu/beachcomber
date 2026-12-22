@@ -46,8 +46,13 @@ enum Command {
         allow_bin: bool,
     },
     /// Search the community ditty index
-    Search { query: Option<String> },
-    /// Verify and execute a specific ditty's managed binary (<repo>/<ditty>/<cmd> or <ditty>/<cmd>)
+    Search {
+        query: Option<String>,
+        /// Include archived and moved ditties
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// Verify and execute a specific ditty's managed binary (<repo>/<subpath...>/<cmd> or <name>/<cmd>)
     Run {
         target: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -74,11 +79,11 @@ enum Command {
         #[arg(long)]
         official: bool,
     },
-    /// Generate or verify index.toml for a ditty repository
+    /// Generate or verify index.toml and index.json for a ditty repository
     Index {
         /// Repository root directory to scan (defaults to '.')
         dir: Option<PathBuf>,
-        /// Verify existing index.toml matches generated output without writing
+        /// Verify existing index.toml and index.json match generated output without writing
         #[arg(long)]
         check: bool,
     },
@@ -150,7 +155,9 @@ fn main() -> ExitCode {
                 Command::Update { name, allow_bin } => {
                     commands::cmd_update(&env, name.as_deref(), allow_bin, &mut out, &mut err)
                 }
-                Command::Search { query } => commands::cmd_search(&env, query.as_deref(), &mut out),
+                Command::Search { query, all } => {
+                    commands::cmd_search(&env, query.as_deref(), all, &mut out)
+                }
                 Command::Run { target, args } => commands::cmd_run(&env, &target, &args),
                 Command::Init { .. } | Command::Check { .. } | Command::Index { .. } => {
                     unreachable!()

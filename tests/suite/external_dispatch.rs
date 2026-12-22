@@ -525,7 +525,7 @@ fn missing_comb_ui_on_non_tty_prints_install_hint_and_exits_nonzero() {
         "expected missing comb-ui notice on stderr, got: {stderr}"
     );
     assert!(
-        stderr.contains("comb ditty add ui"),
-        "expected `comb ditty add ui` hint on stderr, got: {stderr}"
+        stderr.contains("comb ditty add comb/ui"),
+        "expected `comb ditty add comb/ui` hint on stderr, got: {stderr}"
     );
 }

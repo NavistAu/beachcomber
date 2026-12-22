@@ -17,14 +17,19 @@ Ditties are managed by the `comb-ditty` sister binary, which ships alongside `co
 
 ```shell-session
 # Search the community index (NavistAu/beachcomber-cove)
+# Pass --all / -a to include archived and moved ditties
 $ comb ditty search
+$ comb ditty search --all
 
-# Install a ditty by bare name from the community repo
-$ comb ditty add ui
+# Install an official ditty by its namespaced cove path
+$ comb ditty add comb/ui
+$ comb ditty add comb/showcase
 
-# Install from GitHub, an HTTPS URL, or a local directory
+# Force a cove lookup for any topic/path, or install from GitHub, HTTPS, or local path
+$ comb ditty add cove:github/prs
 $ comb ditty add owner/my-ditty
-$ comb ditty add owner/my-cove:spotify
+$ comb ditty add gh:owner/my-ditty
+$ comb ditty add owner/my-cove:contrib/comb
 $ comb ditty add https://example.com/ditties/weather
 $ comb ditty add ./my-local-ditty
 
@@ -44,19 +49,35 @@ $ comb ditty check ./my-ditty
 $ comb ditty index --check
 ```
 
+Browse the live catalog in the [Cove Explorer](/cove).
+
 ### Target spec formats
 
-`comb ditty add <spec>` accepts five target forms:
+`comb ditty add <spec>` accepts these target forms:
 
 | Spec | Meaning |
 |---|---|
 | `name` | Bare name fetched from the community repo (`NavistAu/beachcomber-cove`, `main`) |
+| `comb/<path>` | Reserved official cove namespace (for example `comb/ui`, `comb/showcase`) |
+| `cove:<subpath>` | Explicit official cove subpath (for example `cove:github/prs`) |
 | `owner/repo` | Single-ditty GitHub repository with `ditty.toml` at the repo root |
-| `owner/repo:name` | Multi-ditty GitHub repository, fetching `<name>/ditty.toml` |
+| `gh:owner/repo` or `github:owner/repo` | Explicit GitHub repository (supports optional `:<subpath>`) |
+| `owner/repo:<subpath>` | Multi-ditty GitHub repository, fetching `<subpath>/ditty.toml` (up to 4 path segments) |
 | `https://…` | Direct HTTPS base URL containing `ditty.toml` |
 | `./path` or `/path` | Local directory for authoring and testing |
 
-Ditties from different repositories are namespaced by **repo slug** (`cove` for the default `NavistAu/beachcomber-cove` repo, deterministic slugs like `owner-repo` for custom repos, `local` for local paths), so two repositories can never silently overwrite each other.
+Ditties from different repositories are namespaced by **repo slug** (`cove` for the default `NavistAu/beachcomber-cove` repo, deterministic slugs like `owner-repo` for custom repos, `local` for local paths), so canonical IDs take the form `<repo-slug>/<path...>` (up to 5 segments total, such as `cove/comb/ui` or `owner-tool/contrib/comb`) and two repositories can never silently overwrite each other.
+
+## Explore with `comb/showcase`
+
+To try custom Sources and templates without writing config by hand, install the official showcase ditty:
+
+```shell-session
+$ comb ditty add comb/showcase
+$ comb ditty list
+```
+
+See the [Cove Explorer](/cove) for descriptions and asset details.
 
 ## External command dispatch (`comb <name>`)
 
@@ -73,15 +94,15 @@ Global flags placed before `<name>` (such as `comb --socket /tmp/x --ascii ui`) 
 
 Running `comb ui` before `comb-ui` is installed detects that `ui` is a known official ditty:
 
-- On an interactive terminal, `comb` prompts to run `comb-ditty add ui` and then immediately launches `comb-ui` with your original arguments.
-- Non-interactively, `comb` prints `comb-ui is not installed. Run: comb ditty add ui` to stderr and exits non-zero.
+- On an interactive terminal, `comb` prompts to run `comb-ditty add comb/ui` and then immediately launches `comb-ui` with your original arguments.
+- Non-interactively, `comb` prints `comb-ui is not installed. Run: comb ditty add comb/ui` to stderr and exits non-zero.
 
 ### Disambiguating colliding commands (`comb ditty run`)
 
 If two installed ditties both provide `comb-foo`, or you want to invoke a specific ditty's binary directly, use `comb ditty run`:
 
 ```shell-session
-$ comb ditty run owner-repo/foo/foo --help
+$ comb ditty run owner-repo/contrib/foo/foo --help
 $ comb ditty run foo/foo --help   # shorthand when unambiguous
 ```
 
@@ -96,10 +117,10 @@ Installed ditties are recorded in `${XDG_CONFIG_HOME:-~/.config}/beachcomber/dit
 # repo = "my-org/beachcomber-cove"
 
 [[ditty]]
-id = "cove/github"
+id = "cove/comb/ui"
 
 # Disable a single Source within this ditty
-[ditty.daemon.providers.github.sources.prs]
+[ditty.daemon.providers.ui.sources.status]
 enabled = false
 
 [[ditty]]
@@ -124,9 +145,11 @@ Ditty configs sit cleanly between `defaults/` and your own `config.toml` / `conf
 
 ```shell-session
 $ comb get github:ditty.prs
-$ comb get github:ditty:cove/github.prs
+$ comb get ui:ditty:cove/comb/ui.status
 $ comb get git:config:default.branch
 $ comb status --tree
 ```
+
+Using a bare leaf name (`:ditty:ui`) works when unambiguous; if two installed ditties share the same leaf name, `comb` returns an error listing each full `<repo>/<subpath>`.
 
 See [Facets](../concepts/facets.md#the-config-cascade) for the full `:config` tier breakdown.

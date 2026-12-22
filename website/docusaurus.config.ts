@@ -154,6 +154,11 @@ const config: Config = {
           label: 'Docs',
         },
         {
+          to: '/cove',
+          label: 'Cove',
+          position: 'left',
+        },
+        {
           type: 'docsVersionDropdown',
           position: 'right',
         },

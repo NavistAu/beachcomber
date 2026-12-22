@@ -3,7 +3,7 @@
 //! Resolves `comb-<name>` in precedence order:
 //! 1. Sibling binary beside the running `comb` executable (direct `exec`).
 //! 2. Official `NavistAu` ditties' managed binaries under
-//!    `$XDG_DATA_HOME/beachcomber/ditties/cove/*/bin/comb-<name>` (verified
+//!    `$XDG_DATA_HOME/beachcomber/ditties/cove/**/bin/comb-<name>` (verified
 //!    against `trust.json`).
 //! 3. Other installed ditties' managed binaries under
 //!    `$XDG_DATA_HOME/beachcomber/bin/comb-<name>` (verified against
@@ -23,8 +23,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Known official ditties eligible for first-run install handoff via `comb-ditty`.
-const OFFICIAL_DITTIES: &[&str] = &["ui"];
+/// Known official ditties eligible for first-run install handoff via `comb-ditty`,
+/// mapping `<command>` to its canonical path in `NavistAu/beachcomber-cove`.
+const OFFICIAL_DITTIES: &[(&str, &str)] = &[("ui", "comb/ui")];
 
 /// Author name reserved for official `NavistAu` ditties in `cove`.
 const OFFICIAL_AUTHOR: &str = "NavistAu";
@@ -58,8 +59,8 @@ pub fn dispatch(cli: &Cli, args: &[OsString]) -> Outcome {
         return run_resolved(name, resolved, cli, rest);
     }
 
-    if OFFICIAL_DITTIES.contains(&name) {
-        return handle_missing_official_ditty(name, cli, rest);
+    if let Some((_, spec)) = OFFICIAL_DITTIES.iter().find(|(cmd, _)| *cmd == name) {
+        return handle_missing_official_ditty(name, spec, cli, rest);
     }
 
     crate::cli::report::error(
@@ -156,12 +157,8 @@ fn find_official_ditty_bin(data_dir: &Path, bin_name: &str) -> Option<PathBuf> {
     let cove_dir = data_dir
         .join("ditties")
         .join(crate::ditties::DEFAULT_REPO_SLUG);
-    let entries = fs::read_dir(cove_dir).ok()?;
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
+    let mut dirs = Vec::new();
+    collect_official_ditty_dirs(&cove_dir, 0, &mut dirs);
     dirs.sort();
     for ditty_dir in dirs {
         if !is_official_ditty(&ditty_dir) {
@@ -173,6 +170,33 @@ fn find_official_ditty_bin(data_dir: &Path, bin_name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn collect_official_ditty_dirs(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth >= crate::ditties::MAX_REL_PATH_SEGMENTS {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| !n.is_empty() && !n.starts_with('.'))
+        })
+        .map(|e| e.path())
+        .collect();
+    subdirs.sort();
+    for sub in subdirs {
+        if sub.join("ditty.toml").is_file() {
+            out.push(sub);
+        } else {
+            collect_official_ditty_dirs(&sub, depth + 1, out);
+        }
+    }
 }
 
 fn is_official_ditty(ditty_dir: &Path) -> bool {
@@ -331,7 +355,7 @@ fn exec_command(name: &str, path: &Path, cli: &Cli, rest: &[OsString]) -> Outcom
     }
 }
 
-fn handle_missing_official_ditty(name: &str, cli: &Cli, rest: &[OsString]) -> Outcome {
+fn handle_missing_official_ditty(name: &str, spec: &str, cli: &Cli, rest: &[OsString]) -> Outcome {
     let ditty_bin = resolve_command("ditty").and_then(|resolved| match resolved {
         Resolved::Direct(p) => Some(p),
         Resolved::Managed(p) => verify_managed_bin(&p).ok(),
@@ -341,11 +365,11 @@ fn handle_missing_official_ditty(name: &str, cli: &Cli, rest: &[OsString]) -> Ou
         && crate::trust::is_terminal()
     {
         let question =
-            format!("comb-{name} is not installed. Install official ditty '{name}' now?");
+            format!("comb-{name} is not installed. Install official ditty '{spec}' now?");
         match crate::trust::confirm(&question) {
             Ok(true) => {
                 let mut install = Command::new(&ditty_path);
-                install.args(["add", name]);
+                install.args(["add", spec]);
                 apply_forwarded_env(&mut install, cli);
                 match install.status() {
                     Ok(status) if status.success() => {
@@ -355,7 +379,7 @@ fn handle_missing_official_ditty(name: &str, cli: &Cli, rest: &[OsString]) -> Ou
                         crate::cli::report::error(
                             name,
                             format_args!(
-                                "comb-{name} was still not found after installing ditty '{name}'"
+                                "comb-{name} was still not found after installing ditty '{spec}'"
                             ),
                         );
                         return Outcome::Error;
@@ -374,7 +398,7 @@ fn handle_missing_official_ditty(name: &str, cli: &Cli, rest: &[OsString]) -> Ou
         }
     }
 
-    eprintln!("comb-{name} is not installed. Run: comb ditty add {name}");
+    eprintln!("comb-{name} is not installed. Run: comb ditty add {spec}");
     Outcome::Error
 }
 
@@ -436,5 +460,51 @@ mod tests {
         )
         .unwrap();
         assert!(is_official_ditty(dir.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_official_ditty_bin_walks_nested_cove_subpaths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let nested = data.path().join("ditties/cove/comb/ui");
+        fs::create_dir_all(nested.join("bin")).unwrap();
+        fs::write(
+            nested.join("ditty.toml"),
+            "name = \"ui\"\nauthor = \"NavistAu\"\n",
+        )
+        .unwrap();
+        fs::write(
+            nested.join("record.json"),
+            r#"{"origin":{"kind":"official_cove","repo":"NavistAu/beachcomber-cove","branch":"main"}}"#,
+        )
+        .unwrap();
+        let bin = nested.join("bin/comb-ui");
+        fs::write(&bin, "#!/bin/sh\n").unwrap();
+        let mut perms = fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&bin, perms).unwrap();
+
+        // Hidden dir under cove must be ignored.
+        let hidden = data.path().join("ditties/cove/.hidden/ui");
+        fs::create_dir_all(hidden.join("bin")).unwrap();
+        fs::write(
+            hidden.join("ditty.toml"),
+            "name = \"ui\"\nauthor = \"NavistAu\"\n",
+        )
+        .unwrap();
+        fs::write(
+            hidden.join("record.json"),
+            r#"{"origin":{"kind":"official_cove","repo":"NavistAu/beachcomber-cove","branch":"main"}}"#,
+        )
+        .unwrap();
+        let hidden_bin = hidden.join("bin/comb-ui");
+        fs::write(&hidden_bin, "#!/bin/sh\n").unwrap();
+        let mut hperms = fs::metadata(&hidden_bin).unwrap().permissions();
+        hperms.set_mode(0o755);
+        fs::set_permissions(&hidden_bin, hperms).unwrap();
+
+        assert_eq!(find_official_ditty_bin(data.path(), "comb-ui"), Some(bin));
     }
 }

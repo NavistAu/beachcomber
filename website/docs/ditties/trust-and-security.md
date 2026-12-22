@@ -23,7 +23,7 @@ When you run `comb ditty add` or `comb ditty update`:
 
 - **Configs:** Acting lines in `${XDG_CONFIG_HOME:-~/.config}/beachcomber/ditties/` are trust-gated on every daemon load and live reload, matching `.comb.toml`.
 - **Plugins:** Installed under `${XDG_CONFIG_HOME:-~/.config}/beachcomber/plugins/` and verified by hash before `dlopen`.
-- **Managed binaries:** Stored per-ditty under `${XDG_DATA_HOME:-~/.local/share}/beachcomber/ditties/<repo-slug>/<name>/bin/` and symlinked into `${XDG_DATA_HOME:-~/.local/share}/beachcomber/bin/`. Before `exec`ing any managed binary — via `comb <name>` or `comb ditty run` — `comb` re-verifies its SHA-256 against `trust.json` and refuses to run it if missing or modified on disk.
+- **Managed binaries:** Stored per-ditty under `${XDG_DATA_HOME:-~/.local/share}/beachcomber/ditties/<repo-slug>/<path...>/bin/` and symlinked into `${XDG_DATA_HOME:-~/.local/share}/beachcomber/bin/`. Before `exec`ing any managed binary — via `comb <name>` or `comb ditty run` — `comb` re-verifies its SHA-256 against `trust.json` and refuses to run it if missing or modified on disk.
 
 ## The `--allow-bin` gate
 
@@ -39,7 +39,7 @@ $ comb ditty update some-tool --allow-bin
 
 ## Official `NavistAu` auto-trust
 
-Official first-party ditties (such as `ui`) install without `--allow-bin` or a manual trust prompt, under strict pinning rules:
+Official first-party ditties (such as `comb/ui` and `comb/showcase`) install without `--allow-bin` or a manual trust prompt, under strict pinning rules:
 
 - `author` must be exactly `"NavistAu"`.
 - The manifest must be fetched from the unmodified built-in `NavistAu/beachcomber-cove` (`main`) repository.
@@ -72,6 +72,7 @@ $ comb untrust --author alice --repo owner/my-cove
 ## Platform target rules & collisions
 
 - **Linux ABI safety:** `[[plugins]]` strictly require an exact target triple match (`x86_64-unknown-linux-gnu` vs `musl`) so `dlopen` never loads a mismatched libc ABI. `[[bins]]` on Linux `*-unknown-linux-gnu` may fall back to a static `*-unknown-linux-musl` binary when no `gnu` artifact is published.
-- **Bin collisions:** If another installed ditty already provides `comb-<cmd>`, the new binary is still installed in its own ditty directory, `comb-ditty` prints a warning, and you can invoke it via `comb ditty run <repo>/<ditty>/<cmd>`. Official `NavistAu` ditties always win top-level symlinks.
+- **Bin collisions:** If another installed ditty already provides `comb-<cmd>`, the new binary is still installed in its own ditty directory, `comb-ditty` prints a warning, and you can invoke it via `comb ditty run <repo>/<subpath...>/<cmd>`. Official `NavistAu` ditties always win top-level symlinks.
+- **Redirect stubs & lifecycle flags:** A manifest declaring `moved_to` is refused by `comb ditty add` with the replacement command; `comb ditty update` prints a migration notice and leaves the existing installation untouched rather than deleting or overwriting it. `deprecated` and `archived` entries still go through normal trust and SHA-256 verification if installed.
 - **Plugin & unmanaged file collisions:** Installing a plugin filename already owned by another installed ditty or an unmanaged user file in `plugins/` is refused with a warning naming the owner.
 - **Provider / Source collisions:** If a newly installed ditty defines a Source or template leaf already defined by another ditty, `comb-ditty` warns on install and points you to `ditties.toml` order and `comb status --tree`.

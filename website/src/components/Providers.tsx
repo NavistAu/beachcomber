@@ -79,8 +79,8 @@ export default function Providers(): JSX.Element {
               <code>comb ui</code> with <code>comb ditty add</code>.
             </span>
           </div>
-          <Link to="/docs/ditties/overview" className={styles.dittiesLink}>
-            Explore ditties &rarr;
+          <Link to="/cove" className={styles.dittiesLink}>
+            Browse Cove &rarr;
           </Link>
         </div>
       </div>

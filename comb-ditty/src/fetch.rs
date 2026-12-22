@@ -216,6 +216,16 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Parse a `comb-ditty add <SPEC>` target string.
+///
+/// Rules:
+/// - `./`, `../`, `/`, `~`, `.`, `..`, or containing `\`: local path.
+/// - `https://...`: HTTPS directory URL (`http://` is refused).
+/// - `cove:<subpath>`: official cove subpath (e.g. `cove:comb/ui`, `cove:github/prs`).
+/// - `gh:<owner>/<repo>[:<subpath>]` or `github:<owner>/<repo>[:<subpath>]`: explicit GitHub repo.
+/// - `<owner>/<repo>:<subpath>`: multi-ditty GitHub repo with arbitrary safe relative subpath.
+/// - `comb/<path...>`: reserved official cove namespace (e.g. `comb/ui`, `comb/showcase`).
+/// - `<owner>/<repo>`: single-ditty GitHub repo at root.
+/// - `<name>`: bare name in official cove.
 pub fn parse_spec(raw: &str) -> Result<TargetSpec, FetchError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -234,16 +244,48 @@ pub fn parse_spec(raw: &str) -> Result<TargetSpec, FetchError> {
     if is_local_path_syntax(trimmed) {
         return Ok(TargetSpec::LocalPath(expand_home(trimmed)));
     }
-    if let Some((repo_part, name)) = trimmed.split_once(':') {
+    if let Some(subpath) = trimmed.strip_prefix("cove:") {
+        if !beachcomber::ditties::is_valid_rel_path(subpath) {
+            return Err(FetchError::InvalidSpec(raw.to_string()));
+        }
+        return Ok(TargetSpec::Bare(subpath.to_string()));
+    }
+    if let Some(gh_rest) = trimmed
+        .strip_prefix("github:")
+        .or_else(|| trimmed.strip_prefix("gh:"))
+    {
+        let (repo_part, subpath) = match gh_rest.split_once(':') {
+            Some((r, s)) => (r, Some(s)),
+            None => (gh_rest, None),
+        };
         let (owner, repo) = parse_owner_repo(repo_part, raw)?;
-        if !is_safe_segment(name) {
+        if let Some(sub) = subpath
+            && !beachcomber::ditties::is_valid_rel_path(sub)
+        {
             return Err(FetchError::InvalidSpec(raw.to_string()));
         }
         return Ok(TargetSpec::GitHub {
             owner,
             repo,
-            name: Some(name.to_string()),
+            name: subpath.map(str::to_string),
         });
+    }
+    if let Some((repo_part, subpath)) = trimmed.split_once(':') {
+        let (owner, repo) = parse_owner_repo(repo_part, raw)?;
+        if !beachcomber::ditties::is_valid_rel_path(subpath) {
+            return Err(FetchError::InvalidSpec(raw.to_string()));
+        }
+        return Ok(TargetSpec::GitHub {
+            owner,
+            repo,
+            name: Some(subpath.to_string()),
+        });
+    }
+    if trimmed.starts_with("comb/") {
+        if !beachcomber::ditties::is_valid_rel_path(trimmed) {
+            return Err(FetchError::InvalidSpec(raw.to_string()));
+        }
+        return Ok(TargetSpec::Bare(trimmed.to_string()));
     }
     if trimmed.contains('/') {
         let (owner, repo) = parse_owner_repo(trimmed, raw)?;
@@ -253,7 +295,7 @@ pub fn parse_spec(raw: &str) -> Result<TargetSpec, FetchError> {
             name: None,
         });
     }
-    if !is_safe_segment(trimmed) {
+    if !beachcomber::ditties::is_valid_rel_path(trimmed) {
         return Err(FetchError::InvalidSpec(raw.to_string()));
     }
     Ok(TargetSpec::Bare(trimmed.to_string()))
@@ -388,7 +430,7 @@ pub(crate) fn fetch_manifest_for_update(
     let base = match origin {
         ManifestOrigin::OfficialCove { repo, branch } => {
             let sub = subpath.unwrap_or(ditty_name);
-            if !is_safe_segment(sub) {
+            if !beachcomber::ditties::is_valid_rel_path(sub) {
                 return Err(FetchError::InvalidSpec(format!(
                     "invalid recorded ditty subpath '{sub}'"
                 )));
@@ -400,7 +442,7 @@ pub(crate) fn fetch_manifest_for_update(
             let root = source_base_for_origin(origin)?;
             match subpath {
                 Some(sub) => {
-                    if !is_safe_segment(sub) {
+                    if !beachcomber::ditties::is_valid_rel_path(sub) {
                         return Err(FetchError::InvalidSpec(format!(
                             "invalid recorded ditty subpath '{sub}'"
                         )));
@@ -416,6 +458,14 @@ pub(crate) fn fetch_manifest_for_update(
     };
     let (manifest, bytes) = fetch_manifest(&base, origin, transport)?;
     Ok((base, manifest, bytes))
+}
+
+/// Resolve the `index.toml` URL for `origin`, if it is a remote repository.
+pub fn resolve_index_url_for_origin(origin: &ManifestOrigin) -> Result<Option<String>, FetchError> {
+    match source_base_for_origin(origin)? {
+        SourceBase::HttpDir(dir) => Ok(Some(format!("{}/index.toml", dir.trim_end_matches('/')))),
+        SourceBase::LocalDir(_) => Ok(None),
+    }
 }
 
 /// Resolve the `index.toml` URL for `comb-ditty search`.
@@ -856,6 +906,18 @@ mod tests {
     fn parse_spec_accepts_expected_forms_and_rejects_bad_inputs() {
         assert_eq!(parse_spec("ui").unwrap(), TargetSpec::Bare("ui".into()));
         assert_eq!(
+            parse_spec("comb/ui").unwrap(),
+            TargetSpec::Bare("comb/ui".into())
+        );
+        assert_eq!(
+            parse_spec("comb/showcase").unwrap(),
+            TargetSpec::Bare("comb/showcase".into())
+        );
+        assert_eq!(
+            parse_spec("cove:github/prs").unwrap(),
+            TargetSpec::Bare("github/prs".into())
+        );
+        assert_eq!(
             parse_spec("alice/solo").unwrap(),
             TargetSpec::GitHub {
                 owner: "alice".into(),
@@ -864,11 +926,43 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_spec("gh:alice/solo").unwrap(),
+            TargetSpec::GitHub {
+                owner: "alice".into(),
+                repo: "solo".into(),
+                name: None,
+            }
+        );
+        assert_eq!(
+            parse_spec("github:alice/solo:contrib/comb").unwrap(),
+            TargetSpec::GitHub {
+                owner: "alice".into(),
+                repo: "solo".into(),
+                name: Some("contrib/comb".into()),
+            }
+        );
+        assert_eq!(
             parse_spec("bob/pack:weather").unwrap(),
             TargetSpec::GitHub {
                 owner: "bob".into(),
                 repo: "pack".into(),
                 name: Some("weather".into()),
+            }
+        );
+        assert_eq!(
+            parse_spec("owner/tool:contrib/comb").unwrap(),
+            TargetSpec::GitHub {
+                owner: "owner".into(),
+                repo: "tool".into(),
+                name: Some("contrib/comb".into()),
+            }
+        );
+        assert_eq!(
+            parse_spec("owner/tool:a/b/c/d").unwrap(),
+            TargetSpec::GitHub {
+                owner: "owner".into(),
+                repo: "tool".into(),
+                name: Some("a/b/c/d".into()),
             }
         );
         assert_eq!(
@@ -890,6 +984,17 @@ mod tests {
             "owner/repo/extra",
             "owner/repo:",
             ":name",
+            "cove:",
+            "cove:../escape",
+            "cove:.hidden/x",
+            "comb/../escape",
+            "comb/",
+            "owner/tool:../escape",
+            "owner/tool:.hidden/comb",
+            "owner/tool:a//b",
+            "owner/tool:a/b/c/d/e",
+            "gh:",
+            "gh:onlyone",
             "owner/..:x",
         ] {
             assert!(parse_spec(bad).is_err(), "expected error for {bad:?}");

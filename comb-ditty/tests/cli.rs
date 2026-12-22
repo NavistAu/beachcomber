@@ -1109,7 +1109,7 @@ assets = ["config"]
         .create();
 
     out.clear();
-    commands::cmd_search(&env, Some("spot"), &mut out).unwrap();
+    commands::cmd_search(&env, Some("spot"), false, &mut out).unwrap();
     let search_text = String::from_utf8_lossy(&out);
     assert!(search_text.contains("spotify"), "{search_text}");
     assert!(!search_text.contains("Live TUI"), "{search_text}");
@@ -1863,7 +1863,7 @@ fn search_and_list_sanitize_ansi_and_control_chars() {
         .create();
 
     let mut out = Vec::new();
-    commands::cmd_search(&env, None, &mut out).unwrap();
+    commands::cmd_search(&env, None, false, &mut out).unwrap();
     let search_text = String::from_utf8(out.clone()).unwrap();
     assert!(!search_text.contains('\x1b'), "ESC leaked: {search_text:?}");
     assert!(!search_text.contains('\x07'), "BEL leaked: {search_text:?}");
@@ -1888,6 +1888,8 @@ fn search_and_list_sanitize_ansi_and_control_chars() {
             branch: None,
         },
         subpath: None,
+        deprecated: None,
+        archived: false,
         installed_at: 0,
         configs: vec![],
         plugins: vec![],
@@ -2266,7 +2268,7 @@ author = "alice"
         .with_body(generated.as_str())
         .create();
     let mut search_out = Vec::new();
-    commands::cmd_search(&env, Some("spotify"), &mut search_out).unwrap();
+    commands::cmd_search(&env, Some("spotify"), false, &mut search_out).unwrap();
     let search_text = String::from_utf8(search_out).unwrap();
     assert!(search_text.contains("spotify"), "{search_text}");
     assert!(search_text.contains("config,plugin,bin"), "{search_text}");
@@ -2323,4 +2325,407 @@ fn cli_binary_init_check_and_index_end_to_end() {
         .status()
         .unwrap();
     assert!(index_check_status.success());
+    assert!(tmp.path().join("index.json").is_file());
+}
+
+#[test]
+fn subpath_add_comb_ui_cove_prefix_and_third_party_nested_subpath() {
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let bin_bytes = shell_script("comb-ui-nested");
+    let bin_sha = sha256(&bin_bytes);
+    let cfg_bytes = b"[daemon.providers.ui.sources.main]\ndata = \"'ok'\"\nresult.v = \"'ok'\"\n";
+    let release_path =
+        "/NavistAu/beachcomber/releases/download/v0.15.0/comb-ui-nested-aarch64-apple-darwin";
+    let ui_manifest = format!(
+        r#"
+name = "ui"
+version = "0.15.0"
+description = "Official nested UI"
+author = "NavistAu"
+source = "https://github.com/NavistAu/beachcomber"
+configs = ["ui.toml"]
+
+[[bins]]
+name = "comb-ui"
+[bins.targets."{HOST}"]
+url = "{OFFICIAL_RELEASE_URL_PREFIX}v0.15.0/comb-ui-nested-aarch64-apple-darwin"
+sha256 = "{bin_sha}"
+"#
+    );
+
+    server
+        .mock(
+            "GET",
+            format!("/{DEFAULT_COVE_REPO}/{DEFAULT_COVE_BRANCH}/comb/ui/ditty.toml").as_str(),
+        )
+        .with_status(200)
+        .with_body(ui_manifest)
+        .create();
+    server
+        .mock(
+            "GET",
+            format!("/{DEFAULT_COVE_REPO}/{DEFAULT_COVE_BRANCH}/comb/ui/ui.toml").as_str(),
+        )
+        .with_status(200)
+        .with_body(cfg_bytes.as_slice())
+        .create();
+    server
+        .mock("GET", release_path)
+        .with_status(200)
+        .with_body(bin_bytes.as_slice())
+        .create();
+
+    server
+        .mock(
+            "GET",
+            format!("/{DEFAULT_COVE_REPO}/{DEFAULT_COVE_BRANCH}/github/prs/ditty.toml").as_str(),
+        )
+        .with_status(200)
+        .with_body(
+            r#"
+name = "prs"
+version = "0.1.0"
+author = "alice"
+configs = ["prs.toml"]
+"#,
+        )
+        .create();
+    server
+        .mock(
+            "GET",
+            format!("/{DEFAULT_COVE_REPO}/{DEFAULT_COVE_BRANCH}/github/prs/prs.toml").as_str(),
+        )
+        .with_status(200)
+        .with_body("[daemon.providers.gh.sources.prs]\ndata = \"'ok'\"\n")
+        .create();
+
+    let tool_bin = shell_script("contrib-tool");
+    let tool_sha = sha256(&tool_bin);
+    server
+        .mock("GET", "/owner/tool/main/contrib/comb/ditty.toml")
+        .with_status(200)
+        .with_body(format!(
+            r#"
+name = "comb"
+version = "0.4.0"
+author = "owner"
+source = "https://github.com/owner/tool"
+configs = ["tool.toml"]
+
+[[bins]]
+name = "comb-mytool"
+[bins.targets."{HOST}"]
+url = "https://github.com/owner/tool/releases/download/v0.4.0/comb-mytool"
+sha256 = "{tool_sha}"
+"#
+        ))
+        .create();
+    server
+        .mock("GET", "/owner/tool/main/contrib/comb/tool.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.mytool.sources.s]\ndata = \"'ok'\"\n")
+        .create();
+    server
+        .mock("GET", "/owner/tool/releases/download/v0.4.0/comb-mytool")
+        .with_status(200)
+        .with_body(tool_bin.as_slice())
+        .create();
+
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env_nontty = make_env(&dirs, &transport, false, None, &yes);
+    let env_tty = make_env(&dirs, &transport, true, None, &yes);
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    // Official nested comb/ui auto-trusts even without --allow-bin or TTY.
+    commands::cmd_add(&env_nontty, "comb/ui", false, false, &mut out, &mut err).unwrap();
+    assert!(dirs.store().load_record("cove", "comb/ui").unwrap().is_some());
+    assert!(
+        dirs.config_dir
+            .join("ditties/cove/comb/ui/ui.toml")
+            .is_file()
+    );
+    assert!(
+        dirs.data_dir
+            .join("ditties/cove/comb/ui/bin/comb-ui")
+            .is_file()
+    );
+
+    // Explicit cove: prefix resolves to official cove subpath.
+    commands::cmd_add(
+        &env_tty,
+        "cove:github/prs",
+        false,
+        false,
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
+    assert!(
+        dirs.store()
+            .load_record("cove", "github/prs")
+            .unwrap()
+            .is_some()
+    );
+
+    // Third-party nested subpath owner/tool:contrib/comb.
+    commands::cmd_add(
+        &env_tty,
+        "owner/tool:contrib/comb",
+        true,
+        false,
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
+    assert!(
+        dirs.store()
+            .load_record("owner-tool", "contrib/comb")
+            .unwrap()
+            .is_some()
+    );
+
+    // Invalid run targets are rejected.
+    assert!(commands::cmd_run(&env_tty, "onlyone", &[]).is_err());
+    assert!(commands::cmd_run(&env_tty, "owner-tool/../comb/mytool", &[]).is_err());
+
+    // Removing comb/ui prunes empty comb/ subdirectory while leaving cove/github/prs intact.
+    commands::cmd_rm(&env_tty, "comb/ui", &mut out, &mut err).unwrap();
+    assert!(!dirs.config_dir.join("ditties/cove/comb").exists());
+    assert!(!dirs.data_dir.join("ditties/cove/comb").exists());
+    assert!(
+        dirs.config_dir
+            .join("ditties/cove/github/prs/prs.toml")
+            .is_file()
+    );
+}
+
+#[test]
+fn lifecycle_moved_to_deprecated_archived_and_index_json() {
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env = make_env(&dirs, &transport, true, None, &yes);
+
+    // 1. cmd_add refuses moved_to redirect stubs with a clear migration command.
+    let m_old_ui = server
+        .mock(
+            "GET",
+            format!("/{DEFAULT_COVE_REPO}/{DEFAULT_COVE_BRANCH}/ui/ditty.toml").as_str(),
+        )
+        .with_status(200)
+        .with_body(
+            r#"
+name = "ui"
+version = "0.15.0"
+description = "Moved to comb/ui"
+author = "NavistAu"
+moved_to = "comb/ui"
+"#,
+        )
+        .create();
+    let moved_err =
+        commands::cmd_add(&env, "ui", false, false, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+    assert!(
+        moved_err.to_string().contains("has moved to 'comb/ui'")
+            && moved_err.to_string().contains("comb ditty add comb/ui"),
+        "unexpected error: {moved_err}"
+    );
+    assert!(dirs.store().load_record("cove", "ui").unwrap().is_none());
+    m_old_ui.remove();
+
+    // 2. Install deprecated + archived ditty; cmd_add warns and cmd_list shows status tags.
+    let m_legacy = server
+        .mock("GET", "/alice/legacy/main/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "legacy"
+version = "1.0.0"
+author = "alice"
+deprecated = "use comb/modern instead"
+archived = true
+configs = ["legacy.toml"]
+"#,
+        )
+        .create();
+    server
+        .mock("GET", "/alice/legacy/main/legacy.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.legacy.sources.s]\ndata = \"'ok'\"\n")
+        .create();
+    let mut add_err = Vec::new();
+    commands::cmd_add(
+        &env,
+        "alice/legacy",
+        false,
+        false,
+        &mut Vec::new(),
+        &mut add_err,
+    )
+    .unwrap();
+    let add_err_str = String::from_utf8(add_err).unwrap();
+    assert!(add_err_str.contains("deprecated"), "{add_err_str}");
+    assert!(add_err_str.contains("archived"), "{add_err_str}");
+
+    let mut list_out = Vec::new();
+    commands::cmd_list(&env, &mut list_out).unwrap();
+    let list_str = String::from_utf8(list_out).unwrap();
+    assert!(list_str.contains("[deprecated]"), "{list_str}");
+    assert!(list_str.contains("[archived]"), "{list_str}");
+    m_legacy.remove();
+
+    // 3. cmd_update on a moved_to stub prints notice and keeps the existing install intact.
+    let m_legacy_moved = server
+        .mock("GET", "/alice/legacy/main/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "legacy"
+version = "1.0.1"
+author = "alice"
+moved_to = "comb/modern"
+"#,
+        )
+        .create();
+    let mut upd_err = Vec::new();
+    commands::cmd_update(&env, Some("legacy"), false, &mut Vec::new(), &mut upd_err).unwrap();
+    let upd_err_str = String::from_utf8(upd_err).unwrap();
+    assert!(
+        upd_err_str.contains("notice: ditty 'alice-legacy/legacy' has moved to 'comb/modern'")
+            && upd_err_str.contains("comb ditty add comb/modern && comb ditty rm alice-legacy/legacy"),
+        "unexpected update notice: {upd_err_str}"
+    );
+    assert!(
+        dirs.store()
+            .load_record("alice-legacy", "legacy")
+            .unwrap()
+            .is_some()
+    );
+    m_legacy_moved.remove();
+
+    // 4. cmd_update on 404 checks index.toml [renames] and prints notice without failing.
+    server
+        .mock("GET", "/alice/legacy/main/ditty.toml")
+        .with_status(404)
+        .create();
+    server
+        .mock("GET", "/alice/legacy/main/index.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+[renames]
+legacy = "comb/modern"
+"#,
+        )
+        .create();
+    let mut upd404_err = Vec::new();
+    commands::cmd_update(
+        &env,
+        Some("legacy"),
+        false,
+        &mut Vec::new(),
+        &mut upd404_err,
+    )
+    .unwrap();
+    let upd404_str = String::from_utf8(upd404_err).unwrap();
+    assert!(
+        upd404_str.contains("notice: ditty 'alice-legacy/legacy' has moved to 'comb/modern'"),
+        "unexpected 404 rename notice: {upd404_str}"
+    );
+
+    // 5. cmd_index emits both index.toml and index.json with nested paths, stub coexisting with target, and [renames].
+    let repo = tempfile::tempdir().unwrap();
+    write_local_ditty(
+        &repo.path().join("comb/ui"),
+        r#"
+name = "ui"
+version = "0.15.0"
+description = "Live TUI"
+author = "NavistAu"
+source = "https://github.com/NavistAu/beachcomber"
+configs = ["ui.toml"]
+"#,
+        &[("ui.toml", b"[daemon]\n")],
+    );
+    write_local_ditty(
+        &repo.path().join("ui"),
+        r#"
+name = "ui"
+version = "0.15.0"
+description = "Moved to comb/ui"
+author = "NavistAu"
+moved_to = "comb/ui"
+"#,
+        &[],
+    );
+    write_local_ditty(
+        &repo.path().join("a/b/c/old"),
+        r#"
+name = "old"
+version = "0.1.0"
+description = "Old tool"
+author = "bob"
+deprecated = "use comb/ui"
+archived = true
+"#,
+        &[],
+    );
+
+    commands::cmd_check(Some(repo.path()), false, &mut Vec::new(), &mut Vec::new())
+        .expect_err("NavistAu requires --official");
+    commands::cmd_check(Some(repo.path()), true, &mut Vec::new(), &mut Vec::new()).unwrap();
+    commands::cmd_index(Some(repo.path()), false, &mut Vec::new(), &mut Vec::new()).unwrap();
+
+    let toml_text = fs::read_to_string(repo.path().join("index.toml")).unwrap();
+    let json_text = fs::read_to_string(repo.path().join("index.json")).unwrap();
+    let parsed_toml: commands::IndexFile = toml::from_str(&toml_text).unwrap();
+    let parsed_json: commands::IndexFile = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(parsed_toml, parsed_json);
+    assert_eq!(parsed_json.renames.get("ui").map(String::as_str), Some("comb/ui"));
+    assert_eq!(
+        parsed_json
+            .ditties
+            .iter()
+            .map(|d| d.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a/b/c/old", "comb/ui", "ui"]
+    );
+
+    // Drift detection catches stale/missing index.json.
+    fs::remove_file(repo.path().join("index.json")).unwrap();
+    let missing_json =
+        commands::cmd_index(Some(repo.path()), true, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+    assert!(
+        missing_json.to_string().contains("index.json is missing"),
+        "unexpected error: {missing_json}"
+    );
+
+    // 6. cmd_search hides archived and moved_to by default, shows them with --all.
+    server
+        .mock(
+            "GET",
+            format!("/{DEFAULT_COVE_REPO}/{DEFAULT_COVE_BRANCH}/index.toml").as_str(),
+        )
+        .with_status(200)
+        .with_body(toml_text.as_str())
+        .create();
+    let mut s_default = Vec::new();
+    commands::cmd_search(&env, None, false, &mut s_default).unwrap();
+    let s_default_str = String::from_utf8(s_default).unwrap();
+    assert!(s_default_str.contains("comb/ui"), "{s_default_str}");
+    assert!(!s_default_str.contains("a/b/c/old"), "{s_default_str}");
+    assert!(!s_default_str.contains("[moved -> comb/ui]"), "{s_default_str}");
+
+    let mut s_all = Vec::new();
+    commands::cmd_search(&env, None, true, &mut s_all).unwrap();
+    let s_all_str = String::from_utf8(s_all).unwrap();
+    assert!(s_all_str.contains("comb/ui"), "{s_all_str}");
+    assert!(s_all_str.contains("a/b/c/old"), "{s_all_str}");
+    assert!(s_all_str.contains("[deprecated]"), "{s_all_str}");
+    assert!(s_all_str.contains("[archived]"), "{s_all_str}");
+    assert!(s_all_str.contains("[moved -> comb/ui]"), "{s_all_str}");
 }

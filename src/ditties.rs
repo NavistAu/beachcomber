@@ -1,5 +1,5 @@
 //! User ditty registry (`~/.config/beachcomber/ditties.toml`) and installed
-//! ditty config directory layout (`~/.config/beachcomber/ditties/<repo>/<name>/*.toml`).
+//! ditty config directory layout (`~/.config/beachcomber/ditties/<repo>/<path...>/*.toml`).
 //!
 //! Install order in `ditties.toml` determines precedence among ditties: later
 //! entries override earlier ones (`defaults/ < ditties[0] < ditties[1] < ... <
@@ -181,32 +181,56 @@ pub struct DittySourceToggle {
     pub enabled: bool,
 }
 
+/// Maximum number of slash-separated segments in a canonical ditty id
+/// (`<repo-slug>/<path...>`, e.g. `cove/a/b/c/d`).
+pub const MAX_ID_SEGMENTS: usize = 5;
+
+/// Maximum number of slash-separated segments in a relative ditty path
+/// inside a repository (e.g. `comb/ui`, `contrib/comb`, `a/b/c/d`).
+pub const MAX_REL_PATH_SEGMENTS: usize = MAX_ID_SEGMENTS - 1;
+
 fn valid_slug_segment(seg: &str) -> bool {
     let mut chars = seg.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Validate and split a canonical ditty id `"<repo-slug>/<name>"`.
-pub fn parse_id(id: &str) -> Result<(&str, &str), String> {
-    let (repo, name) = id
-        .split_once('/')
-        .ok_or_else(|| format!("invalid ditty id '{id}': expected '<repo>/<name>'"))?;
-    if name.contains('/') || !valid_slug_segment(repo) || !valid_slug_segment(name) {
-        return Err(format!(
-            "invalid ditty id '{id}': '<repo>' and '<name>' must start with an ASCII letter or \
-             digit and contain only ASCII letters, digits, '-' or '_'"
-        ));
+/// Whether `path` is a safe relative ditty subpath (`1..=4` valid slug segments,
+/// no empty segments, no `.`/`..`, no hidden `.` segments, no leading/trailing `/`).
+pub fn is_valid_rel_path(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
     }
-    Ok((repo, name))
+    let mut count = 0usize;
+    for seg in path.split('/') {
+        count += 1;
+        if count > MAX_REL_PATH_SEGMENTS || !valid_slug_segment(seg) {
+            return false;
+        }
+    }
+    count >= 1
 }
 
-/// Whether `target` (either `"<name>"` or `"<repo>/<name>"`) selects `id`.
+/// Validate and split a canonical ditty id `"<repo-slug>/<path...>"`.
+pub fn parse_id(id: &str) -> Result<(&str, &str), String> {
+    let (repo, rel_path) = id
+        .split_once('/')
+        .ok_or_else(|| format!("invalid ditty id '{id}': expected '<repo>/<path>'"))?;
+    if !valid_slug_segment(repo) || !is_valid_rel_path(rel_path) {
+        return Err(format!(
+            "invalid ditty id '{id}': expected 2 to {MAX_ID_SEGMENTS} segments starting with an \
+             ASCII letter or digit and containing only ASCII letters, digits, '-' or '_'"
+        ));
+    }
+    Ok((repo, rel_path))
+}
+
+/// Whether `target` (either a leaf `"<name>"` or full `"<repo>/<path...>"`) selects `id`.
 pub fn matches_target(id: &str, target: &str) -> bool {
     if target.contains('/') {
         id == target
     } else {
-        id.split_once('/').is_some_and(|(_, name)| name == target)
+        id.rsplit_once('/').is_some_and(|(_, leaf)| leaf == target)
     }
 }
 
@@ -254,10 +278,14 @@ pub fn ditties_dir_for(config_path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DIR_NAME))
 }
 
-/// Directory holding config files for `id` (`<config-dir>/ditties/<repo>/<name>`).
+/// Directory holding config files for `id` (`<config-dir>/ditties/<repo>/<path...>`).
 pub fn ditty_dir_for(config_path: &Path, id: &str) -> Option<PathBuf> {
-    let (repo, name) = parse_id(id).ok()?;
-    Some(ditties_dir_for(config_path).join(repo).join(name))
+    let (repo, rel_path) = parse_id(id).ok()?;
+    let mut out = ditties_dir_for(config_path).join(repo);
+    for seg in rel_path.split('/') {
+        out.push(seg);
+    }
+    Some(out)
 }
 
 /// Sorted `*.toml` config files belonging to `entry`.
@@ -268,53 +296,81 @@ pub fn ditty_files_for(config_path: &Path, entry: &InstalledDittyEntry) -> Vec<P
     crate::config::Config::conf_d_files(&dir)
 }
 
-/// All `*.toml` files directly under `<config-dir>/ditties/<repo>/<name>/`.
-pub fn all_ditty_toml_files(config_path: &Path) -> Vec<PathBuf> {
-    let root = ditties_dir_for(config_path);
-    let Ok(repos) = std::fs::read_dir(root) else {
-        return Vec::new();
+fn walk_ditty_dirs(dir: &Path, depth: usize, out: &mut Vec<(usize, PathBuf)>) {
+    if depth >= MAX_ID_SEGMENTS {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
     };
-    let mut files = Vec::new();
-    for repo in repos.flatten() {
-        let repo_path = repo.path();
-        if !repo_path.is_dir() {
-            continue;
-        }
-        let Ok(names) = std::fs::read_dir(repo_path) else {
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        for name in names.flatten() {
-            let name_path = name.path();
-            if !name_path.is_dir() {
-                continue;
-            }
-            files.extend(crate::config::Config::conf_d_files(&name_path));
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !valid_slug_segment(name_str) {
+            continue;
+        }
+        let path = entry.path();
+        let next_depth = depth + 1;
+        out.push((next_depth, path.clone()));
+        walk_ditty_dirs(&path, next_depth, out);
+    }
+}
+
+/// All safe subdirectories under `<config-dir>/ditties/` up to [`MAX_ID_SEGMENTS`].
+pub fn all_ditty_subdirs(config_path: &Path) -> Vec<PathBuf> {
+    let root = ditties_dir_for(config_path);
+    let mut dirs = Vec::new();
+    walk_ditty_dirs(&root, 0, &mut dirs);
+    let mut paths: Vec<PathBuf> = dirs.into_iter().map(|(_, p)| p).collect();
+    paths.sort();
+    paths
+}
+
+/// All `*.toml` files under `<config-dir>/ditties/<repo>/<path...>/*.toml`
+/// (depth `2..=MAX_ID_SEGMENTS`).
+pub fn all_ditty_toml_files(config_path: &Path) -> Vec<PathBuf> {
+    let root = ditties_dir_for(config_path);
+    let mut dirs = Vec::new();
+    walk_ditty_dirs(&root, 0, &mut dirs);
+    let mut files = Vec::new();
+    for (depth, dir_path) in dirs {
+        if depth >= 2 {
+            files.extend(crate::config::Config::conf_d_files(&dir_path));
         }
     }
     files.sort();
     files
 }
 
-/// Extract canonical ditty id `"<repo>/<name>"` if `file` lies at
-/// `<config-dir>/ditties/<repo>/<name>/<file>.toml`.
+/// Extract canonical ditty id `"<repo>/<path...>"` if `file` lies at
+/// `<config-dir>/ditties/<repo>/<path...>/<file>.toml` (depth `2..=MAX_ID_SEGMENTS`).
 pub fn ditty_id_of_path(config_path: &Path, file: &Path) -> Option<String> {
     let rel = file.strip_prefix(ditties_dir_for(config_path)).ok()?;
-    let mut parts = rel.components();
-    let (Some(Component::Normal(repo)), Some(Component::Normal(name)), Some(Component::Normal(_))) =
-        (parts.next(), parts.next(), parts.next())
-    else {
-        return None;
-    };
-    if parts.next().is_some() {
+    let mut parts = Vec::new();
+    for comp in rel.components() {
+        let Component::Normal(seg) = comp else {
+            return None;
+        };
+        parts.push(seg.to_str()?);
+    }
+    if parts.len() < 3 || parts.len() > MAX_ID_SEGMENTS + 1 {
         return None;
     }
-    let id = format!("{}/{}", repo.to_str()?, name.to_str()?);
+    let id = parts[..parts.len() - 1].join("/");
     parse_id(&id).ok()?;
     Some(id)
 }
 
 impl InstalledDittyEntry {
-    /// Split `id` into `(repo, name)`.
+    /// Split `id` into `(repo, rel_path)`.
     pub fn split_id(&self) -> Option<(&str, &str)> {
         parse_id(&self.id).ok()
     }
@@ -324,9 +380,14 @@ impl InstalledDittyEntry {
         self.split_id().map(|(r, _)| r)
     }
 
-    /// Flat ditty name half of `id`.
+    /// Relative ditty path inside the repo (after `<repo>/`).
+    pub fn rel_path(&self) -> Option<&str> {
+        self.split_id().map(|(_, rel)| rel)
+    }
+
+    /// Leaf ditty name (final segment of `id`).
     pub fn name(&self) -> Option<&str> {
-        self.split_id().map(|(_, n)| n)
+        self.rel_path().map(|r| r.rsplit('/').next().unwrap_or(r))
     }
 
     /// Whether `provider` is enabled for this ditty.
@@ -484,7 +545,10 @@ enabled = false
         for bad in [
             "[[ditty]]\nid = \"no-slash\"\n",
             "[[ditty]]\nid = \"../escape\"\n",
-            "[[ditty]]\nid = \"a/b/c\"\n",
+            "[[ditty]]\nid = \"cove/../escape\"\n",
+            "[[ditty]]\nid = \"cove/.hidden/ui\"\n",
+            "[[ditty]]\nid = \"cove//ui\"\n",
+            "[[ditty]]\nid = \"a/b/c/d/e/f\"\n",
             "[[ditty]]\nid = \"/name\"\n",
             "[[ditty]]\nid = \"repo/\"\n",
             "[[ditty]]\nid = \"cove/a\"\n[[ditty]]\nid = \"cove/a\"\n",
@@ -494,6 +558,39 @@ enabled = false
         ] {
             assert!(parse(bad).is_err(), "expected error for:\n{bad}");
         }
+    }
+
+    #[test]
+    fn supports_multi_segment_subpaths_and_leaf_matching() {
+        let cfg = parse(
+            r#"
+[[ditty]]
+id = "cove/comb/ui"
+
+[[ditty]]
+id = "cove/comb/showcase"
+
+[[ditty]]
+id = "owner-tool/contrib/comb"
+
+[[ditty]]
+id = "cove/a/b/c/d"
+"#,
+        )
+        .expect("multi-segment ids should parse");
+
+        assert_eq!(cfg.ditties[0].repo(), Some("cove"));
+        assert_eq!(cfg.ditties[0].rel_path(), Some("comb/ui"));
+        assert_eq!(cfg.ditties[0].name(), Some("ui"));
+        assert!(matches_target("cove/comb/ui", "ui"));
+        assert!(matches_target("cove/comb/ui", "cove/comb/ui"));
+        assert!(!matches_target("cove/comb/ui", "other/comb/ui"));
+        assert!(!matches_target("cove/comb/ui", "comb"));
+        assert!(matches_target("owner-tool/contrib/comb", "comb"));
+        assert!(matches_target(
+            "owner-tool/contrib/comb",
+            "owner-tool/contrib/comb"
+        ));
     }
 
     #[test]
@@ -547,11 +644,25 @@ result.b = "2"
     }
 
     #[test]
-    fn ditty_id_of_path_only_matches_depth_two_under_ditties() {
+    fn ditty_id_of_path_matches_safe_subpaths_up_to_max_depth() {
         let cfg = Path::new("/xdg/beachcomber/config.toml");
         assert_eq!(
             ditty_id_of_path(cfg, Path::new("/xdg/beachcomber/ditties/cove/gh/gh.toml")),
             Some("cove/gh".into())
+        );
+        assert_eq!(
+            ditty_id_of_path(
+                cfg,
+                Path::new("/xdg/beachcomber/ditties/cove/comb/ui/ui.toml")
+            ),
+            Some("cove/comb/ui".into())
+        );
+        assert_eq!(
+            ditty_id_of_path(
+                cfg,
+                Path::new("/xdg/beachcomber/ditties/cove/a/b/c/d/x.toml")
+            ),
+            Some("cove/a/b/c/d".into())
         );
         assert_eq!(
             ditty_id_of_path(cfg, Path::new("/xdg/beachcomber/ditties/cove/gh.toml")),
@@ -564,7 +675,14 @@ result.b = "2"
         assert_eq!(
             ditty_id_of_path(
                 cfg,
-                Path::new("/xdg/beachcomber/ditties/cove/gh/sub/x.toml")
+                Path::new("/xdg/beachcomber/ditties/cove/.hidden/ui/x.toml")
+            ),
+            None
+        );
+        assert_eq!(
+            ditty_id_of_path(
+                cfg,
+                Path::new("/xdg/beachcomber/ditties/cove/a/b/c/d/e/x.toml")
             ),
             None
         );

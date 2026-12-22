@@ -1177,7 +1177,7 @@ async fn handle_config_tier_get(
                     many => {
                         let ids: Vec<&str> = many.iter().map(|dl| dl.id.as_str()).collect();
                         Response::error(format!(
-                            "ambiguous ditty '{target}': matches {}; use <repo>/<name>",
+                            "ambiguous ditty '{target}': matches {}; use <repo>/<subpath>",
                             ids.join(", ")
                         ))
                     }

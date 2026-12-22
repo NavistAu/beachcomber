@@ -407,22 +407,7 @@ impl Watch {
             ditties_toml,
             ditties_dir.clone(),
         ];
-        if let Ok(repos) = std::fs::read_dir(&ditties_dir) {
-            for repo in repos.flatten() {
-                let repo_path = repo.path();
-                if repo_path.is_dir() {
-                    if let Ok(names) = std::fs::read_dir(&repo_path) {
-                        for name in names.flatten() {
-                            let name_path = name.path();
-                            if name_path.is_dir() {
-                                paths.push(name_path);
-                            }
-                        }
-                    }
-                    paths.push(repo_path);
-                }
-            }
-        }
+        paths.extend(crate::ditties::all_ditty_subdirs(config_path));
         paths.extend(crate::ditties::all_ditty_toml_files(config_path));
         if let Some(trust_dir) = trust_path.parent() {
             paths.push(trust_dir.to_path_buf());
