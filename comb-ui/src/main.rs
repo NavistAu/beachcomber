@@ -405,6 +405,21 @@ fn handle_key(
         KeyCode::Char('i') => {
             app.toggle_scope();
         }
+        KeyCode::Char('p') => {
+            app.filter_selected_provider(false);
+        }
+        KeyCode::Char('P') => {
+            app.filter_selected_provider(true);
+        }
+        KeyCode::Char('d') => {
+            app.filter_selected_path(false);
+        }
+        KeyCode::Char('D') => {
+            app.filter_selected_path(true);
+        }
+        KeyCode::Char('c') => {
+            app.clear_filter();
+        }
         KeyCode::Char(' ') => {
             force_detail_refresh = app.toggle_pause();
         }

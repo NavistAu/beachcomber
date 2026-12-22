@@ -6,8 +6,8 @@ use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry};
 use ratatui::widgets::TableState;
 use std::collections::{HashMap, HashSet};
 
-/// Duration (in milliseconds) that a recently updated row flashes in the table.
-pub const ROW_FLASH_TTL_MS: u64 = 1_500;
+/// Duration (in milliseconds) that a value-changed cell highlights in the table.
+pub const ROW_FLASH_TTL_MS: u64 = 800;
 
 /// Stable identity of a row in the table: `(provider, path, field, source)`.
 pub type RowKey = (String, Option<String>, String, String);
@@ -283,12 +283,7 @@ impl AppState {
                 let changed = match prev.get(&key) {
                     None => true,
                     Some(old) => {
-                        old.value != row.value
-                            || old.failure != row.failure
-                            || old.warn != row.warn
-                            || (old.age_ms.is_some()
-                                && row.age_ms.is_some()
-                                && row.age_ms < old.age_ms)
+                        old.value != row.value || old.failure != row.failure || old.warn != row.warn
                     }
                 };
                 if changed {
@@ -659,9 +654,61 @@ impl AppState {
         self.rebuild_view();
     }
 
-    /// Toggle `cwd` scoping (`c`) and rebuild the visible view.
+    /// Toggle `cwd` scoping (`i`) and rebuild the visible view.
     pub fn toggle_scope(&mut self) {
         self.scope_to_cwd = !self.scope_to_cwd;
+        self.rebuild_view();
+    }
+
+    /// Toggle a quick filter for the selected row's base provider (`p` / `P`).
+    pub fn filter_selected_provider(&mut self, exclude: bool) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        let provider = crate::rows::row_base(&row.provider).to_string();
+        self.toggle_quick_filter("provider", &provider, exclude);
+    }
+
+    /// Toggle a quick filter for the selected row's path (`d` / `D`).
+    pub fn filter_selected_path(&mut self, exclude: bool) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        let home = libbeachcomber::path::Home::from_env();
+        let path = crate::rows::shown_path(row.path.as_deref(), &home);
+        self.toggle_quick_filter("path", &path, exclude);
+    }
+
+    /// Clear the active filter expression (`c`).
+    pub fn clear_filter(&mut self) {
+        if !self.filter_expr.is_empty() {
+            self.filter_expr.clear();
+            self.rebuild_view();
+        }
+    }
+
+    /// Toggle `key=val` (include) or `key!=val` (exclude) in `filter_expr`.
+    fn toggle_quick_filter(&mut self, key: &str, value: &str, exclude: bool) {
+        let op = if exclude { "!=" } else { "=" };
+        let token = format!("{key}{op}{value}");
+        let mut tokens: Vec<String> = self
+            .filter_expr
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        if let Some(pos) = tokens.iter().position(|t| t == &token) {
+            tokens.remove(pos);
+        } else if exclude {
+            let opposite = format!("{key}={value}");
+            tokens.retain(|t| t != &opposite);
+            tokens.push(token);
+        } else {
+            let prefix_eq = format!("{key}=");
+            let opposite = format!("{key}!={value}");
+            tokens.retain(|t| !t.starts_with(&prefix_eq) && t != &opposite);
+            tokens.push(token);
+        }
+        self.filter_expr = tokens.join(" ");
         self.rebuild_view();
     }
 }

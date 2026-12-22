@@ -263,11 +263,26 @@ impl Theme {
         }
     }
 
-    fn flash(&self) -> Style {
+    fn active(&self) -> Style {
+        if self.color {
+            Style::default().fg(Color::LightGreen)
+        } else {
+            Style::default()
+        }
+    }
+
+    fn decay_warn(&self) -> Style {
+        if self.color {
+            Style::default().fg(Color::LightYellow)
+        } else {
+            Style::default()
+        }
+    }
+
+    fn value_flash(&self) -> Style {
         if self.color {
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
+                .fg(Color::LightCyan)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().add_modifier(Modifier::BOLD)
@@ -483,16 +498,40 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     } else {
         Style::default()
     };
-    let cursor = if app.filter_editing { "_" } else { "" };
-    let left_text = if app.filter_expr.is_empty() && !app.filter_editing {
-        " / filter: (press / to filter)".to_string()
+    let left_line = if app.filter_expr.is_empty() && !app.filter_editing {
+        Line::from(Span::styled(
+            sanitize_cell(
+                " / filter: (press / to filter; p/P provider, d/D path)",
+                cols[0].width as usize,
+                app.ascii,
+            ),
+            filter_style,
+        ))
+    } else if app.filter_expr.is_empty() && app.filter_editing {
+        let prefix = " / filter: _";
+        let hint = "  (text or key=val / key!=val: provider, field, source, path, value, lifecycle, facet)";
+        let prefix_w = UnicodeWidthStr::width(prefix);
+        let avail_hint = (cols[0].width as usize).saturating_sub(prefix_w);
+        if avail_hint >= 8 {
+            Line::from(vec![
+                Span::styled(prefix, filter_style),
+                Span::styled(sanitize_cell(hint, avail_hint, app.ascii), theme.dim()),
+            ])
+        } else {
+            Line::from(Span::styled(
+                sanitize_cell(prefix, cols[0].width as usize, app.ascii),
+                filter_style,
+            ))
+        }
     } else {
-        format!(" / filter: {}{cursor}", app.filter_expr)
+        let cursor = if app.filter_editing { "_" } else { "" };
+        let text = format!(" / filter: {}{cursor}", app.filter_expr);
+        Line::from(Span::styled(
+            sanitize_cell(&text, cols[0].width as usize, app.ascii),
+            filter_style,
+        ))
     };
-    let left = Paragraph::new(Line::from(Span::styled(
-        sanitize_cell(&left_text, cols[0].width as usize, app.ascii),
-        filter_style,
-    )));
+    let left = Paragraph::new(left_line);
     let right = Paragraph::new(Line::from(Span::styled(right_text, theme.dim())));
     frame.render_widget(left, cols[0]);
     frame.render_widget(right, cols[1]);
@@ -567,39 +606,53 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
             let row = &app.rows[idx];
             let key = row_key(row);
             let flashing = app.is_flashing(&key);
-            let style = row_style(row, disconnected, flashing, theme);
+            let muted = disconnected || row.shadowed;
 
             let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
             let age_raw = format_age_with_polls(row.age_ms, row.polls_elapsed, ascii);
             let poll_raw = format_poll(row, now_unix_ms);
             let ttl_raw = format_ttl(row, ascii);
 
+            let prov_s = if muted { theme.dim() } else { Style::default() };
+            let field_s = prov_s;
+            let src_s = source_cell_style(row, muted, theme);
+            let val_s = value_cell_style(row, &val_raw, muted, flashing, theme);
+            let path_s = theme.dim();
+            let age_s = if muted || age_raw == "-" {
+                theme.dim()
+            } else {
+                Style::default()
+            };
+            let poll_s = poll_cell_style(row, &poll_raw, muted, theme);
+            let ttl_s = ttl_cell_style(row, muted, theme);
+
             let cells: Vec<Cell> = if wide {
                 let path_raw = shown_path(row.path.as_deref(), home);
                 let run_raw = format_run(row);
+                let run_s = run_cell_style(row, &run_raw, muted, theme);
                 vec![
-                    Cell::from(sanitize_cell(&row.provider, widths[0], ascii)),
-                    Cell::from(sanitize_cell(&row.field, widths[1], ascii)),
-                    Cell::from(sanitize_cell(&row.source, widths[2], ascii)),
-                    Cell::from(sanitize_cell(&val_raw, widths[3], ascii)),
-                    Cell::from(sanitize_cell(&path_raw, widths[4], ascii)),
-                    Cell::from(sanitize_cell(&age_raw, widths[5], ascii)),
-                    Cell::from(sanitize_cell(&poll_raw, widths[6], ascii)),
-                    Cell::from(sanitize_cell(&ttl_raw, widths[7], ascii)),
-                    Cell::from(sanitize_cell(&run_raw, widths[8], ascii)),
+                    Cell::from(sanitize_cell(&row.provider, widths[0], ascii)).style(prov_s),
+                    Cell::from(sanitize_cell(&row.field, widths[1], ascii)).style(field_s),
+                    Cell::from(sanitize_cell(&row.source, widths[2], ascii)).style(src_s),
+                    Cell::from(sanitize_cell(&val_raw, widths[3], ascii)).style(val_s),
+                    Cell::from(sanitize_cell(&path_raw, widths[4], ascii)).style(path_s),
+                    Cell::from(sanitize_cell(&age_raw, widths[5], ascii)).style(age_s),
+                    Cell::from(sanitize_cell(&poll_raw, widths[6], ascii)).style(poll_s),
+                    Cell::from(sanitize_cell(&ttl_raw, widths[7], ascii)).style(ttl_s),
+                    Cell::from(sanitize_cell(&run_raw, widths[8], ascii)).style(run_s),
                 ]
             } else {
                 vec![
-                    Cell::from(sanitize_cell(&row.provider, widths[0], ascii)),
-                    Cell::from(sanitize_cell(&row.field, widths[1], ascii)),
-                    Cell::from(sanitize_cell(&val_raw, widths[2], ascii)),
-                    Cell::from(sanitize_cell(&age_raw, widths[3], ascii)),
-                    Cell::from(sanitize_cell(&poll_raw, widths[4], ascii)),
-                    Cell::from(sanitize_cell(&ttl_raw, widths[5], ascii)),
+                    Cell::from(sanitize_cell(&row.provider, widths[0], ascii)).style(prov_s),
+                    Cell::from(sanitize_cell(&row.field, widths[1], ascii)).style(field_s),
+                    Cell::from(sanitize_cell(&val_raw, widths[2], ascii)).style(val_s),
+                    Cell::from(sanitize_cell(&age_raw, widths[3], ascii)).style(age_s),
+                    Cell::from(sanitize_cell(&poll_raw, widths[4], ascii)).style(poll_s),
+                    Cell::from(sanitize_cell(&ttl_raw, widths[5], ascii)).style(ttl_s),
                 ]
             };
 
-            Row::new(cells).style(style)
+            Row::new(cells)
         })
         .collect();
 
@@ -615,26 +668,85 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
     frame.render_stateful_widget(table, area, &mut app.table_state);
 }
 
-fn row_style(row: &CacheRow, disconnected: bool, flashing: bool, theme: &Theme) -> Style {
-    if disconnected {
+fn source_cell_style(row: &CacheRow, muted: bool, theme: &Theme) -> Style {
+    if muted {
         return theme.dim();
     }
-    if flashing {
-        return theme.flash();
+    if matches!(row.kind, Some(RowKind::Rendered)) || row.source == "memo" {
+        return theme.accent();
+    }
+    if matches!(row.kind, Some(RowKind::Static)) {
+        return theme.dim();
+    }
+    Style::default()
+}
+
+fn value_cell_style(
+    row: &CacheRow,
+    val_raw: &str,
+    muted: bool,
+    flashing: bool,
+    theme: &Theme,
+) -> Style {
+    if muted {
+        return theme.dim();
     }
     if row.failure.is_some() {
         return theme.error();
     }
-    if row.warn.is_some() || row.slow {
-        return theme.warn();
+    if flashing {
+        return theme.value_flash();
     }
-    if row.shadowed {
+    if val_raw == "-" {
         return theme.dim();
     }
     if matches!(row.kind, Some(RowKind::Rendered)) {
         return theme.accent();
     }
     Style::default()
+}
+
+fn poll_cell_style(row: &CacheRow, poll_raw: &str, muted: bool, theme: &Theme) -> Style {
+    if muted || poll_raw == "-" {
+        return theme.dim();
+    }
+    if row.failure.is_some() {
+        return theme.error();
+    }
+    Style::default()
+}
+
+fn ttl_cell_style(row: &CacheRow, muted: bool, theme: &Theme) -> Style {
+    if muted {
+        return theme.dim();
+    }
+    if row.failure.is_some() {
+        return theme.error();
+    }
+    match row.kind {
+        Some(RowKind::Lifecycle { decay: 0, .. }) => theme.active(),
+        Some(RowKind::Lifecycle { decay, depth, .. }) => {
+            let rem = depth.saturating_sub(decay);
+            match rem {
+                0 => theme.error(),
+                1 => theme.decay_warn(),
+                2 => theme.warn(),
+                _ => theme.dim(),
+            }
+        }
+        Some(RowKind::Once) => theme.accent(),
+        Some(RowKind::Static | RowKind::Transient | RowKind::Rendered) | None => theme.dim(),
+    }
+}
+
+fn run_cell_style(row: &CacheRow, run_raw: &str, muted: bool, theme: &Theme) -> Style {
+    if muted || run_raw == "-" {
+        return theme.dim();
+    }
+    if row.slow || row.warn.is_some() {
+        return theme.warn();
+    }
+    theme.active()
 }
 
 fn render_detail(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme, home: &Home) {
@@ -977,9 +1089,9 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     let text = if let Some(notice) = app.notice.as_deref() {
         format!(" {notice}  |  [?] help  [q] quit")
     } else if app.ascii {
-        " [j/k] nav  [Enter] detail  [/] filter  [s/S] sort  [a] all  [i] cwd  [Space] pause  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [j/k] nav  [Enter] detail  [/] filter  [p/P] prov  [d/D] path  [c] clear  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     } else {
-        " [↑↓] nav  [Enter] detail  [/] filter  [s/S] sort  [a] all  [i] cwd  [Space] pause  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [↑↓] nav  [Enter] detail  [/] filter  [p/P] prov  [d/D] path  [c] clear  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     };
     let footer =
         Paragraph::new(sanitize_cell(&text, area.width as usize, app.ascii)).style(theme.dim());
@@ -988,7 +1100,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
 
 fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     let width = area.width.saturating_sub(6).clamp(20, 74).min(area.width);
-    let height = area.height.saturating_sub(4).clamp(10, 24).min(area.height);
+    let height = area.height.saturating_sub(4).clamp(10, 27).min(area.height);
     let x = area.x + (area.width.saturating_sub(width)) / 2;
     let y = area.y + (area.height.saturating_sub(height)) / 2;
     let modal_area = Rect {
@@ -1010,7 +1122,10 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         Line::from("  Enter                          Open/focus detail or toggle JSON node"),
         Line::from("  1 / 2 / 3 / Tab                Switch detail tabs"),
         Line::from("  Esc                            Unfocus/close detail or clear filter"),
-        Line::from("  /                              Filter (key=val, key!=val, substring)"),
+        Line::from("  /                              Filter (text, key=val, key!=val; * globs)"),
+        Line::from("  p / P                          Filter to / exclude selected row's provider"),
+        Line::from("  d / D                          Filter to / exclude selected row's path"),
+        Line::from("  c                              Clear active filter"),
         Line::from("  s / S                          Cycle sort column / reverse direction"),
         Line::from("  a / i / Space                  Toggle --all / cwd scope / pause"),
         Line::from("  r / R                          Force-refresh row / render templates"),
