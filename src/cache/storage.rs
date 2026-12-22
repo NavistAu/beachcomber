@@ -1206,6 +1206,92 @@ impl Cache {
         self.entries.is_empty()
     }
 
+    /// Live `Origin::Put` and `Origin::Persist` `:template` / `:macro` overlay leaves
+    /// that contain acting calls and are neither `Approve` nor `Deny` in `trust`.
+    pub fn untrusted_overlay_templates(
+        &self,
+        trust: Option<&crate::trust::Registry>,
+    ) -> Vec<libbeachcomber::protocol::PendingTrustItem> {
+        use crate::trust::{overlay_scope, sha256_hex};
+
+        fn collect_strings(
+            fields: &HashMap<String, crate::provider::Value>,
+            prefix: &str,
+            out: &mut Vec<(String, String)>,
+        ) {
+            for (k, v) in fields {
+                let addr = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    libbeachcomber::key::push(prefix, k)
+                };
+                match v {
+                    crate::provider::Value::String(s) => out.push((addr, s.clone())),
+                    crate::provider::Value::Object(map) => collect_strings(map, &addr, out),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        for entry_ref in self.entries.iter() {
+            let key = entry_ref.key();
+            let (ns, path_raw) = key.split_once('\0').unwrap_or((key.as_str(), ""));
+            let Ok((provider, Some(facet))) = libbeachcomber::key::split_facet(ns) else {
+                continue;
+            };
+            if !matches!(
+                facet,
+                libbeachcomber::key::Facet::Template | libbeachcomber::key::Facet::Macro
+            ) {
+                continue;
+            }
+            let path_opt = (!path_raw.is_empty()).then(|| path_raw.to_string());
+            let entry = entry_ref.value();
+            for (is_persist, record_opt) in [
+                (false, entry.put.as_deref()),
+                (true, entry.persist.as_deref()),
+            ] {
+                let Some(record) = record_opt else {
+                    continue;
+                };
+                let mut leaves = Vec::new();
+                collect_strings(&record.fields, "", &mut leaves);
+                let scope = overlay_scope(is_persist, ns, path_opt.as_deref());
+                for (leaf, text) in leaves {
+                    let calls = crate::project::acting_calls(&text);
+                    if calls.is_empty() {
+                        continue;
+                    }
+                    if trust
+                        .and_then(|r| r.leaf_decision(&scope, &leaf, &text))
+                        .is_some()
+                    {
+                        continue;
+                    }
+                    let kind = if is_persist { "persist" } else { "put" };
+                    let detail = Some(format!(
+                        "comb {kind} @ {}",
+                        path_opt.as_deref().unwrap_or("~")
+                    ));
+                    out.push(libbeachcomber::protocol::PendingTrustItem {
+                        kind: kind.into(),
+                        scope: scope.clone(),
+                        provider: provider.to_string(),
+                        leaf,
+                        path: path_opt.clone(),
+                        sha256: sha256_hex(text.as_bytes()),
+                        text,
+                        was: None,
+                        calls: calls.into_iter().map(String::from).collect(),
+                        detail,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Whether the cache holds nothing but what the daemon seeded from its
     /// own configuration (configuration-seed maps): no Source record, put or
     /// memo. Idle shutdown asks this; a seed alone does not keep a daemon up.

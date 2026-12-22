@@ -65,7 +65,7 @@ pub fn key_path(p: &Path) -> io::Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-pub(crate) fn sha256_hex(b: &[u8]) -> String {
+pub fn sha256_hex(b: &[u8]) -> String {
     Sha256::digest(b)
         .iter()
         .map(|x| format!("{x:02x}"))

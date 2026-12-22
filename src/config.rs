@@ -307,6 +307,8 @@ pub struct Config {
     /// What each of `errors` took out of `layers` ([`excise`]): `layers` are
     /// what is in force, every unit an error names already gone from them.
     excised: Vec<excise::Excision>,
+    /// Held-back acting leaves from `gate_ditties` / `gate_acting_edits` for `introspect trust`.
+    pending_trust: std::sync::Arc<Vec<libbeachcomber::protocol::PendingTrustItem>>,
     /// The layers of the configuration in force before this one, when this is
     /// a reload's: where a unit that broke keeps its last good definition.
     last: Option<std::sync::Arc<excise::Layers>>,
@@ -632,6 +634,7 @@ impl Default for Config {
             puts_file: None,
             migrated: Vec::new(),
             excised: Vec::new(),
+            pending_trust: std::sync::Arc::new(Vec::new()),
             last: None,
             ditties: Default::default(),
         }
@@ -1042,19 +1045,24 @@ impl Config {
     /// remote `listening`) in `ditties/<repo>/<name>/*.toml` on every load
     /// (cold daemon startup and live reload).
     ///
+    /// Held-back acting leaves from user config / ditty trust gates (for `introspect trust`).
+    pub fn pending_trust(&self) -> &[libbeachcomber::protocol::PendingTrustItem] {
+        &self.pending_trust
+    }
+
     /// Any acting call in a ditty file not approved at its current content in
     /// `trust.json` is excised without grafting a prior version, so untrusted,
     /// tampered, or revoked acting lines never execute.
     pub fn gate_ditties(&mut self, config_path: &Path) {
-        use crate::trust::{Standing, review};
+        use crate::trust::{Decision, Standing, review, sha256_hex};
 
         let trust_reg = crate::trust::load().ok();
         let home = libbeachcomber::path::Home::from_env();
         let mut errors = Vec::new();
         for (file, layer) in self.layers.iter() {
-            if crate::ditties::ditty_id_of_path(config_path, file).is_none() {
+            let Some(ditty_id) = crate::ditties::ditty_id_of_path(config_path, file) else {
                 continue;
-            }
+            };
             let acts: Vec<review::Item> = crate::project::items(layer, None)
                 .into_iter()
                 .filter(|it| it.class == review::Class::Acts)
@@ -1069,6 +1077,7 @@ impl Config {
             if approved {
                 continue;
             }
+            let file_scope = file.to_string_lossy().into_owned();
             let label = Self::error_label(file);
             let shown = home.compact_path(file);
             for item in acts {
@@ -1078,12 +1087,40 @@ impl Config {
                 if table.is_empty() {
                     continue;
                 }
+                let leaf_key = item.key.join(".");
+                let decision = trust_reg
+                    .as_ref()
+                    .and_then(|r| r.leaf_decision(&file_scope, &leaf_key, &item.text));
+                if decision == Some(Decision::Approve) {
+                    continue;
+                }
                 let table_name = table.join(".");
-                let leaf = libbeachcomber::key::quote(leaf);
+                let leaf_q = libbeachcomber::key::quote(leaf);
                 errors.push(format!(
-                    "{label}: [{table_name}] {leaf}: acting call in ditty is not trusted \
+                    "{label}: [{table_name}] {leaf_q}: acting call in ditty is not trusted \
                      (run: comb trust {shown})"
                 ));
+                if decision != Some(Decision::Deny) {
+                    let provider = item.key.get(2).cloned().unwrap_or_default();
+                    let calls = crate::project::acting_calls(&item.text)
+                        .into_iter()
+                        .map(String::from)
+                        .collect();
+                    std::sync::Arc::make_mut(&mut self.pending_trust).push(
+                        libbeachcomber::protocol::PendingTrustItem {
+                            kind: "ditty".into(),
+                            scope: file_scope.clone(),
+                            provider,
+                            leaf: leaf_key,
+                            path: None,
+                            sha256: sha256_hex(item.text.as_bytes()),
+                            text: item.text,
+                            was: None,
+                            calls,
+                            detail: Some(format!("ditty {ditty_id}")),
+                        },
+                    );
+                }
             }
         }
         if !errors.is_empty() {
@@ -1095,16 +1132,10 @@ impl Config {
     }
 
     /// Gate live-reloaded acting-call edits (`exec`, `execa`, `url`, `plugin`,
-    /// remote `listening`) in user config files (`config.toml` and `conf.d/`).
-    ///
-    /// Non-acting edits reload immediately with zero prompt. Any added or
-    /// modified acting line in a file not yet approved at its current content
-    /// in the trust registry is excised via [`Self::excise`], which grafts
-    /// the prior trusted definition from `running` (`kept: true`) so the
-    /// daemon keeps serving without breaking, while surfacing a warning
-    /// pointing to `comb trust <file>`.
+    /// `secret`, `sql`, `persist`, remote `listening`) in user config files
+    /// (`config.toml` and `conf.d/`).
     pub fn gate_acting_edits(&mut self, config_path: &Path, running: &Config) {
-        use crate::trust::{Standing, review};
+        use crate::trust::{Decision, Standing, review, sha256_hex};
 
         let defaults_dir = Self::defaults_dir_for(config_path);
         let ditties_dir = crate::ditties::ditties_dir_for(config_path);
@@ -1154,6 +1185,7 @@ impl Config {
                 continue;
             }
 
+            let file_scope = file.to_string_lossy().into_owned();
             let label = format!("config({})", file.display());
             let shown = home.compact_path(file);
             for entry in changed {
@@ -1163,11 +1195,43 @@ impl Config {
                 if table.is_empty() {
                     continue;
                 }
+                let leaf_key = entry.item.key.join(".");
+                let decision = trust_reg
+                    .as_ref()
+                    .and_then(|r| r.leaf_decision(&file_scope, &leaf_key, &entry.item.text));
+                if decision == Some(Decision::Approve) {
+                    continue;
+                }
                 let table_name = table.join(".");
                 errors.push(format!(
                     "{label}: [{table_name}] {leaf}: acting call changed and is not trusted \
                      (run: comb trust {shown})"
                 ));
+                if decision != Some(Decision::Deny) {
+                    let was = match &entry.diff {
+                        review::Diff::Changed { was } => Some(was.text.clone()),
+                        _ => None,
+                    };
+                    let provider = entry.item.key.get(2).cloned().unwrap_or_default();
+                    let calls = crate::project::acting_calls(&entry.item.text)
+                        .into_iter()
+                        .map(String::from)
+                        .collect();
+                    std::sync::Arc::make_mut(&mut self.pending_trust).push(
+                        libbeachcomber::protocol::PendingTrustItem {
+                            kind: "file".into(),
+                            scope: file_scope.clone(),
+                            provider,
+                            leaf: leaf_key,
+                            path: None,
+                            sha256: sha256_hex(entry.item.text.as_bytes()),
+                            text: entry.item.text,
+                            was,
+                            calls,
+                            detail: Some(shown.clone()),
+                        },
+                    );
+                }
             }
         }
 
@@ -1241,6 +1305,7 @@ impl Config {
             puts_file: None,
             migrated,
             excised: Vec::new(),
+            pending_trust: std::sync::Arc::new(Vec::new()),
             last: None,
             ditties: Default::default(),
         };
