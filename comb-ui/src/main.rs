@@ -447,6 +447,9 @@ fn handle_key(
         KeyCode::Char('C') => {
             app.columns_open = true;
         }
+        KeyCode::Char('t') => {
+            app.toggle_time_mode();
+        }
         KeyCode::Char(' ') => {
             for cmd in app.toggle_pause() {
                 let _ = cmd_tx.send(cmd);
@@ -1085,5 +1088,34 @@ mod tests {
             &cmd_tx,
         );
         assert!(!app.columns_open);
+    }
+
+    #[test]
+    fn t_key_toggles_time_mode_between_smart_and_seconds() {
+        use comb_ui::rows::TimeMode;
+
+        let mut app = AppState::new();
+        assert_eq!(app.time_mode, TimeMode::Smart);
+
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let mut saved_filter = String::new();
+
+        assert!(!handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        ));
+        assert_eq!(app.time_mode, TimeMode::Seconds);
+
+        assert!(!handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        ));
+        assert_eq!(app.time_mode, TimeMode::Smart);
     }
 }

@@ -55,10 +55,10 @@ The top bar summarizes daemon health and connection state:
 
 ### Filter bar and main table
 
-The filter bar displays `/ filter: ...` on the left and `sort: <col> ↑/↓  [a]ll:on/off` on the right.
+The filter bar displays `/ filter: ...` on the left and `sort: <col> ↑/↓  [a]ll:on/off  [t]ime:smart/sec` on the right.
 
-- **Responsive columns (`KEY` first, `VALUE` last):** On wide terminals (`>= 100` columns), the default columns are `KEY` (`provider.field`, with `:template` and facet portions distinctly styled), `SOURCE`, `PATH`, `CYCLE`, `RUN`, and `VALUE` (rightmost, taking all remaining horizontal width). On narrower terminals (`< 100` columns), it compacts to `KEY`, `CYCLE`, and `VALUE`. Press `C` to open the column picker and toggle any optional column (`SOURCE`, `PATH`, `CYCLE`, `AGE`, `POLL`, `TTL`, `RUN`) or press `r` inside the picker to reset to auto defaults.
-- **Unified `CYCLE` column:** Combines lifecycle state, 2-digit zero-padded countdown/interval and remaining rounds (`★ 14s/15s 06/08 ∙`, `2 22s/60s 07/08`), pure-watch age (`★ 04m ∙`), failure backoff (`⚠ #09 → 04s`, `⚠ stop`), or static/once age (`--- 02m`, `once 09s`). All numeric counters and durations are zero-padded to 2 digits across `CYCLE`, `AGE`, `POLL`, `TTL`, and `RUN` to prevent horizontal jitter as timers tick.
+- **Responsive columns (`KEY` first, `CYCLE` right):** On wide terminals (`>= 100` columns), the default columns are `KEY` (`provider.field`, with `:template` and facet portions distinctly styled), `PATH`, `SOURCE`, `VALUE`, and `CYCLE` (`RUN` is hidden by default). On narrower terminals (`< 100` columns), it compacts to `KEY`, `VALUE`, and `CYCLE`. Press `C` to open the column picker and toggle any optional column in natural left-to-right order (`KEY  [PATH]  [SOURCE]  VALUE  [CYCLE]  [AGE]  [POLL]  [TTL]  [RUN]`) or press `r` inside the picker to reset to auto defaults.
+- **Smart seconds-first durations & tabular space alignment:** By default (`smart` mode), durations under `600s` (10 minutes) render in exact seconds (`0s`, `2s`, `90s`, `599s`) and durations `>= 600s` render as single-unit compact values (`10m`, `45m`, `2h`, `3d` — never compound `12m34s`). Press `t` to toggle raw `sec` mode (`0s`, `90s`, `720s`, `3600s`). All sub-fields in `CYCLE` (`★   2s/  3s 12/12`, `★  14s/ 15s  6/ 8 ∙`, `2  37s/ 60s  7/ 8 ∙`) and numeric columns (`AGE`, `POLL`, `RUN`) are right-aligned with spaces (no noisy leading `0`s) so `/` dividers and units line up vertically down the table.
 - **Default filters:** Unless `-a` / `a` is enabled or overridden by a matching filter key, `comb-ui` applies `facet=-`, `value!=-` (still showing failing Sources with `last_error`), and `shadowed=false`.
 - **Filter syntax:** Type `/` to enter space-separated tokens: `key=value`, `key!=value` (with `*` glob wildcards), or case-insensitive substring matches across key (`provider.field`), source, value, and path. Supported filter keys match [`comb status`](./cli-commands.mdx#filters): `provider`, `facet`, `path`, `field`, `source`, `value`, `shadowed`, and `lifecycle` (`active`, `decay<N>`, `once`, `static`, `product` / `rendered`, `transient`).
 
@@ -87,6 +87,7 @@ Press `Enter` (or `l` / `Right`) on any row to expand it inline directly underne
 | `d` / `D` | Toggle filter to include (`path=<dir>`) or exclude (`path!=<dir>`) the selected row's path. |
 | `c` | Clear active filter. |
 | `C` | Open the column hide/show picker (`1`–`7` / `Space` / `Enter` toggle, `r` reset auto, `Esc`/`C`/`q` close). |
+| `t` | Toggle duration formatting between `smart` (`< 600s` in seconds, `>= 600s` single-unit `m`/`h`/`d`) and raw `sec`. |
 | `s` / `S` | Cycle sort column / reverse sort direction. |
 | `a` | Toggle showing all rows (facets, shadowed, and null values). |
 | `i` | Toggle directory ancestor-chain scoping (`[global]` vs `[cwd: ...]`). |

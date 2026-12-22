@@ -6,8 +6,8 @@ use crate::app::{
     AppState, ConnectionMode, DetailData, MetaKind, OptionalCol, RenderedRow, SubRowId, row_key,
 };
 use crate::rows::{
-    SortCol, format_age, format_age_with_polls, format_cycle, format_poll, format_run, format_ttl,
-    row_facet, sanitize_cell, shown_path, shown_value,
+    CycleWidths, SortCol, TimeMode, format_age, format_age_with_polls, format_cycle, format_poll,
+    format_run, format_ttl, row_facet, sanitize_cell, shown_path, shown_value,
 };
 use libbeachcomber::path::Home;
 use libbeachcomber::protocol::{CacheRow, RowKind};
@@ -342,10 +342,11 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     };
     let all_label = if app.all { "on" } else { "off" };
     let right_text = format!(
-        "sort: {} {}  [a]ll:{} ",
+        "sort: {} {}  [a]ll:{}  [t]ime:{} ",
         app.sort_col.name(),
         arrow,
-        all_label
+        all_label,
+        app.time_mode.label()
     );
     let right_width = (UnicodeWidthStr::width(right_text.as_str()) as u16).min(area.width);
 
@@ -420,11 +421,20 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     frame.render_widget(right, cols[1]);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum TableCol {
     Key,
     Optional(OptionalCol),
     Value,
+}
+
+impl TableCol {
+    fn is_right_aligned(self) -> bool {
+        matches!(
+            self,
+            TableCol::Optional(OptionalCol::Age | OptionalCol::Poll | OptionalCol::Run)
+        )
+    }
 }
 
 struct TableLayout {
@@ -436,7 +446,7 @@ struct TableLayout {
     column_bounds: Vec<(u16, u16, SortCol)>,
 }
 
-fn compute_table_layout(area: Rect, app: &AppState) -> TableLayout {
+fn compute_table_layout(area: Rect, app: &AppState, cycle_col_w: usize) -> TableLayout {
     let wide = area.width >= 100;
     let usable_w = area.width.saturating_sub(2) as usize;
 
@@ -457,7 +467,7 @@ fn compute_table_layout(area: Rect, app: &AppState) -> TableLayout {
         match col {
             OptionalCol::Source => source_w,
             OptionalCol::Path => 0, // flex
-            OptionalCol::Cycle => 18,
+            OptionalCol::Cycle => cycle_col_w,
             OptionalCol::Age => 8,
             OptionalCol::Poll => 6,
             OptionalCol::Ttl => 17,
@@ -497,12 +507,11 @@ fn compute_table_layout(area: Rect, app: &AppState) -> TableLayout {
     let mut widths = Vec::with_capacity(num_cols);
     let mut sort_cols = Vec::with_capacity(num_cols);
 
-    cols.push(TableCol::Key);
-    headers.push("KEY");
-    widths.push(key_w);
-    sort_cols.push(SortCol::Default);
-
-    for opt in visible_opt {
+    let push_opt = |opt: OptionalCol,
+                    cols: &mut Vec<TableCol>,
+                    headers: &mut Vec<&'static str>,
+                    widths: &mut Vec<usize>,
+                    sort_cols: &mut Vec<SortCol>| {
         cols.push(TableCol::Optional(opt));
         headers.push(opt.header());
         widths.push(if opt == OptionalCol::Path {
@@ -511,12 +520,31 @@ fn compute_table_layout(area: Rect, app: &AppState) -> TableLayout {
             fixed_opt_w(opt)
         });
         sort_cols.push(opt.sort_col());
+    };
+
+    cols.push(TableCol::Key);
+    headers.push("KEY");
+    widths.push(key_w);
+    sort_cols.push(SortCol::Default);
+
+    // Optional columns before VALUE: PATH, SOURCE
+    for &opt in &visible_opt {
+        if matches!(opt, OptionalCol::Path | OptionalCol::Source) {
+            push_opt(opt, &mut cols, &mut headers, &mut widths, &mut sort_cols);
+        }
     }
 
     cols.push(TableCol::Value);
     headers.push("VALUE");
     widths.push(value_w);
     sort_cols.push(SortCol::Value);
+
+    // Optional columns after VALUE: CYCLE, AGE, POLL, TTL, RUN
+    for &opt in &visible_opt {
+        if !matches!(opt, OptionalCol::Path | OptionalCol::Source) {
+            push_opt(opt, &mut cols, &mut headers, &mut widths, &mut sort_cols);
+        }
+    }
 
     let mut x = area.x.saturating_add(2); // highlight gutter width ("▶ " / "> ")
     let mut column_bounds = Vec::with_capacity(widths.len());
@@ -653,6 +681,26 @@ fn push_padded_cell(
     }
 }
 
+fn push_right_padded_cell(
+    out: &mut Vec<Span<'static>>,
+    text: &str,
+    width: usize,
+    style: Style,
+    ascii: bool,
+) {
+    if width == 0 {
+        return;
+    }
+    let clipped = sanitize_cell(text, width, ascii);
+    let used = UnicodeWidthStr::width(clipped.as_str());
+    if used < width {
+        out.push(Span::raw(" ".repeat(width - used)));
+    }
+    if !clipped.is_empty() {
+        out.push(Span::styled(clipped, style));
+    }
+}
+
 fn key_cell_segments(
     provider: &str,
     field: &str,
@@ -681,6 +729,7 @@ fn key_cell_segments(
 }
 
 fn build_header_line(
+    cols: &[TableCol],
     headers: &[&'static str],
     widths: &[usize],
     total_w: usize,
@@ -689,16 +738,30 @@ fn build_header_line(
 ) -> Line<'static> {
     let mut text = String::with_capacity(total_w);
     text.push_str("  ");
-    for (i, (&label, &w)) in headers.iter().zip(widths.iter()).enumerate() {
+    for (i, ((&col, &label), &w)) in cols
+        .iter()
+        .zip(headers.iter())
+        .zip(widths.iter())
+        .enumerate()
+    {
         if i > 0 {
             text.push(' ');
         }
         let clipped = sanitize_cell(label, w, ascii);
         let used = UnicodeWidthStr::width(clipped.as_str());
-        text.push_str(&clipped);
-        if used < w {
-            for _ in 0..(w - used) {
-                text.push(' ');
+        if col.is_right_aligned() {
+            if used < w {
+                for _ in 0..(w - used) {
+                    text.push(' ');
+                }
+            }
+            text.push_str(&clipped);
+        } else {
+            text.push_str(&clipped);
+            if used < w {
+                for _ in 0..(w - used) {
+                    text.push(' ');
+                }
             }
         }
     }
@@ -756,7 +819,27 @@ fn finalize_body_line(
 }
 
 fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme, home: &Home) {
-    let layout = compute_table_layout(area, app);
+    let time_mode = app.time_mode;
+    let cycle_widths =
+        CycleWidths::from_rows(app.visible.iter().map(|&idx| &app.rows[idx]), time_mode);
+    let max_cycle_w = app
+        .visible
+        .iter()
+        .map(|&idx| {
+            let s = format_cycle(
+                &app.rows[idx],
+                app.now_unix_ms,
+                time_mode,
+                cycle_widths,
+                app.ascii,
+            );
+            UnicodeWidthStr::width(s.as_str())
+        })
+        .max()
+        .unwrap_or(0);
+    let cycle_col_w = max_cycle_w.clamp(18, 26);
+
+    let layout = compute_table_layout(area, app, cycle_col_w);
     let cols = layout.cols;
     let widths = layout.widths;
     let highlight_sym = if app.ascii { "> " } else { "▶ " };
@@ -772,7 +855,8 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
     app.rendered_visual_rows.clear();
 
     if area.height > 0 {
-        let header_line = build_header_line(&layout.headers, &widths, total_w, theme, app.ascii);
+        let header_line =
+            build_header_line(&cols, &layout.headers, &widths, total_w, theme, app.ascii);
         let header_area = Rect {
             x: area.x,
             y: area.y,
@@ -851,31 +935,32 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                     push_padded_cell(&mut spans, &path_raw, w, path_s, ascii);
                 }
                 TableCol::Optional(OptionalCol::Cycle) => {
-                    let cycle_raw = format_cycle(row, now_unix_ms, ascii);
+                    let cycle_raw = format_cycle(row, now_unix_ms, time_mode, cycle_widths, ascii);
                     push_padded_cell(&mut spans, &cycle_raw, w, lifecycle_s, ascii);
                 }
                 TableCol::Optional(OptionalCol::Age) => {
-                    let age_raw = format_age_with_polls(row.age_ms, row.polls_elapsed, ascii);
+                    let age_raw =
+                        format_age_with_polls(row.age_ms, row.polls_elapsed, time_mode, ascii);
                     let age_s = if muted || age_raw == "-" {
                         theme.dim()
                     } else {
                         Style::default()
                     };
-                    push_padded_cell(&mut spans, &age_raw, w, age_s, ascii);
+                    push_right_padded_cell(&mut spans, &age_raw, w, age_s, ascii);
                 }
                 TableCol::Optional(OptionalCol::Poll) => {
-                    let poll_raw = format_poll(row, now_unix_ms);
+                    let poll_raw = format_poll(row, now_unix_ms, time_mode);
                     let poll_s = poll_cell_style(row, &poll_raw, muted, theme);
-                    push_padded_cell(&mut spans, &poll_raw, w, poll_s, ascii);
+                    push_right_padded_cell(&mut spans, &poll_raw, w, poll_s, ascii);
                 }
                 TableCol::Optional(OptionalCol::Ttl) => {
-                    let ttl_raw = format_ttl(row, ascii);
+                    let ttl_raw = format_ttl(row, time_mode, ascii);
                     push_padded_cell(&mut spans, &ttl_raw, w, lifecycle_s, ascii);
                 }
                 TableCol::Optional(OptionalCol::Run) => {
                     let run_raw = format_run(row);
                     let run_s = run_cell_style(row, &run_raw, muted, theme);
-                    push_padded_cell(&mut spans, &run_raw, w, run_s, ascii);
+                    push_right_padded_cell(&mut spans, &run_raw, w, run_s, ascii);
                 }
                 TableCol::Value => {
                     push_padded_cell(&mut spans, &val_raw, w, val_s, ascii);
@@ -906,8 +991,11 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                 app.layers_for(row),
                 app.detail_for(&key),
                 &app.expanded_meta,
+                &cols,
+                &widths,
                 full_body_w,
                 now_unix_ms,
+                time_mode,
                 muted,
                 ascii,
                 theme,
@@ -1256,8 +1344,11 @@ fn build_full_width_subrows(
     layers: Option<&[crate::rows::LayerRecord]>,
     detail: Option<&DetailData>,
     expanded_meta: &std::collections::HashSet<(crate::app::RowKey, MetaKind)>,
+    cols: &[TableCol],
+    widths: &[usize],
     full_w: usize,
     now_unix_ms: u64,
+    time_mode: TimeMode,
     muted: bool,
     ascii: bool,
     theme: &Theme,
@@ -1298,20 +1389,7 @@ fn build_full_width_subrows(
     }
     nodes.push(SubRowId::Value);
 
-    let max_layer_label_w = layers
-        .unwrap_or(&[])
-        .iter()
-        .map(|l| UnicodeWidthStr::width(sanitize_plain(&l.label).as_str()))
-        .max()
-        .unwrap_or(0)
-        .min(24);
-    let max_layer_val_w = layers
-        .unwrap_or(&[])
-        .iter()
-        .map(|l| UnicodeWidthStr::width(sanitize_plain(&render::csv_cell(Some(&l.value))).as_str()))
-        .max()
-        .unwrap_or(0)
-        .min(24);
+    let has_source_col = cols.contains(&TableCol::Optional(OptionalCol::Source));
 
     let total_nodes = nodes.len();
     for (idx, id) in nodes.into_iter().enumerate() {
@@ -1373,29 +1451,49 @@ fn build_full_width_subrows(
                     let lead = format!("  {}", writer.glyphs.conn(is_last));
                     let label_clean = sanitize_plain(&layer.label);
                     let path_clean = shown_path(layer.path.as_deref(), home);
-                    let age_clean = format_age(layer.age_ms);
+                    let accent_style = if active { theme.accent() } else { dim };
+                    let text_style = if active { Style::default() } else { dim };
 
-                    let label_padded = format!("{label_clean:<max_layer_label_w$}");
-                    let mut segs = vec![(
-                        format!("{glyph} {label_padded}  "),
-                        if active { theme.accent() } else { dim },
-                    )];
-                    if !is_rendered {
-                        let val_clean = sanitize_plain(&render::csv_cell(Some(&layer.value)));
-                        let val_padded = format!("{val_clean:<max_layer_val_w$}");
-                        segs.push((
-                            format!("{val_padded}  "),
-                            if active { Style::default() } else { dim },
-                        ));
+                    let mut spans = Vec::with_capacity(cols.len() * 2);
+                    let mut used_w = 0usize;
+                    for (col_idx, (&col, &w)) in cols.iter().zip(widths.iter()).enumerate() {
+                        if col_idx > 0 {
+                            spans.push(Span::raw(" "));
+                            used_w += 1;
+                        }
+                        match col {
+                            TableCol::Key => {
+                                let mut key_segs =
+                                    vec![(lead.clone(), dim), (glyph.to_string(), accent_style)];
+                                if !has_source_col {
+                                    key_segs.push((format!(" {label_clean}"), accent_style));
+                                }
+                                push_padded_segments(&mut spans, &key_segs, w, ascii);
+                                used_w += w;
+                            }
+                            TableCol::Optional(OptionalCol::Path) => {
+                                push_padded_cell(&mut spans, &path_clean, w, text_style, ascii);
+                                used_w += w;
+                            }
+                            TableCol::Optional(OptionalCol::Source) => {
+                                push_padded_cell(&mut spans, &label_clean, w, accent_style, ascii);
+                                used_w += w;
+                            }
+                            TableCol::Value => {
+                                if !is_rendered {
+                                    let val_clean =
+                                        sanitize_plain(&render::csv_cell(Some(&layer.value)));
+                                    let avail = full_w.saturating_sub(used_w);
+                                    let clipped = sanitize_cell(&val_clean, avail, ascii);
+                                    if !clipped.is_empty() {
+                                        spans.push(Span::styled(clipped, text_style));
+                                    }
+                                }
+                                break;
+                            }
+                            TableCol::Optional(_) => break,
+                        }
                     }
-                    segs.push((
-                        format!("{path_clean}  "),
-                        if active { Style::default() } else { dim },
-                    ));
-                    segs.push((age_clean, if active { Style::default() } else { dim }));
-                    let avail = full_w.saturating_sub(UnicodeWidthStr::width(lead.as_str()));
-                    let mut spans = vec![Span::styled(lead, dim)];
-                    spans.extend(clip_styled_segments(&segs, avail, ascii).spans);
                     writer.out.push((spans, id, false));
                 }
             }
@@ -1487,7 +1585,7 @@ fn build_full_width_subrows(
                         for entry in &detail.history {
                             let ts = format_unix_ms_utc(entry.at);
                             let age = if now_unix_ms >= entry.at {
-                                format_age((now_unix_ms - entry.at) as u128)
+                                format_age((now_unix_ms - entry.at) as u128, time_mode)
                             } else {
                                 "0s".to_string()
                             };
@@ -1865,9 +1963,9 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     let text = if let Some(notice) = app.notice.as_deref() {
         format!(" {notice}  |  [?] help  [q] quit")
     } else if app.ascii {
-        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     } else {
-        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     };
     let footer =
         Paragraph::new(sanitize_cell(&text, area.width as usize, app.ascii)).style(theme.dim());
@@ -1964,6 +2062,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         Line::from("  /                              Filter (text, key=val, key!=val; * globs)"),
         Line::from("  p / P, d / D, c                Quick filter provider / path / clear"),
         Line::from("  C                              Toggle column picker (show/hide columns)"),
+        Line::from("  t                              Toggle time format (smart <600s / seconds)"),
         Line::from("  s / S                          Cycle sort column / reverse direction"),
         Line::from("  a / i / Space                  Toggle --all / cwd scope / pause"),
         Line::from("  r / R                          Force-refresh row / render templates"),
@@ -2161,7 +2260,7 @@ mod tests {
 
         let wide = render_to_string(&mut app, 120, 30);
         let header_line = wide.lines().nth(2).expect("table header line");
-        let positions: Vec<usize> = ["KEY", "SOURCE", "PATH", "CYCLE", "RUN", "VALUE"]
+        let positions: Vec<usize> = ["KEY", "PATH", "SOURCE", "VALUE", "CYCLE"]
             .into_iter()
             .map(|h| {
                 header_line
@@ -2172,6 +2271,10 @@ mod tests {
         assert!(
             positions.windows(2).all(|w| w[0] < w[1]),
             "unexpected wide column order in header: {header_line}"
+        );
+        assert!(
+            !header_line.contains("RUN"),
+            "RUN should be hidden by default on wide:\n{header_line}"
         );
         assert!(
             wide.contains("git.status"),
@@ -2188,7 +2291,7 @@ mod tests {
 
         let narrow = render_to_string(&mut app, 70, 20);
         let nheader = narrow.lines().nth(2).expect("narrow table header line");
-        let npositions: Vec<usize> = ["KEY", "CYCLE", "VALUE"]
+        let npositions: Vec<usize> = ["KEY", "VALUE", "CYCLE"]
             .into_iter()
             .map(|h| {
                 nheader
@@ -2325,9 +2428,32 @@ mod tests {
         // Tree connectors present
         assert!(screen.contains("├─"), "missing tree branch:\n{screen}");
         assert!(screen.contains("└─"), "missing tree end:\n{screen}");
-        // Layers rendered full-width with ● / ○
-        assert!(screen.contains("├─ ● source("), "{screen}");
-        assert!(screen.contains("├─ ○ config"), "{screen}");
+        // Layers aligned under KEY / PATH / SOURCE / VALUE with ● / ○
+        let header_line = screen.lines().nth(2).expect("header line");
+        let path_col = header_line.find("PATH").expect("PATH header");
+        let source_col = header_line.find("SOURCE").expect("SOURCE header");
+        let value_col = header_line.find("VALUE").expect("VALUE header");
+        let layer0_line = screen
+            .lines()
+            .find(|l| l.contains("├─ ●"))
+            .expect("answered layer line");
+        let layer1_line = screen
+            .lines()
+            .find(|l| l.contains("├─ ○"))
+            .expect("shadowed layer line");
+        let char_col = |line: &str, needle: &str| -> usize {
+            let byte_idx = line
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?} in {line:?}"));
+            UnicodeWidthStr::width(&line[..byte_idx])
+        };
+        assert_eq!(char_col(layer0_line, "/ws/beachcomber"), path_col);
+        assert_eq!(char_col(layer0_line, "source(head)"), source_col);
+        assert_eq!(char_col(layer0_line, "main"), value_col);
+        assert_eq!(char_col(layer1_line, "~"), path_col);
+        assert_eq!(char_col(layer1_line, "config"), source_col);
+        // Sub-rows must not include cycle data
+        assert!(!layer0_line.contains("56s/60s"), "{layer0_line}");
         // Collapsed Level-1 meta nodes carry ▸ chevron
         assert!(screen.contains("├─ ▸ :stats"), "{screen}");
         assert!(screen.contains("├─ ▸ :history"), "{screen}");
@@ -2381,8 +2507,18 @@ mod tests {
         let ascii_screen = render_to_string(&mut app, 130, 50);
         assert!(ascii_screen.contains("|-"), "{ascii_screen}");
         assert!(ascii_screen.contains("\\-"), "{ascii_screen}");
-        assert!(ascii_screen.contains("|- * source("), "{ascii_screen}");
-        assert!(ascii_screen.contains("|- o config"), "{ascii_screen}");
+        assert!(
+            ascii_screen
+                .lines()
+                .any(|l| l.contains("|- *") && l.contains("source(head)")),
+            "{ascii_screen}"
+        );
+        assert!(
+            ascii_screen
+                .lines()
+                .any(|l| l.contains("|- o") && l.contains("config")),
+            "{ascii_screen}"
+        );
         assert!(ascii_screen.contains("|- v :stats"), "{ascii_screen}");
         assert!(ascii_screen.contains("\\- v value"), "{ascii_screen}");
     }
@@ -2508,17 +2644,29 @@ mod tests {
             "missing [disconnected] badge at 70 cols:\n{disc_70}"
         );
 
-        // At 112 cols (wide breakpoint), CYCLE includes watch dot `∙` and RUN column is not clipped.
+        // At 112 cols (wide breakpoint), CYCLE includes watch dot `∙`, RUN is hidden by default,
+        // and toggling RUN on renders it cleanly without clipping.
         app.scope_to_cwd = false;
         app.rebuild_view();
         let wide_112 = render_to_string(&mut app, 112, 24);
         assert!(
-            wide_112.contains("RUN"),
-            "RUN header clipped at 112 cols:\n{wide_112}"
+            !wide_112.lines().nth(2).unwrap().contains("RUN"),
+            "RUN should be hidden by default at 112 cols:\n{wide_112}"
         );
         assert!(
             wide_112.contains("★ 56s/60s 12/12 ∙"),
             "CYCLE watch dot truncated at 112 cols:\n{wide_112}"
+        );
+
+        app.toggle_col(OptionalCol::Run);
+        let wide_112_run = render_to_string(&mut app, 112, 24);
+        assert!(
+            wide_112_run.lines().nth(2).unwrap().contains("RUN"),
+            "RUN header clipped when toggled on at 112 cols:\n{wide_112_run}"
+        );
+        assert!(
+            wide_112_run.contains("12ms"),
+            "RUN value missing when toggled on at 112 cols:\n{wide_112_run}"
         );
     }
 
@@ -2533,14 +2681,17 @@ mod tests {
             ..Snapshot::default()
         });
 
-        // Open column picker and verify overlay checkboxes render.
+        // Open column picker and verify overlay checkboxes render in natural order.
         app.columns_open = true;
         let overlay = render_to_string(&mut app, 120, 24);
         assert!(overlay.contains("Columns"), "{overlay}");
-        assert!(overlay.contains("1 [x] SOURCE"), "{overlay}");
+        assert!(overlay.contains("1 [x] PATH"), "{overlay}");
+        assert!(overlay.contains("2 [x] SOURCE"), "{overlay}");
         assert!(overlay.contains("3 [x] CYCLE"), "{overlay}");
         assert!(overlay.contains("4 [ ] AGE"), "{overlay}");
+        assert!(overlay.contains("7 [ ] RUN"), "{overlay}");
         assert!(overlay.contains("[C] cols"), "{overlay}");
+        assert!(overlay.contains("[t] time"), "{overlay}");
 
         // Toggle AGE on and SOURCE off, close overlay, and verify table header updates.
         app.toggle_col(OptionalCol::Age);
@@ -2705,7 +2856,7 @@ mod tests {
         );
         let layer_line = text
             .lines()
-            .find(|l| l.contains("● config(~/c.toml)"))
+            .find(|l| l.contains("├─ ●") && l.contains("config(~/c.toml)"))
             .expect("layer sub-row line");
         assert!(
             !layer_line.contains("{{ comb.git.branch }}"),
@@ -2823,5 +2974,107 @@ mod tests {
         let expanded = render_to_string(&mut app, 120, 20);
         assert!(expanded.contains("└─ ▾ value      (null)"), "{expanded}");
         assert!(expanded.contains("└─ (null)"), "{expanded}");
+    }
+
+    #[test]
+    fn cycle_column_aligns_mixed_width_rows_and_time_mode_toggle_switches_units() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+
+        let mut r_fast = sample_row("alpha", "fast", json!("ok"));
+        r_fast.kind = Some(RowKind::Lifecycle {
+            decay: 0,
+            depth: 4,
+            watches_files: false,
+        });
+        r_fast.poll_interval_secs = Some(3);
+        r_fast.next_poll_in_secs = Some(2);
+        r_fast.poll_count = Some(12);
+        r_fast.polls_elapsed = Some(0);
+        r_fast.age_ms = Some(90_000);
+        r_fast.run_ms = Some(4);
+
+        let mut r_long = sample_row("beta", "long", json!("ok"));
+        r_long.kind = Some(RowKind::Lifecycle {
+            decay: 0,
+            depth: 4,
+            watches_files: true,
+        });
+        r_long.poll_interval_secs = Some(600);
+        r_long.next_poll_in_secs = Some(599);
+        r_long.poll_count = Some(8);
+        r_long.polls_elapsed = Some(2);
+        r_long.age_ms = Some(720_000);
+        r_long.run_ms = Some(125);
+
+        app.apply_snapshot(Snapshot {
+            rows: vec![r_fast, r_long],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+
+        // Smart mode: 599s stays seconds, 600s -> 10m; slashes align vertically across rows.
+        let smart = render_to_string(&mut app, 120, 12);
+        assert!(smart.contains("[t]ime:smart"), "{smart}");
+        let fast_line = smart
+            .lines()
+            .find(|l| l.contains("alpha.fast"))
+            .expect("alpha.fast line");
+        let long_line = smart
+            .lines()
+            .find(|l| l.contains("beta.long"))
+            .expect("beta.long line");
+        assert!(fast_line.contains("★   2s/ 3s 12/12"), "{fast_line}");
+        assert!(long_line.contains("★ 599s/10m  6/ 8 ∙"), "{long_line}");
+
+        let slash_cols = |line: &str| -> Vec<usize> {
+            let mut cols = Vec::new();
+            let mut col = 0;
+            // Start after the VALUE column so path slashes don't interfere
+            let cycle_start = smart.lines().nth(2).unwrap().find("CYCLE").unwrap();
+            for ch in line.chars() {
+                if col >= cycle_start && ch == '/' {
+                    cols.push(col);
+                }
+                col += UnicodeWidthChar::width(ch).unwrap_or(0);
+            }
+            cols
+        };
+        assert_eq!(slash_cols(fast_line), slash_cols(long_line));
+
+        // Toggle to Seconds mode: 600s renders as 600s, and slashes still align vertically.
+        app.toggle_time_mode();
+        let secs = render_to_string(&mut app, 120, 12);
+        assert!(secs.contains("[t]ime:sec"), "{secs}");
+        let fast_sec = secs
+            .lines()
+            .find(|l| l.contains("alpha.fast"))
+            .expect("alpha.fast sec line");
+        let long_sec = secs
+            .lines()
+            .find(|l| l.contains("beta.long"))
+            .expect("beta.long sec line");
+        assert!(fast_sec.contains("★   2s/  3s 12/12"), "{fast_sec}");
+        assert!(long_sec.contains("★ 599s/600s  6/ 8 ∙"), "{long_sec}");
+
+        // Right-aligned AGE, POLL, RUN columns align their trailing units vertically.
+        app.toggle_col(OptionalCol::Age);
+        app.toggle_col(OptionalCol::Poll);
+        app.toggle_col(OptionalCol::Run);
+        let with_num = render_to_string(&mut app, 140, 12);
+        let l1 = with_num
+            .lines()
+            .find(|l| l.contains("alpha.fast"))
+            .expect("l1");
+        let l2 = with_num
+            .lines()
+            .find(|l| l.contains("beta.long"))
+            .expect("l2");
+        let run_end = |line: &str| -> usize {
+            let idx = line.rfind("ms").expect("ms in RUN column");
+            UnicodeWidthStr::width(&line[..idx]) + 2
+        };
+        assert_eq!(run_end(l1), run_end(l2), "RUN right-alignment:\n{l1}\n{l2}");
     }
 }

@@ -506,78 +506,128 @@ const TTL_P_MAX: u64 = 999_999;
 const TTL_TOTAL_MAX_SECS: u64 = 8_639_999;
 const TTL_SECONDS_MAX: u64 = 999_999;
 
-/// Format `secs` as a 2-digit zero-padded human duration with up to two
-/// consecutive units (`00s`, `01s`, `09s`, `14s`, `02m`, `01m18s`, `01h`,
-/// `02h14m`).
-fn format_duration_padded(secs: u64) -> String {
-    const UNITS: [(u64, &str); 4] = [(86_400, "d"), (3_600, "h"), (60, "m"), (1, "s")];
-    let mut rest = secs;
-    let mut shown: Vec<(u64, &str)> = Vec::with_capacity(2);
-    for (unit_secs, name) in UNITS {
-        let n = rest / unit_secs;
-        rest %= unit_secs;
-        if shown.is_empty() && n == 0 {
-            continue;
-        }
-        shown.push((n, name));
-        if shown.len() == 2 {
-            break;
-        }
-    }
-    while shown.last().is_some_and(|(n, _)| *n == 0) {
-        shown.pop();
-    }
-    if shown.is_empty() {
-        return "00s".to_string();
-    }
-    let mut out = String::new();
-    for (n, name) in shown {
-        use std::fmt::Write;
-        let _ = write!(out, "{n:02}{name}");
-    }
-    out
+/// How durations are formatted in the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimeMode {
+    /// Exact seconds below 600s (`0s`..`599s`), single-unit compact (`10m`, `2h`, `3d`) at/above 600s.
+    #[default]
+    Smart,
+    /// Always raw seconds (`0s`, `90s`, `720s`, `3600s`).
+    Seconds,
 }
 
-/// Format seconds for the `CYCLE` `rem/interval` pair, keeping `<= 60` as
-/// `{n:02}s` (`00s`, `09s`, `14s`, `60s`) and using 2-digit padded units above
-/// 60s (`02m`, `01m30s`, `01h`).
-fn format_cycle_secs(secs: u64) -> String {
-    if secs <= 60 {
-        format!("{secs:02}s")
-    } else {
-        format_duration_padded(secs)
+impl TimeMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            TimeMode::Smart => TimeMode::Seconds,
+            TimeMode::Seconds => TimeMode::Smart,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeMode::Smart => "smart",
+            TimeMode::Seconds => "sec",
+        }
     }
 }
 
-/// Format an age in milliseconds as a 2-digit zero-padded human duration
-/// (`00s`, `04s`, `14s`, `01m18s`, `02h14m`).
-pub fn format_age(ms: u128) -> String {
+/// Per-frame maximum sub-field widths across all visible rows for tabular
+/// space-alignment inside the `CYCLE` column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CycleWidths {
+    pub rem_w: usize,
+    pub int_w: usize,
+    pub rounds_rem_w: usize,
+    pub rounds_tot_w: usize,
+}
+
+impl CycleWidths {
+    /// Compute per-frame maximum sub-field widths across all visible rows.
+    pub fn from_rows<'a>(rows: impl IntoIterator<Item = &'a CacheRow>, mode: TimeMode) -> Self {
+        let mut widths = Self::default();
+        for row in rows {
+            if row.failure.is_some() {
+                continue;
+            }
+            if matches!(row.kind, Some(RowKind::Lifecycle { .. }))
+                && let Some(interval) = row.poll_interval_secs
+            {
+                let rem_secs = row.next_poll_in_secs.unwrap_or(0).min(TTL_SECONDS_MAX);
+                let rem_len = format_duration(rem_secs, mode).len();
+                let int_len = format_duration(interval.min(TTL_P_MAX), mode).len();
+                widths.rem_w = widths.rem_w.max(rem_len).max(int_len);
+                widths.int_w = widths.int_w.max(int_len);
+                if let Some(total) = row.poll_count {
+                    let tot = total.min(99);
+                    let rem = total.saturating_sub(row.polls_elapsed.unwrap_or(0)).min(99);
+                    let tot_len = tot.to_string().len();
+                    let rem_len = rem.to_string().len();
+                    widths.rounds_tot_w = widths.rounds_tot_w.max(tot_len);
+                    widths.rounds_rem_w = widths.rounds_rem_w.max(rem_len).max(tot_len);
+                }
+            }
+        }
+        widths
+    }
+}
+
+/// Format a duration in seconds according to `mode`:
+/// - `TimeMode::Smart`: `< 600s` -> exact seconds (`0s`, `2s`, `90s`, `599s`);
+///   `>= 600s` -> single-unit compact (`10m`, `45m`, `2h`, `3d`).
+/// - `TimeMode::Seconds`: always raw seconds (`0s`, `90s`, `720s`, `3600s`).
+pub fn format_duration(secs: u64, mode: TimeMode) -> String {
+    match mode {
+        TimeMode::Seconds => format!("{secs}s"),
+        TimeMode::Smart => {
+            if secs < 600 {
+                format!("{secs}s")
+            } else if secs < 3_600 {
+                format!("{}m", secs / 60)
+            } else if secs < 86_400 {
+                format!("{}h", secs / 3_600)
+            } else {
+                format!("{}d", secs / 86_400)
+            }
+        }
+    }
+}
+
+/// Format an age in milliseconds according to `mode`.
+pub fn format_age(ms: u128, mode: TimeMode) -> String {
     let secs = u64::try_from(ms / 1000).unwrap_or(u64::MAX);
-    format_duration_padded(secs)
+    format_duration(secs, mode)
 }
 
-/// Format an AGE cell with optional 2-digit zero-padded poll-elapsed suffix
-/// (`04s×02` / `04sx02`), or `-` when `age_ms` is `None`.
+/// Format an AGE cell with optional poll-elapsed suffix (`4s×2` / `4sx2`),
+/// or `-` when `age_ms` is `None`.
 pub fn format_age_with_polls(
     age_ms: Option<u128>,
     polls_elapsed: Option<u32>,
+    mode: TimeMode,
     ascii: bool,
 ) -> String {
     let Some(ms) = age_ms else {
         return "-".to_string();
     };
-    let base = format_age(ms);
+    let base = format_age(ms, mode);
     let times = if ascii { "x" } else { "\u{00d7}" };
     match polls_elapsed {
-        Some(n) => format!("{base}{times}{n:02}"),
+        Some(n) => format!("{base}{times}{n}"),
         None => base,
     }
 }
 
-/// Format the unified Option A `CYCLE` cell (~18 cols) combining lifecycle
-/// state, poll countdown/interval, remaining rounds, file-watch indicator,
+/// Format the unified `CYCLE` cell combining lifecycle state, space-aligned
+/// poll countdown/interval and remaining rounds, file-watch indicator,
 /// failure backoff, or static/once age.
-pub fn format_cycle(row: &CacheRow, now_unix_ms: u64, ascii: bool) -> String {
+pub fn format_cycle(
+    row: &CacheRow,
+    now_unix_ms: u64,
+    mode: TimeMode,
+    widths: CycleWidths,
+    ascii: bool,
+) -> String {
     let (star, warn, arrow, dot) = if ascii {
         ("*", "!", "->", "-")
     } else {
@@ -594,8 +644,8 @@ pub fn format_cycle(row: &CacheRow, now_unix_ms: u64, ascii: bool) -> String {
             None => row.next_poll_in_secs.unwrap_or(0),
         }
         .min(TTL_SECONDS_MAX);
-        let retry = format_duration_padded(retry_secs);
-        return format!("{warn} #{count:02} {arrow} {retry}");
+        let retry = format_duration(retry_secs, mode);
+        return format!("{warn} #{count} {arrow} {retry}");
     }
 
     match &row.kind {
@@ -616,35 +666,41 @@ pub fn format_cycle(row: &CacheRow, now_unix_ms: u64, ascii: bool) -> String {
             };
             if let Some(interval) = row.poll_interval_secs {
                 let rem_secs = row.next_poll_in_secs.unwrap_or(0).min(TTL_SECONDS_MAX);
-                let rem_str = format_cycle_secs(rem_secs);
-                let int_str = format_cycle_secs(interval.min(TTL_P_MAX));
+                let rem_str = format_duration(rem_secs, mode);
+                let int_str = format_duration(interval.min(TTL_P_MAX), mode);
+                let rem_w = widths.rem_w.max(rem_str.len());
+                let int_w = widths.int_w.max(int_str.len());
                 let rounds = match row.poll_count {
                     Some(total) => {
+                        let tot = total.min(99);
                         let rem = total.saturating_sub(row.polls_elapsed.unwrap_or(0)).min(99);
-                        format!(" {rem:02}/{:02}", total.min(99))
+                        let rrw = widths.rounds_rem_w.max(rem.to_string().len());
+                        let rtw = widths.rounds_tot_w.max(tot.to_string().len());
+                        format!(" {rem:>rrw$}/{tot:>rtw$}")
                     }
                     None => String::new(),
                 };
-                format!("{lead} {rem_str}/{int_str}{rounds}{watch_ind}")
+                format!("{lead} {rem_str:>rem_w$}/{int_str:>int_w$}{rounds}{watch_ind}")
             } else {
                 let age = row
                     .age_ms
-                    .map(format_age)
+                    .map(|ms| format_age(ms, mode))
                     .unwrap_or_else(|| "-".to_string());
-                format!("{lead} {age}{watch_ind}")
+                let age_w = widths.rem_w.max(age.len());
+                format!("{lead} {age:>age_w$}{watch_ind}")
             }
         }
         Some(RowKind::Once) => {
             let age = row
                 .age_ms
-                .map(format_age)
+                .map(|ms| format_age(ms, mode))
                 .unwrap_or_else(|| "-".to_string());
             format!("once {age}")
         }
         Some(RowKind::Static) | Some(RowKind::Rendered) | Some(RowKind::Transient) | None => {
             let age = row
                 .age_ms
-                .map(format_age)
+                .map(|ms| format_age(ms, mode))
                 .unwrap_or_else(|| "-".to_string());
             format!("--- {age}")
         }
@@ -652,7 +708,7 @@ pub fn format_cycle(row: &CacheRow, now_unix_ms: u64, ascii: bool) -> String {
 }
 
 /// Format a row's TTL / lifecycle cell using `comb status` glyphs.
-pub fn format_ttl(row: &CacheRow, ascii: bool) -> String {
+pub fn format_ttl(row: &CacheRow, mode: TimeMode, ascii: bool) -> String {
     let (star, warn, times, dot) = if ascii {
         ("*", "!", "x", "-")
     } else {
@@ -680,7 +736,7 @@ pub fn format_ttl(row: &CacheRow, ascii: bool) -> String {
                 return if f.stopped {
                     format!("{warn} stop{ind}")
                 } else {
-                    format!("{warn} #{attempt:02}{ind}")
+                    format!("{warn} #{attempt}{ind}")
                 };
             }
             let left = depth.saturating_sub(*decay);
@@ -692,9 +748,9 @@ pub fn format_ttl(row: &CacheRow, ascii: bool) -> String {
             match (row.poll_interval_secs, row.poll_count) {
                 (Some(p), Some(k)) => {
                     let total_secs = p.saturating_mul(k as u64).min(TTL_TOTAL_MAX_SECS);
-                    let total = format_duration_padded(total_secs);
+                    let total = format_duration(total_secs, mode);
                     format!(
-                        "{lead} {:02}s{times}{:02} ({total}){ind}",
+                        "{lead} {}s{times}{} ({total}){ind}",
                         p.min(TTL_P_MAX),
                         k.min(99)
                     )
@@ -706,7 +762,7 @@ pub fn format_ttl(row: &CacheRow, ascii: bool) -> String {
 }
 
 /// Format a row's POLL countdown cell (`-` for non-polling or stopped rows).
-pub fn format_poll(row: &CacheRow, now_unix_ms: u64) -> String {
+pub fn format_poll(row: &CacheRow, now_unix_ms: u64, mode: TimeMode) -> String {
     if !matches!(row.kind, Some(RowKind::Lifecycle { .. })) {
         return "-".to_string();
     }
@@ -719,18 +775,18 @@ pub fn format_poll(row: &CacheRow, now_unix_ms: u64) -> String {
             None => row.next_poll_in_secs.unwrap_or(0),
         }
         .min(TTL_SECONDS_MAX);
-        return format_duration_padded(retry);
+        return format_duration(retry, mode);
     }
     match row.next_poll_in_secs {
-        Some(n) => format_duration_padded(n.min(TTL_SECONDS_MAX)),
+        Some(n) => format_duration(n.min(TTL_SECONDS_MAX), mode),
         None => "-".to_string(),
     }
 }
 
-/// Format a row's RUN timing cell (`00ms`, `04ms`, `12ms`, `-`).
+/// Format a row's RUN timing cell (`0ms`, `4ms`, `12ms`, `-`).
 pub fn format_run(row: &CacheRow) -> String {
     match row.run_ms {
-        Some(ms) => format!("{ms:02}ms"),
+        Some(ms) => format!("{ms}ms"),
         None => "-".to_string(),
     }
 }
@@ -1099,24 +1155,44 @@ mod tests {
 
     #[test]
     fn format_age_and_format_ttl_match_status_conventions() {
-        assert_eq!(format_age(0), "00s");
-        assert_eq!(format_age(1_000), "01s");
-        assert_eq!(format_age(9_000), "09s");
-        assert_eq!(format_age(14_500), "14s");
-        assert_eq!(format_age(78_000), "01m18s");
-        assert_eq!(format_age(120_000), "02m");
-        assert_eq!(format_age(3_600_000), "01h");
-        assert_eq!(format_age(8_040_000), "02h14m");
+        // Smart mode: < 600s exact seconds, >= 600s single-unit compact (never compound)
+        assert_eq!(format_age(0, TimeMode::Smart), "0s");
+        assert_eq!(format_age(1_000, TimeMode::Smart), "1s");
+        assert_eq!(format_age(9_000, TimeMode::Smart), "9s");
+        assert_eq!(format_age(14_500, TimeMode::Smart), "14s");
+        assert_eq!(format_age(90_000, TimeMode::Smart), "90s");
+        assert_eq!(format_age(599_000, TimeMode::Smart), "599s");
+        assert_eq!(format_age(600_000, TimeMode::Smart), "10m");
+        assert_eq!(format_age(2_700_000, TimeMode::Smart), "45m");
+        assert_eq!(format_age(3_599_000, TimeMode::Smart), "59m");
+        assert_eq!(format_age(3_600_000, TimeMode::Smart), "1h");
+        assert_eq!(format_age(8_040_000, TimeMode::Smart), "2h");
+        assert_eq!(format_age(259_200_000, TimeMode::Smart), "3d");
 
-        assert_eq!(format_age_with_polls(Some(4_000), Some(2), false), "04s×02");
-        assert_eq!(format_age_with_polls(Some(4_000), Some(2), true), "04sx02");
-        assert_eq!(format_age_with_polls(None, None, false), "-");
+        // Seconds mode: always raw seconds
+        assert_eq!(format_age(0, TimeMode::Seconds), "0s");
+        assert_eq!(format_age(90_000, TimeMode::Seconds), "90s");
+        assert_eq!(format_age(720_000, TimeMode::Seconds), "720s");
+        assert_eq!(format_age(3_600_000, TimeMode::Seconds), "3600s");
+
+        assert_eq!(
+            format_age_with_polls(Some(4_000), Some(2), TimeMode::Smart, false),
+            "4s×2"
+        );
+        assert_eq!(
+            format_age_with_polls(Some(4_000), Some(2), TimeMode::Smart, true),
+            "4sx2"
+        );
+        assert_eq!(
+            format_age_with_polls(None, None, TimeMode::Smart, false),
+            "-"
+        );
 
         let mut active = make_row("git", Some("/repo"), "branch", json!("main"));
         active.run_ms = Some(4);
-        assert_eq!(format_run(&active), "04ms");
+        assert_eq!(format_run(&active), "4ms");
         active.run_ms = Some(0);
-        assert_eq!(format_run(&active), "00ms");
+        assert_eq!(format_run(&active), "0ms");
         active.run_ms = Some(125);
         assert_eq!(format_run(&active), "125ms");
         active.run_ms = None;
@@ -1125,20 +1201,26 @@ mod tests {
         let mut short_poll = active.clone();
         short_poll.poll_interval_secs = Some(5);
         short_poll.next_poll_in_secs = Some(3);
-        assert_eq!(format_poll(&short_poll, 0), "03s");
-        assert_eq!(format_ttl(&short_poll, false), "★ 05s×12 (01m)");
+        assert_eq!(format_poll(&short_poll, 0, TimeMode::Smart), "3s");
+        assert_eq!(
+            format_ttl(&short_poll, TimeMode::Smart, false),
+            "★ 5s×12 (60s)"
+        );
 
-        let ttl_uni = format_ttl(&active, false);
+        let ttl_uni = format_ttl(&active, TimeMode::Smart, false);
         assert!(ttl_uni.starts_with('★'), "got {ttl_uni:?}");
         assert!(ttl_uni.contains("60s×12 (12m)"), "got {ttl_uni:?}");
 
-        let ttl_ascii = format_ttl(&active, true);
+        let ttl_sec = format_ttl(&active, TimeMode::Seconds, false);
+        assert!(ttl_sec.contains("60s×12 (720s)"), "got {ttl_sec:?}");
+
+        let ttl_ascii = format_ttl(&active, TimeMode::Smart, true);
         assert!(ttl_ascii.starts_with('*'), "got {ttl_ascii:?}");
         assert!(ttl_ascii.contains("60sx12 (12m)"), "got {ttl_ascii:?}");
 
         let mut static_row = active.clone();
         static_row.kind = Some(RowKind::Static);
-        assert_eq!(format_ttl(&static_row, false), "---");
+        assert_eq!(format_ttl(&static_row, TimeMode::Smart, false), "---");
 
         let mut failed = active.clone();
         failed.failure = Some(FailureSnapshot {
@@ -1147,12 +1229,15 @@ mod tests {
             stopped: false,
             last_error: Some("err".into()),
         });
-        assert!(format_ttl(&failed, false).contains("#03"));
+        assert!(format_ttl(&failed, TimeMode::Smart, false).contains("#3"));
+        assert!(!format_ttl(&failed, TimeMode::Smart, false).contains("#03"));
     }
 
     #[test]
-    fn format_cycle_covers_all_six_cases_and_zero_padding() {
-        // 1. Polled active with file watch (Unicode & ASCII)
+    fn format_cycle_covers_all_six_cases_and_tabular_space_alignment() {
+        let default_w = CycleWidths::default();
+
+        // 1. Polled active with file watch (Unicode & ASCII, no leading zeros)
         let mut polled_active = make_row("git", Some("/repo"), "branch", json!("main"));
         polled_active.kind = Some(RowKind::Lifecycle {
             decay: 0,
@@ -1163,8 +1248,15 @@ mod tests {
         polled_active.next_poll_in_secs = Some(9);
         polled_active.poll_count = Some(8);
         polled_active.polls_elapsed = Some(2);
-        assert_eq!(format_cycle(&polled_active, 0, false), "★ 09s/15s 06/08 ∙");
-        assert_eq!(format_cycle(&polled_active, 0, true), "* 09s/15s 06/08 -");
+        let w_active = CycleWidths::from_rows([&polled_active], TimeMode::Smart);
+        assert_eq!(
+            format_cycle(&polled_active, 0, TimeMode::Smart, w_active, false),
+            "★  9s/15s 6/8 ∙"
+        );
+        assert_eq!(
+            format_cycle(&polled_active, 0, TimeMode::Smart, w_active, true),
+            "*  9s/15s 6/8 -"
+        );
 
         // 2. Polled decaying (watch dot hidden when decay > 0)
         let mut polled_decay = polled_active.clone();
@@ -1176,7 +1268,11 @@ mod tests {
         polled_decay.poll_interval_secs = Some(60);
         polled_decay.next_poll_in_secs = Some(22);
         polled_decay.polls_elapsed = Some(1);
-        assert_eq!(format_cycle(&polled_decay, 0, false), "2 22s/60s 07/08");
+        let w_decay = CycleWidths::from_rows([&polled_decay], TimeMode::Smart);
+        assert_eq!(
+            format_cycle(&polled_decay, 0, TimeMode::Smart, w_decay, false),
+            "2 22s/60s 7/8"
+        );
 
         // 3. Pure watch (active with dot, decaying without dot)
         let mut pure_watch = make_row("fs", Some("/repo"), "changed", json!("yes"));
@@ -1188,17 +1284,36 @@ mod tests {
         pure_watch.poll_interval_secs = None;
         pure_watch.poll_count = None;
         pure_watch.age_ms = Some(240_000);
-        assert_eq!(format_cycle(&pure_watch, 0, false), "★ 04m ∙");
-        assert_eq!(format_cycle(&pure_watch, 0, true), "* 04m -");
+        assert_eq!(
+            format_cycle(&pure_watch, 0, TimeMode::Smart, default_w, false),
+            "★ 240s ∙"
+        );
+        assert_eq!(
+            format_cycle(&pure_watch, 0, TimeMode::Smart, default_w, true),
+            "* 240s -"
+        );
+
+        pure_watch.age_ms = Some(600_000);
+        assert_eq!(
+            format_cycle(&pure_watch, 0, TimeMode::Smart, default_w, false),
+            "★ 10m ∙"
+        );
+        assert_eq!(
+            format_cycle(&pure_watch, 0, TimeMode::Seconds, default_w, false),
+            "★ 600s ∙"
+        );
 
         pure_watch.kind = Some(RowKind::Lifecycle {
             decay: 2,
             depth: 4,
             watches_files: true,
         });
-        assert_eq!(format_cycle(&pure_watch, 0, false), "2 04m");
+        assert_eq!(
+            format_cycle(&pure_watch, 0, TimeMode::Smart, default_w, false),
+            "2 10m"
+        );
 
-        // 4. Failing (retry backoff & fatal/stopped)
+        // 4. Failing (retry backoff & fatal/stopped, no leading zeros)
         let mut failing = polled_active.clone();
         failing.failure = Some(FailureSnapshot {
             consecutive_failures: 9,
@@ -1206,32 +1321,130 @@ mod tests {
             stopped: false,
             last_error: Some("timeout".into()),
         });
-        assert_eq!(format_cycle(&failing, 1_000_000, false), "⚠ #09 → 04s");
-        assert_eq!(format_cycle(&failing, 1_000_000, true), "! #09 -> 04s");
+        assert_eq!(
+            format_cycle(&failing, 1_000_000, TimeMode::Smart, default_w, false),
+            "⚠ #9 → 4s"
+        );
+        assert_eq!(
+            format_cycle(&failing, 1_000_000, TimeMode::Smart, default_w, true),
+            "! #9 -> 4s"
+        );
 
         failing.failure.as_mut().unwrap().stopped = true;
-        assert_eq!(format_cycle(&failing, 1_000_000, false), "⚠ stop");
-        assert_eq!(format_cycle(&failing, 1_000_000, true), "! stop");
+        assert_eq!(
+            format_cycle(&failing, 1_000_000, TimeMode::Smart, default_w, false),
+            "⚠ stop"
+        );
+        assert_eq!(
+            format_cycle(&failing, 1_000_000, TimeMode::Smart, default_w, true),
+            "! stop"
+        );
 
         // 5. Once row
         let mut once_row = make_row("host", None, "name", json!("mac"));
         once_row.kind = Some(RowKind::Once);
         once_row.age_ms = Some(9_000);
-        assert_eq!(format_cycle(&once_row, 0, false), "once 09s");
+        assert_eq!(
+            format_cycle(&once_row, 0, TimeMode::Smart, default_w, false),
+            "once 9s"
+        );
 
         // 6. Static / Rendered / Transient (including age_ms == None)
         let mut static_row = make_row("env", None, "user", json!("jh"));
         static_row.kind = Some(RowKind::Static);
         static_row.age_ms = Some(120_000);
-        assert_eq!(format_cycle(&static_row, 0, false), "--- 02m");
+        assert_eq!(
+            format_cycle(&static_row, 0, TimeMode::Smart, default_w, false),
+            "--- 120s"
+        );
+
+        static_row.age_ms = Some(600_000);
+        assert_eq!(
+            format_cycle(&static_row, 0, TimeMode::Smart, default_w, false),
+            "--- 10m"
+        );
+        assert_eq!(
+            format_cycle(&static_row, 0, TimeMode::Seconds, default_w, false),
+            "--- 600s"
+        );
 
         static_row.kind = Some(RowKind::Rendered);
         static_row.age_ms = None;
-        assert_eq!(format_cycle(&static_row, 0, false), "--- -");
+        assert_eq!(
+            format_cycle(&static_row, 0, TimeMode::Smart, default_w, false),
+            "--- -"
+        );
 
         static_row.kind = Some(RowKind::Transient);
         static_row.age_ms = Some(0);
-        assert_eq!(format_cycle(&static_row, 0, false), "--- 00s");
+        assert_eq!(
+            format_cycle(&static_row, 0, TimeMode::Smart, default_w, false),
+            "--- 0s"
+        );
+
+        // 7. Column-wide tabular space alignment across mixed-width rows (2s vs 599s)
+        let mut r_fast = make_row("fast", None, "k", json!("1"));
+        r_fast.poll_interval_secs = Some(3);
+        r_fast.next_poll_in_secs = Some(2);
+        r_fast.poll_count = Some(12);
+        r_fast.polls_elapsed = Some(0);
+
+        let mut r_med = make_row("med", None, "k", json!("2"));
+        r_med.kind = Some(RowKind::Lifecycle {
+            decay: 0,
+            depth: 4,
+            watches_files: true,
+        });
+        r_med.poll_interval_secs = Some(15);
+        r_med.next_poll_in_secs = Some(14);
+        r_med.poll_count = Some(8);
+        r_med.polls_elapsed = Some(2);
+
+        let mut r_slow = make_row("slow", None, "k", json!("3"));
+        r_slow.kind = Some(RowKind::Lifecycle {
+            decay: 2,
+            depth: 4,
+            watches_files: false,
+        });
+        r_slow.poll_interval_secs = Some(599);
+        r_slow.next_poll_in_secs = Some(599);
+        r_slow.poll_count = Some(8);
+        r_slow.polls_elapsed = Some(1);
+
+        let mixed = [&r_fast, &r_med, &r_slow];
+        let widths = CycleWidths::from_rows(mixed, TimeMode::Smart);
+        assert_eq!(
+            widths,
+            CycleWidths {
+                rem_w: 4,
+                int_w: 4,
+                rounds_rem_w: 2,
+                rounds_tot_w: 2,
+            }
+        );
+
+        let c_fast = format_cycle(&r_fast, 0, TimeMode::Smart, widths, false);
+        let c_med = format_cycle(&r_med, 0, TimeMode::Smart, widths, false);
+        let c_slow = format_cycle(&r_slow, 0, TimeMode::Smart, widths, false);
+
+        assert_eq!(c_fast, "★   2s/  3s 12/12");
+        assert_eq!(c_med, "★  14s/ 15s  6/ 8 ∙");
+        assert_eq!(c_slow, "2 599s/599s  7/ 8");
+
+        // Every '/' aligns at the exact same display column across all three rows.
+        let slash_cols = |s: &str| -> Vec<usize> {
+            let mut cols = Vec::new();
+            let mut col = 0;
+            for ch in s.chars() {
+                if ch == '/' {
+                    cols.push(col);
+                }
+                col += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            }
+            cols
+        };
+        assert_eq!(slash_cols(&c_fast), slash_cols(&c_med));
+        assert_eq!(slash_cols(&c_med), slash_cols(&c_slow));
     }
 
     #[test]

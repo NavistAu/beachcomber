@@ -1,6 +1,7 @@
 //! UI application state, local 1s countdown tick, selection/filter/sort
 //! preservation across snapshots and reconnects, and worker message types.
 
+pub use crate::rows::TimeMode;
 use crate::rows::{LayerRecord, SortCol, address_chain, filter_rows, row_base, sort_rows};
 use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
 use ratatui::layout::Rect;
@@ -44,11 +45,13 @@ impl ConnectionMode {
     }
 }
 
-/// Optional (toggleable) table columns rendered between `KEY` and `VALUE`.
+/// Optional (toggleable) table columns rendered in natural left-to-right order
+/// around `KEY` and `VALUE`:
+/// `KEY  [PATH]  [SOURCE]  VALUE  [CYCLE]  [AGE]  [POLL]  [TTL]  [RUN]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OptionalCol {
-    Source,
     Path,
+    Source,
     Cycle,
     Age,
     Poll,
@@ -58,8 +61,8 @@ pub enum OptionalCol {
 
 impl OptionalCol {
     pub const ALL: [OptionalCol; 7] = [
-        OptionalCol::Source,
         OptionalCol::Path,
+        OptionalCol::Source,
         OptionalCol::Cycle,
         OptionalCol::Age,
         OptionalCol::Poll,
@@ -69,8 +72,8 @@ impl OptionalCol {
 
     pub fn header(self) -> &'static str {
         match self {
-            OptionalCol::Source => "SOURCE",
             OptionalCol::Path => "PATH",
+            OptionalCol::Source => "SOURCE",
             OptionalCol::Cycle => "CYCLE",
             OptionalCol::Age => "AGE",
             OptionalCol::Poll => "POLL",
@@ -81,8 +84,8 @@ impl OptionalCol {
 
     pub fn label(self) -> &'static str {
         match self {
-            OptionalCol::Source => "SOURCE  (origin / source)",
             OptionalCol::Path => "PATH    (scope directory)",
+            OptionalCol::Source => "SOURCE  (origin / source)",
             OptionalCol::Cycle => "CYCLE   (unified lifecycle)",
             OptionalCol::Age => "AGE     (time since refresh)",
             OptionalCol::Poll => "POLL    (next poll countdown)",
@@ -93,8 +96,8 @@ impl OptionalCol {
 
     pub fn sort_col(self) -> SortCol {
         match self {
-            OptionalCol::Source => SortCol::Source,
             OptionalCol::Path => SortCol::Path,
+            OptionalCol::Source => SortCol::Source,
             OptionalCol::Cycle => SortCol::Lifecycle,
             OptionalCol::Age => SortCol::Age,
             OptionalCol::Poll => SortCol::PollInterval,
@@ -107,7 +110,7 @@ impl OptionalCol {
         if wide {
             matches!(
                 self,
-                OptionalCol::Source | OptionalCol::Path | OptionalCol::Cycle | OptionalCol::Run
+                OptionalCol::Path | OptionalCol::Source | OptionalCol::Cycle
             )
         } else {
             matches!(self, OptionalCol::Cycle)
@@ -273,6 +276,7 @@ pub struct AppState {
     pub col_overrides: HashMap<OptionalCol, bool>,
     pub columns_open: bool,
     pub columns_cursor: usize,
+    pub time_mode: TimeMode,
 
     pub flash_until_ms: HashMap<RowKey, u64>,
     pub ascii: bool,
@@ -324,6 +328,11 @@ impl AppState {
     /// Reset all column overrides back to smart width-based defaults.
     pub fn reset_cols(&mut self) {
         self.col_overrides.clear();
+    }
+
+    /// Toggle duration formatting between [`TimeMode::Smart`] and [`TimeMode::Seconds`] (`t`).
+    pub fn toggle_time_mode(&mut self) {
+        self.time_mode = self.time_mode.toggle();
     }
 
     /// Move the column-picker cursor down (wrapping around).
@@ -1837,24 +1846,28 @@ mod tests {
     fn optional_column_defaults_toggle_and_reset_work() {
         let mut app = AppState::new();
         assert!(app.col_overrides.is_empty());
+        assert_eq!(app.time_mode, TimeMode::Smart);
 
-        // Wide defaults: SOURCE, PATH, CYCLE, RUN on; AGE, POLL, TTL off.
-        assert!(app.is_col_visible(OptionalCol::Source, true));
+        // Wide defaults: PATH, SOURCE, CYCLE on; AGE, POLL, TTL, RUN off.
         assert!(app.is_col_visible(OptionalCol::Path, true));
+        assert!(app.is_col_visible(OptionalCol::Source, true));
         assert!(app.is_col_visible(OptionalCol::Cycle, true));
         assert!(!app.is_col_visible(OptionalCol::Age, true));
         assert!(!app.is_col_visible(OptionalCol::Poll, true));
         assert!(!app.is_col_visible(OptionalCol::Ttl, true));
-        assert!(app.is_col_visible(OptionalCol::Run, true));
+        assert!(!app.is_col_visible(OptionalCol::Run, true));
 
         // Narrow defaults: only CYCLE on.
-        assert!(!app.is_col_visible(OptionalCol::Source, false));
         assert!(!app.is_col_visible(OptionalCol::Path, false));
+        assert!(!app.is_col_visible(OptionalCol::Source, false));
         assert!(app.is_col_visible(OptionalCol::Cycle, false));
         assert!(!app.is_col_visible(OptionalCol::Run, false));
 
-        // Toggle overrides persist across wide/narrow checks.
+        // Toggle overrides persist across wide/narrow checks (including RUN).
         app.last_table_wide = true;
+        app.toggle_col(OptionalCol::Run);
+        assert!(app.is_col_visible(OptionalCol::Run, true));
+        assert!(app.is_col_visible(OptionalCol::Run, false));
         app.toggle_col(OptionalCol::Age);
         assert!(app.is_col_visible(OptionalCol::Age, true));
         assert!(app.is_col_visible(OptionalCol::Age, false));
@@ -1872,6 +1885,13 @@ mod tests {
         app.reset_cols();
         assert!(app.col_overrides.is_empty());
         assert!(!app.is_col_visible(OptionalCol::Age, true));
+        assert!(!app.is_col_visible(OptionalCol::Run, true));
         assert!(app.is_col_visible(OptionalCol::Source, true));
+
+        // TimeMode toggle cycles Smart <-> Seconds.
+        app.toggle_time_mode();
+        assert_eq!(app.time_mode, TimeMode::Seconds);
+        app.toggle_time_mode();
+        assert_eq!(app.time_mode, TimeMode::Smart);
     }
 }
