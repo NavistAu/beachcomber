@@ -621,28 +621,16 @@ mod tests {
         let cmd = cmd_rx.try_recv().expect("Enter must emit FetchDetail");
         assert!(matches!(cmd, WorkerCmd::FetchDetail { ref provider, .. } if provider == "aws"));
 
-        // Move down past aws's expanded sub-rows (Stats, Cache) to git and expand with 'l'
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-            10,
-            &mut saved_filter,
-            &cmd_tx,
-        );
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-            10,
-            &mut saved_filter,
-            &cmd_tx,
-        );
-        handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
-            10,
-            &mut saved_filter,
-            &cmd_tx,
-        );
+        // Move down past aws's expanded sub-rows (Stats, Cache, Value) to git and expand with 'l'
+        for _ in 0..4 {
+            handle_key(
+                &mut app,
+                KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+                10,
+                &mut saved_filter,
+                &cmd_tx,
+            );
+        }
         handle_key(
             &mut app,
             KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
@@ -856,5 +844,108 @@ mod tests {
         );
         assert_eq!(app.scroll_offset, 0);
         assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn bottom_viewport_expand_and_down_arrow_scroll_into_level2_children() {
+        use comb_ui::app::{Snapshot, SubRowId};
+        use comb_ui::ui::render;
+        use libbeachcomber::protocol::CacheRow;
+        use ratatui::backend::TestBackend;
+
+        let mut rows: Vec<CacheRow> = (0..6)
+            .map(|i| CacheRow {
+                provider: format!("p{i:02}"),
+                field: "k".into(),
+                value: serde_json::json!(format!("v{i}")),
+                ..CacheRow::default()
+            })
+            .collect();
+        rows[5].value = serde_json::json!("c1\nc2\nc3\nc4\nc5\nc6");
+
+        let mut app = AppState::new();
+        app.apply_snapshot(Snapshot {
+            rows,
+            ..Snapshot::default()
+        });
+
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let mut saved_filter = String::new();
+        let backend = TestBackend::new(100, 9); // viewport_height = 5
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        let draw_text = |terminal: &mut Terminal<TestBackend>, app: &mut AppState| {
+            terminal.draw(|f| render(f, app)).expect("draw");
+            let buf = terminal.backend().buffer();
+            let mut s = String::new();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    s.push_str(buf[(x, y)].symbol());
+                }
+                s.push('\n');
+            }
+            s
+        };
+
+        // Jump to bottom row (p05) and expand via Enter.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE),
+            5,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        let _ = draw_text(&mut terminal, &mut app);
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            5,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        let screen = draw_text(&mut terminal, &mut app);
+        assert!(screen.contains("▸ value"), "{screen}");
+
+        // Move to `value` (last selectable row) and expand its 6-line Level-2 body via Enter.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE),
+            5,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.selected_sub, Some(SubRowId::Value));
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            5,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        let screen = draw_text(&mut terminal, &mut app);
+        assert!(screen.contains("▾ value"), "{screen}");
+        assert!(screen.contains("├─ c4"), "{screen}");
+        assert!(!screen.contains("└─ c6"), "{screen}");
+
+        // Pressing j / Down at the last selectable row scrolls down to reveal c5 and c6.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            5,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        let screen = draw_text(&mut terminal, &mut app);
+        assert!(screen.contains("├─ c5"), "{screen}");
+
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            5,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        let screen = draw_text(&mut terminal, &mut app);
+        assert!(screen.contains("└─ c6"), "{screen}");
+        assert_eq!(app.selected_sub, Some(SubRowId::Value));
     }
 }

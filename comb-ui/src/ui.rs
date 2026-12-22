@@ -4,8 +4,8 @@
 
 use crate::app::{AppState, ConnectionMode, DetailData, MetaKind, RenderedRow, SubRowId, row_key};
 use crate::rows::{
-    SortCol, format_age, format_age_with_polls, format_poll, format_run, format_ttl,
-    needs_expanded_value, row_facet, sanitize_cell, shown_path, shown_value,
+    SortCol, format_age, format_age_with_polls, format_poll, format_run, format_ttl, row_facet,
+    sanitize_cell, shown_path, shown_value,
 };
 use libbeachcomber::path::Home;
 use libbeachcomber::protocol::{CacheRow, RowKind};
@@ -746,6 +746,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
     if app.visible.is_empty() {
         app.scroll_offset = 0;
         app.pending_scroll_to_selected = false;
+        app.pending_reveal_expanded = false;
         if area.height >= 3 {
             let msg = if app.rows.is_empty() {
                 if app.connection == ConnectionMode::Disconnected {
@@ -859,7 +860,6 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                 app.layers_for(row),
                 app.detail_for(&key),
                 &app.expanded_meta,
-                layout.value_w,
                 full_body_w,
                 now_unix_ms,
                 muted,
@@ -889,14 +889,38 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
     }
 
     let max_scroll = visual_lines.len().saturating_sub(viewport_height);
-    if app.pending_scroll_to_selected {
+    if app.pending_scroll_to_selected || app.pending_reveal_expanded {
         if selected_visual_idx < app.scroll_offset {
             app.scroll_offset = selected_visual_idx;
         } else if viewport_height > 0 && selected_visual_idx >= app.scroll_offset + viewport_height
         {
             app.scroll_offset = selected_visual_idx + 1 - viewport_height;
         }
+        if app.pending_reveal_expanded && viewport_height > 0 {
+            let mut reveal_end_idx = selected_visual_idx;
+            for (i, rr) in app
+                .rendered_visual_rows
+                .iter()
+                .enumerate()
+                .skip(selected_visual_idx + 1)
+            {
+                let belongs = match selected_sub {
+                    None => rr.vis_idx == selected_vis,
+                    Some(sub) => rr.vis_idx == selected_vis && rr.sub == Some(sub) && rr.is_child,
+                };
+                if belongs {
+                    reveal_end_idx = i;
+                } else {
+                    break;
+                }
+            }
+            if reveal_end_idx >= app.scroll_offset + viewport_height {
+                let desired = reveal_end_idx + 1 - viewport_height;
+                app.scroll_offset = desired.min(selected_visual_idx);
+            }
+        }
         app.pending_scroll_to_selected = false;
+        app.pending_reveal_expanded = false;
     }
     app.scroll_offset = app.scroll_offset.min(max_scroll);
 
@@ -1186,7 +1210,6 @@ fn build_full_width_subrows(
     layers: Option<&[crate::rows::LayerRecord]>,
     detail: Option<&DetailData>,
     expanded_meta: &std::collections::HashSet<(crate::app::RowKey, MetaKind)>,
-    value_w: usize,
     full_w: usize,
     now_unix_ms: u64,
     muted: bool,
@@ -1203,6 +1226,7 @@ fn build_full_width_subrows(
         theme,
     };
     let dim = theme.dim();
+    let is_rendered = matches!(row.kind, Some(RowKind::Rendered));
     let is_open = |kind: MetaKind| expanded_meta.contains(&(key.clone(), kind));
 
     // Collect ordered Level-1 node IDs so only the very last node gets `└─`.
@@ -1226,9 +1250,7 @@ fn build_full_width_subrows(
     if row.failure.is_some() {
         nodes.push(SubRowId::Error);
     }
-    if needs_expanded_value(&row.value, val_raw, value_w) {
-        nodes.push(SubRowId::Value);
-    }
+    nodes.push(SubRowId::Value);
 
     let max_layer_label_w = layers
         .unwrap_or(&[])
@@ -1252,9 +1274,9 @@ fn build_full_width_subrows(
             SubRowId::Template => {
                 if let Some((expr, tpl_path)) = template_expr.as_ref() {
                     let open = is_open(MetaKind::Template);
-                    let expr_clean = sanitize_plain(expr);
+                    let path_summary = shown_path(tpl_path.as_deref(), home);
                     let summary = vec![Span::styled(
-                        expr_clean,
+                        path_summary,
                         if muted { dim } else { Style::default() },
                     )];
                     writer.push_meta_header(
@@ -1304,27 +1326,27 @@ fn build_full_width_subrows(
                     };
                     let lead = format!("  {}", writer.glyphs.conn(is_last));
                     let label_clean = sanitize_plain(&layer.label);
-                    let val_clean = sanitize_plain(&render::csv_cell(Some(&layer.value)));
                     let path_clean = shown_path(layer.path.as_deref(), home);
                     let age_clean = format_age(layer.age_ms);
 
                     let label_padded = format!("{label_clean:<max_layer_label_w$}");
-                    let val_padded = format!("{val_clean:<max_layer_val_w$}");
-                    let segs = [
-                        (
-                            format!("{glyph} {label_padded}  "),
-                            if active { theme.accent() } else { dim },
-                        ),
-                        (
+                    let mut segs = vec![(
+                        format!("{glyph} {label_padded}  "),
+                        if active { theme.accent() } else { dim },
+                    )];
+                    if !is_rendered {
+                        let val_clean = sanitize_plain(&render::csv_cell(Some(&layer.value)));
+                        let val_padded = format!("{val_clean:<max_layer_val_w$}");
+                        segs.push((
                             format!("{val_padded}  "),
                             if active { Style::default() } else { dim },
-                        ),
-                        (
-                            format!("{path_clean}  "),
-                            if active { Style::default() } else { dim },
-                        ),
-                        (age_clean, if active { Style::default() } else { dim }),
-                    ];
+                        ));
+                    }
+                    segs.push((
+                        format!("{path_clean}  "),
+                        if active { Style::default() } else { dim },
+                    ));
+                    segs.push((age_clean, if active { Style::default() } else { dim }));
                     let avail = full_w.saturating_sub(UnicodeWidthStr::width(lead.as_str()));
                     let mut spans = vec![Span::styled(lead, dim)];
                     spans.extend(clip_styled_segments(&segs, avail, ascii).spans);
@@ -1396,14 +1418,9 @@ fn build_full_width_subrows(
                                 .or_else(|| e.value.as_str().and_then(|s| s.parse::<f64>().ok()))
                         })
                         .collect();
-                    let spark_opt = (!nums.is_empty()).then(|| {
-                        let spark = render_sparkline(&nums, ascii);
-                        let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
-                        let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                        (spark, min, max)
-                    });
+                    let spark_opt = (!nums.is_empty()).then(|| render_sparkline(&nums, ascii));
                     let mut summary = Vec::new();
-                    if let Some((ref spark, _, _)) = spark_opt {
+                    if let Some(ref spark) = spark_opt {
                         summary.push(Span::styled(
                             spark.clone(),
                             if muted { dim } else { theme.accent() },
@@ -1421,12 +1438,6 @@ fn build_full_width_subrows(
                     writer.push_meta_header(id, is_last, open, ":history", dim, summary);
                     if open {
                         let mut children: Vec<Vec<(String, Style)>> = Vec::new();
-                        if let Some((spark, min, max)) = spark_opt {
-                            children.push(vec![
-                                (spark, if muted { dim } else { theme.accent() }),
-                                (format!("  min {min:.2}  max {max:.2}"), dim),
-                            ]);
-                        }
                         for entry in &detail.history {
                             let ts = format_unix_ms_utc(entry.at);
                             let age = if now_unix_ms >= entry.at {
@@ -1526,22 +1537,32 @@ fn build_full_width_subrows(
             }
             SubRowId::Value => {
                 let open = is_open(MetaKind::Value);
-                let preview = sanitize_plain(val_raw);
+                let label = if is_rendered { "product" } else { "value" };
+                let preview = if row.value.is_null() {
+                    "(null)".to_string()
+                } else {
+                    sanitize_plain(val_raw)
+                };
+                let preview_style = if muted || row.value.is_null() {
+                    dim
+                } else {
+                    Style::default()
+                };
                 writer.push_meta_header(
                     id,
                     is_last,
                     open,
-                    "value",
+                    label,
                     dim,
-                    vec![Span::styled(
-                        preview,
-                        if muted { dim } else { Style::default() },
-                    )],
+                    vec![Span::styled(preview, preview_style)],
                 );
                 if open {
                     let l2_avail = full_w.saturating_sub(8).max(8);
                     let mut raw_lines = Vec::new();
                     match &row.value {
+                        serde_json::Value::Null => {
+                            raw_lines.push("(null)".to_string());
+                        }
                         serde_json::Value::Object(map) if !map.is_empty() => {
                             push_inline_json_entries(&row.value, 0, &mut raw_lines);
                         }
@@ -1558,8 +1579,14 @@ fn build_full_width_subrows(
                     let mut children: Vec<Vec<(String, Style)>> = Vec::new();
                     for raw_line in raw_lines {
                         for wrapped in wrap_single_line(&raw_line, l2_avail) {
-                            children
-                                .push(vec![(wrapped, if muted { dim } else { Style::default() })]);
+                            children.push(vec![(
+                                wrapped,
+                                if muted || row.value.is_null() {
+                                    dim
+                                } else {
+                                    Style::default()
+                                },
+                            )]);
                         }
                     }
                     writer.push_children(id, is_last, children);
@@ -2286,10 +2313,14 @@ mod tests {
         );
 
         let screen = render_to_string(&mut app, 120, 30);
-        // Short scalar "prod" should not emit a "value" line, while long_str should break out full-width.
+        // Both short scalar "prod" and long_str emit a "value" sub-row.
         assert!(screen.contains("last 5ms"), "{screen}");
         assert!(screen.contains("last 11ms"), "{screen}");
-        assert!(screen.contains("└─ ▸ value"), "{screen}");
+        assert!(screen.contains("└─ ▸ value      prod"), "{screen}");
+        assert!(
+            screen.contains("└─ ▸ value      this-is-a-very-long"),
+            "{screen}"
+        );
         assert!(screen.contains("by-a-lot"), "{screen}");
         // Level-2 expanded long value renders full wrapped text with no truncation.
         app.expanded_meta.insert((k2, MetaKind::Value));
@@ -2454,6 +2485,14 @@ mod tests {
             prod_key.clone(),
             DetailData {
                 key: prod_key.clone(),
+                layers: vec![LayerRecord {
+                    label: "config(~/c.toml)".into(),
+                    facet: Some("template".into()),
+                    path: Some("/ws/app".into()),
+                    value: json!("{{ comb.git.branch }}"),
+                    age_ms: 4_000,
+                    answered: true,
+                }],
                 cache: Some(json!({ "decay": 0, "executing": false, "hash": "1234567890abcdef" })),
                 history: vec![
                     HistoryEntry {
@@ -2496,7 +2535,8 @@ mod tests {
         );
         assert!(!saw_dark_gray, "Color::DarkGray must not appear anywhere");
 
-        // Expanded product row includes raw template expression from daemon_rows.
+        // Collapsed :template shows clean path summary (not truncated template body),
+        // layer row on Rendered omits raw template value, and value node is labeled `product`.
         let mut text = String::new();
         for y in 0..buf.area.height {
             for x in 0..buf.area.width {
@@ -2505,11 +2545,32 @@ mod tests {
             text.push('\n');
         }
         assert!(
-            text.contains("├─ ▸ :template  {{ comb.git.branch }}"),
-            "{text}"
+            text.contains("├─ ▸ :template  /ws/app"),
+            "collapsed :template should show clean path summary:\n{text}"
+        );
+        let tpl_line = text
+            .lines()
+            .find(|l| l.contains("▸ :template"))
+            .expect(":template sub-row line");
+        assert!(
+            !tpl_line.contains("{{ comb.git.branch }}"),
+            "collapsed :template should not dump template body:\n{tpl_line}"
+        );
+        let layer_line = text
+            .lines()
+            .find(|l| l.contains("● config(~/c.toml)"))
+            .expect("layer sub-row line");
+        assert!(
+            !layer_line.contains("{{ comb.git.branch }}"),
+            "layer row on Rendered should omit raw template body:\n{layer_line}"
+        );
+        assert!(
+            text.contains("└─ ▸ product    main"),
+            "Rendered row value node should be labeled `product`:\n{text}"
         );
 
-        // Expanding Level-2 :template, :history, and :cache renders all details inline.
+        // Expanding Level-2 :template, :history, and :cache renders all details inline,
+        // with the full template body under :template and only ONE sparkline in :history.
         app.expanded_meta
             .insert((prod_key.clone(), MetaKind::Template));
         app.expanded_meta
@@ -2521,10 +2582,99 @@ mod tests {
             "{inline_l2}"
         );
         assert!(
+            inline_l2.contains("{{ comb.git.branch }}"),
+            "expanded :template should render template body:\n{inline_l2}"
+        );
+        assert!(
             inline_l2.contains("2 sample(s)") || inline_l2.contains("2 samples"),
             "{inline_l2}"
         );
         assert!(inline_l2.contains("2023-11-14"), "{inline_l2}");
         assert!(inline_l2.contains("\"1234567890abcdef\""), "{inline_l2}");
+        let spark_lines = inline_l2
+            .lines()
+            .filter(|l| l.contains('▁') || l.contains('█'))
+            .count();
+        assert_eq!(
+            spark_lines, 1,
+            "expanded :history must not duplicate the sparkline:\n{inline_l2}"
+        );
+    }
+
+    #[test]
+    fn bottom_of_viewport_expansion_auto_reveals_children_and_clamps_header() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        app.all = true;
+        let mut rows: Vec<CacheRow> = (0..8)
+            .map(|i| sample_row(&format!("p{i:02}"), "val", json!(format!("v{i}"))))
+            .collect();
+        // Make last row have a multiline value (6 lines) to test Level-2 clamping too.
+        rows[7].value = json!("line1\nline2\nline3\nline4\nline5\nline6");
+        app.apply_snapshot(Snapshot {
+            rows,
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+
+        // Terminal height 9 -> header(1) + filter(1) + table(6: 1 col header + 5 body rows) + footer(1).
+        let _ = render_to_string(&mut app, 120, 9);
+        assert_eq!(app.viewport_height, 5);
+
+        // Jump to last row (p07 at index 7): scroll_offset = 3 (showing p03..=p07).
+        app.select_last();
+        let _ = render_to_string(&mut app, 120, 9);
+        assert_eq!(app.scroll_offset, 3);
+
+        // Expand p07 at the bottom of the viewport -> auto-reveals its 3 Level-1 children
+        // (:stats, :cache, value) while keeping p07 visible in the viewport.
+        let _ = app.expand_selected();
+        let screen = render_to_string(&mut app, 120, 9);
+        assert_eq!(app.scroll_offset, 6);
+        assert!(
+            screen.contains("p07.val"),
+            "header stayed visible:\n{screen}"
+        );
+        assert!(
+            screen.contains("▸ value"),
+            "expanded children revealed:\n{screen}"
+        );
+
+        // Navigate to `value` (last selectable row at visual idx 10) and expand its 6-line body.
+        // Because 1 header + 6 children = 7 > viewport_height (5), scroll_offset clamps to
+        // selected_visual_idx (10) so the `▾ value` header stays at the top of the viewport.
+        app.select_last();
+        assert_eq!(app.selected_sub, Some(SubRowId::Value));
+        assert!(app.expand_meta_selected());
+        let l2_screen = render_to_string(&mut app, 120, 9);
+        assert_eq!(app.scroll_offset, 10);
+        assert!(l2_screen.contains("▾ value"), "{l2_screen}");
+        assert!(l2_screen.contains("line1"), "{l2_screen}");
+        assert!(l2_screen.contains("line4"), "{l2_screen}");
+    }
+
+    #[test]
+    fn null_row_renders_value_meta_node_with_null_placeholder() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        app.all = true;
+        let row = sample_row("git", "tag", json!(null));
+        let key = row_key(&row);
+        app.apply_snapshot(Snapshot {
+            rows: vec![row],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+        app.expanded.insert(key.clone());
+
+        let collapsed = render_to_string(&mut app, 120, 20);
+        assert!(collapsed.contains("└─ ▸ value      (null)"), "{collapsed}");
+
+        app.expanded_meta.insert((key, MetaKind::Value));
+        let expanded = render_to_string(&mut app, 120, 20);
+        assert!(expanded.contains("└─ ▾ value      (null)"), "{expanded}");
+        assert!(expanded.contains("└─ (null)"), "{expanded}");
     }
 }

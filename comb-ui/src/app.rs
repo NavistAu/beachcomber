@@ -1,10 +1,7 @@
 //! UI application state, local 1s countdown tick, selection/filter/sort
 //! preservation across snapshots and reconnects, and worker message types.
 
-use crate::rows::{
-    LayerRecord, SortCol, address_chain, filter_rows, needs_expanded_value, row_base, shown_value,
-    sort_rows,
-};
+use crate::rows::{LayerRecord, SortCol, address_chain, filter_rows, row_base, sort_rows};
 use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
 use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet};
@@ -211,6 +208,7 @@ pub struct AppState {
     pub help_open: bool,
 
     pub pending_scroll_to_selected: bool,
+    pub pending_reveal_expanded: bool,
     has_initial_snapshot: bool,
     poll_tick_accum_ms: u64,
 }
@@ -600,10 +598,7 @@ impl AppState {
         if row.failure.is_some() {
             out.push(SubRowId::Error);
         }
-        let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
-        if needs_expanded_value(&row.value, &val_raw, self.last_value_width) {
-            out.push(SubRowId::Value);
-        }
+        out.push(SubRowId::Value);
         out
     }
 
@@ -652,15 +647,28 @@ impl AppState {
     }
 
     /// Move selection down by one navigable visual row (`j` / `Down`). Safe on empty tables.
+    ///
+    /// When the cursor is already on the last selectable row and non-selectable
+    /// Level-2 child lines extend below the viewport (`scroll_offset < max_scroll`),
+    /// scrolls the viewport down by one line so trailing children remain reachable.
     pub fn select_next(&mut self) {
         if self.visible.is_empty() {
             self.selected = 0;
             self.selected_sub = None;
             return;
         }
+        self.pending_reveal_expanded = false;
         let items = self.nav_items();
         let pos = self.current_nav_pos(&items);
-        let next = (pos + 1).min(items.len() - 1);
+        if pos + 1 >= items.len() {
+            let max_scroll = self.max_scroll();
+            if self.scroll_offset < max_scroll {
+                self.scroll_offset += 1;
+                self.pending_scroll_to_selected = false;
+            }
+            return;
+        }
+        let next = pos + 1;
         self.selected = items[next].0;
         self.selected_sub = items[next].1;
         self.pending_scroll_to_selected = true;
@@ -674,6 +682,7 @@ impl AppState {
             self.selected_sub = None;
             return;
         }
+        self.pending_reveal_expanded = false;
         let items = self.nav_items();
         let pos = self.current_nav_pos(&items);
         let prev = pos.saturating_sub(1);
@@ -688,6 +697,7 @@ impl AppState {
         self.selected = 0;
         self.selected_sub = None;
         self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = false;
         self.update_selected_key();
     }
 
@@ -704,6 +714,7 @@ impl AppState {
             self.selected_sub = sub;
         }
         self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = false;
         self.update_selected_key();
     }
 
@@ -720,6 +731,7 @@ impl AppState {
         self.selected = items[next].0;
         self.selected_sub = items[next].1;
         self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = false;
         self.update_selected_key();
     }
 
@@ -736,6 +748,7 @@ impl AppState {
         self.selected = items[prev].0;
         self.selected_sub = items[prev].1;
         self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = false;
         self.update_selected_key();
     }
 
@@ -749,12 +762,14 @@ impl AppState {
     /// Scroll the viewport up without changing `selected` or `selected_sub`.
     pub fn scroll_view_up(&mut self, lines: usize) {
         self.pending_scroll_to_selected = false;
+        self.pending_reveal_expanded = false;
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
     }
 
     /// Scroll the viewport down without changing `selected` or `selected_sub`.
     pub fn scroll_view_down(&mut self, lines: usize) {
         self.pending_scroll_to_selected = false;
+        self.pending_reveal_expanded = false;
         let max_scroll = self.max_scroll();
         self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max_scroll);
     }
@@ -773,8 +788,13 @@ impl AppState {
             return false;
         };
         let entry = (row_key(row), kind);
-        if !self.expanded_meta.remove(&entry) {
+        if self.expanded_meta.remove(&entry) {
+            self.pending_scroll_to_selected = true;
+            self.pending_reveal_expanded = false;
+        } else {
             self.expanded_meta.insert(entry);
+            self.pending_scroll_to_selected = true;
+            self.pending_reveal_expanded = true;
         }
         true
     }
@@ -787,7 +807,12 @@ impl AppState {
         ) else {
             return false;
         };
-        self.expanded_meta.insert((row_key(row), kind))
+        if self.expanded_meta.insert((row_key(row), kind)) {
+            self.pending_scroll_to_selected = true;
+            self.pending_reveal_expanded = true;
+            return true;
+        }
+        false
     }
 
     /// Currently selected visible row, if any.
@@ -860,10 +885,12 @@ impl AppState {
         if self.expanded.remove(&key) {
             self.expanded_meta.retain(|(k, _)| k != &key);
             self.pending_scroll_to_selected = true;
+            self.pending_reveal_expanded = false;
             return None;
         }
         self.expanded.insert(key);
         self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = true;
         Some(self.prepare_fetch_detail(&row))
     }
 
@@ -878,6 +905,7 @@ impl AppState {
             return None;
         }
         self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = true;
         Some(self.prepare_fetch_detail(&row))
     }
 
@@ -890,6 +918,7 @@ impl AppState {
                 && self.expanded_meta.remove(&(key.clone(), kind))
             {
                 self.pending_scroll_to_selected = true;
+                self.pending_reveal_expanded = false;
                 return;
             }
             self.expanded.remove(&key);
@@ -897,6 +926,7 @@ impl AppState {
         }
         self.selected_sub = None;
         self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = false;
     }
 
     /// Collapse all expanded rows and Level-2 meta nodes (`Esc` when expanded).
@@ -905,6 +935,7 @@ impl AppState {
         self.expanded_meta.clear();
         self.selected_sub = None;
         self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = false;
     }
 
     /// Build a [`WorkerCmd::RefreshRow`] for the currently selected row (`r`),
@@ -1355,7 +1386,7 @@ mod tests {
 
         // Default sort: aws is index 0, git is index 1.
         // Expand aws (index 0) with expand_selected(), navigate past its sub-rows
-        // (Stats, Cache) to git (index 1), then expand git with toggle_expand_selected().
+        // (Stats, Cache, Value) to git (index 1), then expand git with toggle_expand_selected().
         let cmd2 = app.expand_selected();
         assert!(matches!(cmd2, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k2));
         // Calling expand_selected again on an already-expanded row is a no-op.
@@ -1366,6 +1397,8 @@ mod tests {
         assert_eq!(app.selected_row().map(row_key), Some(k2.clone()));
         app.select_next();
         assert_eq!(app.selected_sub, Some(SubRowId::Cache));
+        app.select_next();
+        assert_eq!(app.selected_sub, Some(SubRowId::Value));
         app.select_next();
         assert_eq!(app.selected_sub, None);
         assert_eq!(app.selected_row().map(row_key), Some(k1.clone()));
@@ -1625,5 +1658,60 @@ mod tests {
         app.scroll_view_up(3);
         assert_eq!(app.scroll_offset, 3);
         assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn subrows_always_include_value_and_expand_sets_reveal_and_down_scrolls_trailing_children() {
+        let mut app = AppState::new();
+        let short = sample_row("aws", None, "profile", 1_000, 10);
+        let mut null_row = sample_row("git", None, "tag", 1_000, 10);
+        null_row.value = json!(null);
+        app.all = true;
+        app.apply_snapshot(Snapshot {
+            rows: vec![short.clone(), null_row.clone()],
+            ..Snapshot::default()
+        });
+
+        // Both short scalar and null rows include SubRowId::Value in their Level-1 subtree.
+        assert!(app.subrows_for(&short).contains(&SubRowId::Value));
+        assert!(app.subrows_for(&null_row).contains(&SubRowId::Value));
+
+        // Expanding a parent row sets pending_reveal_expanded.
+        assert!(!app.pending_reveal_expanded);
+        let _ = app.expand_selected();
+        assert!(app.pending_reveal_expanded);
+        app.pending_reveal_expanded = false;
+
+        // Expanding a Level-2 meta node sets pending_reveal_expanded; collapsing clears it.
+        app.select_next(); // Stats
+        assert!(!app.pending_reveal_expanded);
+        assert!(app.toggle_meta_selected());
+        assert!(app.pending_reveal_expanded);
+        assert!(app.toggle_meta_selected());
+        assert!(!app.pending_reveal_expanded);
+        assert!(app.expand_meta_selected());
+        assert!(app.pending_reveal_expanded);
+
+        // Select the last selectable row and simulate trailing non-selectable Level-2 children
+        // extending 2 lines below the viewport.
+        app.select_last();
+        app.viewport_height = 4;
+        app.rendered_visual_rows = (0..6)
+            .map(|i| RenderedRow {
+                vis_idx: 1,
+                sub: (i > 0).then_some(SubRowId::Value),
+                is_child: i >= 2,
+            })
+            .collect();
+        app.scroll_offset = 0;
+
+        app.select_next();
+        assert_eq!(app.scroll_offset, 1);
+        assert!(!app.pending_scroll_to_selected);
+        app.select_next();
+        assert_eq!(app.scroll_offset, 2);
+        // Clamps at max_scroll (6 - 4 = 2).
+        app.select_next();
+        assert_eq!(app.scroll_offset, 2);
     }
 }
