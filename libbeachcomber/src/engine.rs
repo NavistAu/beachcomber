@@ -68,6 +68,9 @@ pub struct EngineCtx {
     pub host: Option<Arc<dyn crate::library::host::Host>>,
     /// Persist directive recorded by `| persist(...)` during a render.
     pub persist: std::sync::Mutex<Option<crate::library::memo::PersistDirective>>,
+    /// Exit code slot installed when evaluating `comb watch --until`.
+    /// `None` outside `--until`, where `_.exit()` / `| exit` fail clearly.
+    pub watch_exit: std::sync::Mutex<Option<Arc<std::sync::Mutex<Option<u8>>>>>,
 }
 
 /// The render clock: `_.now()`, `strftime`, `ago` and history bounds read it.
@@ -103,6 +106,7 @@ impl Default for EngineCtx {
             untrusted: Default::default(),
             host: None,
             persist: Default::default(),
+            watch_exit: Default::default(),
         }
     }
 }
@@ -129,6 +133,25 @@ impl EngineCtx {
         std::mem::replace(
             &mut *self.untrusted.lock().unwrap_or_else(|p| p.into_inner()),
             file,
+        )
+    }
+
+    /// The `comb watch --until` exit-code slot for the current render frame, if any.
+    pub fn watch_exit(&self) -> Option<Arc<std::sync::Mutex<Option<u8>>>> {
+        self.watch_exit
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Replace the `comb watch --until` exit-code slot; returns the previous slot to restore.
+    pub fn set_watch_exit(
+        &self,
+        slot: Option<Arc<std::sync::Mutex<Option<u8>>>>,
+    ) -> Option<Arc<std::sync::Mutex<Option<u8>>>> {
+        std::mem::replace(
+            &mut *self.watch_exit.lock().unwrap_or_else(|p| p.into_inner()),
+            slot,
         )
     }
 

@@ -442,6 +442,28 @@ pub fn eval_with(
     rendered
 }
 
+/// [`eval_with`], with `_.exit(code)` / `| exit(code)` enabled for
+/// `comb watch --until`. Returns `(rendered_value, requested_exit_code)`.
+pub fn eval_until(
+    src: &str,
+    name: &str,
+    inputs: &Inputs<'_>,
+    fetch: &mut dyn Fetch,
+    locals: &Map<String, JsonValue>,
+) -> Result<(Option<JsonValue>, Option<u8>), ResolveError> {
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let mut r = Resolver::new(inputs, fetch);
+    r.watch_exit = Some(slot.clone());
+    r.push(name)?;
+    let rendered = r.render_frame_with(src, name, None, locals, Frame::Format);
+    r.stack.pop();
+    let memos = std::mem::take(&mut r.memos);
+    write_back_for(inputs, &memos, fetch);
+    let value = rendered?;
+    let code = *slot.lock().unwrap_or_else(|p| p.into_inner());
+    Ok((value, code))
+}
+
 /// [`eval_with`], with the memos it would write handed back rather than
 /// written, for a caller that answers first ([`write_back_for`] them after).
 pub fn eval_held(
@@ -525,6 +547,8 @@ struct Resolver<'a> {
     /// Whether to record [`Traced::renders`].
     timed: bool,
     renders: Vec<(String, u32)>,
+    /// Optional `comb watch --until` exit-code slot wired into [`EngineCtx::watch_exit`].
+    watch_exit: Option<Arc<std::sync::Mutex<Option<u8>>>>,
 }
 
 impl<'a> Resolver<'a> {
@@ -552,6 +576,7 @@ impl<'a> Resolver<'a> {
             log: Vec::new(),
             timed: false,
             renders: Vec::new(),
+            watch_exit: None,
         }
     }
 
@@ -569,6 +594,7 @@ impl<'a> Resolver<'a> {
                 // A client's render: nothing checks what it read.
                 touched: None,
                 memo: Some(self.frames.clone()),
+                watch_exit: std::sync::Mutex::new(self.watch_exit.clone()),
                 // Set per leaf, as each renders ([`Self::render_as`]).
                 ..Default::default()
             })
@@ -821,8 +847,10 @@ impl<'a> Resolver<'a> {
             .and_then(|(head, _)| crate::key::split_facet(head).ok())
             .and_then(|(base, facet)| facet.is_none().then(|| base.to_string()));
         let previous = self.ctx().set_untrusted(untrusted.clone());
+        let previous_watch_exit = self.ctx().set_watch_exit(None);
         let mut rendered =
             self.render_frame_with(src, key, provider.as_deref(), &Map::new(), frame);
+        self.ctx().set_watch_exit(previous_watch_exit);
         self.ctx().set_untrusted(previous);
         if let (Err(ResolveError::Runtime(m)), Some(_), Some(data)) =
             (&rendered, &untrusted, last_good)
@@ -1262,6 +1290,7 @@ impl<'a> Resolver<'a> {
                     asks: std::sync::Mutex::new(asks.clone()),
                 })),
                 persist: Default::default(),
+                watch_exit: std::sync::Mutex::new(base_ctx.watch_exit()),
             })
         } else {
             base_ctx.clone()

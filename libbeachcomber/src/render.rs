@@ -352,6 +352,33 @@ pub fn render_frame_in(key: &str, value: Option<&Value>, format: Format, tree: &
     frame
 }
 
+/// One frame of a multi-key `comb watch`: identical to [`render_frame_in`] for
+/// a single slot, and for multiple slots a compact single-line JSON array under
+/// `json` or [`render_values_in`] for every other format.
+pub fn render_frames(slots: &[(&str, Option<&Value>)], format: Format) -> String {
+    render_frames_in(slots, format, &Tree::UNICODE)
+}
+
+/// [`render_frames`], with containers drawn under text in `tree`'s glyphs.
+pub fn render_frames_in(slots: &[(&str, Option<&Value>)], format: Format, tree: &Tree) -> String {
+    if let [(key, value)] = slots {
+        return render_frame_in(key, *value, format, tree);
+    }
+    match format {
+        Format::Json => {
+            let values: Vec<Value> = slots
+                .iter()
+                .map(|(_, v)| present(*v).cloned().unwrap_or(Value::Null))
+                .collect();
+            format!(
+                "{}\n",
+                serde_json::to_string(&Value::Array(values)).unwrap_or_default()
+            )
+        }
+        other => render_values_in(slots, other, tree),
+    }
+}
+
 /// `value`, unless it is absent.
 fn present(value: Option<&Value>) -> Option<&Value> {
     value.filter(|v| !v.is_null())
@@ -820,5 +847,47 @@ mod tests {
         assert_eq!(sh_name("list.0"), "list_0");
         assert_eq!(sh_name("0"), "_0");
         assert_eq!(sh_name(""), "_");
+    }
+
+    #[test]
+    fn render_frames_in_json_is_single_line_compact_array() {
+        let a = json!(1);
+        let out = render_frames_in(
+            &[("a", Some(&a)), ("b", None)],
+            Format::Json,
+            &Tree::UNICODE,
+        );
+        assert_eq!(out, "[1,null]\n");
+    }
+
+    #[test]
+    fn render_frames_in_single_slot_matches_render_frame_in() {
+        let v = json!({"x": 1});
+        assert_eq!(
+            render_frames_in(&[("k", Some(&v))], Format::Json, &Tree::UNICODE),
+            render_frame_in("k", Some(&v), Format::Json, &Tree::UNICODE),
+        );
+        assert_eq!(
+            render_frames_in(&[("k", None)], Format::Text, &Tree::UNICODE),
+            render_frame_in("k", None, Format::Text, &Tree::UNICODE),
+        );
+    }
+
+    #[test]
+    fn render_frames_in_text_matches_render_values_in() {
+        let a = json!("main");
+        let b = json!(false);
+        assert_eq!(
+            render_frames_in(
+                &[("git.branch", Some(&a)), ("git.dirty", Some(&b))],
+                Format::Text,
+                &Tree::UNICODE,
+            ),
+            render_values_in(
+                &[("git.branch", Some(&a)), ("git.dirty", Some(&b))],
+                Format::Text,
+                &Tree::UNICODE,
+            ),
+        );
     }
 }

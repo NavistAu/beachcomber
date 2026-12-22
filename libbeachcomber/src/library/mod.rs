@@ -20,6 +20,7 @@ pub mod check;
 pub mod data;
 pub mod docs;
 mod entropy;
+pub mod exit;
 pub mod fs;
 pub mod hash;
 pub mod history;
@@ -178,6 +179,7 @@ pub const ITEMS: &[Item] = &[
     item!("clamp", Filter, Pure, data::add_clamp),
     item!("truthy", Filter, Pure, data::add_truthy),
     item!("fmt", Filter, Pure, data::add_fmt),
+    item!("exit", Both, Pure, exit::add_exit),
     // Read once per process, so it is the same on every read.
     item!("os", Value, Pure, host::add_os),
     item!("now", Function, Clock, time::add_now),
