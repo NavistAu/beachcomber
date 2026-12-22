@@ -21,7 +21,7 @@ comb-ui -a -i provider=git    # include facets/shadowed/null rows for git
 - **`[live]` mode (Protocol `2.3+`):** Subscribes to the daemon's [`events`](./protocol-reference.mdx#events) stream (`{"op":"events"}`), refreshes `status`, daemon health, and active-chain `layers` on debounced events (`100ms`), and automatically renders visible `:template` rows using passive `get` (`passive: true`) with memo write-back disabled. Rows whose value, failure, warning, or age reset on an update flash yellow for `1.5s`.
 - **`[polling]` mode (Protocol `2.2` fallback):** Against older daemons without `events`, falls back to polling `status` every `--interval` (`1s` by default). Automatic `:template` rendering is disabled in polling mode to avoid warming cold Sources; press `R` to render templates manually.
 - **Local 1s countdown tick:** While unpaused, `AGE`, `POLL` countdowns, and daemon uptime advance locally without socket I/O. Pausing (`Space`) freezes both incoming snapshots and local ticks, buffering updates until unpaused.
-- **Zero mutation on inspection:** Opening the detail pane fetches `:stats` passively (`passive: true` on `2.3+`), so browsing rows never runs cold Sources, resets decay timers, or triggers `.comb.toml` loads.
+- **Zero mutation on inspection:** Expanding a row fetches `:stats` passively (`passive: true` on `2.3+`), so browsing rows never runs cold Sources, resets decay timers, or triggers `.comb.toml` loads.
 
 ## CLI flags
 
@@ -61,27 +61,24 @@ The filter bar displays `/ filter: ...` on the left and `sort: <col> ↑/↓  [a
 - **Default filters:** Unless `-a` / `a` is enabled or overridden by a matching filter key, `comb-ui` applies `facet=-`, `value!=-` (still showing failing Sources with `last_error`), and `shadowed=false`.
 - **Filter syntax:** Type `/` to enter space-separated tokens: `key=value`, `key!=value` (with `*` glob wildcards), or case-insensitive substring matches across provider, field, source, value, and path. Supported filter keys match [`comb status`](./cli-commands.mdx#filters): `provider`, `facet`, `path`, `field`, `source`, `value`, `shadowed`, and `lifecycle` (`active`, `decay<N>`, `once`, `static`, `rendered`, `transient`).
 
-### Detail pane
+### Inline row expansion
 
-Press `Enter` (or `1`, `2`, `3`) on a row to open the split detail pane at the bottom:
+Press `Enter` (or `l` / `Right`) on any row to expand it inline directly underneath the row using tree connectors (`├─` / `└─`, or `|-` / `\-` under `--ascii`). Multiple rows can be expanded simultaneously, and the table keeps the full vertical height of the terminal:
 
-| Tab | Key | Contents |
-|---|---|---|
-| `[1] Value` | `1` | Collapsible JSON tree for the row's value. Press `Enter` to focus the pane, `j`/`k` to move, and `Enter` to expand or collapse objects and arrays (`Esc` unfocuses). |
-| `[2] Layers` | `2` | Layer precedence stack (`●` / `○`, or `*` / `o` under `--ascii`) showing `(answered)` vs `(shadowed)` records, path, value, and age. |
-| `[3] Stats/History` | `3` | Passively fetched `:stats` timings (`last`, `p50`, `p95`, `max`, `runs`, `slow`, `failed`, `slow>...ms`), row warnings or failures, and persisted `history` samples (with a sparkline for numeric series). |
+- **Expanded value:** Shown automatically when the value is a JSON object/array or a string wider than the `VALUE` column (or multiline), capped at 12 lines with `… (+N more)`.
+- **Layer stack:** Each layer aligns directly into the table's own `SOURCE` (`●`/`○`, or `*`/`o` under `--ascii`), `VALUE`, `PATH`, and `AGE` columns, with answering layers highlighted and shadowed layers dimmed.
+- **Stats, warnings, errors, and history:** Passively fetched `:stats` timings (`last`, `p50`, `p95`, `max`, `runs`, `slow`, `failed`, `slow>...ms`), row warnings or failures when present, and persisted `history` samples (with a sparkline for numeric series).
 
 ## Keybindings
 
 | Key | Action |
 |---|---|
-| `j` / `k`, `Down` / `Up` | Move selection down/up (or navigate the Value JSON tree when focused). |
+| `j` / `k`, `Down` / `Up` | Move selection down/up. |
 | `PageDown` / `PageUp` | Scroll table by one page. |
 | `g` / `Home`, `G` / `End` | Jump to first / last visible row. |
-| `Enter` | Open detail pane; when open, focus pane; when focused on Value tab, toggle JSON node (on Layers or Stats/History tabs, unfocus pane). |
-| `1` / `2` / `3` | Switch to Value / Layers / Stats & History tab (opens detail pane if closed). |
-| `Tab` / `Shift+Tab` | Cycle detail tabs when detail pane is open. |
-| `Esc` | Unfocus detail pane -> close detail pane -> clear active filter. |
+| `Enter` | Toggle inline expansion on the selected row. |
+| `l` / `Right`, `h` / `Left` | Expand / collapse the selected row inline. |
+| `Esc` | Collapse all expanded rows -> clear active filter. |
 | `/` | Edit live filter (`Enter` confirm, `Esc` revert, `Ctrl-U` clear, `Backspace` delete). |
 | `p` / `P` | Toggle filter to include (`provider=<p>`) or exclude (`provider!=<p>`) the selected row's provider. |
 | `d` / `D` | Toggle filter to include (`path=<dir>`) or exclude (`path!=<dir>`) the selected row's path. |

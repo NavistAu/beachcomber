@@ -1,9 +1,9 @@
 //! `comb-ui` (`combtop`) — live interactive terminal UI for the beachcomber daemon.
 
 use clap::{Parser, ValueEnum};
-use comb_ui::app::{AppState, DetailTab, WorkerCmd, row_key};
+use comb_ui::app::{AppState, WorkerCmd};
 use comb_ui::rows::SortCol;
-use comb_ui::ui::{flatten_json_tree, render};
+use comb_ui::ui::render;
 use comb_ui::worker::{WorkerConfig, spawn_worker};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -213,7 +213,7 @@ fn run(cli: Cli) -> io::Result<()> {
 
     loop {
         while let Ok(msg) = msg_rx.try_recv() {
-            if let Some(cmd) = app.handle_worker_msg(msg) {
+            for cmd in app.handle_worker_msg(msg) {
                 let _ = cmd_tx.send(cmd);
             }
         }
@@ -272,8 +272,6 @@ fn handle_key(
         return false;
     }
 
-    let prev_visible_key = app.selected_row().map(row_key);
-
     if app.filter_editing {
         match key.code {
             KeyCode::Enter => {
@@ -298,17 +296,10 @@ fn handle_key(
             }
             _ => {}
         }
-        if app.detail_open && app.selected_row().map(row_key) != prev_visible_key {
-            app.reset_value_tree_cursor();
-            if let Some(cmd) = app.fetch_detail_cmd_for_selected() {
-                let _ = cmd_tx.send(cmd);
-            }
-        }
         return false;
     }
 
     app.notice = None;
-    let mut force_detail_refresh = false;
 
     match key.code {
         KeyCode::Char('q') => return true,
@@ -320,18 +311,10 @@ fn handle_key(
             app.filter_editing = true;
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if app.detail_open && app.detail_focused && app.detail_tab == DetailTab::Value {
-                move_value_tree(app, 1);
-            } else {
-                app.select_next();
-            }
+            app.select_next();
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            if app.detail_open && app.detail_focused && app.detail_tab == DetailTab::Value {
-                move_value_tree(app, -1);
-            } else {
-                app.select_prev();
-            }
+            app.select_prev();
         }
         KeyCode::PageDown => {
             app.page_down(page_size);
@@ -346,51 +329,23 @@ fn handle_key(
             app.select_last();
         }
         KeyCode::Enter => {
-            if !app.detail_open {
-                if let Some(cmd) = app.toggle_detail() {
-                    let _ = cmd_tx.send(cmd);
-                }
-            } else if !app.detail_focused {
-                app.detail_focused = true;
-            } else if app.detail_tab == DetailTab::Value {
-                toggle_value_tree_node(app);
-            } else {
-                app.detail_focused = false;
+            if let Some(cmd) = app.toggle_expand_selected() {
+                let _ = cmd_tx.send(cmd);
             }
         }
-        KeyCode::Char('1') => {
-            select_detail_tab(app, DetailTab::Value, cmd_tx);
+        KeyCode::Right | KeyCode::Char('l') => {
+            if let Some(cmd) = app.expand_selected() {
+                let _ = cmd_tx.send(cmd);
+            }
         }
-        KeyCode::Char('2') => {
-            select_detail_tab(app, DetailTab::Layers, cmd_tx);
-        }
-        KeyCode::Char('3') => {
-            select_detail_tab(app, DetailTab::Stats, cmd_tx);
-        }
-        KeyCode::Tab if app.detail_open => {
-            let next = match app.detail_tab {
-                DetailTab::Value => DetailTab::Layers,
-                DetailTab::Layers => DetailTab::Stats,
-                DetailTab::Stats | DetailTab::History => DetailTab::Value,
-            };
-            app.detail_tab = next;
-        }
-        KeyCode::BackTab if app.detail_open => {
-            let prev = match app.detail_tab {
-                DetailTab::Value => DetailTab::Stats,
-                DetailTab::Layers => DetailTab::Value,
-                DetailTab::Stats | DetailTab::History => DetailTab::Layers,
-            };
-            app.detail_tab = prev;
+        KeyCode::Left | KeyCode::Char('h') => {
+            app.collapse_selected();
         }
         KeyCode::Esc => {
-            if app.detail_focused {
-                app.detail_focused = false;
-            } else if app.detail_open {
-                app.detail_open = false;
-            } else if !app.filter_expr.is_empty() {
-                app.filter_expr.clear();
-                app.rebuild_view();
+            if !app.expanded.is_empty() {
+                app.collapse_all();
+            } else {
+                app.clear_filter();
             }
         }
         KeyCode::Char('s') => {
@@ -421,7 +376,9 @@ fn handle_key(
             app.clear_filter();
         }
         KeyCode::Char(' ') => {
-            force_detail_refresh = app.toggle_pause();
+            for cmd in app.toggle_pause() {
+                let _ = cmd_tx.send(cmd);
+            }
         }
         KeyCode::Char('r') => {
             if let Some(cmd) = app.request_refresh_selected() {
@@ -435,55 +392,7 @@ fn handle_key(
         _ => {}
     }
 
-    let new_visible_key = app.selected_row().map(row_key);
-    if app.detail_open && (new_visible_key != prev_visible_key || force_detail_refresh) {
-        if new_visible_key != prev_visible_key {
-            app.reset_value_tree_cursor();
-        }
-        if let Some(cmd) = app.fetch_detail_cmd_for_selected() {
-            let _ = cmd_tx.send(cmd);
-        }
-    }
-
     false
-}
-
-fn select_detail_tab(app: &mut AppState, tab: DetailTab, cmd_tx: &mpsc::Sender<WorkerCmd>) {
-    app.detail_tab = tab;
-    if !app.detail_open
-        && let Some(cmd) = app.toggle_detail()
-    {
-        let _ = cmd_tx.send(cmd);
-    }
-}
-
-fn move_value_tree(app: &mut AppState, delta: isize) {
-    let Some(row) = app.selected_row() else {
-        return;
-    };
-    let len = flatten_json_tree(&row.value, &app.value_tree_collapsed, app.ascii).len();
-    if len == 0 {
-        app.value_tree_selected = 0;
-        return;
-    }
-    let next = (app.value_tree_selected as isize + delta).clamp(0, (len - 1) as isize);
-    app.value_tree_selected = next as usize;
-}
-
-fn toggle_value_tree_node(app: &mut AppState) {
-    let Some(row) = app.selected_row() else {
-        return;
-    };
-    let tree = flatten_json_tree(&row.value, &app.value_tree_collapsed, app.ascii);
-    let Some(node) = tree.get(app.value_tree_selected) else {
-        return;
-    };
-    if !node.collapsible {
-        return;
-    }
-    if !app.value_tree_collapsed.remove(&node.path) {
-        app.value_tree_collapsed.insert(node.path.clone());
-    }
 }
 
 #[cfg(test)]
@@ -552,48 +461,97 @@ mod tests {
     }
 
     #[test]
-    fn filter_edit_sends_fetch_detail_when_selection_changes_while_detail_open() {
-        use comb_ui::app::Snapshot;
+    fn inline_expand_collapse_and_esc_keybindings_work_across_multiple_rows() {
+        use comb_ui::app::{Snapshot, row_key};
         use libbeachcomber::protocol::CacheRow;
+
+        let r_aws = CacheRow {
+            provider: "aws".into(),
+            field: "profile".into(),
+            value: serde_json::json!("dev"),
+            ..CacheRow::default()
+        };
+        let r_git = CacheRow {
+            provider: "git".into(),
+            field: "branch".into(),
+            value: serde_json::json!("main"),
+            ..CacheRow::default()
+        };
+        let k_aws = row_key(&r_aws);
+        let k_git = row_key(&r_git);
 
         let mut app = AppState::new();
         app.apply_snapshot(Snapshot {
-            rows: vec![
-                CacheRow {
-                    provider: "aws".into(),
-                    field: "profile".into(),
-                    value: serde_json::json!("dev"),
-                    ..CacheRow::default()
-                },
-                CacheRow {
-                    provider: "git".into(),
-                    field: "branch".into(),
-                    value: serde_json::json!("main"),
-                    ..CacheRow::default()
-                },
-            ],
+            rows: vec![r_aws, r_git],
             ..Snapshot::default()
         });
-        assert!(app.toggle_detail().is_some());
-        assert_eq!(app.selected_row().map(|r| r.provider.as_str()), Some("aws"));
 
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let mut saved_filter = String::new();
-        app.filter_editing = true;
+
+        // Enter expands aws and emits FetchDetail
         handle_key(
             &mut app,
-            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             10,
             &mut saved_filter,
             &cmd_tx,
         );
-        assert_eq!(app.selected_row().map(|r| r.provider.as_str()), Some("git"));
-        let cmd = cmd_rx
-            .try_recv()
-            .expect("filter edit shifting selection must emit FetchDetail");
-        assert!(
-            matches!(cmd, WorkerCmd::FetchDetail { ref provider, .. } if provider == "git"),
-            "expected FetchDetail for git, got {cmd:?}"
+        assert!(app.is_expanded(&k_aws));
+        let cmd = cmd_rx.try_recv().expect("Enter must emit FetchDetail");
+        assert!(matches!(cmd, WorkerCmd::FetchDetail { ref provider, .. } if provider == "aws"));
+
+        // Move down to git and expand with 'l'
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
         );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.is_expanded(&k_aws));
+        assert!(app.is_expanded(&k_git));
+        let cmd = cmd_rx.try_recv().expect("'l' must emit FetchDetail");
+        assert!(matches!(cmd, WorkerCmd::FetchDetail { ref provider, .. } if provider == "git"));
+
+        // 'h' collapses only git
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.is_expanded(&k_aws));
+        assert!(!app.is_expanded(&k_git));
+
+        // Esc collapses all remaining expanded rows first, then second Esc clears filter
+        app.filter_expr = "provider=aws".into();
+        app.rebuild_view();
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.expanded.is_empty());
+        assert_eq!(app.filter_expr, "provider=aws");
+
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.filter_expr.is_empty());
     }
 }

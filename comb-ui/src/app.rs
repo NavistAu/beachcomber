@@ -44,45 +44,7 @@ impl ConnectionMode {
     }
 }
 
-/// Active tab in the detail pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DetailTab {
-    #[default]
-    Value,
-    Layers,
-    Stats,
-    History,
-}
-
-impl DetailTab {
-    pub const ALL: [DetailTab; 4] = [
-        DetailTab::Value,
-        DetailTab::Layers,
-        DetailTab::Stats,
-        DetailTab::History,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            DetailTab::Value => "Value",
-            DetailTab::Layers => "Layers",
-            DetailTab::Stats => "Stats",
-            DetailTab::History => "History",
-        }
-    }
-
-    pub fn next(self) -> DetailTab {
-        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
-        Self::ALL[(idx + 1) % Self::ALL.len()]
-    }
-
-    pub fn prev(self) -> DetailTab {
-        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
-        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
-    }
-}
-
-/// Lazily fetched detail data for the selected row.
+/// Lazily fetched detail data for an expanded row.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DetailData {
     pub key: RowKey,
@@ -172,12 +134,8 @@ pub struct AppState {
     pub selected: usize,
     pub selected_key: Option<RowKey>,
     pub table_state: TableState,
-    pub detail_open: bool,
-    pub detail_focused: bool,
-    pub detail_tab: DetailTab,
-    pub detail: Option<DetailData>,
-    pub value_tree_selected: usize,
-    pub value_tree_collapsed: HashSet<String>,
+    pub expanded: HashSet<RowKey>,
+    pub details: HashMap<RowKey, DetailData>,
 
     pub flash_until_ms: HashMap<RowKey, u64>,
     pub ascii: bool,
@@ -251,22 +209,31 @@ impl AppState {
     }
 
     /// Apply a full daemon snapshot, preserving selection by [`RowKey`], filter,
-    /// sort, `--all`, and `cwd` scope.
+    /// sort, `--all`, `cwd` scope, and expanded rows.
     ///
-    /// Returns `true` if the selected visible row was updated or selection
-    /// shifted to a new visible row (so an open detail pane should re-fetch).
+    /// Returns [`WorkerCmd::FetchDetail`] commands for any expanded visible rows
+    /// whose value/failure/warn/run_ms/age updated or that are missing details.
     ///
     /// When `paused` is true, the snapshot is buffered in `pending_snapshot`
     /// and applied when unpaused.
-    pub fn apply_snapshot(&mut self, snapshot: Snapshot) -> bool {
+    pub fn apply_snapshot(&mut self, snapshot: Snapshot) -> Vec<WorkerCmd> {
         if self.paused {
             self.pending_snapshot = Some(snapshot);
-            return false;
+            return Vec::new();
         }
         self.poll_tick_accum_ms = 0;
 
-        let prev_selected_row = self.selected_row().cloned();
-        let prev_selected_key = prev_selected_row.as_ref().map(row_key);
+        let prev_expanded: HashMap<RowKey, CacheRow> = if self.expanded.is_empty() {
+            HashMap::new()
+        } else {
+            self.rows
+                .iter()
+                .filter_map(|r| {
+                    let k = row_key(r);
+                    self.expanded.contains(&k).then(|| (k, r.clone()))
+                })
+                .collect()
+        };
 
         let now = if snapshot.now_unix_ms > 0 {
             snapshot.now_unix_ms
@@ -302,58 +269,81 @@ impl AppState {
         self.config_errors = snapshot.config_errors;
         self.rebuild_view();
 
-        let new_selected_row = self.selected_row();
-        let new_selected_key = new_selected_row.map(row_key);
-        if new_selected_key != prev_selected_key {
-            self.reset_value_tree_cursor();
-            return new_selected_key.is_some();
-        }
-        let Some(new_row) = new_selected_row else {
-            return false;
-        };
-        match prev_selected_row.as_ref() {
-            None => true,
-            Some(old) => {
-                old.value != new_row.value
-                    || old.failure != new_row.failure
-                    || old.warn != new_row.warn
-                    || old.run_ms != new_row.run_ms
-                    || old.p95_ms != new_row.p95_ms
-                    || old.polls_elapsed != new_row.polls_elapsed
-                    || (old.age_ms.is_some()
-                        && new_row.age_ms.is_some()
-                        && new_row.age_ms < old.age_ms)
-                    || self.detail.is_none()
-            }
-        }
+        self.collect_expanded_refetches(&prev_expanded)
     }
 
     /// Apply passively rendered `:template` rows, preserving selection, filter,
-    /// sort, `--all`, and `cwd` scope.
+    /// sort, `--all`, `cwd` scope, and expanded rows.
     ///
-    /// Returns `true` if selection shifted to a new visible row.
-    pub fn apply_rendered_templates(&mut self, rendered: Vec<CacheRow>) -> bool {
+    /// Returns [`WorkerCmd::FetchDetail`] commands for any expanded visible rows
+    /// that updated or are missing details.
+    pub fn apply_rendered_templates(&mut self, rendered: Vec<CacheRow>) -> Vec<WorkerCmd> {
         if self.paused {
             self.pending_rendered = Some(rendered);
-            return false;
+            return Vec::new();
         }
-        let prev_selected_key = self.selected_row().map(row_key);
+        let prev_expanded: HashMap<RowKey, CacheRow> = if self.expanded.is_empty() {
+            HashMap::new()
+        } else {
+            self.rows
+                .iter()
+                .filter_map(|r| {
+                    let k = row_key(r);
+                    self.expanded.contains(&k).then(|| (k, r.clone()))
+                })
+                .collect()
+        };
         self.rendered_rows = rendered;
         self.rebuild_view();
-        let new_selected_key = self.selected_row().map(row_key);
-        if new_selected_key != prev_selected_key {
-            self.reset_value_tree_cursor();
-            return new_selected_key.is_some();
+        self.collect_expanded_refetches(&prev_expanded)
+    }
+
+    fn collect_expanded_refetches(
+        &mut self,
+        prev_expanded: &HashMap<RowKey, CacheRow>,
+    ) -> Vec<WorkerCmd> {
+        if self.expanded.is_empty() {
+            return Vec::new();
         }
-        false
+        let to_fetch: Vec<CacheRow> = self
+            .visible
+            .iter()
+            .filter_map(|&idx| {
+                let row = self.rows.get(idx)?;
+                let key = row_key(row);
+                if !self.expanded.contains(&key) {
+                    return None;
+                }
+                let needs_fetch = match prev_expanded.get(&key) {
+                    None => true,
+                    Some(old) => {
+                        !self.details.contains_key(&key)
+                            || old.value != row.value
+                            || old.failure != row.failure
+                            || old.warn != row.warn
+                            || old.run_ms != row.run_ms
+                            || old.p95_ms != row.p95_ms
+                            || old.polls_elapsed != row.polls_elapsed
+                            || (old.age_ms.is_some()
+                                && row.age_ms.is_some()
+                                && row.age_ms < old.age_ms)
+                    }
+                };
+                needs_fetch.then(|| row.clone())
+            })
+            .collect();
+
+        to_fetch
+            .into_iter()
+            .map(|row| self.prepare_fetch_detail(&row))
+            .collect()
     }
 
     /// Handle a message emitted by the background daemon worker.
     ///
-    /// Returns an optional follow-up [`WorkerCmd`] (e.g. re-fetching detail
-    /// when an applied snapshot updates or shifts the selected row while the
-    /// detail pane is open).
-    pub fn handle_worker_msg(&mut self, msg: WorkerMsg) -> Option<WorkerCmd> {
+    /// Returns any follow-up [`WorkerCmd`]s (e.g. re-fetching detail for
+    /// expanded rows whose data updated on a snapshot).
+    pub fn handle_worker_msg(&mut self, msg: WorkerMsg) -> Vec<WorkerCmd> {
         match msg {
             WorkerMsg::Connected {
                 mode,
@@ -369,36 +359,24 @@ impl AppState {
                     self.pending_rendered = None;
                     self.rebuild_view();
                 }
-                None
+                Vec::new()
             }
             WorkerMsg::Disconnected { reason } => {
                 self.connection = ConnectionMode::Disconnected;
                 self.disconnect_reason = reason;
-                None
+                Vec::new()
             }
-            WorkerMsg::Snapshot(snapshot) => {
-                if self.apply_snapshot(snapshot) && self.detail_open {
-                    self.fetch_detail_cmd_for_selected()
-                } else {
-                    None
-                }
-            }
-            WorkerMsg::RenderedTemplates(rendered) => {
-                if self.apply_rendered_templates(rendered) && self.detail_open {
-                    self.fetch_detail_cmd_for_selected()
-                } else {
-                    None
-                }
-            }
+            WorkerMsg::Snapshot(snapshot) => self.apply_snapshot(snapshot),
+            WorkerMsg::RenderedTemplates(rendered) => self.apply_rendered_templates(rendered),
             WorkerMsg::Detail(detail) => {
-                if self.selected_row().map(row_key).as_ref() == Some(&detail.key) {
-                    self.detail = Some(detail);
+                if self.expanded.contains(&detail.key) {
+                    self.details.insert(detail.key.clone(), detail);
                 }
-                None
+                Vec::new()
             }
             WorkerMsg::StatusNotice(notice) => {
                 self.notice = Some(notice);
-                None
+                Vec::new()
             }
         }
     }
@@ -434,7 +412,6 @@ impl AppState {
 
         if self.visible.is_empty() {
             self.selected = 0;
-            self.detail = None;
             return;
         }
 
@@ -446,7 +423,6 @@ impl AppState {
         {
             self.selected = pos;
             self.selected_key = Some(key);
-            self.clear_stale_detail();
             return;
         }
 
@@ -454,26 +430,14 @@ impl AppState {
         self.update_selected_key();
     }
 
-    fn clear_stale_detail(&mut self) {
-        if self
-            .detail
-            .as_ref()
-            .is_some_and(|d| self.selected_key.as_ref() != Some(&d.key))
-        {
-            self.detail = None;
-        }
-    }
-
     fn update_selected_key(&mut self) {
         self.selected_key = self.selected_row().map(row_key);
-        self.clear_stale_detail();
     }
 
     /// Move selection down by one row (`j` / `Down`). Safe on empty tables.
     pub fn select_next(&mut self) {
         if self.visible.is_empty() {
             self.selected = 0;
-            self.detail = None;
             return;
         }
         if self.selected + 1 < self.visible.len() {
@@ -486,7 +450,6 @@ impl AppState {
     pub fn select_prev(&mut self) {
         if self.visible.is_empty() {
             self.selected = 0;
-            self.detail = None;
             return;
         }
         self.selected = self.selected.saturating_sub(1);
@@ -503,7 +466,6 @@ impl AppState {
     pub fn select_last(&mut self) {
         if self.visible.is_empty() {
             self.selected = 0;
-            self.detail = None;
             return;
         }
         self.selected = self.visible.len() - 1;
@@ -514,7 +476,6 @@ impl AppState {
     pub fn page_down(&mut self, page_size: usize) {
         if self.visible.is_empty() {
             self.selected = 0;
-            self.detail = None;
             return;
         }
         self.selected = (self.selected.saturating_add(page_size)).min(self.visible.len() - 1);
@@ -525,7 +486,6 @@ impl AppState {
     pub fn page_up(&mut self, page_size: usize) {
         if self.visible.is_empty() {
             self.selected = 0;
-            self.detail = None;
             return;
         }
         self.selected = self.selected.saturating_sub(page_size);
@@ -538,34 +498,43 @@ impl AppState {
         self.rows.get(idx)
     }
 
-    /// Layer stack for the currently selected row (from lazy detail or snapshot).
-    pub fn selected_layers(&self) -> &[LayerRecord] {
-        let Some(row) = self.selected_row() else {
-            return &[];
-        };
-        let key = row_key(row);
-        if let Some(detail) = self.detail.as_ref()
-            && detail.key == key
-            && !detail.layers.is_empty()
-        {
-            return &detail.layers;
-        }
-        self.layer_stacks.get(&key).map_or(&[], Vec::as_slice)
+    /// Returns `true` if the row identified by `key` is currently expanded inline.
+    pub fn is_expanded(&self, key: &RowKey) -> bool {
+        self.expanded.contains(key)
     }
 
-    /// Build a [`WorkerCmd::FetchDetail`] for the currently selected row and
-    /// prime `self.detail` with loading state + any cached layer stack.
-    pub fn fetch_detail_cmd_for_selected(&mut self) -> Option<WorkerCmd> {
-        let row = self.selected_row()?.clone();
-        let key = row_key(&row);
+    /// Cached [`DetailData`] for `key`, if any.
+    pub fn detail_for(&self, key: &RowKey) -> Option<&DetailData> {
+        self.details.get(key)
+    }
+
+    /// Layer stack for `row` (preferring lazily fetched detail layers, falling
+    /// back to active-chain snapshot layers).
+    pub fn layers_for(&self, row: &CacheRow) -> Option<&[LayerRecord]> {
+        let key = row_key(row);
+        if let Some(detail) = self.details.get(&key)
+            && !detail.layers.is_empty()
+        {
+            return Some(&detail.layers);
+        }
+        self.layer_stacks
+            .get(&key)
+            .filter(|layers| !layers.is_empty())
+            .map(Vec::as_slice)
+    }
+
+    fn prepare_fetch_detail(&mut self, row: &CacheRow) -> WorkerCmd {
+        let key = row_key(row);
         let cached_layers = self.layer_stacks.get(&key).cloned().unwrap_or_default();
-        if let Some(detail) = self.detail.as_mut().filter(|d| d.key == key) {
-            if !cached_layers.is_empty() {
-                detail.layers = cached_layers;
-            }
-            detail.loading = true;
-        } else {
-            self.detail = Some(DetailData {
+        self.details
+            .entry(key.clone())
+            .and_modify(|detail| {
+                if !cached_layers.is_empty() && detail.layers.is_empty() {
+                    detail.layers = cached_layers.clone();
+                }
+                detail.loading = true;
+            })
+            .or_insert_with(|| DetailData {
                 key: key.clone(),
                 layers: cached_layers,
                 stats: None,
@@ -573,33 +542,53 @@ impl AppState {
                 loading: true,
                 error: None,
             });
-        }
-        Some(WorkerCmd::FetchDetail {
+        WorkerCmd::FetchDetail {
             key,
             provider: row_base(&row.provider).to_string(),
-            field: row.field,
-            path: row.path,
-        })
+            field: row.field.clone(),
+            path: row.path.clone(),
+        }
     }
 
-    /// Toggle the detail pane (`Enter`). Returns a [`WorkerCmd::FetchDetail`]
-    /// when opening on a selected row, or `None` when closing or when the table
-    /// is empty.
-    pub fn toggle_detail(&mut self) -> Option<WorkerCmd> {
-        if self.detail_open {
-            self.detail_open = false;
-            self.detail_focused = false;
+    /// Toggle inline expansion for the currently selected row (`Enter`).
+    ///
+    /// When expanding, inserts a loading placeholder if not cached and returns
+    /// `Some(WorkerCmd::FetchDetail { .. })`. Returns `None` when collapsing or
+    /// when the table is empty.
+    pub fn toggle_expand_selected(&mut self) -> Option<WorkerCmd> {
+        let row = self.selected_row()?.clone();
+        let key = row_key(&row);
+        if self.expanded.remove(&key) {
             return None;
         }
-        self.selected_row()?;
-        self.detail_open = true;
-        self.value_tree_selected = 0;
-        self.fetch_detail_cmd_for_selected()
+        self.expanded.insert(key);
+        Some(self.prepare_fetch_detail(&row))
     }
 
-    /// Reset value-tree cursor when selection changes to a new row.
-    pub fn reset_value_tree_cursor(&mut self) {
-        self.value_tree_selected = 0;
+    /// Expand the currently selected row (`l` / `Right`).
+    ///
+    /// Returns `Some(WorkerCmd::FetchDetail { .. })` if newly expanded, or
+    /// `None` if already expanded or the table is empty.
+    pub fn expand_selected(&mut self) -> Option<WorkerCmd> {
+        let row = self.selected_row()?.clone();
+        let key = row_key(&row);
+        if !self.expanded.insert(key) {
+            return None;
+        }
+        Some(self.prepare_fetch_detail(&row))
+    }
+
+    /// Collapse the currently selected row (`h` / `Left`).
+    pub fn collapse_selected(&mut self) {
+        if let Some(row) = self.selected_row() {
+            let key = row_key(row);
+            self.expanded.remove(&key);
+        }
+    }
+
+    /// Collapse all expanded rows (`Esc` when any rows are expanded).
+    pub fn collapse_all(&mut self) {
+        self.expanded.clear();
     }
 
     /// Build a [`WorkerCmd::RefreshRow`] for the currently selected row (`r`),
@@ -618,21 +607,25 @@ impl AppState {
         })
     }
 
-    /// Toggle pause (`p` / `Space`). Unpausing immediately flushes any buffered
-    /// snapshot and rendered template updates, returning `true` if the selected
-    /// row was updated or shifted so an open detail pane should re-fetch.
-    pub fn toggle_pause(&mut self) -> bool {
+    /// Toggle pause (`Space`). Unpausing immediately flushes any buffered
+    /// snapshot and rendered template updates, returning [`WorkerCmd::FetchDetail`]
+    /// commands for any expanded rows that updated.
+    pub fn toggle_pause(&mut self) -> Vec<WorkerCmd> {
         self.paused = !self.paused;
-        let mut needs_detail_refresh = false;
+        let mut cmds = Vec::new();
         if !self.paused {
             if let Some(snap) = self.pending_snapshot.take() {
-                needs_detail_refresh |= self.apply_snapshot(snap);
+                cmds.extend(self.apply_snapshot(snap));
             }
             if let Some(rendered) = self.pending_rendered.take() {
-                needs_detail_refresh |= self.apply_rendered_templates(rendered);
+                for cmd in self.apply_rendered_templates(rendered) {
+                    if !cmds.contains(&cmd) {
+                        cmds.push(cmd);
+                    }
+                }
             }
         }
-        needs_detail_refresh
+        cmds
     }
 
     /// Cycle the sort column (`s`) and rebuild the visible view.
@@ -810,15 +803,18 @@ mod tests {
         assert!(app.visible.is_empty());
         assert!(app.selected_row().is_none());
 
-        // j / k / g / G / PgDn / PgUp / Enter / r on 0 rows must not panic.
+        // j / k / g / G / PgDn / PgUp / Enter / l / h / r on 0 rows must not panic.
         app.select_next();
         app.select_prev();
         app.select_first();
         app.select_last();
         app.page_down(10);
         app.page_up(10);
-        assert_eq!(app.toggle_detail(), None);
-        assert!(!app.detail_open);
+        assert_eq!(app.toggle_expand_selected(), None);
+        assert_eq!(app.expand_selected(), None);
+        app.collapse_selected();
+        app.collapse_all();
+        assert!(app.expanded.is_empty());
         assert_eq!(app.request_refresh_selected(), None);
         assert_eq!(app.selected, 0);
         assert!(app.selected_row().is_none());
@@ -885,11 +881,12 @@ mod tests {
     }
 
     #[test]
-    fn detail_clears_on_empty_or_selection_change_and_refetches_on_live_snapshot_update() {
+    fn multi_row_expansion_caches_details_and_refetches_updated_rows_on_snapshot() {
         let mut app = AppState::new();
         let r1 = sample_row("git", Some("/repo"), "branch", 5_000, 55);
         let r2 = sample_row("aws", None, "profile", 10_000, 50);
         let k1 = row_key(&r1);
+        let k2 = row_key(&r2);
         let mut layer_stacks = HashMap::new();
         layer_stacks.insert(
             k1.clone(),
@@ -909,49 +906,75 @@ mod tests {
             ..Snapshot::default()
         });
 
-        // Open detail on r1 (sorted default: aws is index 0, git is index 1).
+        // Default sort: aws is index 0, git is index 1.
+        // Expand aws (index 0) with expand_selected(), then expand git (index 1) with toggle_expand_selected().
+        let cmd2 = app.expand_selected();
+        assert!(matches!(cmd2, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k2));
+        // Calling expand_selected again on an already-expanded row is a no-op.
+        assert_eq!(app.expand_selected(), None);
+
         app.select_next();
         assert_eq!(app.selected_row().map(row_key), Some(k1.clone()));
-        assert!(app.toggle_detail().is_some());
+        let cmd1 = app.toggle_expand_selected();
+        assert!(matches!(cmd1, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k1));
+        assert!(app.is_expanded(&k1));
+        assert!(app.is_expanded(&k2));
+        assert_eq!(app.layers_for(&r1).map(<[LayerRecord]>::len), Some(1));
+        assert!(app.detail_for(&k1).is_some_and(|d| d.loading));
+
+        // Deliver Detail for both expanded rows.
         app.handle_worker_msg(WorkerMsg::Detail(DetailData {
             key: k1.clone(),
             stats: Some(json!({ "run_ms": 10 })),
+            loading: false,
             ..DetailData::default()
         }));
-        assert!(app.detail.is_some());
-        assert_eq!(app.selected_layers().len(), 1);
+        app.handle_worker_msg(WorkerMsg::Detail(DetailData {
+            key: k2.clone(),
+            stats: Some(json!({ "run_ms": 20 })),
+            loading: false,
+            ..DetailData::default()
+        }));
+        assert_eq!(
+            app.detail_for(&k1).and_then(|d| d.stats.as_ref()),
+            Some(&json!({ "run_ms": 10 }))
+        );
+        assert_eq!(
+            app.detail_for(&k2).and_then(|d| d.stats.as_ref()),
+            Some(&json!({ "run_ms": 20 }))
+        );
 
-        // Live snapshot updates r1's value -> handle_worker_msg must emit FetchDetail.
+        // Live snapshot updates only r1's value -> only k1 should be refetched.
         let mut r1_updated = r1.clone();
         r1_updated.value = json!("new-branch");
-        let cmd = app.handle_worker_msg(WorkerMsg::Snapshot(Snapshot {
+        let cmds = app.handle_worker_msg(WorkerMsg::Snapshot(Snapshot {
             rows: vec![r1_updated, r2.clone()],
             now_unix_ms: 1_005_000,
             ..Snapshot::default()
         }));
-        assert!(
-            matches!(cmd, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k1),
-            "expected FetchDetail on live update to selected row, got {cmd:?}"
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(&cmds[0], WorkerCmd::FetchDetail { key, .. } if key == &k1));
+
+        // Collapse selected (k1) leaves k2 expanded.
+        app.collapse_selected();
+        assert!(!app.is_expanded(&k1));
+        assert!(app.is_expanded(&k2));
+
+        // Detail arriving for a collapsed row is ignored.
+        app.handle_worker_msg(WorkerMsg::Detail(DetailData {
+            key: k1.clone(),
+            stats: Some(json!({ "run_ms": 999 })),
+            loading: false,
+            ..DetailData::default()
+        }));
+        assert_eq!(
+            app.detail_for(&k1).and_then(|d| d.stats.as_ref()),
+            Some(&json!({ "run_ms": 10 }))
         );
 
-        // Filter hides all rows -> detail is cleared and selected_layers() is empty.
-        app.filter_expr = "nonexistent".into();
-        app.rebuild_view();
-        assert!(app.visible.is_empty());
-        assert!(app.detail.is_none());
-        assert!(app.selected_layers().is_empty());
-
-        // Clear filter and move selection -> stale detail cleared.
-        app.filter_expr.clear();
-        app.rebuild_view();
-        app.detail = Some(DetailData {
-            key: k1.clone(),
-            stats: Some(json!({ "run_ms": 10 })),
-            ..DetailData::default()
-        });
-        app.select_prev();
-        assert_ne!(app.selected_key.as_ref(), Some(&k1));
-        assert!(app.detail.is_none());
+        // Collapse all clears remaining expanded rows.
+        app.collapse_all();
+        assert!(app.expanded.is_empty());
     }
 
     #[test]

@@ -27,15 +27,14 @@ Show
 Type "comb-ui" Sleep 400ms Enter
 Sleep 2s
 
-# Navigate rows and open the detail pane
-Type "j" Sleep 400ms
+# Navigate rows and expand rows inline
 Type "j" Sleep 400ms
 Enter
 Sleep 1.5s
 
-# Inspect Layers and Stats/History tabs
-Type "2" Sleep 1.5s
-Type "3" Sleep 1.5s
+# Expand a second row alongside it, then collapse all
+Type "j" Sleep 400ms
+Type "l" Sleep 1.5s
 Escape
 Sleep 800ms
 

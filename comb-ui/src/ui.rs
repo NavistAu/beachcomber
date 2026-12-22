@@ -1,8 +1,8 @@
 //! `ratatui` rendering for `combtop` (`comb-ui`): header bar, filter bar,
-//! main table with row-flash highlights, collapsible Value tree / Layers /
-//! Stats+History detail pane, and `?` help modal.
+//! main table with row-flash highlights and inline multi-row tree expansion,
+//! and `?` help modal.
 
-use crate::app::{AppState, ConnectionMode, DetailTab, row_key};
+use crate::app::{AppState, ConnectionMode, DetailData, row_key};
 use crate::rows::{
     format_age, format_age_with_polls, format_poll, format_run, format_ttl, sanitize_cell,
     shown_path, shown_value,
@@ -16,9 +16,14 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
-use std::collections::HashSet;
 use std::time::Duration;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// Maximum number of inline value lines rendered beneath a single expanded row.
+const MAX_INLINE_VALUE_LINES: usize = 12;
+
+/// Maximum number of wrapped lines for inline warning/error messages.
+const MAX_INLINE_MSG_LINES: usize = 3;
 
 const ASCII_BORDER: border::Set = border::Set {
     top_left: "+",
@@ -30,136 +35,6 @@ const ASCII_BORDER: border::Set = border::Set {
     horizontal_top: "-",
     horizontal_bottom: "-",
 };
-
-/// One flattened display line in the `[1] Value` collapsible JSON tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonTreeLine {
-    /// Stable node path (e.g. `"$"`, `"$.nested"`, `"$.items[0]"`).
-    pub path: String,
-    /// Rendered display text for this line.
-    pub text: String,
-    /// True if this line is an object or array header that can be collapsed/expanded.
-    pub collapsible: bool,
-    /// True if this node is currently collapsed.
-    pub collapsed: bool,
-}
-
-/// Flatten a JSON value into display lines, respecting `collapsed` node paths.
-pub fn flatten_json_tree(
-    value: &serde_json::Value,
-    collapsed: &HashSet<String>,
-    ascii: bool,
-) -> Vec<JsonTreeLine> {
-    let mut out = Vec::new();
-    push_json_node("$", None, value, 0, collapsed, ascii, &mut out);
-    out
-}
-
-fn push_json_node(
-    path: &str,
-    label: Option<&str>,
-    value: &serde_json::Value,
-    indent: usize,
-    collapsed: &HashSet<String>,
-    ascii: bool,
-    out: &mut Vec<JsonTreeLine>,
-) {
-    let pad = "  ".repeat(indent);
-    let (open_glyph, closed_glyph, ellipsis) = if ascii {
-        ("v", ">", "...")
-    } else {
-        ("▾", "▸", "…")
-    };
-    let key_prefix = label.map_or_else(String::new, |k| format!("{k}: "));
-
-    match value {
-        serde_json::Value::Object(map) if !map.is_empty() => {
-            let is_collapsed = collapsed.contains(path);
-            if is_collapsed {
-                let noun = if map.len() == 1 { "key" } else { "keys" };
-                out.push(JsonTreeLine {
-                    path: path.to_string(),
-                    text: format!(
-                        "{pad}{closed_glyph} {key_prefix}{{{ellipsis}}} ({} {noun})",
-                        map.len()
-                    ),
-                    collapsible: true,
-                    collapsed: true,
-                });
-            } else {
-                out.push(JsonTreeLine {
-                    path: path.to_string(),
-                    text: format!("{pad}{open_glyph} {key_prefix}{{"),
-                    collapsible: true,
-                    collapsed: false,
-                });
-                for (k, v) in map {
-                    let child_path = format!("{path}.{k}");
-                    push_json_node(&child_path, Some(k), v, indent + 1, collapsed, ascii, out);
-                }
-                out.push(JsonTreeLine {
-                    path: format!("{path}.__close"),
-                    text: format!("{pad}  }}"),
-                    collapsible: false,
-                    collapsed: false,
-                });
-            }
-        }
-        serde_json::Value::Array(items) if !items.is_empty() => {
-            let is_collapsed = collapsed.contains(path);
-            if is_collapsed {
-                let noun = if items.len() == 1 { "item" } else { "items" };
-                out.push(JsonTreeLine {
-                    path: path.to_string(),
-                    text: format!(
-                        "{pad}{closed_glyph} {key_prefix}[{ellipsis}] ({} {noun})",
-                        items.len()
-                    ),
-                    collapsible: true,
-                    collapsed: true,
-                });
-            } else {
-                out.push(JsonTreeLine {
-                    path: path.to_string(),
-                    text: format!("{pad}{open_glyph} {key_prefix}["),
-                    collapsible: true,
-                    collapsed: false,
-                });
-                for (idx, item) in items.iter().enumerate() {
-                    let child_path = format!("{path}[{idx}]");
-                    let idx_label = format!("[{idx}]");
-                    push_json_node(
-                        &child_path,
-                        Some(&idx_label),
-                        item,
-                        indent + 1,
-                        collapsed,
-                        ascii,
-                        out,
-                    );
-                }
-                out.push(JsonTreeLine {
-                    path: format!("{path}.__close"),
-                    text: format!("{pad}  ]"),
-                    collapsible: false,
-                    collapsed: false,
-                });
-            }
-        }
-        _ => {
-            let leaf = match value {
-                serde_json::Value::String(s) => format!("{:?}", s),
-                other => other.to_string(),
-            };
-            out.push(JsonTreeLine {
-                path: path.to_string(),
-                text: format!("{pad}  {key_prefix}{leaf}"),
-                collapsible: false,
-                collapsed: false,
-            });
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 struct Theme {
@@ -309,20 +184,6 @@ impl Theme {
             Style::default().add_modifier(Modifier::BOLD)
         }
     }
-
-    fn tab_active(&self) -> Style {
-        if self.color {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-        } else {
-            Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-        }
-    }
-
-    fn border(&self, focused: bool) -> Style {
-        if focused { self.title() } else { self.dim() }
-    }
 }
 
 fn bordered_block(ascii: bool) -> Block<'static> {
@@ -349,26 +210,14 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
         .constraints([
             Constraint::Length(1), // Header
             Constraint::Length(1), // Filter & sort bar
-            Constraint::Min(3),    // Main table (+ optional detail pane)
+            Constraint::Min(3),    // Main table with inline row expansion
             Constraint::Length(1), // Footer
         ])
         .split(area);
 
     render_header(frame, chunks[0], app, &theme, &home);
     render_filter_bar(frame, chunks[1], app, &theme);
-
-    let show_detail = app.detail_open && app.selected_row().is_some() && chunks[2].height >= 8;
-    if show_detail {
-        let split = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-            .split(chunks[2]);
-        render_table(frame, split[0], app, &theme, &home);
-        render_detail(frame, split[1], app, &theme, &home);
-    } else {
-        render_table(frame, chunks[2], app, &theme, &home);
-    }
-
+    render_table(frame, chunks[2], app, &theme, &home);
     render_footer(frame, chunks[3], app, &theme);
 
     if app.help_open {
@@ -598,63 +447,86 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
     let disconnected = app.connection == ConnectionMode::Disconnected;
     let ascii = app.ascii;
     let now_unix_ms = app.now_unix_ms;
+    let selected_vis = app.selected.min(app.visible.len() - 1);
+    let mut selected_visual_idx = 0usize;
+    let mut table_rows: Vec<Row> = Vec::with_capacity(app.visible.len());
 
-    let table_rows: Vec<Row> = app
-        .visible
-        .iter()
-        .map(|&idx| {
-            let row = &app.rows[idx];
-            let key = row_key(row);
-            let flashing = app.is_flashing(&key);
-            let muted = disconnected || row.shadowed;
+    for (vis_pos, &idx) in app.visible.iter().enumerate() {
+        if vis_pos == selected_vis {
+            selected_visual_idx = table_rows.len();
+        }
+        let row = &app.rows[idx];
+        let key = row_key(row);
+        let flashing = app.is_flashing(&key);
+        let muted = disconnected || row.shadowed;
 
-            let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
-            let age_raw = format_age_with_polls(row.age_ms, row.polls_elapsed, ascii);
-            let poll_raw = format_poll(row, now_unix_ms);
-            let ttl_raw = format_ttl(row, ascii);
+        let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
+        let age_raw = format_age_with_polls(row.age_ms, row.polls_elapsed, ascii);
+        let poll_raw = format_poll(row, now_unix_ms);
+        let ttl_raw = format_ttl(row, ascii);
 
-            let prov_s = if muted { theme.dim() } else { Style::default() };
-            let field_s = prov_s;
-            let src_s = source_cell_style(row, muted, theme);
-            let val_s = value_cell_style(row, &val_raw, muted, flashing, theme);
-            let path_s = theme.dim();
-            let age_s = if muted || age_raw == "-" {
-                theme.dim()
-            } else {
-                Style::default()
-            };
-            let poll_s = poll_cell_style(row, &poll_raw, muted, theme);
-            let ttl_s = ttl_cell_style(row, muted, theme);
+        let prov_s = if muted { theme.dim() } else { Style::default() };
+        let field_s = prov_s;
+        let src_s = source_cell_style(row, muted, theme);
+        let val_s = value_cell_style(row, &val_raw, muted, flashing, theme);
+        let path_s = theme.dim();
+        let age_s = if muted || age_raw == "-" {
+            theme.dim()
+        } else {
+            Style::default()
+        };
+        let poll_s = poll_cell_style(row, &poll_raw, muted, theme);
+        let ttl_s = ttl_cell_style(row, muted, theme);
 
-            let cells: Vec<Cell> = if wide {
-                let path_raw = shown_path(row.path.as_deref(), home);
-                let run_raw = format_run(row);
-                let run_s = run_cell_style(row, &run_raw, muted, theme);
-                vec![
-                    Cell::from(sanitize_cell(&row.provider, widths[0], ascii)).style(prov_s),
-                    Cell::from(sanitize_cell(&row.field, widths[1], ascii)).style(field_s),
-                    Cell::from(sanitize_cell(&row.source, widths[2], ascii)).style(src_s),
-                    Cell::from(sanitize_cell(&val_raw, widths[3], ascii)).style(val_s),
-                    Cell::from(sanitize_cell(&path_raw, widths[4], ascii)).style(path_s),
-                    Cell::from(sanitize_cell(&age_raw, widths[5], ascii)).style(age_s),
-                    Cell::from(sanitize_cell(&poll_raw, widths[6], ascii)).style(poll_s),
-                    Cell::from(sanitize_cell(&ttl_raw, widths[7], ascii)).style(ttl_s),
-                    Cell::from(sanitize_cell(&run_raw, widths[8], ascii)).style(run_s),
-                ]
-            } else {
-                vec![
-                    Cell::from(sanitize_cell(&row.provider, widths[0], ascii)).style(prov_s),
-                    Cell::from(sanitize_cell(&row.field, widths[1], ascii)).style(field_s),
-                    Cell::from(sanitize_cell(&val_raw, widths[2], ascii)).style(val_s),
-                    Cell::from(sanitize_cell(&age_raw, widths[3], ascii)).style(age_s),
-                    Cell::from(sanitize_cell(&poll_raw, widths[4], ascii)).style(poll_s),
-                    Cell::from(sanitize_cell(&ttl_raw, widths[5], ascii)).style(ttl_s),
-                ]
-            };
+        let cells: Vec<Cell> = if wide {
+            let path_raw = shown_path(row.path.as_deref(), home);
+            let run_raw = format_run(row);
+            let run_s = run_cell_style(row, &run_raw, muted, theme);
+            vec![
+                Cell::from(sanitize_cell(&row.provider, widths[0], ascii)).style(prov_s),
+                Cell::from(sanitize_cell(&row.field, widths[1], ascii)).style(field_s),
+                Cell::from(sanitize_cell(&row.source, widths[2], ascii)).style(src_s),
+                Cell::from(sanitize_cell(&val_raw, widths[3], ascii)).style(val_s),
+                Cell::from(sanitize_cell(&path_raw, widths[4], ascii)).style(path_s),
+                Cell::from(sanitize_cell(&age_raw, widths[5], ascii)).style(age_s),
+                Cell::from(sanitize_cell(&poll_raw, widths[6], ascii)).style(poll_s),
+                Cell::from(sanitize_cell(&ttl_raw, widths[7], ascii)).style(ttl_s),
+                Cell::from(sanitize_cell(&run_raw, widths[8], ascii)).style(run_s),
+            ]
+        } else {
+            vec![
+                Cell::from(sanitize_cell(&row.provider, widths[0], ascii)).style(prov_s),
+                Cell::from(sanitize_cell(&row.field, widths[1], ascii)).style(field_s),
+                Cell::from(sanitize_cell(&val_raw, widths[2], ascii)).style(val_s),
+                Cell::from(sanitize_cell(&age_raw, widths[3], ascii)).style(age_s),
+                Cell::from(sanitize_cell(&poll_raw, widths[4], ascii)).style(poll_s),
+                Cell::from(sanitize_cell(&ttl_raw, widths[5], ascii)).style(ttl_s),
+            ]
+        };
 
-            Row::new(cells)
-        })
-        .collect();
+        table_rows.push(Row::new(cells));
+
+        if app.is_expanded(&key) {
+            let subrows = build_inline_subrows(
+                row,
+                &val_raw,
+                app.layers_for(row),
+                app.detail_for(&key),
+                &widths,
+                wide,
+                now_unix_ms,
+                ascii,
+                home,
+            );
+            let total = subrows.len();
+            for (sub_idx, sub) in subrows.into_iter().enumerate() {
+                let is_last = sub_idx + 1 == total;
+                table_rows.push(render_inline_subrow(
+                    sub, is_last, &widths, wide, muted, ascii, theme,
+                ));
+            }
+        }
+    }
 
     let header_row = Row::new(headers.into_iter().map(Cell::from)).style(theme.table_header());
     let table = Table::new(table_rows, constraints)
@@ -663,8 +535,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
         .highlight_symbol(highlight_sym)
         .row_highlight_style(theme.selected());
 
-    app.table_state
-        .select(Some(app.selected.min(app.visible.len() - 1)));
+    app.table_state.select(Some(selected_visual_idx));
     frame.render_stateful_widget(table, area, &mut app.table_state);
 }
 
@@ -749,277 +620,649 @@ fn run_cell_style(row: &CacheRow, run_raw: &str, muted: bool, theme: &Theme) -> 
     theme.active()
 }
 
-fn render_detail(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme, home: &Home) {
-    let Some(row) = app.selected_row().cloned() else {
-        return;
-    };
+enum InlineSubRow {
+    Value {
+        first: bool,
+        text: String,
+        dim: bool,
+    },
+    Layer {
+        label: String,
+        value: String,
+        path: String,
+        age: String,
+        answered: bool,
+    },
+    Stats {
+        first: bool,
+        cells: Vec<String>,
+        dim: bool,
+    },
+    Warn {
+        first: bool,
+        text: String,
+    },
+    Error {
+        first: bool,
+        status: String,
+        text: String,
+    },
+    History {
+        count: String,
+        spark_or_val: String,
+        range: String,
+        age: String,
+    },
+}
 
-    let key_title = if row.field.is_empty() {
-        row.provider.clone()
-    } else {
-        format!("{}.{}", row.provider, row.field)
-    };
-    let path_str = shown_path(row.path.as_deref(), home);
+#[allow(clippy::too_many_arguments)]
+fn build_inline_subrows(
+    row: &CacheRow,
+    val_raw: &str,
+    layers: Option<&[crate::rows::LayerRecord]>,
+    detail: Option<&DetailData>,
+    widths: &[usize],
+    wide: bool,
+    now_unix_ms: u64,
+    ascii: bool,
+    home: &Home,
+) -> Vec<InlineSubRow> {
+    let mut out = Vec::new();
+    let value_w = if wide { widths[3] } else { widths[2] };
 
-    let tab1_style = if app.detail_tab == DetailTab::Value {
-        theme.tab_active()
-    } else {
-        theme.dim()
-    };
-    let tab2_style = if app.detail_tab == DetailTab::Layers {
-        theme.tab_active()
-    } else {
-        theme.dim()
-    };
-    let tab3_style = if matches!(app.detail_tab, DetailTab::Stats | DetailTab::History) {
-        theme.tab_active()
-    } else {
-        theme.dim()
-    };
-
-    let sep = if app.ascii { " -- " } else { " ── " };
-    let title = Line::from(vec![
-        Span::styled(format!(" {key_title} @ {path_str}{sep}"), theme.bold()),
-        Span::styled("[1] Value", tab1_style),
-        Span::raw("  "),
-        Span::styled("[2] Layers", tab2_style),
-        Span::raw("  "),
-        Span::styled("[3] Stats/History", tab3_style),
-        Span::raw(" "),
-    ]);
-
-    let block = bordered_block(app.ascii)
-        .title(title)
-        .border_style(theme.border(app.detail_focused));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.width == 0 || inner.height == 0 {
-        return;
+    // 1. Expanded value lines (JSON objects/arrays, or strings wider than VALUE / multiline)
+    let val_lines = expanded_value_lines(&row.value, val_raw, value_w, ascii);
+    let val_len = val_lines.len();
+    for (i, (text, is_overflow)) in val_lines.into_iter().enumerate() {
+        out.push(InlineSubRow::Value {
+            first: i == 0,
+            text,
+            dim: is_overflow && i + 1 == val_len,
+        });
     }
 
-    match app.detail_tab {
-        DetailTab::Value => render_detail_value(frame, inner, &row, app, theme),
-        DetailTab::Layers => render_detail_layers(frame, inner, app, theme, home),
-        DetailTab::Stats | DetailTab::History => {
-            render_detail_stats_history(frame, inner, &row, app, theme)
+    // 2. Layer stack lines aligned to table columns
+    if let Some(layer_list) = layers {
+        for layer in layer_list {
+            out.push(InlineSubRow::Layer {
+                label: layer.label.clone(),
+                value: render::csv_cell(Some(&layer.value)),
+                path: shown_path(layer.path.as_deref(), home),
+                age: format_age(layer.age_ms),
+                answered: layer.answered,
+            });
         }
     }
-}
 
-fn render_detail_value(
-    frame: &mut Frame,
-    area: Rect,
-    row: &CacheRow,
-    app: &mut AppState,
-    theme: &Theme,
-) {
-    let tree = flatten_json_tree(&row.value, &app.value_tree_collapsed, app.ascii);
-    if tree.is_empty() {
-        return;
-    }
-    if app.value_tree_selected >= tree.len() {
-        app.value_tree_selected = tree.len() - 1;
-    }
-
-    let visible_h = area.height as usize;
-    let start = if app.value_tree_selected >= visible_h {
-        app.value_tree_selected + 1 - visible_h
+    // 3. Stats / Warning / Error / History lines
+    let stats_val = detail.and_then(|d| d.stats.as_ref());
+    let stats_tokens = collect_stats_tokens(stats_val, row);
+    let trailing_widths = &widths[2..];
+    if !stats_tokens.is_empty() {
+        let packed = pack_tokens_into_columns(&stats_tokens, trailing_widths);
+        for (i, cells) in packed.into_iter().enumerate() {
+            out.push(InlineSubRow::Stats {
+                first: i == 0,
+                cells,
+                dim: false,
+            });
+        }
+    } else if detail.is_some_and(|d| d.loading) {
+        out.push(InlineSubRow::Stats {
+            first: true,
+            cells: vec!["loading...".to_string()],
+            dim: true,
+        });
     } else {
-        0
-    };
-
-    let lines: Vec<Line> = tree
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(visible_h)
-        .map(|(i, item)| {
-            let text = sanitize_cell(&item.text, area.width as usize, app.ascii);
-            let style = if app.detail_focused && i == app.value_tree_selected {
-                theme.selected()
-            } else if item.collapsible {
-                theme.accent()
-            } else {
-                Style::default()
-            };
-            Line::from(Span::styled(text, style))
-        })
-        .collect();
-
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
-fn render_detail_layers(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, home: &Home) {
-    let layers = app.selected_layers();
-    if layers.is_empty() {
-        let matching_detail = app
-            .detail
-            .as_ref()
-            .filter(|d| app.selected_key.as_ref() == Some(&d.key));
-        let msg = if matching_detail.is_some_and(|d| d.loading) {
-            "Loading layers..."
-        } else {
-            "No layer stack available"
-        };
-        frame.render_widget(Paragraph::new(msg).style(theme.dim()), area);
-        return;
+        out.push(InlineSubRow::Stats {
+            first: true,
+            cells: vec!["no timings".to_string()],
+            dim: true,
+        });
     }
 
-    let (ans_glyph, shad_glyph, arrow) = if app.ascii {
-        ("*", "o", "->")
-    } else {
-        ("●", "○", "→")
-    };
-
-    let lines: Vec<Line> = layers
-        .iter()
-        .take(area.height as usize)
-        .map(|layer| {
-            let glyph = if layer.answered {
-                ans_glyph
-            } else {
-                shad_glyph
-            };
-            let tag = if layer.answered {
-                "(answered)"
-            } else {
-                "(shadowed)"
-            };
-            let path = shown_path(layer.path.as_deref(), home);
-            let val = render::csv_cell(Some(&layer.value));
-            let age = format_age(layer.age_ms);
-            let raw = format!(
-                " {glyph} {:<14} {:<18} {arrow} {}  [{age}] {tag}",
-                layer.label, path, val
-            );
-            let text = sanitize_cell(&raw, area.width as usize, app.ascii);
-            let style = if layer.answered {
-                theme.bold()
-            } else {
-                theme.dim()
-            };
-            Line::from(Span::styled(text, style))
-        })
-        .collect();
-
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
-fn render_detail_stats_history(
-    frame: &mut Frame,
-    area: Rect,
-    row: &CacheRow,
-    app: &AppState,
-    theme: &Theme,
-) {
-    let mut lines: Vec<Line> = Vec::new();
-    let max_w = area.width as usize;
-    let matching_detail = app
-        .detail
-        .as_ref()
-        .filter(|d| app.selected_key.as_ref() == Some(&d.key));
-
-    // 1. Stats summary line
-    let stats_val = matching_detail.and_then(|d| d.stats.as_ref());
-    let stats_line = format_stats_summary(stats_val, row);
-    lines.push(Line::from(Span::styled(
-        sanitize_cell(&stats_line, max_w, app.ascii),
-        theme.bold(),
-    )));
-
-    // 2. Warning / Failure lines
     if let Some(warn) = row.warn.as_deref() {
-        let msg = format!(" Warn: {warn}");
-        lines.push(Line::from(Span::styled(
-            sanitize_cell(&msg, max_w, app.ascii),
-            theme.warn(),
-        )));
+        for (i, line) in wrap_text_lines(warn, value_w, MAX_INLINE_MSG_LINES, ascii)
+            .into_iter()
+            .enumerate()
+        {
+            out.push(InlineSubRow::Warn {
+                first: i == 0,
+                text: line,
+            });
+        }
     }
+    if let Some(err) = detail.and_then(|d| d.error.as_deref()) {
+        let msg = format!("detail: {err}");
+        for (i, line) in wrap_text_lines(&msg, value_w, MAX_INLINE_MSG_LINES, ascii)
+            .into_iter()
+            .enumerate()
+        {
+            out.push(InlineSubRow::Warn {
+                first: i == 0,
+                text: line,
+            });
+        }
+    }
+
     if let Some(f) = row.failure.as_ref() {
-        let state = if f.stopped { "stopped" } else { "backoff" };
-        let err = f.last_error.as_deref().unwrap_or("unknown error");
-        let msg = format!(
-            " Failure: {} consecutive ({state}) - {err}",
-            f.consecutive_failures
-        );
-        lines.push(Line::from(Span::styled(
-            sanitize_cell(&msg, max_w, app.ascii),
-            theme.error(),
-        )));
-    }
-    if let Some(err) = matching_detail.and_then(|d| d.error.as_deref()) {
-        let msg = format!(" Detail error: {err}");
-        lines.push(Line::from(Span::styled(
-            sanitize_cell(&msg, max_w, app.ascii),
-            theme.warn(),
-        )));
-    }
-
-    // 3. History sparkline + recent samples
-    if let Some(detail) = matching_detail {
-        if detail.loading && detail.history.is_empty() && detail.stats.is_none() {
-            lines.push(Line::from(Span::styled(
-                " Loading stats & history...",
-                theme.dim(),
-            )));
-        } else if detail.history.is_empty() {
-            lines.push(Line::from(Span::styled(
-                " History: no persisted samples",
-                theme.dim(),
-            )));
+        let status = if f.stopped {
+            "stopped".to_string()
         } else {
-            // History entries are newest-first; reverse for chronological sparkline.
-            let nums: Vec<f64> = detail
-                .history
-                .iter()
-                .rev()
-                .filter_map(|e| {
-                    e.value
-                        .as_f64()
-                        .or_else(|| e.value.as_str().and_then(|s| s.parse::<f64>().ok()))
-                })
-                .collect();
-            if !nums.is_empty() {
-                let spark = render_sparkline(&nums, app.ascii);
-                let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
-                let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let spark_line = format!(
-                    " History ({}): {spark}  (min {min:.1} max {max:.1})",
-                    detail.history.len()
-                );
-                lines.push(Line::from(Span::styled(
-                    sanitize_cell(&spark_line, max_w, app.ascii),
-                    theme.accent(),
-                )));
-            } else {
-                lines.push(Line::from(Span::styled(
-                    format!(" History: {} samples", detail.history.len()),
-                    theme.accent(),
-                )));
-            }
+            format!("#{} backoff", f.consecutive_failures)
+        };
+        let err = f.last_error.as_deref().unwrap_or("unknown error");
+        for (i, line) in wrap_text_lines(err, value_w, MAX_INLINE_MSG_LINES, ascii)
+            .into_iter()
+            .enumerate()
+        {
+            out.push(InlineSubRow::Error {
+                first: i == 0,
+                status: status.clone(),
+                text: line,
+            });
+        }
+    }
 
-            let remaining = (area.height as usize).saturating_sub(lines.len());
-            for entry in detail.history.iter().take(remaining) {
-                let age = if app.now_unix_ms >= entry.at {
-                    format_age((app.now_unix_ms - entry.at) as u128)
+    if let Some(detail) = detail
+        && !detail.history.is_empty()
+    {
+        let n = detail.history.len();
+        let count = if n == 1 {
+            "1 sample".to_string()
+        } else {
+            format!("{n} samples")
+        };
+        let latest = &detail.history[0];
+        let age = if now_unix_ms >= latest.at {
+            format_age((now_unix_ms - latest.at) as u128)
+        } else {
+            "0s".to_string()
+        };
+        let nums: Vec<f64> = detail
+            .history
+            .iter()
+            .rev()
+            .filter_map(|e| {
+                e.value
+                    .as_f64()
+                    .or_else(|| e.value.as_str().and_then(|s| s.parse::<f64>().ok()))
+            })
+            .collect();
+        let (spark_or_val, range) = if !nums.is_empty() {
+            let spark = render_sparkline(&nums, ascii);
+            let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (spark, format!("{min:.1}..{max:.1}"))
+        } else {
+            (render::csv_cell(Some(&latest.value)), String::new())
+        };
+        out.push(InlineSubRow::History {
+            count,
+            spark_or_val,
+            range,
+            age,
+        });
+    }
+
+    out
+}
+
+fn render_inline_subrow(
+    sub: InlineSubRow,
+    is_last: bool,
+    widths: &[usize],
+    wide: bool,
+    muted: bool,
+    ascii: bool,
+    theme: &Theme,
+) -> Row<'static> {
+    let conn = match (is_last, ascii) {
+        (false, false) => "├─",
+        (true, false) => "└─",
+        (false, true) => "|-",
+        (true, true) => "\\-",
+    };
+    let dim = theme.dim();
+
+    if wide {
+        let cells: Vec<Cell> = match sub {
+            InlineSubRow::Value {
+                first,
+                text,
+                dim: is_dim,
+            } => {
+                let tag = if first {
+                    format!("{conn} value")
                 } else {
-                    "0s".to_string()
+                    conn.to_string()
                 };
-                let val = render::csv_cell(Some(&entry.value));
-                let sample = format!("   -{age:<6} {val}");
-                lines.push(Line::from(Span::styled(
-                    sanitize_cell(&sample, max_w, app.ascii),
-                    theme.dim(),
-                )));
+                let val_s = if muted || is_dim {
+                    dim
+                } else {
+                    Style::default()
+                };
+                vec![
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(dim),
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&text, widths[3], ascii)).style(val_s),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::Layer {
+                label,
+                value,
+                path,
+                age,
+                answered,
+            } => {
+                let glyph = match (answered, ascii) {
+                    (true, false) => "●",
+                    (false, false) => "○",
+                    (true, true) => "*",
+                    (false, true) => "o",
+                };
+                let active = answered && !muted;
+                let src_s = if active { theme.accent() } else { dim };
+                let val_s = if active { Style::default() } else { dim };
+                let age_s = if active { Style::default() } else { dim };
+                vec![
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&format!("{conn} layer"), widths[1], ascii))
+                        .style(dim),
+                    Cell::from(sanitize_cell(&format!("{glyph} {label}"), widths[2], ascii))
+                        .style(src_s),
+                    Cell::from(sanitize_cell(&value, widths[3], ascii)).style(val_s),
+                    Cell::from(sanitize_cell(&path, widths[4], ascii)).style(dim),
+                    Cell::from(sanitize_cell(&age, widths[5], ascii)).style(age_s),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::Stats {
+                first,
+                cells: stat_cells,
+                dim: is_dim,
+            } => {
+                let tag = if first {
+                    format!("{conn} stats")
+                } else {
+                    conn.to_string()
+                };
+                let style = if muted || is_dim {
+                    dim
+                } else {
+                    Style::default()
+                };
+                let mut row_cells = Vec::with_capacity(9);
+                row_cells.push(Cell::from(""));
+                row_cells.push(Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(dim));
+                for (i, &w) in widths[2..].iter().enumerate() {
+                    let txt = stat_cells
+                        .get(i)
+                        .map(|s| sanitize_cell(s, w, ascii))
+                        .unwrap_or_default();
+                    row_cells.push(Cell::from(txt).style(style));
+                }
+                row_cells
+            }
+            InlineSubRow::Warn { first, text } => {
+                let tag = if first {
+                    format!("{conn} warn")
+                } else {
+                    conn.to_string()
+                };
+                let style = if muted { dim } else { theme.warn() };
+                vec![
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(style),
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&text, widths[3], ascii)).style(style),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::Error {
+                first,
+                status,
+                text,
+            } => {
+                let tag = if first {
+                    format!("{conn} error")
+                } else {
+                    conn.to_string()
+                };
+                let style = if muted { dim } else { theme.error() };
+                let status_cell = if first {
+                    sanitize_cell(&status, widths[2], ascii)
+                } else {
+                    String::new()
+                };
+                vec![
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(style),
+                    Cell::from(status_cell).style(style),
+                    Cell::from(sanitize_cell(&text, widths[3], ascii)).style(style),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::History {
+                count,
+                spark_or_val,
+                range,
+                age,
+            } => {
+                let spark_s = if muted { dim } else { theme.accent() };
+                vec![
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&format!("{conn} history"), widths[1], ascii))
+                        .style(dim),
+                    Cell::from(sanitize_cell(&count, widths[2], ascii)).style(dim),
+                    Cell::from(sanitize_cell(&spark_or_val, widths[3], ascii)).style(spark_s),
+                    Cell::from(sanitize_cell(&range, widths[4], ascii)).style(dim),
+                    Cell::from(sanitize_cell(&age, widths[5], ascii)).style(dim),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+        };
+        Row::new(cells)
+    } else {
+        let cells: Vec<Cell> = match sub {
+            InlineSubRow::Value {
+                first,
+                text,
+                dim: is_dim,
+            } => {
+                let tag = if first {
+                    format!("{conn} value")
+                } else {
+                    conn.to_string()
+                };
+                let val_s = if muted || is_dim {
+                    dim
+                } else {
+                    Style::default()
+                };
+                vec![
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(dim),
+                    Cell::from(sanitize_cell(&text, widths[2], ascii)).style(val_s),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::Layer {
+                label,
+                value,
+                path: _,
+                age,
+                answered,
+            } => {
+                let glyph = match (answered, ascii) {
+                    (true, false) => "●",
+                    (false, false) => "○",
+                    (true, true) => "*",
+                    (false, true) => "o",
+                };
+                let active = answered && !muted;
+                let src_s = if active { theme.accent() } else { dim };
+                let val_s = if active { Style::default() } else { dim };
+                let age_s = if active { Style::default() } else { dim };
+                vec![
+                    Cell::from(sanitize_cell(conn, widths[0], ascii)).style(dim),
+                    Cell::from(sanitize_cell(&format!("{glyph} {label}"), widths[1], ascii))
+                        .style(src_s),
+                    Cell::from(sanitize_cell(&value, widths[2], ascii)).style(val_s),
+                    Cell::from(sanitize_cell(&age, widths[3], ascii)).style(age_s),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::Stats {
+                first,
+                cells: stat_cells,
+                dim: is_dim,
+            } => {
+                let tag = if first {
+                    format!("{conn} stats")
+                } else {
+                    conn.to_string()
+                };
+                let style = if muted || is_dim {
+                    dim
+                } else {
+                    Style::default()
+                };
+                let mut row_cells = Vec::with_capacity(6);
+                row_cells.push(Cell::from(""));
+                row_cells.push(Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(dim));
+                for (i, &w) in widths[2..].iter().enumerate() {
+                    let txt = stat_cells
+                        .get(i)
+                        .map(|s| sanitize_cell(s, w, ascii))
+                        .unwrap_or_default();
+                    row_cells.push(Cell::from(txt).style(style));
+                }
+                row_cells
+            }
+            InlineSubRow::Warn { first, text } => {
+                let tag = if first {
+                    format!("{conn} warn")
+                } else {
+                    conn.to_string()
+                };
+                let style = if muted { dim } else { theme.warn() };
+                vec![
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(style),
+                    Cell::from(sanitize_cell(&text, widths[2], ascii)).style(style),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::Error {
+                first,
+                status,
+                text,
+            } => {
+                let tag = if first {
+                    format!("{conn} error")
+                } else {
+                    conn.to_string()
+                };
+                let style = if muted { dim } else { theme.error() };
+                let body = if first && !status.is_empty() {
+                    format!("{status}: {text}")
+                } else {
+                    text
+                };
+                vec![
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(style),
+                    Cell::from(sanitize_cell(&body, widths[2], ascii)).style(style),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::History {
+                count,
+                spark_or_val,
+                range: _,
+                age,
+            } => {
+                let spark_s = if muted { dim } else { theme.accent() };
+                vec![
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&format!("{conn} history"), widths[1], ascii))
+                        .style(dim),
+                    Cell::from(sanitize_cell(
+                        &format!("{spark_or_val} ({count})"),
+                        widths[2],
+                        ascii,
+                    ))
+                    .style(spark_s),
+                    Cell::from(sanitize_cell(&age, widths[3], ascii)).style(dim),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+        };
+        Row::new(cells)
+    }
+}
+
+/// Produce inline expanded value lines when `value` is a non-empty JSON object
+/// or array, OR when `val_raw` was truncated by `value_w` (or contains newlines).
+///
+/// Returns `(line_text, is_overflow_marker)` pairs, capped at [`MAX_INLINE_VALUE_LINES`].
+fn expanded_value_lines(
+    value: &serde_json::Value,
+    val_raw: &str,
+    value_w: usize,
+    ascii: bool,
+) -> Vec<(String, bool)> {
+    let mut lines = Vec::new();
+    match value {
+        serde_json::Value::Object(map) if !map.is_empty() => {
+            push_inline_json_entries(value, 0, &mut lines);
+        }
+        serde_json::Value::Array(items) if !items.is_empty() => {
+            push_inline_json_entries(value, 0, &mut lines);
+        }
+        _ => {
+            let needs_expand = UnicodeWidthStr::width(val_raw) > value_w
+                || value.as_str().is_some_and(|s| s.contains('\n'));
+            if needs_expand {
+                let raw_src = value.as_str().unwrap_or(val_raw);
+                for segment in raw_src.split('\n') {
+                    let wrapped = wrap_single_line(segment, value_w.max(8));
+                    lines.extend(wrapped);
+                }
             }
         }
     }
 
-    frame.render_widget(Paragraph::new(lines), area);
+    if lines.len() > MAX_INLINE_VALUE_LINES {
+        let omitted = lines.len() - (MAX_INLINE_VALUE_LINES - 1);
+        lines.truncate(MAX_INLINE_VALUE_LINES - 1);
+        let ellipsis = if ascii { "..." } else { "…" };
+        let mut out: Vec<(String, bool)> = lines.into_iter().map(|s| (s, false)).collect();
+        out.push((format!("{ellipsis} (+{omitted} more)"), true));
+        out
+    } else {
+        lines.into_iter().map(|s| (s, false)).collect()
+    }
 }
 
-fn format_stats_summary(stats: Option<&serde_json::Value>, row: &CacheRow) -> String {
+fn push_inline_json_entries(value: &serde_json::Value, indent: usize, out: &mut Vec<String>) {
+    let pad = "  ".repeat(indent);
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                match v {
+                    serde_json::Value::Object(inner) if !inner.is_empty() => {
+                        out.push(format!("{pad}{k}:"));
+                        push_inline_json_entries(v, indent + 1, out);
+                    }
+                    serde_json::Value::Array(items) if !items.is_empty() => {
+                        out.push(format!("{pad}{k}:"));
+                        push_inline_json_entries(v, indent + 1, out);
+                    }
+                    _ => {
+                        out.push(format!("{pad}{k}: {}", format_json_leaf(v)));
+                    }
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                match item {
+                    serde_json::Value::Object(inner) if !inner.is_empty() => {
+                        out.push(format!("{pad}[{idx}]:"));
+                        push_inline_json_entries(item, indent + 1, out);
+                    }
+                    serde_json::Value::Array(inner) if !inner.is_empty() => {
+                        out.push(format!("{pad}[{idx}]:"));
+                        push_inline_json_entries(item, indent + 1, out);
+                    }
+                    _ => {
+                        out.push(format!("{pad}[{idx}]: {}", format_json_leaf(item)));
+                    }
+                }
+            }
+        }
+        _ => out.push(format!("{pad}{}", format_json_leaf(value))),
+    }
+}
+
+fn format_json_leaf(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => format!("{s:?}"),
+        other => other.to_string(),
+    }
+}
+
+fn wrap_single_line(s: &str, max_cols: usize) -> Vec<String> {
+    let stripped = libbeachcomber::term::strip_escapes(s);
+    let mut cleaned = String::with_capacity(stripped.len());
+    for c in stripped.chars() {
+        match c {
+            '\r' | '\t' => cleaned.push(' '),
+            c if c.is_control() => {}
+            c => cleaned.push(c),
+        }
+    }
+    if cleaned.is_empty() {
+        return vec![String::new()];
+    }
+    let width_limit = max_cols.max(1);
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+    for ch in cleaned.chars() {
+        let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if cur_w + ch_w > width_limit && !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+            cur_w = 0;
+        }
+        cur.push(ch);
+        cur_w += ch_w;
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+fn wrap_text_lines(s: &str, max_cols: usize, max_lines: usize, ascii: bool) -> Vec<String> {
+    let mut lines = wrap_single_line(s, max_cols.max(8));
+    if lines.len() > max_lines && max_lines > 0 {
+        let last = lines[max_lines - 1].clone();
+        lines.truncate(max_lines - 1);
+        lines.push(sanitize_cell(&last, max_cols.max(8), ascii));
+    }
+    lines
+}
+
+fn collect_stats_tokens(stats: Option<&serde_json::Value>, row: &CacheRow) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(obj) = stats.and_then(|v| v.as_object()) {
         if let Some(v) = obj.get("run_ms").and_then(|v| v.as_u64()) {
@@ -1055,11 +1298,59 @@ fn format_stats_summary(stats: Option<&serde_json::Value>, row: &CacheRow) -> St
             parts.push(format!("p95 {p95}ms"));
         }
     }
-    if parts.is_empty() {
-        " Stats: no run timings recorded".to_string()
-    } else {
-        format!(" Stats: {}", parts.join("  "))
+    parts
+}
+
+/// Greedily pack short stat tokens across trailing table columns so every token
+/// fits intact inside a cell, spilling onto a continuation sub-row if needed.
+fn pack_tokens_into_columns(tokens: &[String], col_widths: &[usize]) -> Vec<Vec<String>> {
+    if col_widths.is_empty() {
+        return Vec::new();
     }
+    let mut rows: Vec<Vec<String>> = vec![vec![String::new(); col_widths.len()]];
+    let mut col = 0usize;
+
+    for token in tokens {
+        let tok_w = UnicodeWidthStr::width(token.as_str());
+        let mut placed = false;
+        while col < col_widths.len() {
+            let cur = &mut rows.last_mut().expect("non-empty")[col];
+            let cur_w = UnicodeWidthStr::width(cur.as_str());
+            let needed = if cur.is_empty() {
+                tok_w
+            } else {
+                cur_w + 1 + tok_w
+            };
+            if needed <= col_widths[col] {
+                if !cur.is_empty() {
+                    cur.push(' ');
+                }
+                cur.push_str(token);
+                placed = true;
+                break;
+            }
+            col += 1;
+        }
+        if !placed {
+            let mut new_row = vec![String::new(); col_widths.len()];
+            // Place in the first column wide enough, or fall back to the widest column.
+            let target_col = col_widths
+                .iter()
+                .position(|&w| tok_w <= w)
+                .unwrap_or_else(|| {
+                    col_widths
+                        .iter()
+                        .enumerate()
+                        .max_by_key(|&(_, w)| w)
+                        .map_or(0, |(i, _)| i)
+                });
+            new_row[target_col] = token.clone();
+            rows.push(new_row);
+            col = target_col;
+        }
+    }
+
+    rows
 }
 
 fn render_sparkline(values: &[f64], ascii: bool) -> String {
@@ -1089,9 +1380,9 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     let text = if let Some(notice) = app.notice.as_deref() {
         format!(" {notice}  |  [?] help  [q] quit")
     } else if app.ascii {
-        " [j/k] nav  [Enter] detail  [/] filter  [p/P] prov  [d/D] path  [c] clear  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     } else {
-        " [↑↓] nav  [Enter] detail  [/] filter  [p/P] prov  [d/D] path  [c] clear  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     };
     let footer =
         Paragraph::new(sanitize_cell(&text, area.width as usize, app.ascii)).style(theme.dim());
@@ -1110,18 +1401,18 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         height,
     };
 
-    let (star, warn, dot, ans, shad, sel, exp, col_g, times) = if app.ascii {
-        ("*", "!", "-", "*", "o", ">", "v", ">", "x")
+    let (star, warn, dot, ans, shad, sel, tree_mid, tree_end, times) = if app.ascii {
+        ("*", "!", "-", "*", "o", ">", "|-", "\\-", "x")
     } else {
-        ("★", "⚠", "∙", "●", "○", "▶", "▾", "▸", "×")
+        ("★", "⚠", "∙", "●", "○", "▶", "├─", "└─", "×")
     };
 
     let lines = vec![
         Line::from(Span::styled("Keybindings", theme.bold())),
-        Line::from("  j/k, Up/Down, PgUp/PgDn, g/G   Navigate rows (or JSON tree)"),
-        Line::from("  Enter                          Open/focus detail or toggle JSON node"),
-        Line::from("  1 / 2 / 3 / Tab                Switch detail tabs"),
-        Line::from("  Esc                            Unfocus/close detail or clear filter"),
+        Line::from("  j/k, Up/Down, PgUp/PgDn, g/G   Navigate rows"),
+        Line::from("  Enter                          Toggle inline row expansion"),
+        Line::from("  l / Right, h / Left            Expand / collapse selected row"),
+        Line::from("  Esc                            Collapse all expanded rows, or clear filter"),
         Line::from("  /                              Filter (text, key=val, key!=val; * globs)"),
         Line::from("  p / P                          Filter to / exclude selected row's provider"),
         Line::from("  d / D                          Filter to / exclude selected row's path"),
@@ -1141,7 +1432,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         )),
         Line::from(format!("  {ans} / {shad} Answering layer / shadowed layer")),
         Line::from(format!(
-            "  {sel}   Selected row   {exp}/{col_g} Expanded/collapsed JSON node"
+            "  {sel}   Selected row   {tree_mid}/{tree_end} Inline expanded row details"
         )),
     ];
 
@@ -1158,7 +1449,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{ConnectionMode, DetailData, DetailTab, Snapshot, row_key};
+    use crate::app::{ConnectionMode, DetailData, Snapshot, row_key};
     use crate::rows::LayerRecord;
     use libbeachcomber::protocol::{
         CacheRow, DaemonHealth, FailureSnapshot, HistoryEntry, RowKind,
@@ -1345,7 +1636,7 @@ mod tests {
     }
 
     #[test]
-    fn detail_pane_renders_value_tree_layers_and_stats_history_tabs() {
+    fn inline_expansion_renders_object_value_layers_stats_warnings_errors_and_history() {
         let mut app = AppState::new();
         app.connection = ConnectionMode::Live;
         let mut row = sample_row(
@@ -1371,104 +1662,142 @@ mod tests {
             now_unix_ms: 1_700_000_000_000,
             ..Snapshot::default()
         });
-        app.detail_open = true;
-        app.detail = Some(DetailData {
+        app.expanded.insert(key.clone());
+        app.details.insert(
             key,
-            layers: vec![
-                LayerRecord {
-                    label: "source(head)".into(),
-                    facet: None,
-                    path: Some("/ws/beachcomber".into()),
-                    value: json!("main"),
-                    age_ms: 4_000,
-                    answered: true,
-                },
-                LayerRecord {
-                    label: "config".into(),
-                    facet: None,
-                    path: None,
-                    value: json!(null),
-                    age_ms: 60_000,
-                    answered: false,
-                },
-            ],
-            stats: Some(json!({
-                "run_ms": 12,
-                "p50_ms": 9,
-                "p95_ms": 18,
-                "max_ms": 25,
-                "runs": 142,
-                "slow": 2,
-                "failed": 1,
-                "window": 32,
-                "slow_ms": 1000
-            })),
-            history: vec![
-                HistoryEntry {
-                    at: 1_700_000_000_000,
-                    value: json!(84),
-                },
-                HistoryEntry {
-                    at: 1_699_999_940_000,
-                    value: json!(62),
-                },
-                HistoryEntry {
-                    at: 1_699_999_880_000,
-                    value: json!(40),
-                },
-            ],
-            loading: false,
-            error: None,
+            DetailData {
+                key: (
+                    "git".into(),
+                    Some("/ws/beachcomber".into()),
+                    "info".into(),
+                    "source(head)".into(),
+                ),
+                layers: vec![
+                    LayerRecord {
+                        label: "source(head)".into(),
+                        facet: None,
+                        path: Some("/ws/beachcomber".into()),
+                        value: json!("main"),
+                        age_ms: 4_000,
+                        answered: true,
+                    },
+                    LayerRecord {
+                        label: "config".into(),
+                        facet: None,
+                        path: None,
+                        value: json!(null),
+                        age_ms: 60_000,
+                        answered: false,
+                    },
+                ],
+                stats: Some(json!({
+                    "run_ms": 12,
+                    "p50_ms": 9,
+                    "p95_ms": 18,
+                    "max_ms": 25,
+                    "runs": 142,
+                    "slow": 2,
+                    "failed": 1,
+                    "window": 32,
+                    "slow_ms": 1000
+                })),
+                history: vec![
+                    HistoryEntry {
+                        at: 1_700_000_000_000,
+                        value: json!(84),
+                    },
+                    HistoryEntry {
+                        at: 1_699_999_940_000,
+                        value: json!(62),
+                    },
+                    HistoryEntry {
+                        at: 1_699_999_880_000,
+                        value: json!(40),
+                    },
+                ],
+                loading: false,
+                error: None,
+            },
+        );
+
+        let screen = render_to_string(&mut app, 130, 32);
+        // No old split-pane tabs
+        assert!(!screen.contains("[1] Value"), "{screen}");
+        // Tree connectors present
+        assert!(screen.contains("├─"), "missing tree branch:\n{screen}");
+        assert!(screen.contains("└─"), "missing tree end:\n{screen}");
+        // Expanded JSON object value lines
+        assert!(screen.contains("branch: \"main\""), "{screen}");
+        assert!(screen.contains("dirty: true"), "{screen}");
+        // Layers aligned in columns with ● / ○
+        assert!(screen.contains("● source("), "{screen}");
+        assert!(screen.contains("○ config"), "{screen}");
+        // Stats summary tokens
+        assert!(screen.contains("last 12ms"), "{screen}");
+        assert!(screen.contains("p50 9ms"), "{screen}");
+        assert!(screen.contains("p95 18ms"), "{screen}");
+        assert!(screen.contains("max 25ms"), "{screen}");
+        assert!(screen.contains("runs 142"), "{screen}");
+        assert!(screen.contains("slow 2"), "{screen}");
+        assert!(screen.contains("failed 1"), "{screen}");
+        // Warnings & failures
+        assert!(screen.contains("slow git status"), "{screen}");
+        assert!(screen.contains("transient error"), "{screen}");
+        // History sparkline + sample count
+        assert!(screen.contains("3 samples"), "{screen}");
+        assert!(
+            screen.contains('▁') || screen.contains('█'),
+            "missing sparkline:\n{screen}"
+        );
+
+        // ASCII mode uses |- and \- connectors and * / o layer glyphs
+        app.ascii = true;
+        let ascii_screen = render_to_string(&mut app, 130, 32);
+        assert!(ascii_screen.contains("|-"), "{ascii_screen}");
+        assert!(ascii_screen.contains("\\-"), "{ascii_screen}");
+        assert!(ascii_screen.contains("* source("), "{ascii_screen}");
+        assert!(ascii_screen.contains("o config"), "{ascii_screen}");
+    }
+
+    #[test]
+    fn inline_expansion_wraps_truncated_strings_and_supports_multiple_expanded_rows() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        let long_str =
+            "this-is-a-very-long-branch-name-that-exceeds-the-value-column-width-by-a-lot";
+        let r1 = sample_row("aws", "profile", json!("prod"));
+        let r2 = sample_row("git", "branch", json!(long_str));
+        let k1 = row_key(&r1);
+        let k2 = row_key(&r2);
+        app.apply_snapshot(Snapshot {
+            rows: vec![r1, r2],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
         });
-
-        // [1] Value tab with expanded JSON tree
-        app.detail_tab = DetailTab::Value;
-        let val_screen = render_to_string(&mut app, 120, 32);
-        assert!(val_screen.contains("[1] Value"), "{val_screen}");
-        assert!(val_screen.contains("branch"), "{val_screen}");
-        assert!(val_screen.contains("dirty"), "{val_screen}");
-
-        // Collapse nested object node and confirm its child is hidden
-        app.value_tree_collapsed.insert("$.nested".into());
-        let collapsed_screen = render_to_string(&mut app, 120, 32);
-        assert!(collapsed_screen.contains("nested"), "{collapsed_screen}");
-        assert!(
-            !collapsed_screen.contains("dirty"),
-            "collapsed child should be hidden:\n{collapsed_screen}"
+        app.expanded.insert(k1.clone());
+        app.expanded.insert(k2.clone());
+        app.details.insert(
+            k1,
+            DetailData {
+                stats: Some(json!({ "run_ms": 5 })),
+                ..DetailData::default()
+            },
+        );
+        app.details.insert(
+            k2,
+            DetailData {
+                stats: Some(json!({ "run_ms": 11 })),
+                ..DetailData::default()
+            },
         );
 
-        // [2] Layers tab (answered vs shadowed)
-        app.detail_tab = DetailTab::Layers;
-        let layers_screen = render_to_string(&mut app, 120, 32);
-        assert!(layers_screen.contains("[2] Layers"), "{layers_screen}");
-        assert!(layers_screen.contains("source(head)"), "{layers_screen}");
-        assert!(layers_screen.contains("answered"), "{layers_screen}");
-        assert!(layers_screen.contains("shadowed"), "{layers_screen}");
-
-        // [3] Stats/History tab (timings, warnings/failures, sparkline)
-        app.detail_tab = DetailTab::Stats;
-        let stats_screen = render_to_string(&mut app, 120, 32);
-        assert!(stats_screen.contains("[3] Stats/History"), "{stats_screen}");
-        assert!(stats_screen.contains("last 12ms"), "{stats_screen}");
-        assert!(stats_screen.contains("p50 9ms"), "{stats_screen}");
-        assert!(stats_screen.contains("p95 18ms"), "{stats_screen}");
-        assert!(stats_screen.contains("max 25ms"), "{stats_screen}");
-        assert!(stats_screen.contains("runs 142"), "{stats_screen}");
-        assert!(stats_screen.contains("slow 2"), "{stats_screen}");
-        assert!(stats_screen.contains("failed 1"), "{stats_screen}");
-        assert!(stats_screen.contains("slow>1000ms"), "{stats_screen}");
-        assert!(
-            stats_screen.contains("slow git status"),
-            "missing warning:\n{stats_screen}"
-        );
-        assert!(
-            stats_screen.contains("transient error"),
-            "missing failure:\n{stats_screen}"
-        );
-        assert!(
-            stats_screen.contains('▁') || stats_screen.contains('█'),
-            "missing sparkline:\n{stats_screen}"
-        );
+        let screen = render_to_string(&mut app, 120, 30);
+        // Short scalar "prod" should not emit a "├─ value" line, while long_str should.
+        assert!(screen.contains("last 5ms"), "{screen}");
+        assert!(screen.contains("last 11ms"), "{screen}");
+        assert!(screen.contains("├─ value"), "{screen}");
+        assert!(screen.contains("by-a-lot"), "{screen}");
     }
 
     #[test]
@@ -1554,46 +1883,42 @@ mod tests {
     }
 
     #[test]
-    fn stale_detail_for_other_row_is_not_rendered_in_stats_history_tab() {
+    fn details_for_unexpanded_rows_are_not_rendered() {
         let mut app = AppState::new();
         app.connection = ConnectionMode::Live;
         let row = sample_row("git", "branch", json!("main"));
+        let key = row_key(&row);
         app.apply_snapshot(Snapshot {
             rows: vec![row],
             health: Some(sample_health()),
             now_unix_ms: 1_700_000_000_000,
             ..Snapshot::default()
         });
-        app.detail_open = true;
-        app.detail_tab = DetailTab::Stats;
-        app.detail = Some(DetailData {
-            key: (
-                "other".into(),
-                None,
-                "secret".into(),
-                "source(other)".into(),
-            ),
-            stats: Some(json!({ "runs": 9999 })),
-            error: Some("stale error".into()),
-            history: vec![HistoryEntry {
-                at: 1_700_000_000_000,
-                value: json!("stale-history-val"),
-            }],
-            ..DetailData::default()
-        });
+        app.details.insert(
+            key,
+            DetailData {
+                stats: Some(json!({ "runs": 9999 })),
+                error: Some("stale error".into()),
+                history: vec![HistoryEntry {
+                    at: 1_700_000_000_000,
+                    value: json!("stale-history-val"),
+                }],
+                ..DetailData::default()
+            },
+        );
 
         let screen = render_to_string(&mut app, 120, 30);
         assert!(
             !screen.contains("runs 9999"),
-            "stale stats leaked:\n{screen}"
+            "unexpanded stats leaked:\n{screen}"
         );
         assert!(
             !screen.contains("stale error"),
-            "stale detail error leaked:\n{screen}"
+            "unexpanded detail error leaked:\n{screen}"
         );
         assert!(
             !screen.contains("stale-history-val"),
-            "stale history leaked:\n{screen}"
+            "unexpanded history leaked:\n{screen}"
         );
     }
 }
