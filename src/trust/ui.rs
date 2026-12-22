@@ -1,10 +1,13 @@
 //! Inline two-stage interactive trust reviewer (`comb trust`).
 //!
 //! No alternate screen: prints the full flagged overview directly to stdout,
-//! lets the user stage `[A]pprove all` / `[D]eny all` (always jumping to a
-//! final confirmation stage) or `[s]tep` through individual leaves with
-//! `j`/`k`/arrow keys, `a`/`d`/`u` decisions, and `e`/`Space` 3-level expand
-//! (compact → full template/definition → cascade view).
+//! showing extracted acting payloads (not raw template boilerplate) with
+//! coloured capability badges and `comb` source labels (`config(...)`,
+//! `put(~)`, `persist(~)`, `ditty(...)`). Lets the user stage `[A]pprove all`
+//! / `[D]eny all` (always jumping to a final confirmation stage) or `[s]tep`
+//! through individual leaves with `j`/`k`/arrow keys, `a`/`d`/`u` decisions,
+//! and `e`/`Space` 3-level expand (compact payloads → full syntax-highlighted
+//! template/diff → cascade view).
 
 use super::{Decision, TermKey};
 use std::fmt::Write as _;
@@ -80,6 +83,18 @@ impl Staged {
             (Self::Undecided, true) => ".",
         }
     }
+
+    fn styled_box(self, ansi: bool, ascii: bool) -> String {
+        let g = self.glyph(ascii);
+        if !ansi {
+            return format!("[{g}]");
+        }
+        match self {
+            Self::Approve => format!("\x1b[32m[{g}]\x1b[0m"),
+            Self::Deny => format!("\x1b[31m[{g}]\x1b[0m"),
+            Self::Undecided => format!("\x1b[2m[{g}]\x1b[0m"),
+        }
+    }
 }
 
 /// Progressive disclosure level for a leaf in Step Mode.
@@ -128,12 +143,62 @@ pub struct ReviewItem {
 }
 
 impl ReviewItem {
-    /// Human target label (`provider.leaf`, or `detail`/`scope` for plugin/bin).
+    /// Clean target label (`provider.field` without redundant TOML table prefixes).
     pub fn display_key(&self) -> String {
         if self.provider.is_empty() || self.leaf == "*" {
-            self.detail.clone().unwrap_or_else(|| self.scope.clone())
-        } else {
-            format!("{}.{}", self.provider, self.leaf)
+            return self.detail.clone().unwrap_or_else(|| self.scope.clone());
+        }
+        let p = &self.provider;
+        for prefix in [
+            format!("client.providers.{p}.template."),
+            format!("daemon.providers.{p}.template."),
+        ] {
+            if let Some(rest) = self.leaf.strip_prefix(&prefix) {
+                return format!("{p}.{rest}");
+            }
+        }
+        let var_prefix = format!("client.providers.{p}.var.");
+        if let Some(rest) = self.leaf.strip_prefix(&var_prefix) {
+            return format!("{p}.var.{rest}");
+        }
+        let macro_prefix = format!("client.providers.{p}.macro.");
+        if let Some(rest) = self.leaf.strip_prefix(&macro_prefix) {
+            return format!("{p}:macro.{rest}");
+        }
+        let src_prefix = format!("daemon.providers.{p}.");
+        if let Some(rest) = self.leaf.strip_prefix(&src_prefix) {
+            return format!("{p}.{rest}");
+        }
+        format!("{p}.{}", self.leaf)
+    }
+
+    /// Origin formatted in `comb`'s own source style: `config(...)`, `ditty(...)`,
+    /// `put(~)`, `persist(~)`, `plugin(...)`, `bin(...)`.
+    pub fn source_label(&self) -> String {
+        let loc = self.path.as_deref().unwrap_or("~");
+        match self.kind {
+            ItemKind::File => format!("config({})", self.detail.as_deref().unwrap_or(&self.scope)),
+            ItemKind::Ditty => {
+                let id = self
+                    .detail
+                    .as_deref()
+                    .and_then(|d| d.strip_prefix("ditty "))
+                    .or(self.detail.as_deref())
+                    .unwrap_or(&self.scope);
+                format!("ditty({id})")
+            }
+            ItemKind::Put => format!("put({loc})"),
+            ItemKind::Persist => format!("persist({loc})"),
+            ItemKind::Plugin => {
+                let d = self.detail.as_deref().unwrap_or(&self.scope);
+                let inner = d.strip_prefix("ditty ").unwrap_or(d);
+                format!("plugin({inner})")
+            }
+            ItemKind::Bin => {
+                let d = self.detail.as_deref().unwrap_or(&self.scope);
+                let inner = d.strip_prefix("ditty ").unwrap_or(d);
+                format!("bin({inner})")
+            }
         }
     }
 
@@ -141,17 +206,7 @@ impl ReviewItem {
     pub fn badges(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         for c in &self.calls {
-            let badge = match c.as_str() {
-                "exec" | "execa" => "EXEC",
-                "url" => "HTTP",
-                "sql" => "SQL",
-                "secret" => "SECRET",
-                "listening" => "NET",
-                "plugin" => "PLUGIN",
-                "bin" => "BIN",
-                "persist" => "PERSIST",
-                _ => "ACT",
-            };
+            let badge = badge_for_call(c);
             if !out.contains(&badge) {
                 out.push(badge);
             }
@@ -165,6 +220,252 @@ impl ReviewItem {
         }
         out
     }
+
+    /// Extracted `(BADGE, payload)` pairs for Level 0 compact rendering.
+    pub fn payloads(&self) -> Vec<(&'static str, String)> {
+        if matches!(self.kind, ItemKind::Plugin | ItemKind::Bin) {
+            let badge = if self.kind == ItemKind::Bin {
+                "BIN"
+            } else {
+                "PLUGIN"
+            };
+            return vec![(badge, escape_ctrl(self.text.trim()))];
+        }
+        let extracted = extract_acting_payloads(&self.text);
+        if !extracted.is_empty() {
+            return extracted;
+        }
+        let badge = self.badges().into_iter().next().unwrap_or("ACT");
+        vec![(badge, compact_preview(&self.text, 88))]
+    }
+}
+
+fn badge_for_call(call: &str) -> &'static str {
+    match call {
+        "exec" | "execa" => "EXEC",
+        "url" => "HTTP",
+        "sql" => "SQL",
+        "secret" => "SECRET",
+        "listening" => "NET",
+        "plugin" => "PLUGIN",
+        "bin" => "BIN",
+        "persist" => "PERSIST",
+        _ => "ACT",
+    }
+}
+
+fn styled_badge(badge: &str, ansi: bool) -> String {
+    let padded = format!("{badge:<7}");
+    if !ansi {
+        return padded;
+    }
+    let colour = match badge {
+        "EXEC" => "\x1b[1;33m",           // bold yellow
+        "HTTP" | "NET" => "\x1b[1;36m",   // bold cyan
+        "SECRET" => "\x1b[1;35m",         // bold magenta
+        "SQL" => "\x1b[1;34m",            // bold blue
+        "PLUGIN" | "BIN" => "\x1b[1;31m", // bold red
+        "PERSIST" => "\x1b[1;32m",        // bold green
+        _ => "\x1b[1m",
+    };
+    format!("{colour}{padded}\x1b[0m")
+}
+
+/// Extract `(BADGE, payload)` pairs for each acting call in `text`, stripping
+/// `_.` and the function/filter name so the reviewer sees only the dangerous
+/// moving parts (command, URL, secret name, SQL query, host:port, etc.).
+pub fn extract_acting_payloads(text: &str) -> Vec<(&'static str, String)> {
+    let mut found: Vec<(usize, &'static str, String)> = Vec::new();
+    let bytes = text.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+
+    for name in [
+        "execa",
+        "exec",
+        "url",
+        "sql",
+        "secret",
+        "plugin",
+        "persist",
+        "listening",
+    ] {
+        for (at, _) in text.match_indices(name) {
+            let end = at + name.len();
+            if (at > 0 && is_word(bytes[at - 1])) || (end < bytes.len() && is_word(bytes[end])) {
+                continue;
+            }
+            let before = text[..at].trim_end();
+            let after = text[end..].trim_start();
+
+            if let Some(before_pipe) = before.strip_suffix('|') {
+                // Filter form: `<operand> | name` or `<operand> | name(args)`
+                let operand = extract_pipe_operand(before_pipe);
+                let args = after
+                    .starts_with('(')
+                    .then(|| extract_paren_inner(after))
+                    .flatten();
+                let payload = match (operand.is_empty(), args) {
+                    (false, Some(a)) if !a.is_empty() => format!("{operand} ({a})"),
+                    (false, _) => operand,
+                    (true, Some(a)) if !a.is_empty() => a,
+                    _ => String::new(),
+                };
+                if !payload.is_empty() {
+                    found.push((at, badge_for_call(name), escape_ctrl(&payload)));
+                }
+            } else if after.starts_with('(')
+                && (before.ends_with("_.") || !before.ends_with('.'))
+                && let Some(inner) = extract_paren_inner(after)
+            {
+                // Function form: `_.name(args)` or `name(args)`
+                found.push((at, badge_for_call(name), escape_ctrl(inner.trim())));
+            }
+        }
+    }
+
+    found.sort_by_key(|(pos, _, _)| *pos);
+    found
+        .into_iter()
+        .map(|(_, badge, payload)| (badge, payload))
+        .collect()
+}
+
+/// Extract the text inside a balanced `(...)` starting at `s[0] == '('`.
+fn extract_paren_inner(s: &str) -> Option<String> {
+    let mut chars = s.char_indices();
+    if chars.next()?.1 != '(' {
+        return None;
+    }
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in chars {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(s[1..idx].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Extract the operand immediately before a `|` filter pipe.
+fn extract_pipe_operand(before_pipe: &str) -> String {
+    let trimmed = before_pipe.trim_end();
+    // Stop at Jinja tag opener (`{{`, `{%`) or prior `|` / `=` / `,` outside quotes.
+    let mut start = 0usize;
+    let bytes = trimmed.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q && (i == 0 || bytes[i - 1] != b'\\') {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => quote = Some(b),
+            b'{' if i > 0 && matches!(bytes[i - 1], b'{' | b'%') => {
+                start = i + 1;
+                break;
+            }
+            b'%' if i > 0 && bytes[i - 1] == b'{' => {
+                start = i + 1;
+                break;
+            }
+            b'|' | b'=' | b'\n' => {
+                start = i + 1;
+                break;
+            }
+            _ => {}
+        }
+    }
+    trimmed[start..].trim().to_string()
+}
+
+/// Lightweight syntax highlighter for payloads and Jinja templates.
+/// Expects `escaped` text (control chars already escaped via [`escape_ctrl`]).
+fn highlight_expr(escaped: &str, ansi: bool) -> String {
+    if !ansi {
+        return escaped.to_string();
+    }
+    let mut out = String::with_capacity(escaped.len() + 32);
+    let chars: Vec<char> = escaped.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        // Jinja delimiters `{{`, `}}`, `{%`, `%}`
+        if i + 1 < chars.len()
+            && matches!(
+                (chars[i], chars[i + 1]),
+                ('{', '{') | ('}', '}') | ('{', '%') | ('%', '}')
+            )
+        {
+            out.push_str("\x1b[2;36m");
+            out.push(chars[i]);
+            out.push(chars[i + 1]);
+            out.push_str("\x1b[0m");
+            i += 2;
+            continue;
+        }
+        // Quoted string literal `'...'` or `"..."`
+        if matches!(chars[i], '\'' | '"') {
+            let q = chars[i];
+            out.push_str("\x1b[32m");
+            out.push(q);
+            i += 1;
+            let mut esc = false;
+            while i < chars.len() {
+                let c = chars[i];
+                out.push(c);
+                i += 1;
+                if esc {
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == q {
+                    break;
+                }
+            }
+            out.push_str("\x1b[0m");
+            continue;
+        }
+        // Highlight `_.<fn>` calls in full template view
+        if chars[i] == '_' && i + 1 < chars.len() && chars[i + 1] == '.' {
+            let mut end = i + 2;
+            while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+                end += 1;
+            }
+            out.push_str("\x1b[1;33m");
+            for &c in &chars[i..end] {
+                out.push(c);
+            }
+            out.push_str("\x1b[0m");
+            i = end;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 /// Current stage of the interactive review.
@@ -341,31 +642,45 @@ impl ReviewSession {
         let mut out = String::new();
         let bold = if ansi { "\x1b[1m" } else { "" };
         let dim = if ansi { "\x1b[2m" } else { "" };
+        let yellow = if ansi { "\x1b[33m" } else { "" };
         let reset = if ansi { "\x1b[0m" } else { "" };
 
+        let noun = if self.items.len() == 1 {
+            "item"
+        } else {
+            "items"
+        };
         let _ = writeln!(
             out,
-            "{bold}comb trust{reset} — {} flagged item(s)",
+            "{bold}comb trust{reset} — {} flagged {noun}",
             self.items.len()
         );
         let _ = writeln!(out);
-        for (i, item) in self.items.iter().enumerate() {
-            let badges = item.badges().join(",");
-            let origin = item.detail.as_deref().unwrap_or(item.kind.label());
-            let preview = compact_preview(&item.text, 72);
-            let changed = if item.was.is_some() { " (changed)" } else { "" };
+        for item in &self.items {
+            let status = item.staged.styled_box(ansi, ascii);
+            let src = item.source_label();
+            let changed = if item.was.is_some() {
+                format!(" {yellow}(changed){reset}")
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "  {:>2}. [{}] {bold}[{badges}]{reset} {}  {dim}({}){reset}{changed}",
-                i + 1,
-                item.staged.glyph(ascii),
+                "  {status} {bold}{}{reset}  {dim}{}{reset}{changed}",
                 escape_ctrl(&item.display_key()),
-                escape_ctrl(origin),
+                escape_ctrl(&src),
             );
-            let _ = writeln!(out, "        {preview}");
+            for (badge, payload) in item.payloads() {
+                let _ = writeln!(
+                    out,
+                    "      {} {}",
+                    styled_badge(badge, ansi),
+                    highlight_expr(&payload, ansi),
+                );
+            }
+            let _ = writeln!(out);
         }
         if !self.read_only_summary.is_empty() {
-            let _ = writeln!(out);
             if self.show_read_only {
                 let _ = writeln!(
                     out,
@@ -382,6 +697,7 @@ impl ReviewSession {
                     self.read_only_summary.len()
                 );
             }
+            let _ = writeln!(out);
         }
         out
     }
@@ -394,55 +710,79 @@ impl ReviewSession {
         };
         let bold = if ansi { "\x1b[1m" } else { "" };
         let dim = if ansi { "\x1b[2m" } else { "" };
+        let red = if ansi { "\x1b[31m" } else { "" };
+        let green = if ansi { "\x1b[32m" } else { "" };
         let reset = if ansi { "\x1b[0m" } else { "" };
-        let badges = item.badges().join(",");
-        let origin = item.detail.as_deref().unwrap_or(item.kind.label());
+        let status = item.staged.styled_box(ansi, ascii);
+        let src = item.source_label();
 
         let _ = writeln!(
             out,
-            "{bold}[{}/{}]{reset} [{}] {bold}[{badges}]{reset} {}  {dim}({}) · view: {}{reset}",
+            "  {dim}[{}/{}]{reset} {status} {bold}{}{reset}  {dim}{} · view: {}{reset}",
             self.cursor + 1,
             self.items.len(),
-            item.staged.glyph(ascii),
             escape_ctrl(&item.display_key()),
-            escape_ctrl(origin),
+            escape_ctrl(&src),
             item.expand.label(),
         );
         match item.expand {
             ExpandLevel::Compact => {
-                let _ = writeln!(out, "  {}", compact_preview(&item.text, 96));
+                for (badge, payload) in item.payloads() {
+                    let _ = writeln!(
+                        out,
+                        "        {} {}",
+                        styled_badge(badge, ansi),
+                        highlight_expr(&payload, ansi),
+                    );
+                }
                 if let Some(was) = &item.was {
-                    let _ = writeln!(out, "  {dim}was: {}{reset}", compact_preview(was, 90));
+                    let _ = writeln!(out, "        {dim}was: {}{reset}", compact_preview(was, 84));
                 }
             }
             ExpandLevel::Full => {
-                let _ = writeln!(out, "  {dim}scope:{reset} {}", escape_ctrl(&item.scope));
-                let _ = writeln!(out, "  {dim}sha256:{reset} {}", escape_ctrl(&item.sha256));
+                let _ = writeln!(
+                    out,
+                    "        {dim}scope:{reset}  {}",
+                    escape_ctrl(&item.scope)
+                );
+                let _ = writeln!(
+                    out,
+                    "        {dim}sha256:{reset} {}",
+                    escape_ctrl(&item.sha256)
+                );
                 if let Some(was) = &item.was {
-                    let _ = writeln!(out, "  {dim}--- previous (trusted){reset}");
+                    let _ = writeln!(out, "        {dim}--- previous (trusted){reset}");
                     for line in was.lines() {
-                        let _ = writeln!(out, "  - {}", escape_ctrl(line));
+                        let _ = writeln!(out, "        {red}- {}{reset}", escape_ctrl(line));
                     }
-                    let _ = writeln!(out, "  {dim}+++ current{reset}");
+                    let _ = writeln!(out, "        {dim}+++ current{reset}");
                     for line in item.text.lines() {
-                        let _ = writeln!(out, "  + {}", escape_ctrl(line));
+                        let _ = writeln!(out, "        {green}+ {}{reset}", escape_ctrl(line));
                     }
                 } else {
                     for line in item.text.lines() {
-                        let _ = writeln!(out, "  | {}", escape_ctrl(line));
+                        let _ = writeln!(
+                            out,
+                            "        {dim}|{reset} {}",
+                            highlight_expr(&escape_ctrl(line), ansi)
+                        );
                     }
                 }
             }
             ExpandLevel::Cascade => {
-                let _ = writeln!(out, "  {dim}scope:{reset} {}", escape_ctrl(&item.scope));
+                let _ = writeln!(
+                    out,
+                    "        {dim}scope:{reset} {}",
+                    escape_ctrl(&item.scope)
+                );
                 if let Some(cascade) = &item.cascade {
                     for line in cascade.lines() {
-                        let _ = writeln!(out, "  {}", escape_ctrl(line));
+                        let _ = writeln!(out, "        {}", escape_ctrl(line));
                     }
                 } else {
                     let _ = writeln!(
                         out,
-                        "  {dim}(cascade view unavailable for {} item){reset}",
+                        "        {dim}(cascade view unavailable for {} item){reset}",
                         item.kind.label()
                     );
                 }
@@ -451,7 +791,7 @@ impl ReviewSession {
         let (a, d, u) = self.counts();
         let _ = writeln!(
             out,
-            "{dim}j/k/↑↓ move · a approve · d deny · u skip · e/Space expand · A/D rest · Enter confirm · q quit  ({a}✓ {d}✗ {u}·){reset}"
+            "  {dim}j/k/↑↓ move · a approve · d deny · u skip · e/Space expand · A/D rest · Enter confirm · q quit  ({a}✓ {d}✗ {u}·){reset}"
         );
         out
     }
@@ -468,8 +808,8 @@ impl ReviewSession {
             "\n{bold}Summary:{reset} {a} approve · {d} deny · {u} undecided"
         );
         for item in &self.items {
-            let badges = item.badges().join(",");
-            let origin = item.detail.as_deref().unwrap_or(item.kind.label());
+            let status = item.staged.styled_box(ansi, ascii);
+            let src = item.source_label();
             let note = if item.staged == Staged::Undecided {
                 " (stays pending)"
             } else {
@@ -477,10 +817,9 @@ impl ReviewSession {
             };
             let _ = writeln!(
                 out,
-                "  {}  {}  {dim}({}){reset}  [{badges}]{dim}{note}{reset}",
-                item.staged.glyph(ascii),
+                "  {status} {bold}{}{reset}  {dim}{}{note}{reset}",
                 escape_ctrl(&item.display_key()),
-                escape_ctrl(origin),
+                escape_ctrl(&src),
             );
         }
         out
@@ -625,6 +964,49 @@ mod tests {
     }
 
     #[test]
+    fn extracts_acting_payloads_without_boilerplate() {
+        assert_eq!(
+            extract_acting_payloads("{{ _.exec('whoami') | trim }}"),
+            vec![("EXEC", "'whoami'".into())]
+        );
+        assert_eq!(
+            extract_acting_payloads("{{ _.url('https://httpbin.org/status/200', strict=false) }}"),
+            vec![(
+                "HTTP",
+                "'https://httpbin.org/status/200', strict=false".into()
+            )]
+        );
+        assert_eq!(
+            extract_acting_payloads("{{ _.secret('demo_token') }}"),
+            vec![("SECRET", "'demo_token'".into())]
+        );
+        assert_eq!(
+            extract_acting_payloads("{{ '10.0.0.1:443' | listening }}"),
+            vec![("NET", "'10.0.0.1:443'".into())]
+        );
+        assert_eq!(
+            extract_acting_payloads("{{ 'echo hi' | exec }}"),
+            vec![("EXEC", "'echo hi'".into())]
+        );
+    }
+
+    #[test]
+    fn display_key_and_source_label_are_concise() {
+        let item = sample_item(
+            "client.providers.git.template.whoami",
+            "{{ _.exec('whoami') }}",
+            "exec",
+        );
+        assert_eq!(item.display_key(), "git.whoami");
+        assert_eq!(item.source_label(), "config(~/proj/.comb.toml)");
+
+        let mut put_item = sample_item("greeting", "{{ _.exec('hi') }}", "exec");
+        put_item.kind = ItemKind::Put;
+        put_item.path = None;
+        assert_eq!(put_item.source_label(), "put(~)");
+    }
+
+    #[test]
     fn two_stage_approve_all_and_deny_all_require_confirm() {
         let mut s = ReviewSession::new(
             vec![
@@ -634,15 +1016,12 @@ mod tests {
             vec![],
         );
         assert_eq!(s.stage, Stage::Overview);
-        // Pressing 'A' moves to Confirm (does NOT immediately return Apply).
         assert_eq!(s.handle_key(TermKey::Char('A')), None);
         assert_eq!(s.stage, Stage::Confirm);
         assert_eq!(s.counts(), (2, 0, 0));
-        // 'b' returns to Step Mode with staged decisions preserved.
         assert_eq!(s.handle_key(TermKey::Char('b')), None);
         assert_eq!(s.stage, Stage::Step);
         assert_eq!(s.counts(), (2, 0, 0));
-        // Enter -> Confirm, then 'y' -> Apply.
         assert_eq!(s.handle_key(TermKey::Enter), None);
         assert_eq!(s.stage, Stage::Confirm);
         assert_eq!(s.handle_key(TermKey::Char('y')), Some(ReviewOutcome::Apply));
@@ -661,7 +1040,6 @@ mod tests {
         assert_eq!(s.stage, Stage::Step);
         assert_eq!(s.cursor, 0);
 
-        // Expand cycles Compact -> Full -> Cascade -> Compact.
         assert_eq!(s.items[0].expand, ExpandLevel::Compact);
         s.handle_key(TermKey::Char('e'));
         assert_eq!(s.items[0].expand, ExpandLevel::Full);
@@ -670,14 +1048,12 @@ mod tests {
         s.handle_key(TermKey::Char('e'));
         assert_eq!(s.items[0].expand, ExpandLevel::Compact);
 
-        // Approve item 0 -> auto-advances to item 1; deny item 1.
         s.handle_key(TermKey::Char('a'));
         assert_eq!(s.items[0].staged, Staged::Approve);
         assert_eq!(s.cursor, 1);
         s.handle_key(TermKey::Char('d'));
         assert_eq!(s.items[1].staged, Staged::Deny);
 
-        // Arrow Up / k moves back to item 0; Arrow Down / j moves to item 1.
         s.handle_key(TermKey::Up);
         assert_eq!(s.cursor, 0);
         s.handle_key(TermKey::Down);

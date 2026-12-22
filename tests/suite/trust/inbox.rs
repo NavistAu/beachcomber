@@ -200,10 +200,12 @@ fn zero_arg_comb_trust_lists_pending_put_persist_and_ditty_bin() {
     assert_eq!(out.status.code(), Some(2));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stdout.contains("[EXEC]"), "{stdout}");
+    assert!(stdout.contains("EXEC"), "{stdout}");
+    assert!(stdout.contains("'echo hi'"), "{stdout}");
     assert!(stdout.contains("my.cmd"), "{stdout}");
-    assert!(stdout.contains("[BIN]"), "{stdout}");
-    assert!(stdout.contains("ditty cove/demo v0.1.0"), "{stdout}");
+    assert!(stdout.contains("put(~)"), "{stdout}");
+    assert!(stdout.contains("BIN"), "{stdout}");
+    assert!(stdout.contains("bin(cove/demo v0.1.0)"), "{stdout}");
     assert!(stderr.contains("no terminal to ask on"), "{stderr}");
 }
 
