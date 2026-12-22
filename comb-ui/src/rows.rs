@@ -434,7 +434,7 @@ fn push_flattened(out: &mut Vec<CacheRow>, row: CacheRow, depth: usize, level: u
 
 /// Default filter predicates applied when `all` is false and the user has not
 /// explicitly named that key.
-const DEFAULT_FILTERS: [&str; 3] = ["facet=-", "value!=-", "shadowed=false"];
+const DEFAULT_FILTERS: [&str; 2] = ["facet=-", "value!=-"];
 
 enum Matcher {
     Predicate {
@@ -455,7 +455,6 @@ enum Predicate {
     Field(String),
     Source(String),
     Value(Option<String>),
-    Shadowed(bool),
     LifecycleDecay(u8),
     LifecycleOnce,
     LifecycleStatic,
@@ -483,11 +482,6 @@ fn parse_predicate(s: &str) -> Option<(&'static str, Predicate, bool)> {
         "field" => ("field", Predicate::Field(v.to_string())),
         "source" => ("source", Predicate::Source(v.to_string())),
         "value" => ("value", Predicate::Value(dash(v))),
-        "shadowed" => match v {
-            "true" => ("shadowed", Predicate::Shadowed(true)),
-            "false" => ("shadowed", Predicate::Shadowed(false)),
-            _ => return None,
-        },
         "lifecycle" => match v {
             "active" => ("lifecycle", Predicate::LifecycleDecay(0)),
             "once" => ("lifecycle", Predicate::LifecycleOnce),
@@ -594,7 +588,6 @@ impl Predicate {
             Predicate::Value(Some(pat)) => {
                 shown_value(r).is_some_and(|v| simple_glob_match(pat, &v))
             }
-            Predicate::Shadowed(b) => r.shadowed == *b,
             Predicate::LifecycleDecay(target) => matches!(
                 &r.kind,
                 Some(RowKind::Lifecycle { decay, .. }) if decay == target
@@ -686,6 +679,9 @@ pub fn filter_rows(
     rows.iter()
         .enumerate()
         .filter(|(_, row)| {
+            if row.shadowed {
+                return false;
+            }
             if let Some(chain) = scope_chain
                 && !chain.iter().any(|p| p == &row.path)
             {
@@ -1178,17 +1174,13 @@ mod tests {
         let default_idx = filter_rows(&rows, "", &[], &[], false, None);
         assert_eq!(default_idx, vec![0, 4]);
 
-        // all = true shows every row.
+        // all = true unhides facet and plain null rows, but never duplicates shadowed rows.
         let all_idx = filter_rows(&rows, "", &[], &[], true, None);
-        assert_eq!(all_idx, vec![0, 1, 2, 3, 4]);
+        assert_eq!(all_idx, vec![0, 1, 3, 4]);
 
         // Explicitly naming facet=* overrides the default facet=- filter.
         let facet_idx = filter_rows(&rows, "facet=*", &[], &[], false, None);
         assert_eq!(facet_idx, vec![1]);
-
-        // Explicitly naming shadowed=true overrides the default shadowed=false filter.
-        let shadowed_idx = filter_rows(&rows, "shadowed=true", &[], &[], false, None);
-        assert_eq!(shadowed_idx, vec![2]);
     }
 
     #[test]

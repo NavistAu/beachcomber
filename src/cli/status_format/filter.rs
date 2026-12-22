@@ -4,10 +4,10 @@ use super::row::{display_source, row_base, row_facet, shown_path, shown_value};
 use crate::cache::CacheRow;
 
 /// The filters `comb status` applies on a key the user gave none on: facet
-/// rows (`aws:template`, `*:cache`), absent values and shadowed records are
-/// hidden, so the default table is the values a read would answer. `--all`
-/// drops them.
-pub const DEFAULT_FILTERS: [&str; 3] = ["facet=-", "value!=-", "shadowed=false"];
+/// rows (`aws:template`, `*:cache`) and absent values are hidden by default.
+/// `--all` drops them. Shadowed layer records are always omitted from top-level
+/// rows (inspect them in tree views via `comb inspect` / `comb ui`).
+pub const DEFAULT_FILTERS: [&str; 2] = ["facet=-", "value!=-"];
 
 /// The filters to apply: `user`'s, plus each [`DEFAULT_FILTERS`] entry whose
 /// key `user` does not name (with either operator), unless `all`.
@@ -33,7 +33,7 @@ pub fn effective_filters(user: &[String], all: bool) -> Vec<String> {
 /// Keys: `provider` (the base name, exact or `*` glob), `facet` (a name or
 /// glob, `-` for none), `path` (glob, `-` for none), `field` (glob), `source` (glob
 /// over the displayed label), `value` (glob over the displayed value, `-` for
-/// absent), `shadowed`, `lifecycle`. `!=` negates.
+/// absent), `lifecycle`. `!=` negates.
 /// Returns `Err` if any filter string uses an unknown key or invalid value.
 pub fn apply_filters(rows: Vec<CacheRow>, filters: &[String]) -> Result<Vec<CacheRow>, String> {
     let filters: Vec<Filter> = filters
@@ -42,7 +42,7 @@ pub fn apply_filters(rows: Vec<CacheRow>, filters: &[String]) -> Result<Vec<Cach
         .collect::<Result<_, _>>()?;
     Ok(rows
         .into_iter()
-        .filter(|r| filters.iter().all(|f| f.matches(r)))
+        .filter(|r| !r.shadowed && filters.iter().all(|f| f.matches(r)))
         .collect())
 }
 
@@ -96,8 +96,6 @@ enum Predicate {
     /// The displayed value as a glob, or absent (`-`): a failing Source's
     /// row with nothing stored displays its latest error.
     Value(Option<String>),
-    /// A record the read from the caller's directory does not take.
-    Shadowed(bool),
     /// Match Lifecycle rows with the given decay level (0=active, 1-4=decayN).
     LifecycleDecay(u8),
     /// Match Once rows.
@@ -122,11 +120,6 @@ fn parse_filter(s: &str) -> Result<Filter, String> {
         "field" => Predicate::Field(v.to_string()),
         "source" => Predicate::Source(v.to_string()),
         "value" => Predicate::Value(dash(v)),
-        "shadowed" => match v {
-            "true" => Predicate::Shadowed(true),
-            "false" => Predicate::Shadowed(false),
-            other => return Err(format!("shadowed= must be true or false, got {other}")),
-        },
         "lifecycle" => match v {
             "active" => Predicate::LifecycleDecay(0),
             "once" => Predicate::LifecycleOnce,
@@ -186,7 +179,6 @@ impl Predicate {
             Predicate::Value(Some(pat)) => {
                 shown_value(r).is_some_and(|v| simple_glob_match(pat, &v))
             }
-            Predicate::Shadowed(b) => r.shadowed == *b,
             Predicate::LifecycleDecay(target) => matches!(
                 &r.kind,
                 Some(RowKind::Lifecycle { decay, .. }) if decay == target

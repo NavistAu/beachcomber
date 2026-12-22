@@ -646,32 +646,12 @@ fn the_defaults_hide_facets_absent_values_and_shadowed_records_unless_their_key_
     let facets = effective_filters(&["facet=template".to_string()], false);
     assert_eq!(
         facets,
-        vec![
-            "facet=template".to_string(),
-            "value!=-".to_string(),
-            "shadowed=false".to_string()
-        ]
+        vec!["facet=template".to_string(), "value!=-".to_string()]
     );
     let absent = effective_filters(&["value!=x".to_string()], false);
-    assert_eq!(
-        absent,
-        vec![
-            "value!=x".to_string(),
-            "facet=-".to_string(),
-            "shadowed=false".to_string()
-        ]
-    );
-    let shadowed = effective_filters(&["shadowed=true".to_string()], false);
-    assert_eq!(
-        shadowed,
-        vec![
-            "shadowed=true".to_string(),
-            "facet=-".to_string(),
-            "value!=-".to_string()
-        ]
-    );
+    assert_eq!(absent, vec!["value!=x".to_string(), "facet=-".to_string()]);
 
-    // --all drops them all.
+    // --all drops default facet/value filters.
     assert!(effective_filters(&[], true).is_empty());
     let all = apply_filters(facet_rows(), &effective_filters(&[], true)).unwrap();
     assert_eq!(all.len(), facet_rows().len());

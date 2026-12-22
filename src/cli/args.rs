@@ -209,16 +209,16 @@ pub enum Commands {
         #[arg(long, short = 'f', default_value = "human", value_parser = status_format, help = STATUS.help())]
         format: Format,
         /// Include rows matching KEY=VALUE (or KEY!=VALUE), repeatable, all must match. Keys: provider (base
-        /// name), facet, path, field, source, value, shadowed, lifecycle;
+        /// name), facet, path, field, source, value, lifecycle;
         /// `*` globs, and `-` means none for facet, path and value. Without a
-        /// filter on that key, facet=-, value!=- and shadowed=false apply: facet rows, absent values
-        /// and records a read here does not take are hidden.
+        /// filter on that key, facet=- and value!=- apply: facet rows and absent values
+        /// are hidden.
         #[arg(short = 'i', long, visible_alias = "filter", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
         include: Vec<String>,
         /// Exclude rows matching KEY=VALUE (shorthand for `--include KEY!=VALUE`), repeatable
         #[arg(short = 'e', long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
         exclude: Vec<String>,
-        /// Show every row: drop the default facet=-, value!=- and shadowed=false filters
+        /// Show every row: drop the default facet=- and value!=- filters
         #[arg(long, short = 'a')]
         all: bool,
         /// Sort by column: default (provider, then its facets, field, path), provider, path, field,
@@ -253,7 +253,7 @@ pub enum Commands {
         /// Exclude rows matching KEY=VALUE (same as `comb status --exclude`)
         #[arg(short = 'e', long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
         exclude: Vec<String>,
-        /// Show every row (drop the default facet=-, value!=- and shadowed=false filters)
+        /// Show every row (drop the default facet=- and value!=- filters)
         #[arg(long, short = 'a')]
         all: bool,
     },
