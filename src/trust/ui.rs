@@ -1,13 +1,14 @@
-//! Inline two-stage interactive trust reviewer (`comb trust`).
+//! Inline interactive trust reviewer (`comb trust`).
 //!
-//! No alternate screen: prints the full flagged overview directly to stdout,
-//! showing extracted acting payloads (not raw template boilerplate) with
-//! coloured capability badges and `comb` source labels (`config(...)`,
-//! `put(~)`, `persist(~)`, `ditty(...)`). Lets the user stage `[A]pprove all`
-//! / `[D]eny all` (always jumping to a final confirmation stage) or `[s]tep`
-//! through individual leaves with `j`/`k`/arrow keys, `a`/`d`/`u` decisions,
-//! and `e`/`Space` 3-level expand (compact payloads → full syntax-highlighted
-//! template/diff → cascade view).
+//! No alternate screen: renders inline below the prompt and redraws both the
+//! overview and step cards in place so nothing spams scrollback. Shows extracted
+//! acting payloads (not raw template boilerplate) with coloured capability
+//! badges and `comb` source labels (`config(...)`, `put(~)`, `persist(~)`,
+//! `ditty(...)`). Lets the user stage `[A]pprove all` / `[D]eny all` on the
+//! overview and press `Enter` to apply, or `[s]tep` through individual leaves
+//! with `j`/`k`/arrow keys, `a`/`d`/`u` decisions, and `e`/`Space` 3-level
+//! expand (compact payloads → full syntax-highlighted template/diff → cascade
+//! view).
 
 use super::{Decision, TermKey};
 use std::fmt::Write as _;
@@ -842,7 +843,25 @@ impl ReviewSession {
     }
 }
 
-/// Run the interactive inline review loop on a TTY.
+/// Number of terminal rows the cursor sits below the first line of `frame`
+/// after printing `frame` to a terminal of width `cols`.
+fn cursor_rows_below_top(frame: &str, cols: usize) -> usize {
+    let cols = cols.max(1);
+    let mut parts = frame.split('\n').peekable();
+    let mut rows = 0usize;
+    while let Some(line) = parts.next() {
+        let is_last = parts.peek().is_none();
+        let line_rows = libbeachcomber::term::width(line).max(1).div_ceil(cols);
+        if is_last {
+            rows += line_rows.saturating_sub(1);
+        } else {
+            rows += line_rows;
+        }
+    }
+    rows
+}
+
+/// Run the interactive inline replace-in-place review loop on a TTY.
 pub fn run_interactive<F>(
     session: &mut ReviewSession,
     mut load_cascade: F,
@@ -853,60 +872,58 @@ where
     F: FnMut(&ReviewItem) -> Option<String>,
 {
     let mut stdout = io::stdout();
-    let mut drawn_lines: usize = 0;
+    let can_redraw = std::env::var_os("TERM").is_none_or(|t| t != "dumb");
+    let mut drawn_rows: Option<usize> = None;
 
-    let clear_drawn = |out: &mut io::Stdout, lines: &mut usize| -> io::Result<()> {
-        if *lines > 0 && ansi {
-            write!(out, "\r\x1b[{}A\x1b[J", *lines)?;
-            *lines = 0;
+    let clear_drawn = |out: &mut io::Stdout, rows: &mut Option<usize>| -> io::Result<()> {
+        if let Some(n) = rows.take()
+            && can_redraw
+        {
+            if n > 0 {
+                write!(out, "\r\x1b[{n}A\x1b[J")?;
+            } else {
+                write!(out, "\r\x1b[J")?;
+            }
         }
         Ok(())
     };
 
     loop {
-        match session.stage {
-            Stage::Overview => {
-                clear_drawn(&mut stdout, &mut drawn_lines)?;
-                print!("{}", session.render_overview(ansi, ascii));
-                print!("{}", session.overview_prompt(ascii));
-                stdout.flush()?;
-                let Some(key) = super::read_term_key()? else {
-                    println!();
-                    return Ok(ReviewOutcome::Cancel);
-                };
-                println!();
-                if let Some(outcome) = session.handle_key(key) {
-                    return Ok(outcome);
-                }
+        if session.stage == Stage::Step
+            && let Some(item) = session.items.get_mut(session.cursor)
+            && item.expand == ExpandLevel::Cascade
+            && item.cascade.is_none()
+        {
+            item.cascade = load_cascade(item);
+        }
+
+        clear_drawn(&mut stdout, &mut drawn_rows)?;
+        let frame = match session.stage {
+            Stage::Overview => format!(
+                "{}{}",
+                session.render_overview(ansi, ascii),
+                session.overview_prompt(ascii)
+            ),
+            Stage::Step => session.render_step_card(ansi, ascii),
+        };
+        let cols = terminal_size::terminal_size()
+            .map(|(w, _)| usize::from(w.0).max(20))
+            .unwrap_or(80);
+        drawn_rows = Some(cursor_rows_below_top(&frame, cols));
+        write!(stdout, "{frame}")?;
+        stdout.flush()?;
+
+        let Some(key) = super::read_term_key()? else {
+            if !frame.ends_with('\n') {
+                writeln!(stdout)?;
             }
-            Stage::Step => {
-                if let Some(item) = session.items.get_mut(session.cursor)
-                    && item.expand == ExpandLevel::Cascade
-                    && item.cascade.is_none()
-                {
-                    item.cascade = load_cascade(item);
-                }
-                clear_drawn(&mut stdout, &mut drawn_lines)?;
-                let card = session.render_step_card(ansi, ascii);
-                let cols = terminal_size::terminal_size()
-                    .map(|(w, _)| usize::from(w.0).max(20))
-                    .unwrap_or(80);
-                drawn_lines = card
-                    .lines()
-                    .map(|line| {
-                        let w = libbeachcomber::term::width(line);
-                        w.max(1).div_ceil(cols)
-                    })
-                    .sum();
-                print!("{card}");
-                stdout.flush()?;
-                let Some(key) = super::read_term_key()? else {
-                    return Ok(ReviewOutcome::Cancel);
-                };
-                if let Some(outcome) = session.handle_key(key) {
-                    return Ok(outcome);
-                }
+            return Ok(ReviewOutcome::Cancel);
+        };
+        if let Some(outcome) = session.handle_key(key) {
+            if !frame.ends_with('\n') {
+                writeln!(stdout)?;
             }
+            return Ok(outcome);
         }
     }
 }
@@ -1075,6 +1092,16 @@ mod tests {
         assert!(prompt.contains("[Enter] apply (1✓ 1✗)"), "{prompt}");
         assert!(!prompt.contains("[A]pprove"), "{prompt}");
         assert_eq!(s.handle_key(TermKey::Enter), Some(ReviewOutcome::Apply));
+    }
+
+    #[test]
+    fn cursor_rows_below_top_handles_trailing_newline_and_wrapping() {
+        assert_eq!(cursor_rows_below_top("a\nb\n", 80), 2);
+        assert_eq!(cursor_rows_below_top("a\nb\nprompt > ", 80), 2);
+        assert_eq!(cursor_rows_below_top("single", 80), 0);
+        // 90-char prompt wraps onto 2 rows at width 80 -> 1 extra row below top.
+        let wide = format!("a\n{}", "x".repeat(90));
+        assert_eq!(cursor_rows_below_top(&wide, 80), 2);
     }
 
     #[test]
