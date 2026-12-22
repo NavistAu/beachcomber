@@ -379,16 +379,33 @@ fn run(cli: Cli) -> Outcome {
             run_refresh(&daemon(), &key, effective_path.as_deref())
         }
         Commands::Watch {
-            key,
-            at,
+            keys,
             path: PathArgs { path, global },
             format,
+            until,
+            timeout,
+            quiet,
         } => {
-            let effective_path = match cli_path(global, path.or(at)) {
+            let (keys, resolved_path) = split_keys_and_path(keys, path);
+            let keys = expand_brace_keys(keys);
+            if global && resolved_path.is_some() {
+                beachcomber::cli::report::error("--global", "cannot be combined with a path");
+                return Outcome::Error;
+            }
+            let effective_path = match cli_path(global, resolved_path) {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_watch(&daemon(), &key, effective_path.as_deref(), format, style)
+            run_watch(
+                &daemon(),
+                &keys,
+                effective_path.as_deref(),
+                format,
+                until.as_deref(),
+                timeout,
+                quiet,
+                style,
+            )
         }
         Commands::Eval {
             template,
@@ -634,6 +651,34 @@ mod cli_flag_tests {
         ));
         let cli = Cli::try_parse_from(["comb", "kill", "-W", "2s"]).unwrap();
         assert!(matches!(cli.command, Commands::Kill { .. }));
+
+        let cli = Cli::try_parse_from([
+            "comb",
+            "w",
+            "-q",
+            "-W",
+            "5s",
+            "-u",
+            "false",
+            "git.dirty",
+            "git.ahead",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Watch {
+                keys,
+                until,
+                timeout,
+                quiet,
+                ..
+            } => {
+                assert_eq!(keys, vec!["git.dirty", "git.ahead"]);
+                assert_eq!(until.as_deref(), Some("false"));
+                assert_eq!(timeout, Some(std::time::Duration::from_secs(5)));
+                assert!(quiet);
+            }
+            _ => panic!("expected Watch"),
+        }
     }
 
     #[test]

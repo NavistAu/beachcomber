@@ -361,22 +361,33 @@ pub enum Commands {
         #[command(flatten)]
         path: PathArgs,
     },
-    /// Watch a key and stream changes to stdout
+    /// Watch one or more keys and stream changes to stdout
     #[command(visible_alias = "w")]
     Watch {
-        /// Provider key (e.g., "git.branch")
-        key: String,
-        /// Directory to address, the same as --path; it starts with /, ~ or .
-        #[arg(
-            value_name = "PATH",
-            conflicts_with_all = ["path", "global"],
-            value_parser = trailing_dir
-        )]
-        at: Option<String>,
+        /// Keys to watch (e.g., "git.branch", "git.{dirty,ahead}"); after the first, a last one
+        /// starting with /, ~ or . is the directory to address, the same as --path
+        #[arg(required = true, num_args = 1..)]
+        keys: Vec<String>,
         #[command(flatten)]
         path: PathArgs,
         #[arg(short, long, default_value = "text", value_parser = watch_format, help = WATCH.help())]
         format: Format,
+        /// Exit once the watched value(s) satisfy EXPR: a scalar primitive (false, true, 0, main,
+        /// null — cast by type across all watched keys) or a Jinja template ({{ ... }} / {% ... %};
+        /// supports _.exit(code) and | exit(code) for custom exit codes)
+        #[arg(short = 'u', long, value_name = "EXPR")]
+        until: Option<String>,
+        /// Maximum time to wait after the initial snapshot before exiting 124 (e.g., "30s", "5m", "0s")
+        #[arg(
+            short = 'W',
+            long,
+            value_name = "DURATION",
+            value_parser = crate::config::duration_arg
+        )]
+        timeout: Option<std::time::Duration>,
+        /// Suppress printing frames to stdout
+        #[arg(short = 'q', long)]
+        quiet: bool,
     },
     /// Evaluate a value expression against cached values
     #[command(visible_alias = "e")]

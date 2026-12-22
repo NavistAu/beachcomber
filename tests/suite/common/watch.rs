@@ -81,6 +81,20 @@ impl WatchLines {
         let _ = self.child.0.wait();
         stderr
     }
+
+    /// Wait for the child to close stdout and exit (bounded by 5s, no sleep).
+    pub fn wait_exit(&mut self) -> std::process::ExitStatus {
+        match self.rx.recv_timeout(Duration::from_secs(5)) {
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.child.0.wait().expect("wait comb watch")
+            }
+            Ok(extra) => panic!("expected comb watch to exit, but got extra line: {extra:?}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+                "comb watch did not exit within 5s; stderr:\n{}",
+                self.stderr()
+            ),
+        }
+    }
 }
 
 /// The first frame of `comb watch <args>` at `cwd`, then the child is killed.

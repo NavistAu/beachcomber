@@ -18,3 +18,4 @@ pub mod status;
 pub mod trust;
 pub mod verbose;
 pub mod watch;
+pub mod watch_until;
