@@ -770,7 +770,7 @@ fn field_row(key: &str, node: &Node, value: Option<&Value>, drawing: &Drawing<'_
     };
     let Some(record) = node.chain.iter().find(|r| r.answered).map(|r| &r.record) else {
         // Nothing the daemon holds answered: an `env.*` key, a facet's, a miss.
-        let source = if value.is_some() { "rendered" } else { "-" };
+        let source = if value.is_some() { "product" } else { "-" };
         return CacheRow {
             kind: None,
             ..rendered(source)
@@ -787,7 +787,7 @@ fn field_row(key: &str, node: &Node, value: Option<&Value>, drawing: &Drawing<'_
             age_ms: age_ms.or(Some(record.age_ms)),
             ..CacheRow::default()
         },
-        Some(_) => rendered("rendered"),
+        Some(_) => rendered("product"),
         None => {
             let mut row = CacheRow {
                 provider: provider.clone(),

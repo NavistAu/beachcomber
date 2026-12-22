@@ -2,10 +2,10 @@
 //! main table with row-flash highlights and inline multi-row tree expansion,
 //! and `?` help modal.
 
-use crate::app::{AppState, ConnectionMode, DetailData, row_key};
+use crate::app::{AppState, ConnectionMode, DetailData, ModalState, SubRowId, row_key};
 use crate::rows::{
-    format_age, format_age_with_polls, format_poll, format_run, format_ttl, sanitize_cell,
-    shown_path, shown_value,
+    SortCol, format_age, format_age_with_polls, format_poll, format_run, format_ttl,
+    needs_expanded_value, row_facet, sanitize_cell, shown_path, shown_value,
 };
 use libbeachcomber::path::Home;
 use libbeachcomber::protocol::{CacheRow, RowKind};
@@ -51,10 +51,17 @@ impl Theme {
     }
 
     fn dim(&self) -> Style {
-        if self.color {
-            Style::default().fg(Color::DarkGray)
+        Style::default().add_modifier(Modifier::DIM)
+    }
+
+    fn facet(&self, facet: &str) -> Style {
+        if !self.color {
+            return self.bold();
+        }
+        if facet == "template" {
+            Style::default().fg(Color::Magenta)
         } else {
-            Style::default().add_modifier(Modifier::DIM)
+            Style::default().fg(Color::Cyan)
         }
     }
 
@@ -216,12 +223,19 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
         .split(area);
 
     render_header(frame, chunks[0], app, &theme, &home);
+    app.filter_area = chunks[1];
     render_filter_bar(frame, chunks[1], app, &theme);
     render_table(frame, chunks[2], app, &theme, &home);
     render_footer(frame, chunks[3], app, &theme);
 
     if app.help_open {
-        render_help_modal(frame, area, app, &theme);
+        let modal_area = render_help_modal(frame, area, app, &theme);
+        app.modal_area = Some(modal_area);
+    } else if app.modal.is_some() {
+        let modal_area = render_detail_modal(frame, area, app, &theme, &home);
+        app.modal_area = Some(modal_area);
+    } else {
+        app.modal_area = None;
     }
 }
 
@@ -406,28 +420,202 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     frame.render_widget(right, cols[1]);
 }
 
-fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme, home: &Home) {
-    let wide = area.width >= 112;
-    let highlight_sym = if app.ascii { "> " } else { "▶ " };
+struct TableLayout {
+    wide: bool,
+    headers: Vec<&'static str>,
+    widths: Vec<usize>,
+    value_w: usize,
+    column_bounds: Vec<(u16, u16, SortCol)>,
+}
+
+fn compute_table_layout(area: Rect) -> TableLayout {
+    let wide = area.width >= 100;
     let usable_w = area.width.saturating_sub(2) as usize;
 
-    let (headers, widths): (Vec<&str>, Vec<usize>) = if wide {
-        let fixed = 12 + 12 + 13 + 16 + 7 + 6 + 16 + 7; // sum = 89 + 8 gaps
-        let value_w = usable_w.saturating_sub(fixed + 8).max(12);
+    let (headers, widths, sort_cols, value_w): (
+        Vec<&'static str>,
+        Vec<usize>,
+        Vec<SortCol>,
+        usize,
+    ) = if wide {
+        let source_w = if usable_w >= 114 {
+            17
+        } else if usable_w >= 106 {
+            15
+        } else {
+            13
+        };
+        let fixed = source_w + 7 + 6 + 16 + 7; // SOURCE + AGE + POLL + TTL + RUN
+        let flex = usable_w.saturating_sub(fixed + 7); // 7 gaps across 8 columns
+        let key_w = (flex * 35 / 100).clamp(16, 26);
+        let path_w = (flex * 32 / 100).clamp(14, 28);
+        let value_w = flex.saturating_sub(key_w + path_w).max(12);
         (
             vec![
-                "PROVIDER", "FIELD", "SOURCE", "VALUE", "PATH", "AGE", "POLL", "TTL", "RUN",
+                "KEY", "SOURCE", "VALUE", "PATH", "AGE", "POLL", "TTL", "RUN",
             ],
-            vec![12, 12, 13, value_w, 16, 7, 6, 16, 7],
+            vec![key_w, source_w, value_w, path_w, 7, 6, 16, 7],
+            vec![
+                SortCol::Default,
+                SortCol::Source,
+                SortCol::Value,
+                SortCol::Path,
+                SortCol::Age,
+                SortCol::PollInterval,
+                SortCol::Lifecycle,
+                SortCol::Run,
+            ],
+            value_w,
         )
     } else {
-        let fixed = 10 + 10 + 6 + 5 + 11; // sum = 42 + 5 gaps
-        let value_w = usable_w.saturating_sub(fixed + 5).max(8);
+        let fixed = 6 + 5 + 11; // AGE + POLL + TTL
+        let flex = usable_w.saturating_sub(fixed + 4); // 4 gaps across 5 columns
+        let key_w = (flex * 40 / 100).clamp(14, 24);
+        let value_w = flex.saturating_sub(key_w).max(8);
         (
-            vec!["PROVIDER", "FIELD", "VALUE", "AGE", "POLL", "TTL"],
-            vec![10, 10, value_w, 6, 5, 11],
+            vec!["KEY", "VALUE", "AGE", "POLL", "TTL"],
+            vec![key_w, value_w, 6, 5, 11],
+            vec![
+                SortCol::Default,
+                SortCol::Value,
+                SortCol::Age,
+                SortCol::PollInterval,
+                SortCol::Lifecycle,
+            ],
+            value_w,
         )
     };
+
+    let mut x = area.x.saturating_add(2); // highlight_symbol width ("▶ " / "> ")
+    let mut column_bounds = Vec::with_capacity(widths.len());
+    for (&w, &col) in widths.iter().zip(sort_cols.iter()) {
+        let start = x;
+        let end = x.saturating_add(w as u16);
+        column_bounds.push((start, end, col));
+        x = end.saturating_add(1); // column_spacing(1)
+    }
+
+    TableLayout {
+        wide,
+        headers,
+        widths,
+        value_w,
+        column_bounds,
+    }
+}
+
+fn sanitize_plain(s: &str) -> String {
+    let stripped = libbeachcomber::term::strip_escapes(s);
+    let mut cleaned = String::with_capacity(stripped.len());
+    let mut chars = stripped.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                cleaned.push(' ');
+            }
+            '\n' | '\t' => cleaned.push(' '),
+            c if c.is_control() => {}
+            c => cleaned.push(c),
+        }
+    }
+    cleaned
+}
+
+fn clip_styled_segments(
+    segments: &[(String, Style)],
+    max_cols: usize,
+    ascii: bool,
+) -> Line<'static> {
+    if max_cols == 0 {
+        return Line::default();
+    }
+    let total_w: usize = segments
+        .iter()
+        .map(|(s, _)| UnicodeWidthStr::width(s.as_str()))
+        .sum();
+    let ellipsis = if ascii { "..." } else { "\u{2026}" };
+    let ell_w = UnicodeWidthStr::width(ellipsis);
+    if total_w <= max_cols {
+        return Line::from(
+            segments
+                .iter()
+                .filter(|(s, _)| !s.is_empty())
+                .map(|(s, style)| Span::styled(s.clone(), *style))
+                .collect::<Vec<_>>(),
+        );
+    }
+    if max_cols <= ell_w {
+        return Line::from(Span::raw(libbeachcomber::term::cut(ellipsis, max_cols, "")));
+    }
+    let mut budget = max_cols - ell_w;
+    let mut spans = Vec::new();
+    let mut last_style = Style::default();
+    for (seg, style) in segments {
+        if budget == 0 {
+            break;
+        }
+        let mut buf = String::new();
+        for ch in seg.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if w > budget {
+                budget = 0;
+                break;
+            }
+            buf.push(ch);
+            budget -= w;
+        }
+        if !buf.is_empty() {
+            last_style = *style;
+            spans.push(Span::styled(buf, *style));
+        }
+    }
+    spans.push(Span::styled(ellipsis.to_string(), last_style));
+    Line::from(spans)
+}
+
+fn key_cell(
+    provider: &str,
+    field: &str,
+    max_cols: usize,
+    muted: bool,
+    ascii: bool,
+    theme: &Theme,
+) -> Cell<'static> {
+    let clean_prov = sanitize_plain(provider);
+    let clean_field = sanitize_plain(field);
+    let joined = libbeachcomber::key::join(&clean_prov, &clean_field);
+    if muted || row_facet(&clean_prov).is_none() {
+        let style = if muted { theme.dim() } else { Style::default() };
+        return Cell::from(sanitize_cell(&joined, max_cols, ascii)).style(style);
+    }
+
+    let colon = clean_prov.find(':').expect("row_facet returned Some");
+    let prov_end = clean_prov.len();
+    let base = joined[..colon].to_string();
+    let facet_seg = joined[colon..prov_end].to_string();
+    let facet_name = &facet_seg[1..];
+    let rest = joined[prov_end..].to_string();
+    let segments = [
+        (base, Style::default()),
+        (facet_seg.clone(), theme.facet(facet_name)),
+        (rest, Style::default()),
+    ];
+    Cell::from(clip_styled_segments(&segments, max_cols, ascii))
+}
+
+fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme, home: &Home) {
+    let layout = compute_table_layout(area);
+    let wide = layout.wide;
+    let widths = layout.widths;
+    let highlight_sym = if app.ascii { "> " } else { "▶ " };
+
+    app.table_area = area;
+    app.column_bounds = layout.column_bounds;
+    app.last_value_width = layout.value_w;
+    app.rendered_visual_rows.clear();
 
     let constraints: Vec<Constraint> = widths
         .iter()
@@ -435,7 +623,8 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
         .collect();
 
     if app.visible.is_empty() {
-        let header_row = Row::new(headers.into_iter().map(Cell::from)).style(theme.table_header());
+        let header_row =
+            Row::new(layout.headers.into_iter().map(Cell::from)).style(theme.table_header());
         let empty_table = Table::new(Vec::<Row>::new(), constraints).header(header_row);
         frame.render_widget(empty_table, area);
 
@@ -468,6 +657,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
     let ascii = app.ascii;
     let now_unix_ms = app.now_unix_ms;
     let selected_vis = app.selected.min(app.visible.len() - 1);
+    let selected_sub = app.selected_sub;
     let mut selected_visual_idx = 0usize;
     let mut table_rows: Vec<Row> = Vec::with_capacity(app.visible.len());
 
@@ -485,11 +675,10 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
         let poll_raw = format_poll(row, now_unix_ms);
         let ttl_raw = format_ttl(row, ascii);
 
-        let prov_s = if muted { theme.dim() } else { Style::default() };
-        let field_s = prov_s;
+        let key_c = key_cell(&row.provider, &row.field, widths[0], muted, ascii, theme);
         let src_s = source_cell_style(row, muted, theme);
         let val_s = value_cell_style(row, &val_raw, muted, flashing, theme);
-        let path_s = theme.dim();
+        let path_s = if muted { theme.dim() } else { Style::default() };
         let age_s = if muted || age_raw == "-" {
             theme.dim()
         } else {
@@ -503,52 +692,56 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
             let run_raw = format_run(row);
             let run_s = run_cell_style(row, &run_raw, muted, theme);
             vec![
-                Cell::from(sanitize_cell(&row.provider, widths[0], ascii)).style(prov_s),
-                Cell::from(sanitize_cell(&row.field, widths[1], ascii)).style(field_s),
-                Cell::from(sanitize_cell(&row.source, widths[2], ascii)).style(src_s),
-                Cell::from(sanitize_cell(&val_raw, widths[3], ascii)).style(val_s),
-                Cell::from(sanitize_cell(&path_raw, widths[4], ascii)).style(path_s),
-                Cell::from(sanitize_cell(&age_raw, widths[5], ascii)).style(age_s),
-                Cell::from(sanitize_cell(&poll_raw, widths[6], ascii)).style(poll_s),
-                Cell::from(sanitize_cell(&ttl_raw, widths[7], ascii)).style(ttl_s),
-                Cell::from(sanitize_cell(&run_raw, widths[8], ascii)).style(run_s),
+                key_c,
+                Cell::from(sanitize_cell(&row.source, widths[1], ascii)).style(src_s),
+                Cell::from(sanitize_cell(&val_raw, widths[2], ascii)).style(val_s),
+                Cell::from(sanitize_cell(&path_raw, widths[3], ascii)).style(path_s),
+                Cell::from(sanitize_cell(&age_raw, widths[4], ascii)).style(age_s),
+                Cell::from(sanitize_cell(&poll_raw, widths[5], ascii)).style(poll_s),
+                Cell::from(sanitize_cell(&ttl_raw, widths[6], ascii)).style(ttl_s),
+                Cell::from(sanitize_cell(&run_raw, widths[7], ascii)).style(run_s),
             ]
         } else {
             vec![
-                Cell::from(sanitize_cell(&row.provider, widths[0], ascii)).style(prov_s),
-                Cell::from(sanitize_cell(&row.field, widths[1], ascii)).style(field_s),
-                Cell::from(sanitize_cell(&val_raw, widths[2], ascii)).style(val_s),
-                Cell::from(sanitize_cell(&age_raw, widths[3], ascii)).style(age_s),
-                Cell::from(sanitize_cell(&poll_raw, widths[4], ascii)).style(poll_s),
-                Cell::from(sanitize_cell(&ttl_raw, widths[5], ascii)).style(ttl_s),
+                key_c,
+                Cell::from(sanitize_cell(&val_raw, widths[1], ascii)).style(val_s),
+                Cell::from(sanitize_cell(&age_raw, widths[2], ascii)).style(age_s),
+                Cell::from(sanitize_cell(&poll_raw, widths[3], ascii)).style(poll_s),
+                Cell::from(sanitize_cell(&ttl_raw, widths[4], ascii)).style(ttl_s),
             ]
         };
 
         table_rows.push(Row::new(cells));
+        app.rendered_visual_rows.push((vis_pos, None));
 
         if app.is_expanded(&key) {
             let subrows = build_inline_subrows(
                 row,
                 &val_raw,
+                app.template_expr_for(row),
                 app.layers_for(row),
                 app.detail_for(&key),
                 &widths,
                 wide,
+                layout.value_w,
                 now_unix_ms,
                 ascii,
                 home,
             );
-            let total = subrows.len();
-            for (sub_idx, sub) in subrows.into_iter().enumerate() {
-                let is_last = sub_idx + 1 == total;
+            for (sub, is_last, id, is_header) in subrows {
+                if vis_pos == selected_vis && selected_sub == Some(id) && is_header {
+                    selected_visual_idx = table_rows.len();
+                }
                 table_rows.push(render_inline_subrow(
                     sub, is_last, &widths, wide, muted, ascii, theme,
                 ));
+                app.rendered_visual_rows.push((vis_pos, Some(id)));
             }
         }
     }
 
-    let header_row = Row::new(headers.into_iter().map(Cell::from)).style(theme.table_header());
+    let header_row =
+        Row::new(layout.headers.into_iter().map(Cell::from)).style(theme.table_header());
     let table = Table::new(table_rows, constraints)
         .header(header_row)
         .column_spacing(1)
@@ -641,10 +834,9 @@ fn run_cell_style(row: &CacheRow, run_raw: &str, muted: bool, theme: &Theme) -> 
 }
 
 enum InlineSubRow {
-    Value {
-        first: bool,
-        text: String,
-        dim: bool,
+    Template {
+        expr: String,
+        path: String,
     },
     Layer {
         label: String,
@@ -658,6 +850,16 @@ enum InlineSubRow {
         cells: Vec<String>,
         dim: bool,
     },
+    History {
+        count: String,
+        spark_or_val: String,
+        range: String,
+        age: String,
+    },
+    Cache {
+        summary: String,
+        dim: bool,
+    },
     Warn {
         first: bool,
         text: String,
@@ -667,11 +869,10 @@ enum InlineSubRow {
         status: String,
         text: String,
     },
-    History {
-        count: String,
-        spark_or_val: String,
-        range: String,
-        age: String,
+    Value {
+        first: bool,
+        text: String,
+        dim: bool,
     },
 }
 
@@ -679,111 +880,84 @@ enum InlineSubRow {
 fn build_inline_subrows(
     row: &CacheRow,
     val_raw: &str,
+    template_expr: Option<(String, Option<String>)>,
     layers: Option<&[crate::rows::LayerRecord]>,
     detail: Option<&DetailData>,
     widths: &[usize],
-    wide: bool,
+    _wide: bool,
+    value_w: usize,
     now_unix_ms: u64,
     ascii: bool,
     home: &Home,
-) -> Vec<InlineSubRow> {
-    let mut out = Vec::new();
-    let value_w = if wide { widths[3] } else { widths[2] };
-
-    // 1. Expanded value lines (JSON objects/arrays, or strings wider than VALUE / multiline)
-    let val_lines = expanded_value_lines(&row.value, val_raw, value_w, ascii);
-    let val_len = val_lines.len();
-    for (i, (text, is_overflow)) in val_lines.into_iter().enumerate() {
-        out.push(InlineSubRow::Value {
-            first: i == 0,
-            text,
-            dim: is_overflow && i + 1 == val_len,
-        });
+) -> Vec<(InlineSubRow, bool, SubRowId, bool)> {
+    // 1. Layer group (under SOURCE on wide, under KEY on narrow)
+    let mut layer_entries: Vec<(InlineSubRow, SubRowId)> = Vec::new();
+    if let Some((expr, tpl_path)) = template_expr {
+        layer_entries.push((
+            InlineSubRow::Template {
+                expr,
+                path: shown_path(tpl_path.as_deref(), home),
+            },
+            SubRowId::Template,
+        ));
     }
-
-    // 2. Layer stack lines aligned to table columns
     if let Some(layer_list) = layers {
-        for layer in layer_list {
-            out.push(InlineSubRow::Layer {
-                label: layer.label.clone(),
-                value: render::csv_cell(Some(&layer.value)),
-                path: shown_path(layer.path.as_deref(), home),
-                age: format_age(layer.age_ms),
-                answered: layer.answered,
-            });
+        for (i, layer) in layer_list.iter().enumerate() {
+            layer_entries.push((
+                InlineSubRow::Layer {
+                    label: layer.label.clone(),
+                    value: render::csv_cell(Some(&layer.value)),
+                    path: shown_path(layer.path.as_deref(), home),
+                    age: format_age(layer.age_ms),
+                    answered: layer.answered,
+                },
+                SubRowId::Layer(i),
+            ));
         }
     }
 
-    // 3. Stats / Warning / Error / History lines
+    // 2. Meta / drill-down group (under KEY)
+    let mut meta_groups: Vec<(SubRowId, Vec<(InlineSubRow, bool)>)> = Vec::new();
+
+    // :stats
     let stats_val = detail.and_then(|d| d.stats.as_ref());
     let stats_tokens = collect_stats_tokens(stats_val, row);
-    let trailing_widths = &widths[2..];
+    let trailing_widths = &widths[1..];
+    let mut stats_rows = Vec::new();
     if !stats_tokens.is_empty() {
         let packed = pack_tokens_into_columns(&stats_tokens, trailing_widths);
         for (i, cells) in packed.into_iter().enumerate() {
-            out.push(InlineSubRow::Stats {
-                first: i == 0,
-                cells,
-                dim: false,
-            });
+            stats_rows.push((
+                InlineSubRow::Stats {
+                    first: i == 0,
+                    cells,
+                    dim: false,
+                },
+                i == 0,
+            ));
         }
     } else if detail.is_some_and(|d| d.loading) {
-        out.push(InlineSubRow::Stats {
-            first: true,
-            cells: vec!["loading...".to_string()],
-            dim: true,
-        });
+        stats_rows.push((
+            InlineSubRow::Stats {
+                first: true,
+                cells: vec!["loading...".to_string()],
+                dim: true,
+            },
+            true,
+        ));
     } else {
-        out.push(InlineSubRow::Stats {
-            first: true,
-            cells: vec!["no timings".to_string()],
-            dim: true,
-        });
+        stats_rows.push((
+            InlineSubRow::Stats {
+                first: true,
+                cells: vec!["no timings".to_string()],
+                dim: true,
+            },
+            true,
+        ));
     }
+    meta_groups.push((SubRowId::Stats, stats_rows));
 
-    if let Some(warn) = row.warn.as_deref() {
-        for (i, line) in wrap_text_lines(warn, value_w, MAX_INLINE_MSG_LINES, ascii)
-            .into_iter()
-            .enumerate()
-        {
-            out.push(InlineSubRow::Warn {
-                first: i == 0,
-                text: line,
-            });
-        }
-    }
-    if let Some(err) = detail.and_then(|d| d.error.as_deref()) {
-        let msg = format!("detail: {err}");
-        for (i, line) in wrap_text_lines(&msg, value_w, MAX_INLINE_MSG_LINES, ascii)
-            .into_iter()
-            .enumerate()
-        {
-            out.push(InlineSubRow::Warn {
-                first: i == 0,
-                text: line,
-            });
-        }
-    }
-
-    if let Some(f) = row.failure.as_ref() {
-        let status = if f.stopped {
-            "stopped".to_string()
-        } else {
-            format!("#{} backoff", f.consecutive_failures)
-        };
-        let err = f.last_error.as_deref().unwrap_or("unknown error");
-        for (i, line) in wrap_text_lines(err, value_w, MAX_INLINE_MSG_LINES, ascii)
-            .into_iter()
-            .enumerate()
-        {
-            out.push(InlineSubRow::Error {
-                first: i == 0,
-                status: status.clone(),
-                text: line,
-            });
-        }
-    }
-
+    // :history (only when non-empty)
     if let Some(detail) = detail
         && !detail.history.is_empty()
     {
@@ -817,15 +991,166 @@ fn build_inline_subrows(
         } else {
             (render::csv_cell(Some(&latest.value)), String::new())
         };
-        out.push(InlineSubRow::History {
-            count,
-            spark_or_val,
-            range,
-            age,
-        });
+        meta_groups.push((
+            SubRowId::History,
+            vec![(
+                InlineSubRow::History {
+                    count,
+                    spark_or_val,
+                    range,
+                    age,
+                },
+                true,
+            )],
+        ));
+    }
+
+    // :cache
+    let (cache_summary, cache_dim) = summarize_cache(
+        detail.and_then(|d| d.cache.as_ref()),
+        detail.is_some_and(|d| d.loading),
+        ascii,
+    );
+    meta_groups.push((
+        SubRowId::Cache,
+        vec![(
+            InlineSubRow::Cache {
+                summary: cache_summary,
+                dim: cache_dim,
+            },
+            true,
+        )],
+    ));
+
+    // warn
+    let mut warn_rows = Vec::new();
+    if let Some(warn) = row.warn.as_deref() {
+        for (i, line) in wrap_text_lines(warn, value_w, MAX_INLINE_MSG_LINES, ascii)
+            .into_iter()
+            .enumerate()
+        {
+            warn_rows.push((
+                InlineSubRow::Warn {
+                    first: i == 0,
+                    text: line,
+                },
+                i == 0,
+            ));
+        }
+    }
+    if let Some(err) = detail.and_then(|d| d.error.as_deref()) {
+        let msg = format!("detail: {err}");
+        let start_idx = warn_rows.len();
+        for (i, line) in wrap_text_lines(&msg, value_w, MAX_INLINE_MSG_LINES, ascii)
+            .into_iter()
+            .enumerate()
+        {
+            let first = start_idx + i == 0;
+            warn_rows.push((InlineSubRow::Warn { first, text: line }, first));
+        }
+    }
+    if !warn_rows.is_empty() {
+        meta_groups.push((SubRowId::Warn, warn_rows));
+    }
+
+    // error
+    if let Some(f) = row.failure.as_ref() {
+        let status = if f.stopped {
+            "stopped".to_string()
+        } else {
+            format!("#{} backoff", f.consecutive_failures)
+        };
+        let err = f.last_error.as_deref().unwrap_or("unknown error");
+        let err_rows: Vec<(InlineSubRow, bool)> =
+            wrap_text_lines(err, value_w, MAX_INLINE_MSG_LINES, ascii)
+                .into_iter()
+                .enumerate()
+                .map(|(i, line)| {
+                    (
+                        InlineSubRow::Error {
+                            first: i == 0,
+                            status: status.clone(),
+                            text: line,
+                        },
+                        i == 0,
+                    )
+                })
+                .collect();
+        meta_groups.push((SubRowId::Error, err_rows));
+    }
+
+    // value (when object/array/multiline/truncated)
+    if needs_expanded_value(&row.value, val_raw, value_w) {
+        let val_lines = expanded_value_lines(&row.value, val_raw, value_w, ascii);
+        let val_len = val_lines.len();
+        let val_rows: Vec<(InlineSubRow, bool)> = val_lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, (text, is_overflow))| {
+                (
+                    InlineSubRow::Value {
+                        first: i == 0,
+                        text,
+                        dim: is_overflow && i + 1 == val_len,
+                    },
+                    i == 0,
+                )
+            })
+            .collect();
+        meta_groups.push((SubRowId::Value, val_rows));
+    }
+
+    let mut out = Vec::new();
+    let layer_count = layer_entries.len();
+    for (idx, (sub, id)) in layer_entries.into_iter().enumerate() {
+        out.push((sub, idx + 1 == layer_count, id, true));
+    }
+
+    let meta_count = meta_groups.len();
+    for (g_idx, (id, rows)) in meta_groups.into_iter().enumerate() {
+        let is_last_group = g_idx + 1 == meta_count;
+        for (sub, is_header) in rows {
+            out.push((sub, is_last_group, id, is_header));
+        }
     }
 
     out
+}
+
+fn summarize_cache(
+    cache: Option<&serde_json::Value>,
+    loading: bool,
+    ascii: bool,
+) -> (String, bool) {
+    match cache {
+        None if loading => ("loading...".to_string(), true),
+        None => ("none".to_string(), true),
+        Some(serde_json::Value::Object(map)) => {
+            let mut parts = Vec::new();
+            for key in ["decay", "executing", "hash", "persist", "watch", "ttl"] {
+                if let Some(val) = map.get(key) {
+                    let rendered = if key == "hash" {
+                        let s = render::csv_cell(Some(val));
+                        if s.chars().count() > 8 {
+                            let ell = if ascii { "..." } else { "…" };
+                            format!("{}{ell}", s.chars().take(8).collect::<String>())
+                        } else {
+                            s
+                        }
+                    } else {
+                        render::csv_cell(Some(val))
+                    };
+                    parts.push(format!("{key}={rendered}"));
+                }
+            }
+            if parts.is_empty() {
+                (render::csv_cell(Some(cache.unwrap())), false)
+            } else {
+                (parts.join(" "), false)
+            }
+        }
+        Some(val) => (render::csv_cell(Some(val)), false),
+    }
 }
 
 fn render_inline_subrow(
@@ -843,31 +1168,35 @@ fn render_inline_subrow(
         (false, true) => "|-",
         (true, true) => "\\-",
     };
+    let cont_conn = match (is_last, ascii) {
+        (false, false) => "│ ",
+        (true, false) => "  ",
+        (false, true) => "| ",
+        (true, true) => "  ",
+    };
     let dim = theme.dim();
 
     if wide {
         let cells: Vec<Cell> = match sub {
-            InlineSubRow::Value {
-                first,
-                text,
-                dim: is_dim,
-            } => {
-                let tag = if first {
-                    format!("{conn} value")
-                } else {
-                    conn.to_string()
-                };
-                let val_s = if muted || is_dim {
-                    dim
-                } else {
-                    Style::default()
-                };
+            InlineSubRow::Template { expr, path } => {
+                let tpl_s = if muted { dim } else { theme.facet("template") };
+                let val_s = if muted { dim } else { Style::default() };
+                let path_s = if muted { dim } else { Style::default() };
                 vec![
                     Cell::from(""),
-                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(dim),
-                    Cell::from(""),
-                    Cell::from(sanitize_cell(&text, widths[3], ascii)).style(val_s),
-                    Cell::from(""),
+                    Cell::from(sanitize_cell(
+                        &format!("{conn} :template"),
+                        widths[1],
+                        ascii,
+                    ))
+                    .style(tpl_s),
+                    Cell::from(sanitize_cell(
+                        &format!("template: {expr}"),
+                        widths[2],
+                        ascii,
+                    ))
+                    .style(val_s),
+                    Cell::from(sanitize_cell(&path, widths[3], ascii)).style(path_s),
                     Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
@@ -890,16 +1219,19 @@ fn render_inline_subrow(
                 let active = answered && !muted;
                 let src_s = if active { theme.accent() } else { dim };
                 let val_s = if active { Style::default() } else { dim };
+                let path_s = if active { Style::default() } else { dim };
                 let age_s = if active { Style::default() } else { dim };
                 vec![
                     Cell::from(""),
-                    Cell::from(sanitize_cell(&format!("{conn} layer"), widths[1], ascii))
-                        .style(dim),
-                    Cell::from(sanitize_cell(&format!("{glyph} {label}"), widths[2], ascii))
-                        .style(src_s),
-                    Cell::from(sanitize_cell(&value, widths[3], ascii)).style(val_s),
-                    Cell::from(sanitize_cell(&path, widths[4], ascii)).style(dim),
-                    Cell::from(sanitize_cell(&age, widths[5], ascii)).style(age_s),
+                    Cell::from(sanitize_cell(
+                        &format!("{conn} {glyph} {label}"),
+                        widths[1],
+                        ascii,
+                    ))
+                    .style(src_s),
+                    Cell::from(sanitize_cell(&value, widths[2], ascii)).style(val_s),
+                    Cell::from(sanitize_cell(&path, widths[3], ascii)).style(path_s),
+                    Cell::from(sanitize_cell(&age, widths[4], ascii)).style(age_s),
                     Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
@@ -911,19 +1243,18 @@ fn render_inline_subrow(
                 dim: is_dim,
             } => {
                 let tag = if first {
-                    format!("{conn} stats")
+                    format!("  {conn} :stats")
                 } else {
-                    conn.to_string()
+                    format!("  {cont_conn}")
                 };
                 let style = if muted || is_dim {
                     dim
                 } else {
                     Style::default()
                 };
-                let mut row_cells = Vec::with_capacity(9);
-                row_cells.push(Cell::from(""));
-                row_cells.push(Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(dim));
-                for (i, &w) in widths[2..].iter().enumerate() {
+                let mut row_cells = Vec::with_capacity(8);
+                row_cells.push(Cell::from(sanitize_cell(&tag, widths[0], ascii)).style(dim));
+                for (i, &w) in widths[1..].iter().enumerate() {
                     let txt = stat_cells
                         .get(i)
                         .map(|s| sanitize_cell(s, w, ascii))
@@ -932,18 +1263,61 @@ fn render_inline_subrow(
                 }
                 row_cells
             }
+            InlineSubRow::History {
+                count,
+                spark_or_val,
+                range,
+                age,
+            } => {
+                let spark_s = if muted { dim } else { theme.accent() };
+                vec![
+                    Cell::from(sanitize_cell(
+                        &format!("  {conn} :history"),
+                        widths[0],
+                        ascii,
+                    ))
+                    .style(dim),
+                    Cell::from(sanitize_cell(&count, widths[1], ascii)).style(dim),
+                    Cell::from(sanitize_cell(&spark_or_val, widths[2], ascii)).style(spark_s),
+                    Cell::from(sanitize_cell(&range, widths[3], ascii)).style(dim),
+                    Cell::from(sanitize_cell(&age, widths[4], ascii)).style(dim),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::Cache {
+                summary,
+                dim: is_dim,
+            } => {
+                let style = if muted || is_dim {
+                    dim
+                } else {
+                    Style::default()
+                };
+                vec![
+                    Cell::from(sanitize_cell(&format!("  {conn} :cache"), widths[0], ascii))
+                        .style(dim),
+                    Cell::from(""),
+                    Cell::from(sanitize_cell(&summary, widths[2], ascii)).style(style),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
             InlineSubRow::Warn { first, text } => {
                 let tag = if first {
-                    format!("{conn} warn")
+                    format!("  {conn} warn")
                 } else {
-                    conn.to_string()
+                    format!("  {cont_conn}")
                 };
                 let style = if muted { dim } else { theme.warn() };
                 vec![
+                    Cell::from(sanitize_cell(&tag, widths[0], ascii)).style(style),
                     Cell::from(""),
-                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(style),
-                    Cell::from(""),
-                    Cell::from(sanitize_cell(&text, widths[3], ascii)).style(style),
+                    Cell::from(sanitize_cell(&text, widths[2], ascii)).style(style),
                     Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
@@ -957,21 +1331,20 @@ fn render_inline_subrow(
                 text,
             } => {
                 let tag = if first {
-                    format!("{conn} error")
+                    format!("  {conn} error")
                 } else {
-                    conn.to_string()
+                    format!("  {cont_conn}")
                 };
                 let style = if muted { dim } else { theme.error() };
                 let status_cell = if first {
-                    sanitize_cell(&status, widths[2], ascii)
+                    sanitize_cell(&status, widths[1], ascii)
                 } else {
                     String::new()
                 };
                 vec![
-                    Cell::from(""),
-                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(style),
+                    Cell::from(sanitize_cell(&tag, widths[0], ascii)).style(style),
                     Cell::from(status_cell).style(style),
-                    Cell::from(sanitize_cell(&text, widths[3], ascii)).style(style),
+                    Cell::from(sanitize_cell(&text, widths[2], ascii)).style(style),
                     Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
@@ -979,21 +1352,27 @@ fn render_inline_subrow(
                     Cell::from(""),
                 ]
             }
-            InlineSubRow::History {
-                count,
-                spark_or_val,
-                range,
-                age,
+            InlineSubRow::Value {
+                first,
+                text,
+                dim: is_dim,
             } => {
-                let spark_s = if muted { dim } else { theme.accent() };
+                let tag = if first {
+                    format!("  {conn} value")
+                } else {
+                    format!("  {cont_conn}")
+                };
+                let val_s = if muted || is_dim {
+                    dim
+                } else {
+                    Style::default()
+                };
                 vec![
+                    Cell::from(sanitize_cell(&tag, widths[0], ascii)).style(dim),
                     Cell::from(""),
-                    Cell::from(sanitize_cell(&format!("{conn} history"), widths[1], ascii))
-                        .style(dim),
-                    Cell::from(sanitize_cell(&count, widths[2], ascii)).style(dim),
-                    Cell::from(sanitize_cell(&spark_or_val, widths[3], ascii)).style(spark_s),
-                    Cell::from(sanitize_cell(&range, widths[4], ascii)).style(dim),
-                    Cell::from(sanitize_cell(&age, widths[5], ascii)).style(dim),
+                    Cell::from(sanitize_cell(&text, widths[2], ascii)).style(val_s),
+                    Cell::from(""),
+                    Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
@@ -1003,25 +1382,22 @@ fn render_inline_subrow(
         Row::new(cells)
     } else {
         let cells: Vec<Cell> = match sub {
-            InlineSubRow::Value {
-                first,
-                text,
-                dim: is_dim,
-            } => {
-                let tag = if first {
-                    format!("{conn} value")
-                } else {
-                    conn.to_string()
-                };
-                let val_s = if muted || is_dim {
-                    dim
-                } else {
-                    Style::default()
-                };
+            InlineSubRow::Template { expr, path: _ } => {
+                let tpl_s = if muted { dim } else { theme.facet("template") };
+                let val_s = if muted { dim } else { Style::default() };
                 vec![
-                    Cell::from(""),
-                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(dim),
-                    Cell::from(sanitize_cell(&text, widths[2], ascii)).style(val_s),
+                    Cell::from(sanitize_cell(
+                        &format!("  {conn} :template"),
+                        widths[0],
+                        ascii,
+                    ))
+                    .style(tpl_s),
+                    Cell::from(sanitize_cell(
+                        &format!("template: {expr}"),
+                        widths[1],
+                        ascii,
+                    ))
+                    .style(val_s),
                     Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
@@ -1045,11 +1421,14 @@ fn render_inline_subrow(
                 let val_s = if active { Style::default() } else { dim };
                 let age_s = if active { Style::default() } else { dim };
                 vec![
-                    Cell::from(sanitize_cell(conn, widths[0], ascii)).style(dim),
-                    Cell::from(sanitize_cell(&format!("{glyph} {label}"), widths[1], ascii))
-                        .style(src_s),
-                    Cell::from(sanitize_cell(&value, widths[2], ascii)).style(val_s),
-                    Cell::from(sanitize_cell(&age, widths[3], ascii)).style(age_s),
+                    Cell::from(sanitize_cell(
+                        &format!("  {conn} {glyph} {label}"),
+                        widths[0],
+                        ascii,
+                    ))
+                    .style(src_s),
+                    Cell::from(sanitize_cell(&value, widths[1], ascii)).style(val_s),
+                    Cell::from(sanitize_cell(&age, widths[2], ascii)).style(age_s),
                     Cell::from(""),
                     Cell::from(""),
                 ]
@@ -1060,19 +1439,18 @@ fn render_inline_subrow(
                 dim: is_dim,
             } => {
                 let tag = if first {
-                    format!("{conn} stats")
+                    format!("  {conn} :stats")
                 } else {
-                    conn.to_string()
+                    format!("  {cont_conn}")
                 };
                 let style = if muted || is_dim {
                     dim
                 } else {
                     Style::default()
                 };
-                let mut row_cells = Vec::with_capacity(6);
-                row_cells.push(Cell::from(""));
-                row_cells.push(Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(dim));
-                for (i, &w) in widths[2..].iter().enumerate() {
+                let mut row_cells = Vec::with_capacity(5);
+                row_cells.push(Cell::from(sanitize_cell(&tag, widths[0], ascii)).style(dim));
+                for (i, &w) in widths[1..].iter().enumerate() {
                     let txt = stat_cells
                         .get(i)
                         .map(|s| sanitize_cell(s, w, ascii))
@@ -1081,17 +1459,59 @@ fn render_inline_subrow(
                 }
                 row_cells
             }
+            InlineSubRow::History {
+                count,
+                spark_or_val,
+                range: _,
+                age,
+            } => {
+                let spark_s = if muted { dim } else { theme.accent() };
+                vec![
+                    Cell::from(sanitize_cell(
+                        &format!("  {conn} :history"),
+                        widths[0],
+                        ascii,
+                    ))
+                    .style(dim),
+                    Cell::from(sanitize_cell(
+                        &format!("{spark_or_val} ({count})"),
+                        widths[1],
+                        ascii,
+                    ))
+                    .style(spark_s),
+                    Cell::from(sanitize_cell(&age, widths[2], ascii)).style(dim),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
+            InlineSubRow::Cache {
+                summary,
+                dim: is_dim,
+            } => {
+                let style = if muted || is_dim {
+                    dim
+                } else {
+                    Style::default()
+                };
+                vec![
+                    Cell::from(sanitize_cell(&format!("  {conn} :cache"), widths[0], ascii))
+                        .style(dim),
+                    Cell::from(sanitize_cell(&summary, widths[1], ascii)).style(style),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                ]
+            }
             InlineSubRow::Warn { first, text } => {
                 let tag = if first {
-                    format!("{conn} warn")
+                    format!("  {conn} warn")
                 } else {
-                    conn.to_string()
+                    format!("  {cont_conn}")
                 };
                 let style = if muted { dim } else { theme.warn() };
                 vec![
-                    Cell::from(""),
-                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(style),
-                    Cell::from(sanitize_cell(&text, widths[2], ascii)).style(style),
+                    Cell::from(sanitize_cell(&tag, widths[0], ascii)).style(style),
+                    Cell::from(sanitize_cell(&text, widths[1], ascii)).style(style),
                     Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
@@ -1103,9 +1523,9 @@ fn render_inline_subrow(
                 text,
             } => {
                 let tag = if first {
-                    format!("{conn} error")
+                    format!("  {conn} error")
                 } else {
-                    conn.to_string()
+                    format!("  {cont_conn}")
                 };
                 let style = if muted { dim } else { theme.error() };
                 let body = if first && !status.is_empty() {
@@ -1114,32 +1534,32 @@ fn render_inline_subrow(
                     text
                 };
                 vec![
-                    Cell::from(""),
-                    Cell::from(sanitize_cell(&tag, widths[1], ascii)).style(style),
-                    Cell::from(sanitize_cell(&body, widths[2], ascii)).style(style),
+                    Cell::from(sanitize_cell(&tag, widths[0], ascii)).style(style),
+                    Cell::from(sanitize_cell(&body, widths[1], ascii)).style(style),
                     Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
                 ]
             }
-            InlineSubRow::History {
-                count,
-                spark_or_val,
-                range: _,
-                age,
+            InlineSubRow::Value {
+                first,
+                text,
+                dim: is_dim,
             } => {
-                let spark_s = if muted { dim } else { theme.accent() };
+                let tag = if first {
+                    format!("  {conn} value")
+                } else {
+                    format!("  {cont_conn}")
+                };
+                let val_s = if muted || is_dim {
+                    dim
+                } else {
+                    Style::default()
+                };
                 vec![
+                    Cell::from(sanitize_cell(&tag, widths[0], ascii)).style(dim),
+                    Cell::from(sanitize_cell(&text, widths[1], ascii)).style(val_s),
                     Cell::from(""),
-                    Cell::from(sanitize_cell(&format!("{conn} history"), widths[1], ascii))
-                        .style(dim),
-                    Cell::from(sanitize_cell(
-                        &format!("{spark_or_val} ({count})"),
-                        widths[2],
-                        ascii,
-                    ))
-                    .style(spark_s),
-                    Cell::from(sanitize_cell(&age, widths[3], ascii)).style(dim),
                     Cell::from(""),
                     Cell::from(""),
                 ]
@@ -1409,9 +1829,9 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     frame.render_widget(footer, area);
 }
 
-fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
-    let width = area.width.saturating_sub(6).clamp(20, 74).min(area.width);
-    let height = area.height.saturating_sub(4).clamp(10, 27).min(area.height);
+fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) -> Rect {
+    let width = area.width.saturating_sub(6).clamp(20, 78).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(10, 29).min(area.height);
     let x = area.x + (area.width.saturating_sub(width)) / 2;
     let y = area.y + (area.height.saturating_sub(height)) / 2;
     let modal_area = Rect {
@@ -1428,19 +1848,20 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     };
 
     let lines = vec![
-        Line::from(Span::styled("Keybindings", theme.bold())),
-        Line::from("  j/k, Up/Down, PgUp/PgDn, g/G   Navigate rows"),
-        Line::from("  Enter                          Toggle inline row expansion"),
-        Line::from("  l / Right, h / Left            Expand / collapse selected row"),
-        Line::from("  Esc                            Collapse all expanded rows, or clear filter"),
+        Line::from(Span::styled("Keybindings & Mouse", theme.bold())),
+        Line::from("  j/k, Up/Down, PgUp/PgDn, g/G   Navigate rows & expanded sub-rows"),
+        Line::from("  Enter                          Expand row / open sub-row modal"),
+        Line::from("  l / Right, h / Left            Expand row / collapse parent row"),
+        Line::from("  Esc                            Close modal, collapse all, or clear filter"),
         Line::from("  /                              Filter (text, key=val, key!=val; * globs)"),
-        Line::from("  p / P                          Filter to / exclude selected row's provider"),
-        Line::from("  d / D                          Filter to / exclude selected row's path"),
-        Line::from("  c                              Clear active filter"),
+        Line::from("  p / P, d / D, c                Quick filter provider / path / clear"),
         Line::from("  s / S                          Cycle sort column / reverse direction"),
         Line::from("  a / i / Space                  Toggle --all / cwd scope / pause"),
         Line::from("  r / R                          Force-refresh row / render templates"),
-        Line::from("  ? / q / Ctrl-C                 Toggle help / quit"),
+        Line::from(
+            "  Mouse                          Wheel scroll, click header sort / row / modal",
+        ),
+        Line::from("  ? / q / Ctrl-C                 Toggle help / close modal or quit"),
         Line::from(""),
         Line::from(Span::styled("Glyph Legend", theme.bold())),
         Line::from(format!("  {star}   Active lifecycle entry (decay 0)")),
@@ -1452,7 +1873,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         )),
         Line::from(format!("  {ans} / {shad} Answering layer / shadowed layer")),
         Line::from(format!(
-            "  {sel}   Selected row   {tree_mid}/{tree_end} Inline expanded row details"
+            "  {sel}   Selected row   {tree_mid}/{tree_end} Layers (SOURCE) & meta (KEY)"
         )),
     ];
 
@@ -1464,6 +1885,357 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         .block(block)
         .wrap(Wrap { trim: false });
     frame.render_widget(body, modal_area);
+    modal_area
+}
+
+fn format_unix_ms_utc(ms: u64) -> String {
+    let secs = ms / 1000;
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+    // Howard Hinnant's civil_from_days (UTC)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02}Z")
+}
+
+fn modal_label(target: SubRowId) -> &'static str {
+    match target {
+        SubRowId::Template => ":template",
+        SubRowId::Layer(_) => "layer",
+        SubRowId::Stats => ":stats",
+        SubRowId::History => ":history",
+        SubRowId::Cache => ":cache",
+        SubRowId::Warn => "warn",
+        SubRowId::Error => "error",
+        SubRowId::Value => "value",
+    }
+}
+
+fn push_pretty_lines(lines: &mut Vec<Line<'static>>, value: &serde_json::Value) {
+    let text = match value {
+        serde_json::Value::String(s) if s.contains('\n') => s.clone(),
+        other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+    };
+    for line in text.lines() {
+        lines.push(Line::from(sanitize_plain(line)));
+    }
+}
+
+fn build_modal_lines(
+    modal: &ModalState,
+    app: &AppState,
+    theme: &Theme,
+    home: &Home,
+) -> (String, Vec<Line<'static>>) {
+    let row = app.rows.iter().find(|r| row_key(r) == modal.key);
+    let key_str = libbeachcomber::key::join(&modal.key.0, &modal.key.2);
+    let title = format!(
+        " {} {} ",
+        sanitize_plain(&key_str),
+        modal_label(modal.target)
+    );
+
+    let Some(row) = row else {
+        return (
+            title,
+            vec![Line::from(Span::styled(
+                "Row is no longer present in the current snapshot.",
+                theme.dim(),
+            ))],
+        );
+    };
+
+    let detail = app.details.get(&modal.key);
+    let mut lines = Vec::new();
+
+    match modal.target {
+        SubRowId::History => {
+            let entries = detail.map(|d| d.history.as_slice()).unwrap_or(&[]);
+            if entries.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "No history samples recorded.",
+                    theme.dim(),
+                )));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    format!("{} sample(s) (newest first)", entries.len()),
+                    theme.bold(),
+                )));
+                let nums: Vec<f64> = entries
+                    .iter()
+                    .rev()
+                    .filter_map(|e| {
+                        e.value
+                            .as_f64()
+                            .or_else(|| e.value.as_str().and_then(|s| s.parse::<f64>().ok()))
+                    })
+                    .collect();
+                if !nums.is_empty() {
+                    let spark = render_sparkline(&nums, app.ascii);
+                    let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
+                    let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    lines.push(Line::from(vec![
+                        Span::styled(spark, theme.accent()),
+                        Span::styled(format!("  min {min:.2}  max {max:.2}"), theme.dim()),
+                    ]));
+                }
+                lines.push(Line::from(""));
+                for entry in entries {
+                    let ts = format_unix_ms_utc(entry.at);
+                    let age = if app.now_unix_ms >= entry.at {
+                        format_age((app.now_unix_ms - entry.at) as u128)
+                    } else {
+                        "0s".to_string()
+                    };
+                    let val = sanitize_plain(&render::csv_cell(Some(&entry.value)));
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{ts} ({age:>4} ago)  "), theme.dim()),
+                        Span::raw(val),
+                    ]));
+                }
+            }
+        }
+        SubRowId::Stats => {
+            let stats_val = detail.and_then(|d| d.stats.as_ref());
+            let tokens = collect_stats_tokens(stats_val, row);
+            if !tokens.is_empty() {
+                lines.push(Line::from(Span::styled(tokens.join("  "), theme.bold())));
+                lines.push(Line::from(""));
+            }
+            if let Some(val) = stats_val {
+                push_pretty_lines(&mut lines, val);
+            } else if detail.is_some_and(|d| d.loading) {
+                lines.push(Line::from(Span::styled("loading...", theme.dim())));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    "No :stats metadata available.",
+                    theme.dim(),
+                )));
+            }
+        }
+        SubRowId::Cache => {
+            if let Some(val) = detail.and_then(|d| d.cache.as_ref()) {
+                push_pretty_lines(&mut lines, val);
+            } else if detail.is_some_and(|d| d.loading) {
+                lines.push(Line::from(Span::styled("loading...", theme.dim())));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    "No :cache metadata available.",
+                    theme.dim(),
+                )));
+            }
+        }
+        SubRowId::Value => {
+            push_pretty_lines(&mut lines, &row.value);
+        }
+        SubRowId::Template => {
+            if let Some((expr, tpl_path)) = app.template_expr_for(row) {
+                lines.push(Line::from(vec![
+                    Span::styled("provider: ", theme.dim()),
+                    Span::styled(
+                        format!("{}:template", crate::rows::row_base(&row.provider)),
+                        theme.facet("template"),
+                    ),
+                ]));
+                lines.push(Line::from(vec![
+                    Span::styled("path:     ", theme.dim()),
+                    Span::raw(shown_path(tpl_path.as_deref(), home)),
+                ]));
+                lines.push(Line::from(""));
+                for line in expr.lines() {
+                    lines.push(Line::from(sanitize_plain(line)));
+                }
+            } else {
+                lines.push(Line::from(Span::styled(
+                    "Template definition not found in daemon snapshot.",
+                    theme.dim(),
+                )));
+            }
+        }
+        SubRowId::Layer(idx) => {
+            if let Some(layer) = app.layers_for(row).and_then(|l| l.get(idx)) {
+                let status = if layer.answered {
+                    "answered"
+                } else {
+                    "shadowed"
+                };
+                lines.push(Line::from(vec![
+                    Span::styled("layer:  ", theme.dim()),
+                    Span::styled(
+                        sanitize_plain(&layer.label),
+                        if layer.answered {
+                            theme.accent()
+                        } else {
+                            theme.dim()
+                        },
+                    ),
+                    Span::raw(format!("  ({status})")),
+                ]));
+                if let Some(facet) = layer.facet.as_deref() {
+                    lines.push(Line::from(vec![
+                        Span::styled("facet:  ", theme.dim()),
+                        Span::styled(format!(":{facet}"), theme.facet(facet)),
+                    ]));
+                }
+                lines.push(Line::from(vec![
+                    Span::styled("path:   ", theme.dim()),
+                    Span::raw(shown_path(layer.path.as_deref(), home)),
+                ]));
+                lines.push(Line::from(vec![
+                    Span::styled("age:    ", theme.dim()),
+                    Span::raw(format_age(layer.age_ms)),
+                ]));
+                lines.push(Line::from(""));
+                push_pretty_lines(&mut lines, &layer.value);
+            } else {
+                lines.push(Line::from(Span::styled(
+                    "Layer no longer present.",
+                    theme.dim(),
+                )));
+            }
+        }
+        SubRowId::Warn => {
+            if let Some(warn) = row.warn.as_deref() {
+                for line in warn.lines() {
+                    lines.push(Line::from(Span::styled(sanitize_plain(line), theme.warn())));
+                }
+            }
+            if let Some(err) = detail.and_then(|d| d.error.as_deref()) {
+                if !lines.is_empty() {
+                    lines.push(Line::from(""));
+                }
+                for line in format!("detail: {err}").lines() {
+                    lines.push(Line::from(Span::styled(sanitize_plain(line), theme.warn())));
+                }
+            }
+            if lines.is_empty() {
+                lines.push(Line::from(Span::styled("No warnings.", theme.dim())));
+            }
+        }
+        SubRowId::Error => {
+            if let Some(f) = row.failure.as_ref() {
+                let status = if f.stopped { "stopped" } else { "backoff" };
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "status: {status} ({} consecutive failure(s))",
+                        f.consecutive_failures
+                    ),
+                    theme.error(),
+                )));
+                if let Some(until) = f.suppressed_until_unix_ms {
+                    lines.push(Line::from(vec![
+                        Span::styled("retry after: ", theme.dim()),
+                        Span::raw(format_unix_ms_utc(until)),
+                    ]));
+                }
+                lines.push(Line::from(""));
+                let msg = f.last_error.as_deref().unwrap_or("unknown error");
+                for line in msg.lines() {
+                    lines.push(Line::from(Span::styled(
+                        sanitize_plain(line),
+                        theme.error(),
+                    )));
+                }
+            } else {
+                lines.push(Line::from(Span::styled("No active failure.", theme.dim())));
+            }
+        }
+    }
+
+    (title, lines)
+}
+
+fn wrapped_line_count(lines: &[Line<'_>], width: usize) -> usize {
+    if width == 0 {
+        return lines.len();
+    }
+    lines
+        .iter()
+        .map(|line| {
+            let w: usize = line
+                .spans
+                .iter()
+                .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+                .sum();
+            w.max(1).div_ceil(width)
+        })
+        .sum()
+}
+
+fn render_detail_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut AppState,
+    theme: &Theme,
+    home: &Home,
+) -> Rect {
+    let width = area.width.saturating_sub(6).clamp(24, 92).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(10, 32).min(area.height);
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + (area.height.saturating_sub(height)) / 2;
+    let modal_area = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+
+    let Some(modal_snapshot) = app.modal.clone() else {
+        return modal_area;
+    };
+    let (title, lines) = build_modal_lines(&modal_snapshot, app, theme, home);
+    let inner_w = modal_area.width.saturating_sub(2);
+    let inner_h = modal_area.height.saturating_sub(2) as usize;
+
+    let total_lines = wrapped_line_count(&lines, inner_w as usize);
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max_scroll = total_lines.saturating_sub(inner_h).min(u16::MAX as usize) as u16;
+    let scroll = modal_snapshot.scroll.min(max_scroll);
+
+    if let Some(modal) = app.modal.as_mut() {
+        modal.max_scroll = max_scroll;
+        modal.scroll = scroll;
+    }
+
+    let hint = if app.ascii {
+        if max_scroll > 0 {
+            format!(
+                " line {}/{} | j/k/PgUp/PgDn scroll | Esc/Enter/q close ",
+                scroll + 1,
+                total_lines
+            )
+        } else {
+            " Esc/Enter/q close ".to_string()
+        }
+    } else if max_scroll > 0 {
+        format!(
+            " line {}/{}  ↑↓/PgUp/PgDn scroll  Esc/Enter/q close ",
+            scroll + 1,
+            total_lines
+        )
+    } else {
+        " Esc/Enter/q close ".to_string()
+    };
+
+    frame.render_widget(Clear, modal_area);
+    let block = bordered_block(app.ascii)
+        .title(title)
+        .title_bottom(Line::from(Span::styled(hint, theme.dim())))
+        .border_style(theme.title());
+    let body = paragraph.block(block).scroll((scroll, 0));
+    frame.render_widget(body, modal_area);
+    modal_area
 }
 
 #[cfg(test)]
@@ -1610,11 +2382,14 @@ mod tests {
         });
 
         let wide = render_to_string(&mut app, 120, 30);
-        assert!(wide.contains("PROVIDER"), "missing header on wide:\n{wide}");
-        assert!(wide.contains("git"), "missing git row on wide:\n{wide}");
+        assert!(wide.contains("KEY"), "missing KEY header on wide:\n{wide}");
         assert!(
-            wide.contains("battery"),
-            "missing battery row on wide:\n{wide}"
+            wide.contains("git.status"),
+            "missing git.status row on wide:\n{wide}"
+        );
+        assert!(
+            wide.contains("battery.percent"),
+            "missing battery.percent row on wide:\n{wide}"
         );
         assert!(
             !wide.contains('\x1b'),
@@ -1623,12 +2398,12 @@ mod tests {
 
         let narrow = render_to_string(&mut app, 70, 20);
         assert!(
-            narrow.contains("PROVIDER"),
-            "missing header on narrow:\n{narrow}"
+            narrow.contains("KEY"),
+            "missing KEY header on narrow:\n{narrow}"
         );
         assert!(
-            narrow.contains("git"),
-            "missing git row on narrow:\n{narrow}"
+            narrow.contains("git.status"),
+            "missing git.status row on narrow:\n{narrow}"
         );
         assert!(
             !narrow.contains('\x1b'),
@@ -1721,6 +2496,11 @@ mod tests {
                     "window": 32,
                     "slow_ms": 1000
                 })),
+                cache: Some(json!({
+                    "decay": 0,
+                    "executing": false,
+                    "hash": "9c6001d328a94690"
+                })),
                 history: vec![
                     HistoryEntry {
                         at: 1_700_000_000_000,
@@ -1749,9 +2529,15 @@ mod tests {
         // Expanded JSON object value lines
         assert!(screen.contains("branch: \"main\""), "{screen}");
         assert!(screen.contains("dirty: true"), "{screen}");
-        // Layers aligned in columns with ● / ○
-        assert!(screen.contains("● source("), "{screen}");
-        assert!(screen.contains("○ config"), "{screen}");
+        // Layers aligned directly under SOURCE with ● / ○
+        assert!(screen.contains("├─ ● source("), "{screen}");
+        assert!(screen.contains("└─ ○ config"), "{screen}");
+        // Meta nodes aligned under KEY
+        assert!(screen.contains("├─ :stats"), "{screen}");
+        assert!(screen.contains("├─ :history"), "{screen}");
+        assert!(screen.contains("├─ :cache"), "{screen}");
+        assert!(screen.contains("decay=0"), "{screen}");
+        assert!(screen.contains("└─ value"), "{screen}");
         // Stats summary tokens
         assert!(screen.contains("last 12ms"), "{screen}");
         assert!(screen.contains("p50 9ms"), "{screen}");
@@ -1775,8 +2561,8 @@ mod tests {
         let ascii_screen = render_to_string(&mut app, 130, 32);
         assert!(ascii_screen.contains("|-"), "{ascii_screen}");
         assert!(ascii_screen.contains("\\-"), "{ascii_screen}");
-        assert!(ascii_screen.contains("* source("), "{ascii_screen}");
-        assert!(ascii_screen.contains("o config"), "{ascii_screen}");
+        assert!(ascii_screen.contains("|- * source("), "{ascii_screen}");
+        assert!(ascii_screen.contains("\\- o config"), "{ascii_screen}");
     }
 
     #[test]
@@ -1813,10 +2599,10 @@ mod tests {
         );
 
         let screen = render_to_string(&mut app, 120, 30);
-        // Short scalar "prod" should not emit a "├─ value" line, while long_str should.
+        // Short scalar "prod" should not emit a "└─ value" line, while long_str should.
         assert!(screen.contains("last 5ms"), "{screen}");
         assert!(screen.contains("last 11ms"), "{screen}");
-        assert!(screen.contains("├─ value"), "{screen}");
+        assert!(screen.contains("└─ value"), "{screen}");
         assert!(screen.contains("by-a-lot"), "{screen}");
     }
 
@@ -1939,6 +2725,118 @@ mod tests {
         assert!(
             !screen.contains("stale-history-val"),
             "unexpanded history leaked:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn facet_key_styling_dim_modifier_template_expr_and_modals_render_cleanly() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        app.all = true;
+        let tpl = CacheRow {
+            provider: "showcase:template".into(),
+            path: Some("/ws/app".into()),
+            source: "config(~/c.toml)".into(),
+            field: "badge".into(),
+            value: json!("{{ comb.git.branch }}"),
+            ..CacheRow::default()
+        };
+        let prod = CacheRow {
+            provider: "showcase".into(),
+            path: Some("/ws/app".into()),
+            source: "product".into(),
+            field: "badge".into(),
+            value: json!("main"),
+            kind: Some(RowKind::Rendered),
+            ..CacheRow::default()
+        };
+        let prod_key = row_key(&prod);
+        app.daemon_rows = vec![tpl];
+        app.rendered_rows = vec![prod];
+        app.rebuild_view();
+        app.expanded.insert(prod_key.clone());
+        app.details.insert(
+            prod_key.clone(),
+            DetailData {
+                key: prod_key.clone(),
+                cache: Some(json!({ "decay": 0, "executing": false, "hash": "1234567890abcdef" })),
+                history: vec![
+                    HistoryEntry {
+                        at: 1_700_000_000_000,
+                        value: json!(42),
+                    },
+                    HistoryEntry {
+                        at: 1_699_999_940_000,
+                        value: json!(12),
+                    },
+                ],
+                loading: false,
+                ..DetailData::default()
+            },
+        );
+        app.now_unix_ms = 1_700_000_010_000;
+
+        let backend = TestBackend::new(145, 30);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        terminal.draw(|f| render(f, &mut app)).expect("draw");
+        let buf = terminal.backend().buffer();
+
+        // Verify :template facet cell in KEY column is colored Magenta, not default or DarkGray.
+        let mut saw_magenta_facet = false;
+        let mut saw_dark_gray = false;
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let cell = &buf[(x, y)];
+                if cell.fg == Color::DarkGray {
+                    saw_dark_gray = true;
+                }
+                if cell.fg == Color::Magenta && cell.symbol() == ":" {
+                    saw_magenta_facet = true;
+                }
+            }
+        }
+        assert!(
+            saw_magenta_facet,
+            "expected magenta :template facet styling"
+        );
+        assert!(!saw_dark_gray, "Color::DarkGray must not appear anywhere");
+
+        // Expanded product row includes raw template expression from daemon_rows.
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("template: {{ comb.git.branch }}"), "{text}");
+
+        // History modal renders sparkline and timestamped samples.
+        app.modal = Some(ModalState {
+            key: prod_key.clone(),
+            target: SubRowId::History,
+            scroll: 0,
+            max_scroll: 0,
+        });
+        let hist_modal = render_to_string(&mut app, 120, 28);
+        assert!(
+            hist_modal.contains("showcase.badge :history"),
+            "{hist_modal}"
+        );
+        assert!(hist_modal.contains("2 sample(s)"), "{hist_modal}");
+        assert!(hist_modal.contains("2023-11-14"), "{hist_modal}");
+
+        // Cache modal renders full pretty-printed JSON.
+        app.modal = Some(ModalState {
+            key: prod_key,
+            target: SubRowId::Cache,
+            scroll: 0,
+            max_scroll: 0,
+        });
+        let cache_modal = render_to_string(&mut app, 120, 28);
+        assert!(
+            cache_modal.contains("\"1234567890abcdef\""),
+            "{cache_modal}"
         );
     }
 }

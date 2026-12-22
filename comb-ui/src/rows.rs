@@ -12,6 +12,8 @@ use std::cmp::Ordering;
 use std::str::FromStr;
 use std::time::Duration;
 
+use unicode_width::UnicodeWidthStr;
+
 /// One record in the layer stack returned by `Session::layers`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayerRecord {
@@ -33,6 +35,7 @@ pub enum SortCol {
     Provider,
     Path,
     Field,
+    Source,
     Value,
     Age,
     Lifecycle,
@@ -42,11 +45,12 @@ pub enum SortCol {
 }
 
 impl SortCol {
-    pub const ALL: [SortCol; 9] = [
+    pub const ALL: [SortCol; 10] = [
         SortCol::Default,
         SortCol::Provider,
         SortCol::Path,
         SortCol::Field,
+        SortCol::Source,
         SortCol::Value,
         SortCol::Age,
         SortCol::Lifecycle,
@@ -60,6 +64,7 @@ impl SortCol {
             SortCol::Provider => "provider",
             SortCol::Path => "path",
             SortCol::Field => "field",
+            SortCol::Source => "source",
             SortCol::Value => "value",
             SortCol::Age => "age",
             SortCol::Lifecycle => "lifecycle",
@@ -107,6 +112,19 @@ pub fn shown_value(row: &CacheRow) -> Option<String> {
 /// Displayed path: `~` for the global entry (`None`), home-compacted otherwise.
 pub fn shown_path(path: Option<&str>, home: &Home) -> String {
     path.map_or_else(|| "~".to_string(), |p| home.compact(p))
+}
+
+/// Whether a row's value should emit an inline expanded `value` section
+/// (non-empty object/array, multiline string, or string wider than `value_w`).
+pub fn needs_expanded_value(value: &serde_json::Value, val_raw: &str, value_w: usize) -> bool {
+    match value {
+        serde_json::Value::Object(map) => !map.is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        _ => {
+            UnicodeWidthStr::width(val_raw) > value_w
+                || value.as_str().is_some_and(|s| s.contains('\n'))
+        }
+    }
 }
 
 /// Expand object-valued rows into one child row per key, recursively, up to
@@ -202,7 +220,7 @@ fn parse_predicate(s: &str) -> Option<(&'static str, Predicate, bool)> {
             "active" => ("lifecycle", Predicate::LifecycleDecay(0)),
             "once" => ("lifecycle", Predicate::LifecycleOnce),
             "static" => ("lifecycle", Predicate::LifecycleStatic),
-            "rendered" => ("lifecycle", Predicate::LifecycleRendered),
+            "product" | "rendered" => ("lifecycle", Predicate::LifecycleRendered),
             "transient" => ("lifecycle", Predicate::LifecycleTransient),
             other => {
                 let n = other.strip_prefix("decay")?.parse::<u8>().ok()?;
@@ -260,6 +278,9 @@ impl Matcher {
 fn substring_matches(row: &CacheRow, needle_lower: &str, home: &Home) -> bool {
     if row.provider.to_lowercase().contains(needle_lower)
         || row.field.to_lowercase().contains(needle_lower)
+        || libbeachcomber::key::join(&row.provider, &row.field)
+            .to_lowercase()
+            .contains(needle_lower)
         || row.source.to_lowercase().contains(needle_lower)
     {
         return true;
@@ -447,6 +468,7 @@ pub fn sort_rows(rows: &mut [CacheRow], col: SortCol, desc: bool) {
         SortCol::Provider => maybe_rev(a.provider.cmp(&b.provider)),
         SortCol::Path => maybe_rev(a.path.cmp(&b.path)),
         SortCol::Field => maybe_rev(a.field.cmp(&b.field)),
+        SortCol::Source => maybe_rev(a.source.cmp(&b.source)),
         SortCol::Value => maybe_rev(a.value.to_string().cmp(&b.value.to_string())),
         SortCol::Age => cmp_opt_num(a.age_ms, b.age_ms, desc),
         SortCol::Lifecycle => maybe_rev(lifecycle_rank(a).cmp(&lifecycle_rank(b))),
@@ -758,6 +780,23 @@ mod tests {
         assert_eq!(
             filter_rows(&rows, "source=put", &[], &[], false, None),
             vec![2]
+        );
+        assert_eq!(
+            filter_rows(&rows, "git.branch", &[], &[], false, None),
+            vec![0]
+        );
+
+        let mut r_prod = make_row("prompt", Some("/ws/app"), "line", json!("hi"));
+        r_prod.source = "product".into();
+        r_prod.kind = Some(RowKind::Rendered);
+        let with_prod = vec![r_prod];
+        assert_eq!(
+            filter_rows(&with_prod, "lifecycle=product", &[], &[], false, None),
+            vec![0]
+        );
+        assert_eq!(
+            filter_rows(&with_prod, "lifecycle=rendered", &[], &[], false, None),
+            vec![0]
         );
 
         // Plain substring matching across provider/field/source/value/path (case-insensitive)

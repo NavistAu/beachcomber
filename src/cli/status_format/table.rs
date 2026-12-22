@@ -27,7 +27,7 @@ const COLS: usize = 9;
 const TTL_COL_IDX: usize = 7;
 // PROVIDER and FIELD sit adjacent because together they are the cache key the
 // user typed (`git.branch`); SOURCE follows, naming what produced the VALUE
-// beside it (a Source, `put`, `config(<file>)`, or `rendered` for a row this
+// beside it (a Source, `put`, `config(<file>)`, or `product` for a row this
 // CLI rendered); PATH follows VALUE as the scope qualifier rather than
 // splitting the key. Human/table presets only — the machine presets
 // (json/tsv/csv/sh) keep their own established column order.
@@ -87,7 +87,7 @@ pub fn read_shape(lifecycle: bool) -> Shape {
 /// (less at a narrow cap: a fifth of it), lifted by `--no-trunc`.
 ///
 /// SOURCE takes its natural width while the row fits, as PROVIDER does: a
-/// Source name is short (`refs`, `head`, `put`, `rendered`). One kind is not:
+/// Source name is short (`refs`, `head`, `put`, `product`). One kind is not:
 /// a `config(<file>)` label is a whole path, and cut to a fixed width it lost
 /// its file name. Only when the row overflows with FIELD, PATH and VALUE cut
 /// to their floors is it cut, from the middle, so both the directory's head

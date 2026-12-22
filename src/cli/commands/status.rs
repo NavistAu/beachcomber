@@ -15,9 +15,9 @@ use std::io::IsTerminal;
 /// The namespace facet holding value expressions.
 const TEMPLATE_FACET: &str = ":template";
 
-/// The SOURCE a rendered row reports: nothing produced it but this
+/// The SOURCE a product row reports: nothing produced it but this
 /// resolution, here.
-const RENDERED_SOURCE: &str = "rendered";
+const PRODUCT_SOURCE: &str = "product";
 
 /// The SOURCE of a row whose leaf was served from its memo (`| cache()`).
 const MEMO_SOURCE: &str = "memo";
@@ -162,11 +162,11 @@ fn render_groups(
                         if traced.memo_hit {
                             MEMO_SOURCE
                         } else {
-                            RENDERED_SOURCE
+                            PRODUCT_SOURCE
                         },
                     )
                 }
-                Err(e) => (serde_json::Value::String(e), None, RENDERED_SOURCE),
+                Err(e) => (serde_json::Value::String(e), None, PRODUCT_SOURCE),
             };
             out.push((
                 start + i,

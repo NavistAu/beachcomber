@@ -131,7 +131,7 @@ fn parse_filter(s: &str) -> Result<Filter, String> {
             "active" => Predicate::LifecycleDecay(0),
             "once" => Predicate::LifecycleOnce,
             "static" => Predicate::LifecycleStatic,
-            "rendered" => Predicate::LifecycleRendered,
+            "product" | "rendered" => Predicate::LifecycleRendered,
             other => match other
                 .strip_prefix("decay")
                 .and_then(|n| n.parse::<u8>().ok())
@@ -139,7 +139,7 @@ fn parse_filter(s: &str) -> Result<Filter, String> {
                 Some(n) if n >= 1 => Predicate::LifecycleDecay(n),
                 _ => {
                     return Err(format!(
-                        "lifecycle= must be active|decay<N>|once|static|rendered, got {other}"
+                        "lifecycle= must be active|decay<N>|once|static|product, got {other}"
                     ));
                 }
             },

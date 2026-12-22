@@ -20,7 +20,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TEMPLATE_FACET: &str = ":template";
-const RENDERED_SOURCE: &str = "rendered";
+const PRODUCT_SOURCE: &str = "product";
 const MEMO_SOURCE: &str = "memo";
 const DEFAULT_HISTORY_LIMIT: u64 = 50;
 
@@ -687,13 +687,13 @@ fn render_templates(
                 if traced.memo_hit {
                     MEMO_SOURCE
                 } else {
-                    RENDERED_SOURCE
+                    PRODUCT_SOURCE
                 },
             ),
             Err(err) => (
                 serde_json::Value::String(err.to_string()),
                 None,
-                RENDERED_SOURCE,
+                PRODUCT_SOURCE,
             ),
         };
         rendered.push(CacheRow {
@@ -776,6 +776,15 @@ fn fetch_detail(
             None
         }
     };
+    let cache_key = libbeachcomber::key::join(&format!("{provider}:cache"), field);
+    let cache = match session.get(&cache_key, path) {
+        Ok(Some(val)) if !val.is_null() => Some(val),
+        Ok(_) => None,
+        Err(err) => {
+            errors.push(format!("cache: {err}"));
+            None
+        }
+    };
     session.set_passive(false);
 
     let history_key = if field.is_empty() {
@@ -798,6 +807,7 @@ fn fetch_detail(
         key,
         layers,
         stats,
+        cache,
         history,
         loading: false,
         error: if errors.is_empty() {
@@ -909,6 +919,14 @@ mod tests {
                         "ok": true,
                         "data": { "run_ms": 50, "failed": 3, "runs": 3 }
                     }),
+                    "get" if passive && key == "git:cache.branch" => json!({
+                        "ok": true,
+                        "data": { "decay": 0, "executing": false, "hash": "abc123" }
+                    }),
+                    "get" if passive && key == "git:cache.broken" => json!({
+                        "ok": true,
+                        "data": null
+                    }),
                     "layers" => json!({ "ok": true, "data": null }),
                     "history" => json!({ "ok": true, "data": [] }),
                     _ => json!({ "ok": false, "error": format!("unexpected request: {req}") }),
@@ -945,6 +963,10 @@ mod tests {
         assert_eq!(
             branch_detail.stats,
             Some(json!({ "run_ms": 14, "p50_ms": 10, "p95_ms": 22, "runs": 8 }))
+        );
+        assert_eq!(
+            branch_detail.cache,
+            Some(json!({ "decay": 0, "executing": false, "hash": "abc123" }))
         );
 
         // 2. Failure-only Source with missing git:stats.broken falls back to git:comb:source:stats.broken.

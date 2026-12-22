@@ -1,8 +1,12 @@
 //! UI application state, local 1s countdown tick, selection/filter/sort
 //! preservation across snapshots and reconnects, and worker message types.
 
-use crate::rows::{LayerRecord, SortCol, address_chain, filter_rows, row_base, sort_rows};
-use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry};
+use crate::rows::{
+    LayerRecord, SortCol, address_chain, filter_rows, needs_expanded_value, row_base, shown_value,
+    sort_rows,
+};
+use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
+use ratatui::layout::Rect;
 use ratatui::widgets::TableState;
 use std::collections::{HashMap, HashSet};
 
@@ -44,12 +48,35 @@ impl ConnectionMode {
     }
 }
 
+/// Navigable inline sub-row belonging to an expanded parent cache row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SubRowId {
+    Template,
+    Layer(usize),
+    Stats,
+    History,
+    Cache,
+    Warn,
+    Error,
+    Value,
+}
+
+/// Focused scrollable drill-down modal state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModalState {
+    pub key: RowKey,
+    pub target: SubRowId,
+    pub scroll: u16,
+    pub max_scroll: u16,
+}
+
 /// Lazily fetched detail data for an expanded row.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DetailData {
     pub key: RowKey,
     pub layers: Vec<LayerRecord>,
     pub stats: Option<serde_json::Value>,
+    pub cache: Option<serde_json::Value>,
     pub history: Vec<HistoryEntry>,
     pub loading: bool,
     pub error: Option<String>,
@@ -135,9 +162,19 @@ pub struct AppState {
 
     pub selected: usize,
     pub selected_key: Option<RowKey>,
+    pub selected_sub: Option<SubRowId>,
     pub table_state: TableState,
     pub expanded: HashSet<RowKey>,
     pub details: HashMap<RowKey, DetailData>,
+    pub modal: Option<ModalState>,
+
+    // Last rendered screen geometry for exact mouse hit-testing.
+    pub filter_area: Rect,
+    pub table_area: Rect,
+    pub modal_area: Option<Rect>,
+    pub column_bounds: Vec<(u16, u16, SortCol)>,
+    pub rendered_visual_rows: Vec<(usize, Option<SubRowId>)>,
+    pub last_value_width: usize,
 
     pub flash_until_ms: HashMap<RowKey, u64>,
     pub ascii: bool,
@@ -157,6 +194,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             color: true,
+            last_value_width: 24,
             ..Self::default()
         }
     }
@@ -390,6 +428,7 @@ impl AppState {
             .selected_key
             .clone()
             .or_else(|| self.selected_row().map(row_key));
+        let prev_sub = self.selected_sub;
 
         self.rows = Vec::with_capacity(self.daemon_rows.len() + self.rendered_rows.len());
         self.rows.extend(self.daemon_rows.iter().cloned());
@@ -414,6 +453,7 @@ impl AppState {
 
         if self.visible.is_empty() {
             self.selected = 0;
+            self.selected_sub = None;
             return;
         }
 
@@ -424,11 +464,19 @@ impl AppState {
                 .position(|&idx| row_key(&self.rows[idx]) == key)
         {
             self.selected = pos;
-            self.selected_key = Some(key);
+            self.selected_key = Some(key.clone());
+            self.selected_sub = prev_sub.filter(|sub| {
+                self.expanded.contains(&key)
+                    && self
+                        .rows
+                        .get(self.visible[pos])
+                        .is_some_and(|r| self.subrows_for(r).contains(sub))
+            });
             return;
         }
 
         self.selected = self.selected.min(self.visible.len() - 1);
+        self.selected_sub = None;
         self.update_selected_key();
     }
 
@@ -436,62 +484,268 @@ impl AppState {
         self.selected_key = self.selected_row().map(row_key);
     }
 
-    /// Move selection down by one row (`j` / `Down`). Safe on empty tables.
-    pub fn select_next(&mut self) {
+    /// Look up the underlying `<provider>:template` expression for a `product`
+    /// or `memo` row in `self.daemon_rows`, preferring the nearest ancestor path.
+    pub fn template_expr_for(&self, row: &CacheRow) -> Option<(String, Option<String>)> {
+        if !matches!(row.kind, Some(RowKind::Rendered)) {
+            return None;
+        }
+        let tpl_provider = format!("{}:template", row_base(&row.provider));
+        let chain = row.path.as_deref().map(canonical_chain);
+        let target_segs: Vec<String> = libbeachcomber::key::segments(&row.field)
+            .into_iter()
+            .map(|s| s.into_owned())
+            .collect();
+
+        let mut best: Option<(usize, String, Option<String>)> = None;
+        for cand in &self.daemon_rows {
+            if cand.provider != tpl_provider {
+                continue;
+            }
+            let rank = match &chain {
+                Some(c) => match c.iter().position(|p| p == &cand.path) {
+                    Some(pos) => pos,
+                    None => continue,
+                },
+                None => {
+                    if cand.path == row.path {
+                        0
+                    } else if cand.path.is_none() {
+                        1
+                    } else {
+                        continue;
+                    }
+                }
+            };
+
+            let expr = if cand.field == row.field {
+                cand.value.as_str().map(str::to_string)
+            } else if cand.field.is_empty() {
+                walk_json_string(&cand.value, &target_segs)
+            } else {
+                let cand_segs: Vec<String> = libbeachcomber::key::segments(&cand.field)
+                    .into_iter()
+                    .map(|s| s.into_owned())
+                    .collect();
+                if target_segs.starts_with(&cand_segs) {
+                    walk_json_string(&cand.value, &target_segs[cand_segs.len()..])
+                } else {
+                    None
+                }
+            };
+
+            if let Some(expr) = expr
+                && best
+                    .as_ref()
+                    .is_none_or(|(best_rank, _, _)| rank < *best_rank)
+            {
+                best = Some((rank, expr, cand.path.clone()));
+            }
+        }
+
+        best.map(|(_, expr, path)| (expr, path))
+    }
+
+    /// Ordered navigable sub-rows for an expanded row `row`.
+    pub fn subrows_for(&self, row: &CacheRow) -> Vec<SubRowId> {
+        let mut out = Vec::new();
+        let key = row_key(row);
+        let detail = self.details.get(&key);
+
+        if self.template_expr_for(row).is_some() {
+            out.push(SubRowId::Template);
+        }
+        if let Some(layers) = self.layers_for(row) {
+            for i in 0..layers.len() {
+                out.push(SubRowId::Layer(i));
+            }
+        }
+
+        out.push(SubRowId::Stats);
+        if detail.is_some_and(|d| !d.history.is_empty()) {
+            out.push(SubRowId::History);
+        }
+        out.push(SubRowId::Cache);
+        if row.warn.is_some() || detail.is_some_and(|d| d.error.is_some()) {
+            out.push(SubRowId::Warn);
+        }
+        if row.failure.is_some() {
+            out.push(SubRowId::Error);
+        }
+        let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
+        if needs_expanded_value(&row.value, &val_raw, self.last_value_width) {
+            out.push(SubRowId::Value);
+        }
+        out
+    }
+
+    /// All navigable visual positions `(vis_idx, sub_row)` in display order.
+    pub fn nav_items(&self) -> Vec<(usize, Option<SubRowId>)> {
+        let mut items = Vec::with_capacity(self.visible.len());
+        for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
+            items.push((vis_idx, None));
+            let row = &self.rows[row_idx];
+            if self.expanded.contains(&row_key(row)) {
+                for sub in self.subrows_for(row) {
+                    items.push((vis_idx, Some(sub)));
+                }
+            }
+        }
+        items
+    }
+
+    fn current_nav_pos(&self, items: &[(usize, Option<SubRowId>)]) -> usize {
+        if let Some(pos) = items
+            .iter()
+            .position(|&(vis, sub)| vis == self.selected && sub == self.selected_sub)
+        {
+            return pos;
+        }
+        items
+            .iter()
+            .position(|&(vis, sub)| vis == self.selected && sub.is_none())
+            .unwrap_or(0)
+    }
+
+    /// Select a specific visual position `(vis_idx, sub)`.
+    pub fn select_visual(&mut self, vis_idx: usize, sub: Option<SubRowId>) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.selected_sub = None;
             return;
         }
-        if self.selected + 1 < self.visible.len() {
-            self.selected += 1;
-        }
+        self.selected = vis_idx.min(self.visible.len() - 1);
+        self.selected_sub = sub.filter(|s| {
+            self.selected_row().is_some_and(|row| {
+                self.expanded.contains(&row_key(row)) && self.subrows_for(row).contains(s)
+            })
+        });
         self.update_selected_key();
     }
 
-    /// Move selection up by one row (`k` / `Up`). Safe on empty tables.
+    /// Move selection down by one navigable visual row (`j` / `Down`). Safe on empty tables.
+    pub fn select_next(&mut self) {
+        if self.visible.is_empty() {
+            self.selected = 0;
+            self.selected_sub = None;
+            return;
+        }
+        let items = self.nav_items();
+        let pos = self.current_nav_pos(&items);
+        let next = (pos + 1).min(items.len() - 1);
+        self.selected = items[next].0;
+        self.selected_sub = items[next].1;
+        self.update_selected_key();
+    }
+
+    /// Move selection up by one navigable visual row (`k` / `Up`). Safe on empty tables.
     pub fn select_prev(&mut self) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.selected_sub = None;
             return;
         }
-        self.selected = self.selected.saturating_sub(1);
+        let items = self.nav_items();
+        let pos = self.current_nav_pos(&items);
+        let prev = pos.saturating_sub(1);
+        self.selected = items[prev].0;
+        self.selected_sub = items[prev].1;
         self.update_selected_key();
     }
 
     /// Jump selection to the first visible row (`g` / `Home`).
     pub fn select_first(&mut self) {
         self.selected = 0;
+        self.selected_sub = None;
         self.update_selected_key();
     }
 
-    /// Jump selection to the last visible row (`G` / `End`).
+    /// Jump selection to the last visible navigable row (`G` / `End`).
     pub fn select_last(&mut self) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.selected_sub = None;
             return;
         }
-        self.selected = self.visible.len() - 1;
+        let items = self.nav_items();
+        if let Some(&(vis, sub)) = items.last() {
+            self.selected = vis;
+            self.selected_sub = sub;
+        }
         self.update_selected_key();
     }
 
-    /// Move selection down by `page_size` rows. Safe on empty tables.
+    /// Move selection down by `page_size` navigable visual rows. Safe on empty tables.
     pub fn page_down(&mut self, page_size: usize) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.selected_sub = None;
             return;
         }
-        self.selected = (self.selected.saturating_add(page_size)).min(self.visible.len() - 1);
+        let items = self.nav_items();
+        let pos = self.current_nav_pos(&items);
+        let next = pos.saturating_add(page_size).min(items.len() - 1);
+        self.selected = items[next].0;
+        self.selected_sub = items[next].1;
         self.update_selected_key();
     }
 
-    /// Move selection up by `page_size` rows. Safe on empty tables.
+    /// Move selection up by `page_size` navigable visual rows. Safe on empty tables.
     pub fn page_up(&mut self, page_size: usize) {
         if self.visible.is_empty() {
             self.selected = 0;
+            self.selected_sub = None;
             return;
         }
-        self.selected = self.selected.saturating_sub(page_size);
+        let items = self.nav_items();
+        let pos = self.current_nav_pos(&items);
+        let prev = pos.saturating_sub(page_size);
+        self.selected = items[prev].0;
+        self.selected_sub = items[prev].1;
         self.update_selected_key();
+    }
+
+    /// Open the focused drill-down modal for the currently selected sub-row.
+    pub fn open_modal_for_selected(&mut self) -> bool {
+        let (Some(row), Some(target)) = (self.selected_row(), self.selected_sub) else {
+            return false;
+        };
+        self.modal = Some(ModalState {
+            key: row_key(row),
+            target,
+            scroll: 0,
+            max_scroll: 0,
+        });
+        true
+    }
+
+    /// Close the drill-down modal if open.
+    pub fn close_modal(&mut self) {
+        self.modal = None;
+    }
+
+    pub fn scroll_modal_down(&mut self, lines: u16) {
+        if let Some(modal) = self.modal.as_mut() {
+            modal.scroll = modal.scroll.saturating_add(lines).min(modal.max_scroll);
+        }
+    }
+
+    pub fn scroll_modal_up(&mut self, lines: u16) {
+        if let Some(modal) = self.modal.as_mut() {
+            modal.scroll = modal.scroll.saturating_sub(lines);
+        }
+    }
+
+    pub fn scroll_modal_top(&mut self) {
+        if let Some(modal) = self.modal.as_mut() {
+            modal.scroll = 0;
+        }
+    }
+
+    pub fn scroll_modal_bottom(&mut self) {
+        if let Some(modal) = self.modal.as_mut() {
+            modal.scroll = modal.max_scroll;
+        }
     }
 
     /// Currently selected visible row, if any.
@@ -540,6 +794,7 @@ impl AppState {
                 key: key.clone(),
                 layers: cached_layers,
                 stats: None,
+                cache: None,
                 history: Vec::new(),
                 loading: true,
                 error: None,
@@ -580,17 +835,20 @@ impl AppState {
         Some(self.prepare_fetch_detail(&row))
     }
 
-    /// Collapse the currently selected row (`h` / `Left`).
+    /// Collapse the currently selected row (`h` / `Left`), returning the
+    /// cursor to the parent row when invoked from a sub-row.
     pub fn collapse_selected(&mut self) {
         if let Some(row) = self.selected_row() {
             let key = row_key(row);
             self.expanded.remove(&key);
         }
+        self.selected_sub = None;
     }
 
     /// Collapse all expanded rows (`Esc` when any rows are expanded).
     pub fn collapse_all(&mut self) {
         self.expanded.clear();
+        self.selected_sub = None;
     }
 
     /// Build a [`WorkerCmd::RefreshRow`] for the currently selected row (`r`),
@@ -628,6 +886,17 @@ impl AppState {
             }
         }
         cmds
+    }
+
+    /// Sort by `col`, reversing direction if it is already the active column.
+    pub fn sort_by_col(&mut self, col: SortCol) {
+        if self.sort_col == col {
+            self.sort_desc = !self.sort_desc;
+        } else {
+            self.sort_col = col;
+            self.sort_desc = false;
+        }
+        self.rebuild_view();
     }
 
     /// Cycle the sort column (`s`) and rebuild the visible view.
@@ -801,6 +1070,14 @@ fn canonical_chain(dir: &str) -> Vec<Option<String>> {
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| dir.to_string());
     address_chain(&canonical)
+}
+
+fn walk_json_string(value: &serde_json::Value, segs: &[String]) -> Option<String> {
+    let mut cur = value;
+    for seg in segs {
+        cur = cur.get(seg.as_str())?;
+    }
+    cur.as_str().map(str::to_string)
 }
 
 #[cfg(test)]
@@ -997,13 +1274,20 @@ mod tests {
         });
 
         // Default sort: aws is index 0, git is index 1.
-        // Expand aws (index 0) with expand_selected(), then expand git (index 1) with toggle_expand_selected().
+        // Expand aws (index 0) with expand_selected(), navigate past its sub-rows
+        // (Stats, Cache) to git (index 1), then expand git with toggle_expand_selected().
         let cmd2 = app.expand_selected();
         assert!(matches!(cmd2, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k2));
         // Calling expand_selected again on an already-expanded row is a no-op.
         assert_eq!(app.expand_selected(), None);
 
         app.select_next();
+        assert_eq!(app.selected_sub, Some(SubRowId::Stats));
+        assert_eq!(app.selected_row().map(row_key), Some(k2.clone()));
+        app.select_next();
+        assert_eq!(app.selected_sub, Some(SubRowId::Cache));
+        app.select_next();
+        assert_eq!(app.selected_sub, None);
         assert_eq!(app.selected_row().map(row_key), Some(k1.clone()));
         let cmd1 = app.toggle_expand_selected();
         assert!(matches!(cmd1, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k1));
@@ -1073,7 +1357,7 @@ mod tests {
         let rendered_row = CacheRow {
             provider: "prompt".into(),
             path: Some("/repo".into()),
-            source: "rendered".into(),
+            source: "product".into(),
             field: "line".into(),
             value: json!("hello"),
             kind: Some(RowKind::Rendered),
@@ -1102,5 +1386,80 @@ mod tests {
         assert!(app.rendered_rows.is_empty());
         assert!(app.pending_rendered.is_none());
         assert!(app.rows.is_empty());
+    }
+
+    #[test]
+    fn subrow_navigation_parent_actions_template_lookup_and_modal_work() {
+        let mut app = AppState::new();
+        let tpl = CacheRow {
+            provider: "showcase:template".into(),
+            path: Some("/ws".into()),
+            source: "config(~/c.toml)".into(),
+            field: "badge".into(),
+            value: json!("{{ comb.git.branch }}"),
+            ..CacheRow::default()
+        };
+        let prod = CacheRow {
+            provider: "showcase".into(),
+            path: Some("/ws/app".into()),
+            source: "product".into(),
+            field: "badge".into(),
+            value: json!("main"),
+            kind: Some(RowKind::Rendered),
+            ..CacheRow::default()
+        };
+        let other = sample_row("zed", Some("/ws/app"), "flag", 1_000, 10);
+        let prod_key = row_key(&prod);
+
+        app.daemon_rows = vec![tpl, other];
+        app.rendered_rows = vec![prod.clone()];
+        app.rebuild_view();
+
+        assert_eq!(
+            app.template_expr_for(&prod),
+            Some(("{{ comb.git.branch }}".into(), Some("/ws".into())))
+        );
+
+        let _ = app.expand_selected();
+        app.handle_worker_msg(WorkerMsg::Detail(DetailData {
+            key: prod_key.clone(),
+            cache: Some(json!({ "decay": 0 })),
+            history: vec![HistoryEntry {
+                at: 1_700_000_000_000,
+                value: json!("main"),
+            }],
+            loading: false,
+            ..DetailData::default()
+        }));
+
+        // Navigate: parent -> Template -> Stats -> History -> Cache -> next parent
+        app.select_next();
+        assert_eq!(app.selected_sub, Some(SubRowId::Template));
+        app.select_next();
+        assert_eq!(app.selected_sub, Some(SubRowId::Stats));
+        app.select_next();
+        assert_eq!(app.selected_sub, Some(SubRowId::History));
+        // Parent actions still target parent row while cursor is on a sub-row.
+        assert_eq!(
+            app.request_refresh_selected(),
+            Some(WorkerCmd::RefreshRow {
+                key: "showcase.badge".into(),
+                path: Some("/ws/app".into()),
+            })
+        );
+        // Enter on meta sub-row opens drill-down modal for that sub-row.
+        assert!(app.open_modal_for_selected());
+        assert_eq!(
+            app.modal.as_ref().map(|m| m.target),
+            Some(SubRowId::History)
+        );
+        app.close_modal();
+        assert!(app.modal.is_none());
+
+        // Collapse from sub-row collapses parent and moves cursor to parent.
+        app.collapse_selected();
+        assert!(!app.is_expanded(&prod_key));
+        assert_eq!(app.selected_sub, None);
+        assert_eq!(app.selected_row().map(row_key), Some(prod_key));
     }
 }

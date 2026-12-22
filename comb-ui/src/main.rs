@@ -5,13 +5,17 @@ use comb_ui::app::{AppState, WorkerCmd};
 use comb_ui::rows::SortCol;
 use comb_ui::ui::render;
 use comb_ui::worker::{WorkerConfig, spawn_worker};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Position;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -122,7 +126,12 @@ fn resolve_color(
 fn restore_terminal() {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
-    let _ = execute!(stdout, crossterm::cursor::Show, LeaveAlternateScreen);
+    let _ = execute!(
+        stdout,
+        DisableMouseCapture,
+        crossterm::cursor::Show,
+        LeaveAlternateScreen
+    );
 }
 
 fn install_panic_hook() {
@@ -139,7 +148,7 @@ impl TerminalGuard {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+        if let Err(err) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
             let _ = disable_raw_mode();
             return Err(err);
         }
@@ -237,13 +246,20 @@ fn run(cli: Cli) -> io::Result<()> {
             .saturating_sub(last_tick.elapsed())
             .min(Duration::from_millis(50));
 
-        if event::poll(poll_timeout)?
-            && let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-            && handle_key(&mut app, key, page_size, &mut saved_filter, &cmd_tx)
-        {
-            let _ = cmd_tx.send(WorkerCmd::Shutdown);
-            break;
+        if event::poll(poll_timeout)? {
+            match event::read()? {
+                Event::Key(key)
+                    if key.kind == KeyEventKind::Press
+                        && handle_key(&mut app, key, page_size, &mut saved_filter, &cmd_tx) =>
+                {
+                    let _ = cmd_tx.send(WorkerCmd::Shutdown);
+                    break;
+                }
+                Event::Mouse(mouse) => {
+                    handle_mouse(&mut app, mouse, &mut saved_filter, &cmd_tx);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -266,6 +282,35 @@ fn handle_key(
         match key.code {
             KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q') => {
                 app.help_open = false;
+            }
+            _ => {}
+        }
+        return false;
+    }
+
+    if app.modal.is_some() {
+        let modal_page = page_size.min(u16::MAX as usize) as u16;
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
+                app.close_modal();
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                app.scroll_modal_down(1);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                app.scroll_modal_up(1);
+            }
+            KeyCode::PageDown => {
+                app.scroll_modal_down(modal_page.max(1));
+            }
+            KeyCode::PageUp => {
+                app.scroll_modal_up(modal_page.max(1));
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                app.scroll_modal_top();
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                app.scroll_modal_bottom();
             }
             _ => {}
         }
@@ -352,12 +397,16 @@ fn handle_key(
             app.select_last();
         }
         KeyCode::Enter => {
-            if let Some(cmd) = app.toggle_expand_selected() {
+            if app.selected_sub.is_some() {
+                app.open_modal_for_selected();
+            } else if let Some(cmd) = app.toggle_expand_selected() {
                 let _ = cmd_tx.send(cmd);
             }
         }
         KeyCode::Right | KeyCode::Char('l') => {
-            if let Some(cmd) = app.expand_selected() {
+            if app.selected_sub.is_none()
+                && let Some(cmd) = app.expand_selected()
+            {
                 let _ = cmd_tx.send(cmd);
             }
         }
@@ -416,6 +465,93 @@ fn handle_key(
     }
 
     false
+}
+
+/// Handle mouse wheel and left-click events using the geometry saved by `render`.
+fn handle_mouse(
+    app: &mut AppState,
+    mouse: MouseEvent,
+    saved_filter: &mut String,
+    cmd_tx: &mpsc::Sender<WorkerCmd>,
+) {
+    let pos = Position {
+        x: mouse.column,
+        y: mouse.row,
+    };
+
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            if app.modal.is_some() {
+                app.scroll_modal_up(1);
+            } else if !app.help_open {
+                app.select_prev();
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if app.modal.is_some() {
+                app.scroll_modal_down(1);
+            } else if !app.help_open {
+                app.select_next();
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if app.help_open {
+                if app.modal_area.is_none_or(|r| !r.contains(pos)) {
+                    app.help_open = false;
+                }
+                return;
+            }
+            if app.modal.is_some() {
+                if app.modal_area.is_none_or(|r| !r.contains(pos)) {
+                    app.close_modal();
+                }
+                return;
+            }
+
+            if app.filter_area.height > 0 && mouse.row == app.filter_area.y {
+                if !app.filter_editing {
+                    *saved_filter = app.filter_expr.clone();
+                    app.filter_move_end();
+                    app.filter_editing = true;
+                }
+                return;
+            }
+
+            if app.filter_editing {
+                app.filter_editing = false;
+            }
+
+            if app.table_area.height > 0 && mouse.row == app.table_area.y {
+                if let Some(&(_, _, col)) = app
+                    .column_bounds
+                    .iter()
+                    .find(|&&(start, end, _)| mouse.column >= start && mouse.column < end)
+                {
+                    app.sort_by_col(col);
+                }
+                return;
+            }
+
+            let body_y = app.table_area.y.saturating_add(1);
+            let body_end = app.table_area.y.saturating_add(app.table_area.height);
+            if app.table_area.height > 1 && mouse.row >= body_y && mouse.row < body_end {
+                let visual_idx = app.table_state.offset() + (mouse.row - body_y) as usize;
+                let Some(&(vis_idx, sub)) = app.rendered_visual_rows.get(visual_idx) else {
+                    return;
+                };
+                if app.selected == vis_idx && app.selected_sub == sub {
+                    if sub.is_some() {
+                        app.open_modal_for_selected();
+                    } else if let Some(cmd) = app.toggle_expand_selected() {
+                        let _ = cmd_tx.send(cmd);
+                    }
+                } else {
+                    app.select_visual(vis_idx, sub);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -524,7 +660,21 @@ mod tests {
         let cmd = cmd_rx.try_recv().expect("Enter must emit FetchDetail");
         assert!(matches!(cmd, WorkerCmd::FetchDetail { ref provider, .. } if provider == "aws"));
 
-        // Move down to git and expand with 'l'
+        // Move down past aws's expanded sub-rows (Stats, Cache) to git and expand with 'l'
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
         handle_key(
             &mut app,
             KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
@@ -576,5 +726,120 @@ mod tests {
             &cmd_tx,
         );
         assert!(app.filter_expr.is_empty());
+    }
+
+    #[test]
+    fn mouse_clicks_filter_header_sort_row_select_expand_modal_and_outside_close() {
+        use comb_ui::app::{DetailData, Snapshot, SubRowId, row_key};
+        use comb_ui::ui::render;
+        use libbeachcomber::protocol::CacheRow;
+        use ratatui::backend::TestBackend;
+
+        let r_aws = CacheRow {
+            provider: "aws".into(),
+            field: "profile".into(),
+            value: serde_json::json!("dev"),
+            age_ms: Some(2_000),
+            ..CacheRow::default()
+        };
+        let r_git = CacheRow {
+            provider: "git".into(),
+            field: "branch".into(),
+            value: serde_json::json!("main"),
+            age_ms: Some(10_000),
+            ..CacheRow::default()
+        };
+        let k_aws = row_key(&r_aws);
+
+        let mut app = AppState::new();
+        app.apply_snapshot(Snapshot {
+            rows: vec![r_aws, r_git],
+            ..Snapshot::default()
+        });
+
+        let draw = |app: &mut AppState| {
+            let backend = TestBackend::new(120, 24);
+            let mut terminal = Terminal::new(backend).expect("test terminal");
+            terminal.draw(|f| render(f, app)).expect("draw");
+        };
+        draw(&mut app);
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let mut saved_filter = String::new();
+        let click = |column: u16, row: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // Click filter bar (y == 1) enters filter editing mode.
+        handle_mouse(&mut app, click(5, 1), &mut saved_filter, &cmd_tx);
+        assert!(app.filter_editing);
+
+        // Click AGE column header (y == 2) exits filter editing and sorts by Age; second click reverses.
+        let age_x = app
+            .column_bounds
+            .iter()
+            .find(|&&(_, _, col)| col == SortCol::Age)
+            .expect("AGE column bounds")
+            .0;
+        handle_mouse(&mut app, click(age_x, 2), &mut saved_filter, &cmd_tx);
+        assert!(!app.filter_editing);
+        assert_eq!(app.sort_col, SortCol::Age);
+        assert!(!app.sort_desc);
+        handle_mouse(&mut app, click(age_x, 2), &mut saved_filter, &cmd_tx);
+        assert_eq!(app.sort_col, SortCol::Age);
+        assert!(app.sort_desc);
+
+        // Sort back to Default so aws is first (y == 3).
+        app.sort_by_col(SortCol::Default);
+        draw(&mut app);
+
+        // Clicking already-selected parent row (y == 3) expands it.
+        handle_mouse(&mut app, click(4, 3), &mut saved_filter, &cmd_tx);
+        assert!(app.is_expanded(&k_aws));
+        assert!(cmd_rx.try_recv().is_ok());
+        app.details.insert(
+            k_aws.clone(),
+            DetailData {
+                key: k_aws.clone(),
+                cache: Some(serde_json::json!({"decay": 0})),
+                loading: false,
+                ..DetailData::default()
+            },
+        );
+        draw(&mut app);
+
+        // Clicking :cache sub-row selects it; clicking again opens modal.
+        let cache_visual = app
+            .rendered_visual_rows
+            .iter()
+            .position(|&(vis, sub)| vis == 0 && sub == Some(SubRowId::Cache))
+            .expect(":cache sub-row rendered");
+        let cache_y = 3 + cache_visual as u16;
+        handle_mouse(&mut app, click(4, cache_y), &mut saved_filter, &cmd_tx);
+        assert_eq!(app.selected_sub, Some(SubRowId::Cache));
+        assert!(app.modal.is_none());
+        handle_mouse(&mut app, click(4, cache_y), &mut saved_filter, &cmd_tx);
+        assert_eq!(app.modal.as_ref().map(|m| m.target), Some(SubRowId::Cache));
+        draw(&mut app);
+
+        // 'q' closes modal instead of quitting the app.
+        let quit = handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(!quit);
+        assert!(app.modal.is_none());
+
+        // Reopen modal and click outside (0, 0) closes it.
+        app.open_modal_for_selected();
+        draw(&mut app);
+        handle_mouse(&mut app, click(0, 0), &mut saved_filter, &cmd_tx);
+        assert!(app.modal.is_none());
     }
 }

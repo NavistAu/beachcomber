@@ -93,12 +93,12 @@ fn rendered_leaves_sit_beside_the_raw_templates_and_the_cached_data() {
         &["--all", "--color", "never", "--ascii", "--no-trunc"],
     );
 
-    // The rendered leaves: SOURCE `template`, VALUE marked with the glyph
+    // The product leaves: SOURCE `product`, VALUE marked with the glyph
     // that stands in for the cyan the colour build uses.
-    assert_row(&out, "scanline widgets.foo rendered > hi ");
-    assert_row(&out, "scanline theme rendered > dark ");
+    assert_row(&out, "scanline widgets.foo product > hi ");
+    assert_row(&out, "scanline theme product > dark ");
     // A depth-2 leaf renders too, not just the top-level ones.
-    assert_row(&out, "scanline widgets.clock.format rendered > %H:%M ");
+    assert_row(&out, "scanline widgets.clock.format product > %H:%M ");
     // The template itself is still data the daemon holds, put by the user.
     assert_row(
         &out,
@@ -181,7 +181,7 @@ fn an_absent_leaf_is_a_null_row_shown_only_when_asked() {
             "--no-trunc",
         ],
     );
-    assert_row(&out, "t nothing rendered > null ");
+    assert_row(&out, "t nothing product > null ");
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn colour_off_with_no_ascii_marks_the_rendered_value_with_the_unicode_glyph() {
     // Default glyph set (no --ascii), colour off: the Unicode marker prefixes
     // the rendered VALUE.
     let out = status(&d, &cwd, &["--color", "never", "--no-trunc"]);
-    assert_row(&out, "scanline widgets.foo rendered \u{25b8} hi ");
+    assert_row(&out, "scanline widgets.foo product \u{25b8} hi ");
 }
 
 /// Rendering `widgets.bar` reads `comb.hostname.name`, which runs the
@@ -256,8 +256,8 @@ fn rendered_rows_carry_kind_and_source_rendered_in_json() {
         .iter()
         .filter(|r| r["provider"] == "scanline" && r["field"] == "widgets.foo")
         .collect();
-    assert_eq!(rendered.len(), 1, "one rendered widgets.foo row: {rows:#?}");
-    assert_eq!(rendered[0]["source"], "rendered");
+    assert_eq!(rendered.len(), 1, "one product widgets.foo row: {rows:#?}");
+    assert_eq!(rendered[0]["source"], "product");
     assert_eq!(rendered[0]["kind"]["kind"], "rendered");
     assert_eq!(rendered[0]["value"], "hi");
 }
@@ -268,15 +268,38 @@ fn the_lifecycle_filter_selects_only_the_rendered_rows() {
     let cwd = project(&d);
     seed_scanline(&d, &cwd);
 
-    let rows = json_rows(&d, &cwd, &["--filter", "lifecycle=rendered"]);
-    assert!(!rows.is_empty(), "the fixture has rendered rows");
+    let rows = json_rows(&d, &cwd, &["--filter", "lifecycle=product"]);
+    assert!(!rows.is_empty(), "the fixture has product rows");
     for row in &rows {
-        assert_eq!(row["source"], "rendered", "in {row}");
+        assert_eq!(row["source"], "product", "in {row}");
         assert_eq!(row["kind"]["kind"], "rendered", "in {row}");
     }
     let fields: Vec<&str> = rows.iter().filter_map(|r| r["field"].as_str()).collect();
     assert!(fields.contains(&"theme"), "got {fields:?}");
     assert!(fields.contains(&"widgets.foo"), "got {fields:?}");
+
+    // `lifecycle=rendered` remains accepted as an alias.
+    let alias_rows = json_rows(&d, &cwd, &["--filter", "lifecycle=rendered"]);
+    fn key_of(
+        r: &serde_json::Value,
+    ) -> (
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        &serde_json::Value,
+    ) {
+        (
+            r["provider"].as_str(),
+            r["field"].as_str(),
+            r["source"].as_str(),
+            r["kind"]["kind"].as_str(),
+            &r["value"],
+        )
+    }
+    let want: Vec<_> = rows.iter().map(key_of).collect();
+    let got: Vec<_> = alias_rows.iter().map(key_of).collect();
+    assert_eq!(got, want);
 }
 
 fn serve_with_config(toml: &str) -> TestDaemon {
@@ -297,7 +320,7 @@ fn a_leaf_that_fails_shows_its_error_text_as_the_value() {
 
     let rows = json_rows(&d, &cwd, &["--filter", "provider=boom"]);
     let rendered: Vec<&serde_json::Value> =
-        rows.iter().filter(|r| r["source"] == "rendered").collect();
+        rows.iter().filter(|r| r["source"] == "product").collect();
     assert_eq!(rendered.len(), 1, "one rendered leaf: {rows:#?}");
     let value = rendered[0]["value"]
         .as_str()
@@ -316,7 +339,7 @@ fn a_string_form_leaf_that_fails_names_the_script() {
 
     let rows = json_rows(&d, &cwd, &["--filter", "provider=boom"]);
     let rendered: Vec<&serde_json::Value> =
-        rows.iter().filter(|r| r["source"] == "rendered").collect();
+        rows.iter().filter(|r| r["source"] == "product").collect();
     assert_eq!(rendered.len(), 1, "one rendered leaf: {rows:#?}");
     let value = rendered[0]["value"]
         .as_str()
@@ -355,7 +378,7 @@ fn providers_render_side_by_side() {
     let d = TestDaemon::serve_in(socket, home, xdg);
     let cwd = project(&d);
 
-    let rows = json_rows(&d, &cwd, &["--filter", "source=rendered"]);
+    let rows = json_rows(&d, &cwd, &["--filter", "source=product"]);
     for provider in ["ping", "pong"] {
         assert!(
             rows.iter()
@@ -389,7 +412,7 @@ fn a_template_put_at_another_path_is_not_rendered_here() {
     assert!(
         !rows
             .iter()
-            .any(|r| r["provider"] == "offstage" && r["source"] == "rendered"),
+            .any(|r| r["provider"] == "offstage" && r["source"] == "product"),
         "a template at another path must not be rendered here: {rows:#?}"
     );
 }
@@ -416,7 +439,7 @@ fn a_cached_field_with_a_template_over_it_is_shadowed_by_it() {
         || json_rows(&d, &cwd, &["--filter", "provider=git"]),
         |rows| {
             rows.iter()
-                .any(|r| r["field"] == "branch" && r["source"] != "rendered")
+                .any(|r| r["field"] == "branch" && r["source"] != "product")
         },
     );
 
@@ -431,8 +454,8 @@ fn a_cached_field_with_a_template_over_it_is_shadowed_by_it() {
         &cwd,
         &["--filter", "provider=git", "--filter", "field=branch"],
     );
-    assert_eq!(rows.len(), 1, "the rendered row alone: {rows:#?}");
-    assert_eq!(rows[0]["source"], "rendered");
+    assert_eq!(rows.len(), 1, "the product row alone: {rows:#?}");
+    assert_eq!(rows[0]["source"], "product");
     assert_eq!(rows[0]["value"], "overridden");
     assert_eq!(rows[0]["kind"]["kind"], "rendered");
 
@@ -450,7 +473,7 @@ fn a_cached_field_with_a_template_over_it_is_shadowed_by_it() {
         ],
     );
     let cached: Vec<&serde_json::Value> =
-        rows.iter().filter(|r| r["source"] != "rendered").collect();
+        rows.iter().filter(|r| r["source"] != "product").collect();
     assert_eq!(cached.len(), 1, "the cached row under -a: {rows:#?}");
     assert_eq!(cached[0]["shadowed"], true, "{rows:#?}");
 }
@@ -467,7 +490,7 @@ fn a_template_put_at_the_global_entry_renders_at_a_cwd_below_home() {
 
     let rows = json_rows(&d, &cwd, &["--filter", "provider=globalscan"]);
     let rendered: Vec<&serde_json::Value> =
-        rows.iter().filter(|r| r["source"] == "rendered").collect();
+        rows.iter().filter(|r| r["source"] == "product").collect();
     assert_eq!(
         rendered.len(),
         1,
@@ -512,7 +535,7 @@ fn tree_lists_the_layers_under_each_value_and_marks_the_shadowed_ones() {
             .position(|l| l.starts_with(prefix))
             .unwrap_or_else(|| panic!("no line starting {prefix:?} in:\n{out}"))
     };
-    let greet = at("t greet rendered > tpl ");
+    let greet = at("t greet product > tpl ");
     assert!(
         lines[greet + 1].starts_with("|- :template put {{ 'tpl' }} "),
         "{out}"
@@ -583,7 +606,7 @@ fn tree_lists_every_config_file_that_sets_a_template() {
     let lines = squashed(&out);
     let at = lines
         .iter()
-        .position(|l| l.starts_with("aws profile rendered > mine "))
+        .position(|l| l.starts_with("aws profile product > mine "))
         .unwrap_or_else(|| panic!("the rendered row in:\n{out}"));
     let file = |rel: &str| format!("config({})", dir.join(rel).display());
     assert!(
@@ -682,7 +705,7 @@ fn a_rendered_row_is_as_old_as_its_oldest_input() {
     let rows = json_rows(&d, &cwd, &["--filter", "provider=t"]);
     let row = |field: &str| {
         rows.iter()
-            .find(|r| r["field"] == field && r["source"] == "rendered")
+            .find(|r| r["field"] == field && r["source"] == "product")
             .unwrap_or_else(|| panic!("a rendered {field} row: {rows:#?}"))
             .clone()
     };
@@ -700,7 +723,7 @@ fn a_rendered_row_is_as_old_as_its_oldest_input() {
     );
     let line = squashed(&human)
         .into_iter()
-        .find(|l| l.starts_with("t shell rendered > hi "))
+        .find(|l| l.starts_with("t shell product > hi "))
         .unwrap_or_else(|| panic!("a shell row in:\n{human}"));
     assert!(line.ends_with(" - - ---"), "AGE is -: {line:?}");
 }
@@ -716,7 +739,7 @@ fn tree_json_rows_carry_their_layers() {
     let rows = json_rows(&d, &cwd, &["--tree", "--filter", "provider=t"]);
     let rendered = rows
         .iter()
-        .find(|r| r["source"] == "rendered")
+        .find(|r| r["source"] == "product")
         .unwrap_or_else(|| panic!("a rendered row: {rows:#?}"));
     let layers = rendered["layers"].as_array().expect("layers");
     assert_eq!(layers.len(), 2, "{layers:#?}");
@@ -734,11 +757,11 @@ fn a_rendered_row_is_rendered_in_every_column_that_names_it() {
     let d = TestDaemon::serve();
     let cwd = project(&d);
     let out = comb(&d, &cwd)
-        .args(["status", "-f", "sh", "--filter", "lifecycle=rendered"])
+        .args(["status", "-f", "sh", "--filter", "lifecycle=product"])
         .assert()
         .success();
     let sh = String::from_utf8(out.get_output().stdout.clone()).unwrap();
-    assert!(sh.contains("_SOURCE='rendered'\n"), "{sh}");
+    assert!(sh.contains("_SOURCE='product'\n"), "{sh}");
     assert!(sh.contains("_KIND='rendered'\n"), "{sh}");
     assert!(!sh.contains("'template'"), "{sh}");
 
@@ -747,7 +770,7 @@ fn a_rendered_row_is_rendered_in_every_column_that_names_it() {
         .assert()
         .code(2)
         .stderr(predicates::str::contains(
-            "error: --filter: lifecycle= must be active|decay<N>|once|static|rendered, got template",
+            "error: --filter: lifecycle= must be active|decay<N>|once|static|product, got template",
         ));
 }
 
@@ -805,7 +828,7 @@ fn the_default_status_lists_what_a_read_answers() {
     );
     assert!(!rows.iter().any(|l| l.contains(" far ")), "{rows:?}");
     assert!(
-        rows.iter().any(|l| l.starts_with("t g rendered > tpl ")),
+        rows.iter().any(|l| l.starts_with("t g product > tpl ")),
         "{rows:?}"
     );
     assert!(!rows.iter().any(|l| l.contains(" data ")), "{rows:?}");

@@ -579,7 +579,7 @@ fn facet_rows() -> Vec<CacheRow> {
     tpl.source = "config:/c/config.toml".into();
     tpl.value = serde_json::json!("{{ env.B }}");
     let mut absent = rows[0].clone();
-    absent.source = "rendered".into();
+    absent.source = "product".into();
     absent.field = "nothing".into();
     absent.value = serde_json::Value::Null;
     rows.push(tpl);
