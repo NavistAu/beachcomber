@@ -2,8 +2,10 @@
 
 | Flag / Argument | Env | Default | Description |
 |---|---|---|---|
-| `<KEY>` | — | — | Provider key (e.g., "git.branch") |
-| `[PATH]` | — | — | Directory to address, the same as --path; it starts with /, ~ or |
+| `<KEYS>` | — | — | Keys to watch (e.g., "git.branch", "git.\{dirty,ahead\}"); after the first, a last one starting with /, ~ or . is the directory to address, the same as --path |
 | `-p, --path <PATH>` | — | — | Directory to address (default: the current directory) |
 | `-g, --global` | — | — | Address the global entry ($HOME) instead of a directory |
 | `-f, --format <FORMAT>` | — | `text` | Output format: text (default), json, sh, csv, CSV, tsv, TSV, or a template (\{\{ … \}\}) |
+| `-u, --until <EXPR>` | — | — | Exit once the watched value(s) satisfy EXPR: a scalar primitive (false, true, 0, main, null — cast by type across all watched keys) or a Jinja template (\{\{ ... \}\} / \{% ... %\}; supports _.exit(code) and \| exit(code) for custom exit codes) |
+| `-W, --timeout <DURATION>` | — | — | Maximum time to wait after the initial snapshot before exiting 124 (e.g., "30s", "5m", "0s") |
+| `-q, --quiet` | — | — | Suppress printing frames to stdout |

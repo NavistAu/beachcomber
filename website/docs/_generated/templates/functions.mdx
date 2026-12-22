@@ -5,6 +5,7 @@
 | `bar` | `_.bar(width, part, ..., empty=none, fill_fg=none, text_fg=none, label_fg=none, bold=false)` | Render a styled progress bar row of exact terminal column width from labels and tracks. |
 | `exec` | `_.exec(cmd, timeout=, stdin=, sh=)` | Run a command and return stdout; fail the render on non-zero exit. |
 | `execa` | `_.execa(cmd, ok=, timeout=, stdin=, sh=)` | Run a command and return \{stdout, stderr, exit_code, signal\} without failing on non-zero exit. |
+| `exit` | `_.exit(code)` | Signal comb watch --until to exit immediately with status code (0..=255). |
 | `fail` | `_.fail(msg)` | Abort the render with msg (alias for _.log.error). |
 | `file_icon` | `_.file_icon(path)` | Return an uncoloured Nerd Fonts glyph matching path by basename or longest extension. |
 | `history` | `_.history(key, limit=50, since=none, until=none, store=none, layer=none)` | Query persisted SQLite samples for key, returning a newest-first list of \{at, value\} dicts. |

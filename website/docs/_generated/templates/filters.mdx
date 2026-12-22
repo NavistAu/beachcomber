@@ -21,6 +21,7 @@
 | `duration` | `n \| duration(parts=2, floor='ms')` | Format seconds as a compact duration with up to parts consecutive units. |
 | `exec` | `cmd \| exec(timeout=, stdin=, sh=)` | Run cmd and return stdout; fail the render on non-zero exit. |
 | `execa` | `cmd \| execa(ok=, timeout=, stdin=, sh=)` | Run cmd and return \{stdout, stderr, exit_code, signal\} without failing on non-zero exit. |
+| `exit` | `cond \| exit(code=0)` | When cond is truthy in comb watch --until, exit with status code (0..=255); otherwise return false. |
 | `expanduser` | `p \| expanduser` | Expand a leading ~ using HOME from the render environment. |
 | `ext` | `p \| ext` | Return the file extension without the leading dot. |
 | `fg` | `s \| fg(colour)` | Wrap s in an ANSI foreground colour sequence. |
