@@ -999,41 +999,105 @@ pub(super) async fn handle_get(
         } else {
             m.records.get(&addr)
         };
-        if rec.is_some_and(|r| r.source == crate::cache::Origin::Put)
-            && response
-                .data
-                .as_ref()
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| !crate::project::acting_calls(s).is_empty())
+        let overlay_origin = rec.and_then(|r| match r.source {
+            crate::cache::Origin::Put => Some(false),
+            crate::cache::Origin::Persist => Some(true),
+            _ => None,
+        });
+        if let Some(is_persist) = overlay_origin
+            && let Some(src) = response.data.as_ref().and_then(serde_json::Value::as_str)
+            && !crate::project::acting_calls(src).is_empty()
         {
-            let prior = cache
-                .read_merged(
-                    provider_name,
-                    template_path,
-                    &[],
-                    registry,
-                    crate::cache::Layers::NoPut,
-                )
-                .and_then(|pm| {
-                    crate::provider::lookup_segments(&pm.fields, &plan.target.path).cloned()
-                })
-                .and_then(|v| match v {
-                    crate::provider::Value::String(s) => Some(s),
-                    _ => None,
-                });
-            if let Some(trusted_macro) = prior {
-                response.data = Some(serde_json::Value::String(trusted_macro));
-                let mut line = LogLine::new(
-                    Level::Warn,
-                    "trust",
-                    format!(
-                        "{key}: untrusted comb put macro with acting call skipped; prior trusted macro stands (clear with: comb put {key} null)"
-                    ),
-                );
-                line.key = Some(key.to_string());
-                trust_warnings.push(line);
-            } else {
-                response.memo = Some(serde_json::json!({"untrusted": "comb put"}));
+            let trust_reg = crate::trust::load().ok();
+            let path_addr = match template_path {
+                Dir::At(p) => Some(p.as_str()),
+                Dir::Global => None,
+            };
+            let scope = crate::trust::overlay_scope(is_persist, provider_name, path_addr);
+            if trust_reg
+                .as_ref()
+                .and_then(|r| r.leaf_decision(&scope, &addr, src))
+                != Some(crate::trust::Decision::Approve)
+            {
+                let lookup_layer = |layers: crate::cache::Layers| {
+                    cache
+                        .read_merged(provider_name, template_path, &[], registry, layers)
+                        .and_then(|pm| {
+                            crate::provider::lookup_segments(&pm.fields, &plan.target.path).cloned()
+                        })
+                        .and_then(|v| match v {
+                            crate::provider::Value::String(s) => Some(s),
+                            _ => None,
+                        })
+                };
+                let trusted_persist = (!is_persist)
+                    .then(|| lookup_layer(crate::cache::Layers::Persist))
+                    .flatten()
+                    .filter(|p_src| {
+                        crate::project::acting_calls(p_src).is_empty()
+                            || trust_reg.as_ref().and_then(|r| {
+                                let p_scope =
+                                    crate::trust::overlay_scope(true, provider_name, path_addr);
+                                r.leaf_decision(&p_scope, &addr, p_src)
+                            }) == Some(crate::trust::Decision::Approve)
+                    });
+                let trusted_config = cache
+                    .read_merged(
+                        provider_name,
+                        template_path,
+                        &[],
+                        registry,
+                        crate::cache::Layers::Config,
+                    )
+                    .and_then(|pm| {
+                        let cfg_src =
+                            crate::provider::lookup_segments(&pm.fields, &plan.target.path)
+                                .and_then(|v| match v {
+                                    crate::provider::Value::String(s) => Some(s.clone()),
+                                    _ => None,
+                                })?;
+                        if crate::project::acting_calls(&cfg_src).is_empty() {
+                            return Some(cfg_src);
+                        }
+                        let cfg_rec = if addr.is_empty() {
+                            pm.records.values().next()
+                        } else {
+                            pm.records.get(&addr)
+                        };
+                        if let Some(u_file) =
+                            cfg_rec.and_then(|r| untrusted.0.get(&r.source.presented_label()))
+                        {
+                            let file_scope = u_file.to_string_lossy();
+                            let approved = trust_reg.as_ref().is_some_and(|r| {
+                                r.leaf_decision(&file_scope, &addr, &cfg_src)
+                                    == Some(crate::trust::Decision::Approve)
+                            });
+                            if !approved {
+                                return None;
+                            }
+                        }
+                        Some(cfg_src)
+                    });
+                let prior = trusted_persist.or(trusted_config);
+                let verb = if is_persist {
+                    "comb persist"
+                } else {
+                    "comb put"
+                };
+                if let Some(trusted_macro) = prior {
+                    response.data = Some(serde_json::Value::String(trusted_macro));
+                    let mut line = LogLine::new(
+                        Level::Warn,
+                        "trust",
+                        format!(
+                            "{key}: untrusted {verb} macro with acting call skipped; prior trusted macro stands (clear with: comb rm {key})"
+                        ),
+                    );
+                    line.key = Some(key.to_string());
+                    trust_warnings.push(line);
+                } else {
+                    response.memo = Some(serde_json::json!({"untrusted": verb}));
+                }
             }
         } else if !untrusted.0.is_empty() {
             let file = if addr.is_empty() {
@@ -1046,9 +1110,30 @@ pub(super) async fn handle_get(
                     .and_then(|r| untrusted.0.get(&r.source.presented_label()))
             };
             if let Some(file) = file {
-                response.memo = Some(serde_json::json!({
-                    "untrusted": file.display().to_string(),
-                }));
+                let leaf_approved = response
+                    .data
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|src| {
+                        let scope = file.to_string_lossy();
+                        let base = libbeachcomber::key::split_facet(provider_name)
+                            .map(|(b, _)| b)
+                            .unwrap_or(provider_name);
+                        crate::trust::load().ok().is_some_and(|r| {
+                            r.leaf_decision(
+                                &scope,
+                                &format!("client.providers.{base}.macro.{addr}"),
+                                src,
+                            ) == Some(crate::trust::Decision::Approve)
+                                || r.leaf_decision(&scope, &addr, src)
+                                    == Some(crate::trust::Decision::Approve)
+                        })
+                    });
+                if !leaf_approved {
+                    response.memo = Some(serde_json::json!({
+                        "untrusted": file.display().to_string(),
+                    }));
+                }
             }
         }
     }

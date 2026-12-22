@@ -451,15 +451,13 @@ pub enum Commands {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Review a project file (.comb.toml) or a plugin library and approve it by its content,
-    /// or trust a ditty author scoped to a repository. Untrusted, a project file applies its
-    /// read-only parts with its acting calls off, and a plugin does not load. Asks on a
-    /// terminal; refuses without one
+    /// Review pending untrusted items (project .comb.toml files, conf.d/ edits,
+    /// plugins, ditty binaries, and acting comb put/persist templates), review a
+    /// specific file, or trust a ditty author. Asks on a terminal; refuses without one
     Trust {
-        /// The file to review
+        /// Optional file or binary to review (omit to review all pending items)
         #[arg(
             value_name = "PATH",
-            required_unless_present_any = ["all", "author"],
             conflicts_with_all = ["all", "author"]
         )]
         path: Option<PathBuf>,

@@ -469,7 +469,14 @@ fn run(cli: Cli) -> Outcome {
             if let Some(author) = author {
                 beachcomber::cli::commands::trust::run_trust_author(&author, repo.as_deref())
             } else {
-                beachcomber::cli::commands::trust::run_trust(path, all, no_trunc, load(), style)
+                beachcomber::cli::commands::trust::run_trust(
+                    &daemon(),
+                    path,
+                    all,
+                    no_trunc,
+                    load(),
+                    style,
+                )
             }
         }
         Commands::Let { .. } => {

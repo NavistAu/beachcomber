@@ -644,7 +644,74 @@ pub(super) async fn handle_introspect(
             .await
             .unwrap_or_else(|e| Response::error(format!("procs task panicked: {e}")))
         }
+        IntrospectSubject::Trust => handle_introspect_trust(ctx),
     }
+}
+
+/// `introspect trust`: all pending untrusted items known to the daemon
+/// (project `.comb.toml` files, held-back `conf.d/` & ditty edits, refused
+/// plugins, and untrusted `put` / `persist` `:template` & `:macro` overlays).
+fn handle_introspect_trust(ctx: &Ctx) -> Response {
+    let trust_reg = crate::trust::load().ok();
+    let mut items = Vec::new();
+
+    // 1. Held-back user config & ditty acting leaves.
+    for item in ctx.config.pending_trust() {
+        let already_decided = trust_reg
+            .as_ref()
+            .and_then(|r| r.leaf_decision_hash(&item.scope, &item.leaf, &item.sha256))
+            .is_some();
+        let file_approved = trust_reg
+            .as_ref()
+            .and_then(|r| r.open(&item.scope).ok())
+            .is_some_and(|v| v.standing == crate::trust::Standing::Approved);
+        if !already_decided && !file_approved {
+            items.push(item.clone());
+        }
+    }
+
+    // 2. Loaded untrusted project `.comb.toml` files.
+    items.extend(ctx.projects.pending_trust(trust_reg.as_ref()));
+
+    // 3. Live untrusted `put` / `persist` `:template` & `:macro` overlays.
+    items.extend(ctx.cache.untrusted_overlay_templates(trust_reg.as_ref()));
+
+    // 4. Plugins refused by `TrustedLoader` (skip vanished files).
+    let home = libbeachcomber::path::Home::from_env();
+    for (path, sha256, size) in crate::boundaries::library::refused_plugins() {
+        if !path.exists() {
+            continue;
+        }
+        let approved = trust_reg
+            .as_ref()
+            .and_then(|r| r.open(&path).ok())
+            .is_some_and(|v| v.standing == crate::trust::Standing::Approved);
+        let scope = path.to_string_lossy().into_owned();
+        let denied = trust_reg
+            .as_ref()
+            .and_then(|r| r.leaf_decision_hash(&scope, "*", &sha256))
+            == Some(crate::trust::Decision::Deny);
+        if !approved && !denied {
+            items.push(libbeachcomber::protocol::PendingTrustItem {
+                kind: "plugin".into(),
+                scope,
+                provider: String::new(),
+                leaf: "*".into(),
+                path: None,
+                text: format!(
+                    "{} ({size} bytes, sha256:{})",
+                    home.compact_path(&path),
+                    &sha256[..12.min(sha256.len())]
+                ),
+                was: None,
+                sha256,
+                calls: vec!["plugin".into()],
+                detail: Some(home.compact_path(&path)),
+            });
+        }
+    }
+
+    Response::ok(serde_json::json!({ "pending": items }), 0)
 }
 
 #[cfg(test)]

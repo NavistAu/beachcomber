@@ -4,6 +4,7 @@
 mod approve;
 mod closure;
 mod identity;
+mod inbox;
 mod read;
 mod review;
 

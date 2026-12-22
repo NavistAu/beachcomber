@@ -235,12 +235,12 @@ fn refuse_stats_store(shown: &str, providers: &mut toml::Value, warnings: &mut V
 }
 
 /// The acting calls in a line: what runs a program (`exec`, `execa`), sends data out (`url`, a
-/// `listening` probe of another host), runs a library's code (`plugin`), queries SQL (`sql`), or
-/// writes to a persist store (`persist`). What a project file may not do until it is trusted, and
-/// what a review marks.
+/// `listening` probe of another host), runs a library's code (`plugin`), queries SQL (`sql`),
+/// reads a secret (`secret`), or writes to a persist store (`persist`). What a project file may
+/// not do until it is trusted, and what a review marks.
 pub fn acting_calls(text: &str) -> Vec<&'static str> {
     let mut found = Vec::new();
-    for name in ["execa", "exec", "url", "plugin", "sql", "persist"] {
+    for name in ["execa", "exec", "url", "plugin", "sql", "secret", "persist"] {
         if calls(text, name) {
             found.push(name);
         }
@@ -440,5 +440,14 @@ mod tests {
                 "{key}: {warnings:?}"
             );
         }
+    }
+
+    #[test]
+    fn acting_calls_detects_secret() {
+        assert_eq!(acting_calls("{{ _.secret('token') }}"), vec!["secret"]);
+        assert_eq!(
+            acting_calls("{{ _.url('https://x', headers={'A': _.secret('tok')}) }}"),
+            vec!["url", "secret"]
+        );
     }
 }

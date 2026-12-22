@@ -11,6 +11,32 @@ use std::path::{Path, PathBuf};
 
 const VERSION: u32 = 1;
 
+/// A per-leaf trust decision stored in `trust.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Decision {
+    Approve,
+    Deny,
+}
+
+/// One per-leaf decision, pinned to the exact SHA-256 of the leaf's content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeafDecision {
+    pub decision: Decision,
+    pub sha256: String,
+    /// Seconds since the Unix epoch.
+    pub at: u64,
+    pub how: How,
+}
+
+/// Canonical scope string for a `comb put` or `comb persist` overlay leaf:
+/// `"put:<namespace>@<path>"` or `"persist:<namespace>@<path>"` (`"~"` for global).
+pub fn overlay_scope(persist: bool, namespace: &str, path: Option<&str>) -> String {
+    let kind = if persist { "persist" } else { "put" };
+    let dir = path.unwrap_or("~");
+    format!("{kind}:{namespace}@{dir}")
+}
+
 /// One approval: every member of the closure as it was approved, and when and how.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
@@ -76,6 +102,10 @@ struct Data {
     /// main checkout's copy is approved once it holds the same content (the merge).
     #[serde(default)]
     merged: BTreeMap<PathBuf, Approval>,
+    /// Per-leaf decisions keyed by scope (canonical file path, or `"put:<ns>@<path>"` /
+    /// `"persist:<ns>@<path>"`) → canonical leaf address → decision pinned by SHA-256.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    leaves: BTreeMap<String, BTreeMap<String, LeafDecision>>,
 }
 
 impl Default for Data {
@@ -84,6 +114,7 @@ impl Default for Data {
             version: VERSION,
             approvals: BTreeMap::new(),
             merged: BTreeMap::new(),
+            leaves: BTreeMap::new(),
         }
     }
 }
@@ -408,6 +439,143 @@ impl Registry {
         self.data.approvals.iter().map(|(p, a)| (p.as_path(), a))
     }
 
+    /// All per-leaf decisions, keyed by scope → leaf → decision.
+    pub fn leaves(&self) -> &BTreeMap<String, BTreeMap<String, LeafDecision>> {
+        &self.data.leaves
+    }
+
+    /// Look up a per-leaf decision for `(scope, leaf)` matching the exact SHA-256 of `expr_text`.
+    /// For file scopes, falls back to the main checkout path in linked git worktrees.
+    pub fn leaf_decision(&self, scope: &str, leaf: &str, expr_text: &str) -> Option<Decision> {
+        let hash = sha256_hex(expr_text.as_bytes());
+        self.leaf_decision_hash(scope, leaf, &hash)
+    }
+
+    /// Look up a per-leaf decision for `(scope, leaf)` matching an already-computed `sha256`.
+    pub fn leaf_decision_hash(&self, scope: &str, leaf: &str, sha256: &str) -> Option<Decision> {
+        let check = |s: &str| {
+            self.data
+                .leaves
+                .get(s)
+                .and_then(|m| m.get(leaf))
+                .filter(|d| d.sha256 == sha256)
+                .map(|d| d.decision)
+        };
+        if let Some(d) = check(scope) {
+            return Some(d);
+        }
+        // For file paths, try canonical key_path and worktree main_checkout fallback.
+        if !scope.starts_with("put:") && !scope.starts_with("persist:") {
+            let p = Path::new(scope);
+            if let Ok(kp) = key_path(p) {
+                let ks = kp.to_string_lossy();
+                if ks != scope
+                    && let Some(d) = check(&ks)
+                {
+                    return Some(d);
+                }
+                if let Some(main) = main_checkout(&kp)
+                    && let Some(d) = check(&main.to_string_lossy())
+                {
+                    return Some(d);
+                }
+            }
+        }
+        None
+    }
+
+    /// Apply a batch of per-leaf decisions `(scope, leaf, sha256, decision)` in one atomic write.
+    /// `None` removes the leaf entry (leaving it undecided/pending).
+    pub fn apply_leaf_decisions(
+        &mut self,
+        updates: &[(String, String, String, Option<Decision>)],
+        how: How,
+    ) -> io::Result<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let at = now();
+        let mut entries = Vec::new();
+        for (scope, leaf, sha256, decision) in updates {
+            let op = match decision {
+                Some(Decision::Approve) => "approve_leaf",
+                Some(Decision::Deny) => "deny_leaf",
+                None => "revoke_leaf",
+            };
+            let mut members = BTreeMap::new();
+            members.insert(PathBuf::from(leaf), sha256.clone());
+            entries.push(LogEntry {
+                at,
+                op: op.into(),
+                root: PathBuf::from(scope),
+                members,
+                how: decision.map(|_| how.clone()),
+            });
+        }
+        self.update(&entries, &[], |d| {
+            let mut changed = false;
+            for (scope, leaf, sha256, decision) in updates {
+                let norm_scope = if !scope.starts_with("put:") && !scope.starts_with("persist:") {
+                    key_path(Path::new(scope))
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| scope.clone())
+                } else {
+                    scope.clone()
+                };
+                match decision {
+                    Some(dec) => {
+                        let map = d.leaves.entry(norm_scope).or_default();
+                        map.insert(
+                            leaf.clone(),
+                            LeafDecision {
+                                decision: *dec,
+                                sha256: sha256.clone(),
+                                at,
+                                how: how.clone(),
+                            },
+                        );
+                        changed = true;
+                    }
+                    None => {
+                        if let Some(map) = d.leaves.get_mut(&norm_scope) {
+                            if map.remove(leaf).is_some() {
+                                changed = true;
+                            }
+                            if map.is_empty() {
+                                d.leaves.remove(&norm_scope);
+                            }
+                        }
+                    }
+                }
+            }
+            changed
+        })
+    }
+
+    /// Clear all per-leaf decisions under `scope` (e.g. `"put:tools:template@~"` or a file path).
+    pub fn clear_scope_leaves(&mut self, scope: &str) -> io::Result<bool> {
+        let norm_scope = if !scope.starts_with("put:") && !scope.starts_with("persist:") {
+            key_path(Path::new(scope))
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| scope.to_string())
+        } else {
+            scope.to_string()
+        };
+        let entry = LogEntry {
+            at: now(),
+            op: "revoke_leaf".into(),
+            root: PathBuf::from(&norm_scope),
+            members: BTreeMap::new(),
+            how: None,
+        };
+        let mut found = false;
+        self.update(&[entry], &[], |d| {
+            found = d.leaves.remove(&norm_scope).is_some();
+            found
+        })?;
+        Ok(found)
+    }
+
     /// Approves exactly the bytes the closure read (not the files as they are now). With `keep`,
     /// each member's content goes to the snapshot store. Also records the approval for the main
     /// checkout's copy when the root is in a linked worktree.
@@ -481,13 +649,19 @@ impl Registry {
             });
             slots.push((Slot::Own, root, approval));
         }
-        self.update(&entries, &snaps, |d| put(d, slots))
+        self.update(&entries, &snaps, |d| {
+            for (_, root, _) in &slots {
+                d.leaves.remove(&root.to_string_lossy().into_owned());
+            }
+            put(d, slots)
+        })
     }
 
-    /// Removes the approval at `root` (and one carried to it from a worktree). Returns whether
-    /// there was one.
+    /// Removes the approval at `root` (and one carried to it from a worktree), plus any per-leaf
+    /// decisions recorded for `root`. Returns whether anything was removed.
     pub fn revoke(&mut self, root: impl AsRef<Path>) -> io::Result<bool> {
         let root = key_path(root.as_ref())?;
+        let scope = root.to_string_lossy().into_owned();
         let entry = LogEntry {
             at: now(),
             op: "revoke".into(),
@@ -497,7 +671,9 @@ impl Registry {
         };
         let mut found = false;
         self.update(&[entry], &[], |d| {
-            found = d.approvals.remove(&root).is_some() | d.merged.remove(&root).is_some();
+            found = d.approvals.remove(&root).is_some()
+                | d.merged.remove(&root).is_some()
+                | d.leaves.remove(&scope).is_some();
             found
         })?;
         Ok(found)
@@ -649,5 +825,98 @@ impl Registry {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod leaf_tests {
+    use super::*;
+
+    #[test]
+    fn per_leaf_approve_deny_and_hash_invalidation() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg_path = dir.path().join("trust.json");
+        let mut reg = Registry::load(&reg_path).unwrap();
+
+        let scope = overlay_scope(false, "tools:template", None);
+        assert_eq!(scope, "put:tools:template@~");
+
+        let expr_a = "{{ _.exec('echo a') }}";
+        let expr_b = "{{ _.url('https://example.com') }}";
+        reg.apply_leaf_decisions(
+            &[
+                (
+                    scope.clone(),
+                    "a".into(),
+                    sha256_hex(expr_a.as_bytes()),
+                    Some(Decision::Approve),
+                ),
+                (
+                    scope.clone(),
+                    "b".into(),
+                    sha256_hex(expr_b.as_bytes()),
+                    Some(Decision::Deny),
+                ),
+            ],
+            How::Terminal,
+        )
+        .unwrap();
+
+        let reloaded = Registry::load(&reg_path).unwrap();
+        assert_eq!(
+            reloaded.leaf_decision(&scope, "a", expr_a),
+            Some(Decision::Approve)
+        );
+        assert_eq!(
+            reloaded.leaf_decision(&scope, "b", expr_b),
+            Some(Decision::Deny)
+        );
+        // Editing either leaf changes its hash -> returns to Pending (None).
+        assert_eq!(
+            reloaded.leaf_decision(&scope, "a", "{{ _.exec('echo a2') }}"),
+            None
+        );
+        assert_eq!(
+            reloaded.leaf_decision(&scope, "b", "{{ _.url('https://other.com') }}"),
+            None
+        );
+    }
+
+    #[test]
+    fn put_and_persist_scopes_are_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg_path = dir.path().join("trust.json");
+        let mut reg = Registry::load(&reg_path).unwrap();
+
+        let put_scope = overlay_scope(false, "tools:template", Some("/proj"));
+        let persist_scope = overlay_scope(true, "tools:template", Some("/proj"));
+        assert_ne!(put_scope, persist_scope);
+
+        let expr = "{{ _.exec('echo hi') }}";
+        reg.apply_leaf_decisions(
+            &[(
+                put_scope.clone(),
+                "p".into(),
+                sha256_hex(expr.as_bytes()),
+                Some(Decision::Approve),
+            )],
+            How::Terminal,
+        )
+        .unwrap();
+
+        assert_eq!(
+            reg.leaf_decision(&put_scope, "p", expr),
+            Some(Decision::Approve)
+        );
+        assert_eq!(reg.leaf_decision(&persist_scope, "p", expr), None);
+    }
+
+    #[test]
+    fn existing_v1_trust_json_loads_with_empty_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg_path = dir.path().join("trust.json");
+        fs::write(&reg_path, r#"{"version":1,"approvals":{},"merged":{}}"#).unwrap();
+        let reg = Registry::load(&reg_path).unwrap();
+        assert!(reg.leaves().is_empty());
     }
 }

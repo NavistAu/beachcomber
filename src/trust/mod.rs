@@ -20,10 +20,13 @@
 mod read;
 mod registry;
 pub mod review;
+pub mod ui;
 mod worktree;
 
-pub use read::{Change, Standing, Verified, What, key_path};
-pub use registry::{Approval, Closure, How, LogEntry, Member, Registry, Slot};
+pub use read::{Change, Standing, Verified, What, key_path, sha256_hex};
+pub use registry::{
+    Approval, Closure, Decision, How, LeafDecision, LogEntry, Member, Registry, Slot, overlay_scope,
+};
 pub use worktree::main_checkout;
 
 use std::io::{self, IsTerminal, Write};
@@ -68,6 +71,95 @@ pub fn confirm(question: &str) -> io::Result<bool> {
 /// Whether a keypress approves: `y` or `Y` alone.
 pub fn approves(key: Option<u8>) -> bool {
     matches!(key, Some(b'y' | b'Y'))
+}
+
+/// A single keystroke read from the terminal in raw mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermKey {
+    Char(char),
+    Up,
+    Down,
+    Enter,
+    Esc,
+    CtrlC,
+    Other,
+}
+
+/// Read one logical keystroke (including `\x1b[A` Up and `\x1b[B` Down arrow
+/// escape sequences) from stdin in raw mode. Always restores terminal mode on
+/// drop. Returns `None` on EOF.
+pub fn read_term_key() -> io::Result<Option<TermKey>> {
+    use std::os::fd::AsRawFd;
+    if !is_terminal() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "no terminal to ask on",
+        ));
+    }
+    let fd = io::stdin().as_raw_fd();
+    // SAFETY: zeroed termios is a valid out-parameter for tcgetattr.
+    let mut was: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut was) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    struct Restore(i32, libc::termios);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: restores the exact termios saved by tcgetattr.
+            unsafe { libc::tcsetattr(self.0, libc::TCSANOW, &self.1) };
+        }
+    }
+    let mut raw = was;
+    raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
+    raw.c_cc[libc::VMIN] = 1;
+    raw.c_cc[libc::VTIME] = 0;
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _restore = Restore(fd, was);
+
+    let read_byte = |timeout_tenths: u8| -> io::Result<Option<u8>> {
+        if timeout_tenths > 0 {
+            let mut timed = raw;
+            timed.c_cc[libc::VMIN] = 0;
+            timed.c_cc[libc::VTIME] = timeout_tenths;
+            unsafe { libc::tcsetattr(fd, libc::TCSANOW, &timed) };
+        }
+        let mut b = 0u8;
+        let n = unsafe { libc::read(fd, (&mut b as *mut u8).cast(), 1) };
+        if timeout_tenths > 0 {
+            unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) };
+        }
+        match n {
+            1 => Ok(Some(b)),
+            0 => Ok(None),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+
+    let Some(first) = read_byte(0)? else {
+        return Ok(None);
+    };
+    match first {
+        0x03 | 0x04 => Ok(Some(TermKey::CtrlC)),
+        b'\r' | b'\n' => Ok(Some(TermKey::Enter)),
+        0x1b => {
+            // Distinguish bare Esc from ANSI escape sequences (`\x1b[A` Up, `\x1b[B` Down,
+            // and ignore other sequences like Left/Right arrows so they don't cancel).
+            match read_byte(1)? {
+                Some(b'[') => match read_byte(1)? {
+                    Some(b'A') => Ok(Some(TermKey::Up)),
+                    Some(b'B') => Ok(Some(TermKey::Down)),
+                    Some(_) => Ok(Some(TermKey::Other)),
+                    None => Ok(Some(TermKey::Esc)),
+                },
+                Some(_) => Ok(Some(TermKey::Other)),
+                None => Ok(Some(TermKey::Esc)),
+            }
+        }
+        b if b.is_ascii() => Ok(Some(TermKey::Char(b as char))),
+        _ => Ok(Some(TermKey::Other)),
+    }
 }
 
 /// One byte from the terminal on stdin, read with it in raw mode (no line buffering, no echo,

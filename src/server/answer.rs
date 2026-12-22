@@ -184,27 +184,58 @@ impl TemplateHalf {
             .read_merged(&facet_ns, path, &[], registry, crate::cache::Layers::All)
             .map(|read| read.records)
             .unwrap_or_default();
-        let has_put = records
-            .values()
-            .any(|r| r.source == crate::cache::Origin::Put);
-        if untrusted.0.is_empty() && !has_put {
+        let has_overlay = records.values().any(|r| {
+            matches!(
+                r.source,
+                crate::cache::Origin::Put | crate::cache::Origin::Persist
+            )
+        });
+        if untrusted.0.is_empty() && !has_overlay {
             return warnings;
         }
-        let prior = has_put
+        // Only load trust.json and prior layers when there is actually an untrusted
+        // project file or an overlay leaf that contains acting calls.
+        let overlay_has_acting = has_overlay
+            && (self.template.as_ref().is_some_and(tree_has_acting)
+                || self.var.as_ref().is_some_and(tree_has_acting));
+        if untrusted.0.is_empty() && !overlay_has_acting {
+            return warnings;
+        }
+        let trust_reg = crate::trust::load().ok();
+        let prior_persist = overlay_has_acting
             .then(|| {
                 cache
-                    .read_merged(&facet_ns, path, &[], registry, crate::cache::Layers::NoPut)
+                    .read_merged(
+                        &facet_ns,
+                        path,
+                        &[],
+                        registry,
+                        crate::cache::Layers::Persist,
+                    )
                     .map(|r| r.fields)
             })
             .flatten();
+        let prior_config = overlay_has_acting
+            .then(|| {
+                cache.read_merged(&facet_ns, path, &[], registry, crate::cache::Layers::Config)
+            })
+            .flatten();
+        let path_addr = match path {
+            Dir::At(p) => Some(p.as_str()),
+            Dir::Global => None,
+        };
         if let Some(template) = &mut self.template {
             self.memo = mark_untrusted(
                 self.memo.take(),
                 template,
                 provider,
+                &facet_ns,
+                path_addr,
                 &self.at,
                 &records,
-                prior.as_ref(),
+                prior_persist.as_ref(),
+                prior_config.as_ref(),
+                trust_reg.as_ref(),
                 untrusted,
                 &mut warnings,
             );
@@ -214,9 +245,13 @@ impl TemplateHalf {
                 self.var_memo.take(),
                 var,
                 provider,
+                &facet_ns,
+                path_addr,
                 crate::shape::seeded::VAR_NODE,
                 &records,
-                prior.as_ref(),
+                prior_persist.as_ref(),
+                prior_config.as_ref(),
+                trust_reg.as_ref(),
                 untrusted,
                 &mut warnings,
             );
@@ -225,38 +260,123 @@ impl TemplateHalf {
     }
 }
 
+fn tree_has_acting(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::String(s) => !crate::project::acting_calls(s).is_empty(),
+        serde_json::Value::Object(m) => m.values().any(tree_has_acting),
+        _ => false,
+    }
+}
+
+/// Check whether `src` at `at` in `file` is per-leaf approved in `trust_reg`
+/// across `client.providers.<p>.template.<at>`, `daemon.providers.<p>.template.<at>`,
+/// `client.providers.<p>.var.<name>`, and bare `<at>`.
+fn file_leaf_approved(
+    trust_reg: Option<&crate::trust::Registry>,
+    file: &std::path::Path,
+    provider: &str,
+    at: &str,
+    src: &str,
+) -> bool {
+    let Some(r) = trust_reg else {
+        return false;
+    };
+    let file_scope = file.to_string_lossy();
+    let check = |leaf: &str| {
+        r.leaf_decision(&file_scope, leaf, src) == Some(crate::trust::Decision::Approve)
+    };
+    if let Some(var_name) = at.strip_prefix("var.")
+        && check(&format!("client.providers.{provider}.var.{var_name}"))
+    {
+        return true;
+    }
+    check(&format!("client.providers.{provider}.template.{at}"))
+        || check(&format!("daemon.providers.{provider}.template.{at}"))
+        || check(at)
+}
+
 /// The memo half with each leaf an untrusted project file or acting `comb put`
-/// set marked `untrusted: <source>` (made where it had no memo). For an acting
-/// `comb put` leaf that has a prior non-put template in `prior`, the prior
-/// trusted template is restored into `template` and a warning is pushed.
+/// / `comb persist` set marked `untrusted: <source>` (made where it had no
+/// memo). For an acting overlay leaf that is not per-leaf approved, falls back
+/// only to a trusted `persist` (for `put`) or trusted `config` template if present.
 #[allow(clippy::too_many_arguments)]
 fn mark_untrusted(
     memo: Option<serde_json::Value>,
     template: &mut serde_json::Value,
     provider: &str,
+    facet_ns: &str,
+    path_addr: Option<&str>,
     at: &str,
     records: &HashMap<String, crate::cache::RecordFreshness>,
-    prior: Option<&HashMap<String, crate::provider::Value>>,
+    prior_persist: Option<&HashMap<String, crate::provider::Value>>,
+    prior_config: Option<&MergedRead>,
+    trust_reg: Option<&crate::trust::Registry>,
     untrusted: &crate::project::Untrusted,
     warnings: &mut Vec<libbeachcomber::protocol::LogLine>,
 ) -> Option<serde_json::Value> {
     match template {
         serde_json::Value::String(src) => {
             let rec = records.get(at);
-            if rec.is_some_and(|r| r.source == crate::cache::Origin::Put)
+            let overlay_origin = rec.and_then(|r| match r.source {
+                crate::cache::Origin::Put => Some(false),
+                crate::cache::Origin::Persist => Some(true),
+                _ => None,
+            });
+            if let Some(is_persist) = overlay_origin
                 && !crate::project::acting_calls(src).is_empty()
             {
+                let scope = crate::trust::overlay_scope(is_persist, facet_ns, path_addr);
+                if trust_reg.and_then(|r| r.leaf_decision(&scope, at, src))
+                    == Some(crate::trust::Decision::Approve)
+                {
+                    return memo;
+                }
                 let segs: Vec<String> = libbeachcomber::key::segments(at)
                     .into_iter()
                     .map(|s| s.into_owned())
                     .collect();
-                let prior_str = prior
-                    .and_then(|fields| crate::provider::lookup_segments(fields, &segs))
-                    .and_then(|v| match v {
-                        crate::provider::Value::String(s) => Some(s.clone()),
-                        _ => None,
+                let lookup_str = |map: Option<&HashMap<String, crate::provider::Value>>| {
+                    map.and_then(|fields| crate::provider::lookup_segments(fields, &segs))
+                        .and_then(|v| match v {
+                            crate::provider::Value::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                };
+                // For an untrusted `put`, only fall back to `persist` if `persist` is itself
+                // read-only or per-leaf approved; otherwise fall back to config.
+                let trusted_persist = (!is_persist)
+                    .then(|| lookup_str(prior_persist))
+                    .flatten()
+                    .filter(|p_src| {
+                        crate::project::acting_calls(p_src).is_empty()
+                            || trust_reg.and_then(|r| {
+                                let p_scope =
+                                    crate::trust::overlay_scope(true, facet_ns, path_addr);
+                                r.leaf_decision(&p_scope, at, p_src)
+                            }) == Some(crate::trust::Decision::Approve)
                     });
-                if let Some(trusted_src) = prior_str {
+                // Never fall back to an untrusted project `.comb.toml` acting leaf.
+                let trusted_config = prior_config.and_then(|cfg| {
+                    let cfg_src = lookup_str(Some(&cfg.fields))?;
+                    if crate::project::acting_calls(&cfg_src).is_empty() {
+                        return Some(cfg_src);
+                    }
+                    let cfg_rec = cfg.records.get(at);
+                    if let Some(u_file) =
+                        cfg_rec.and_then(|r| untrusted.0.get(&r.source.presented_label()))
+                        && !file_leaf_approved(trust_reg, u_file, provider, at, &cfg_src)
+                    {
+                        return None;
+                    }
+                    Some(cfg_src)
+                });
+                let fallback = trusted_persist.or(trusted_config);
+                let verb = if is_persist {
+                    "comb persist"
+                } else {
+                    "comb put"
+                };
+                if let Some(trusted_src) = fallback {
                     *src = trusted_src;
                     let key_label = libbeachcomber::key::join(provider, at);
                     let clear_key = format!("{}:template.{}", provider, at);
@@ -264,7 +384,7 @@ fn mark_untrusted(
                         libbeachcomber::protocol::Level::Warn,
                         "trust",
                         format!(
-                            "{key_label}: untrusted comb put with acting call skipped; prior trusted template stands (clear with: comb put {clear_key} null)"
+                            "{key_label}: untrusted {verb} with acting call skipped; prior trusted template stands (clear with: comb rm {clear_key})"
                         ),
                     );
                     line.key = Some(key_label);
@@ -273,13 +393,18 @@ fn mark_untrusted(
                 }
                 return match memo {
                     Some(serde_json::Value::Object(mut m)) => {
-                        m.insert("untrusted".into(), "comb put".into());
+                        m.insert("untrusted".into(), verb.into());
                         Some(m.into())
                     }
-                    _ => Some(serde_json::json!({"untrusted": "comb put"})),
+                    _ => Some(serde_json::json!({"untrusted": verb})),
                 };
             }
             let file = rec.and_then(|r| untrusted.0.get(&r.source.presented_label()));
+            if let Some(file) = file
+                && file_leaf_approved(trust_reg, file, provider, at, src)
+            {
+                return memo;
+            }
             match (memo, file) {
                 (memo, None) => memo,
                 (Some(serde_json::Value::Object(mut m)), Some(file)) => {
@@ -302,9 +427,13 @@ fn mark_untrusted(
                     tree.remove(k),
                     t,
                     provider,
+                    facet_ns,
+                    path_addr,
                     &below,
                     records,
-                    prior,
+                    prior_persist,
+                    prior_config,
+                    trust_reg,
                     untrusted,
                     warnings,
                 ) {

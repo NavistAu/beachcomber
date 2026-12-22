@@ -411,12 +411,44 @@ impl Projects {
     /// The overlays of the layers in force: one per layer that sets Sources, holding those of
     /// every layer from the outermost above it down to it, nearer winning.
     fn overlays(&self) -> Vec<Overlay> {
+        let reg_guard = self.trust.lock().unwrap_or_else(|e| e.into_inner());
+        let reg = &reg_guard.registry;
         let mut with: Vec<(PathBuf, String, toml::Table, bool)> = self
             .layers
             .iter()
             .filter(|l| !l.sources.is_empty())
-            .map(|l| (l.key().clone(), l.dir.clone(), l.sources.clone(), l.trusted))
+            .map(|l| {
+                let file = l.key().clone();
+                let all_sources_leaf_approved = if l.trusted {
+                    true
+                } else {
+                    let scope = file.to_string_lossy();
+                    let val = toml::Value::Table(toml::Table::from_iter([(
+                        "daemon".into(),
+                        toml::Value::Table(toml::Table::from_iter([(
+                            "providers".into(),
+                            toml::Value::Table(l.sources.clone()),
+                        )])),
+                    )]));
+                    let acts: Vec<_> = super::items(&val, None)
+                        .into_iter()
+                        .filter(|it| it.class == trust::review::Class::Acts)
+                        .collect();
+                    !acts.is_empty()
+                        && acts.iter().all(|it| {
+                            reg.leaf_decision(&scope, &it.key.join("."), &it.text)
+                                == Some(trust::Decision::Approve)
+                        })
+                };
+                (
+                    file,
+                    l.dir.clone(),
+                    l.sources.clone(),
+                    l.trusted || all_sources_leaf_approved,
+                )
+            })
             .collect();
+        drop(reg_guard);
         with.sort_by_key(|(_, dir, ..)| Path::new(dir).components().count());
         let mut out = Vec::new();
         for (file, dir, ..) in &with {
@@ -807,6 +839,74 @@ impl Projects {
                 let shown = file.display().to_string();
                 let applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
                 out.extend(applied.1.iter().filter(|w| w.starts_with(&shown)).cloned());
+            }
+        }
+        out
+    }
+
+    /// Pending acting leaves across all currently loaded untrusted `.comb.toml` layers.
+    pub fn pending_trust(
+        &self,
+        trust_reg: Option<&trust::Registry>,
+    ) -> Vec<libbeachcomber::protocol::PendingTrustItem> {
+        let mut out = Vec::new();
+        let reg_guard = self.trust.lock().unwrap_or_else(|e| e.into_inner());
+        let reg = trust_reg.unwrap_or(&reg_guard.registry);
+        for entry in self.layers.iter() {
+            let file = entry.key();
+            let layer = entry.value();
+            if layer.trusted {
+                continue;
+            }
+            let Ok(read) = super::read(reg, file, None) else {
+                continue;
+            };
+            if read.closure.standing() == Standing::Approved {
+                continue;
+            }
+            let file_scope = file.to_string_lossy().into_owned();
+            let shown_path = shown(file);
+            let dir_str = layer.dir.clone();
+            let approved_items: Vec<trust::review::Item> =
+                super::approved_layer(reg, &read.closure)
+                    .map(|v| super::items(&v, None))
+                    .unwrap_or_default();
+            let current_items = super::items(&read.layer, None);
+            for diff_entry in trust::review::diff(&approved_items, &current_items) {
+                if diff_entry.item.class != trust::review::Class::Acts {
+                    continue;
+                }
+                if matches!(diff_entry.diff, trust::review::Diff::Removed) {
+                    continue;
+                }
+                let leaf_key = diff_entry.item.key.join(".");
+                if reg
+                    .leaf_decision(&file_scope, &leaf_key, &diff_entry.item.text)
+                    .is_some()
+                {
+                    continue;
+                }
+                let provider = diff_entry.item.key.get(2).cloned().unwrap_or_default();
+                let was = match &diff_entry.diff {
+                    trust::review::Diff::Changed { was } => Some(was.text.clone()),
+                    _ => None,
+                };
+                let calls = super::acting_calls(&diff_entry.item.text)
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
+                out.push(libbeachcomber::protocol::PendingTrustItem {
+                    kind: "file".into(),
+                    scope: file_scope.clone(),
+                    provider,
+                    leaf: leaf_key,
+                    path: Some(dir_str.clone()),
+                    sha256: trust::sha256_hex(diff_entry.item.text.as_bytes()),
+                    text: diff_entry.item.text,
+                    was,
+                    calls,
+                    detail: Some(shown_path.clone()),
+                });
             }
         }
         out

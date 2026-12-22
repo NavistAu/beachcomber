@@ -280,6 +280,7 @@ pub enum IntrospectSubject {
     Timers,
     Demand,
     Procs,
+    Trust,
 }
 
 impl IntrospectSubject {
@@ -308,6 +309,7 @@ impl IntrospectSubject {
             IntrospectSubject::Timers => "timers",
             IntrospectSubject::Demand => "demand",
             IntrospectSubject::Procs => "procs",
+            IntrospectSubject::Trust => "trust",
         }
     }
 }
@@ -317,11 +319,44 @@ impl std::str::FromStr for IntrospectSubject {
     type Err = String;
 
     fn from_str(name: &str) -> Result<Self, String> {
+        if name == "trust" {
+            return Ok(IntrospectSubject::Trust);
+        }
         IntrospectSubject::ALL
             .into_iter()
             .find(|s| s.name() == name)
             .ok_or_else(|| format!("unknown introspect subject: {name}"))
     }
+}
+
+/// One pending untrusted item reported by `introspect trust`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingTrustItem {
+    /// `"file" | "ditty" | "plugin" | "bin" | "put" | "persist"`
+    pub kind: String,
+    /// Canonical scope in `trust.json` (file/binary path, or `"put:<ns>@<path>"` / `"persist:<ns>@<path>"`).
+    pub scope: String,
+    /// Provider name (empty for plugin/bin).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    /// Leaf key (e.g. `"prompt"`, `"sources.main.data"`, `"*"` for plugin/bin).
+    pub leaf: String,
+    /// Target directory or `"~"` for global.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Full current template/expression text (or binary summary).
+    pub text: String,
+    /// Prior approved text if changed since last approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    /// SHA-256 hex digest of `text` (or of the binary file for plugin/bin).
+    pub sha256: String,
+    /// Acting call labels (`["exec", "url", ...]` or `["plugin"]` / `["bin"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+    /// Optional origin detail (e.g. `"ditty cove/foo v0.1.0"`, `"ttl 5m"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// One response line, for every op and every watch frame. Fields with no

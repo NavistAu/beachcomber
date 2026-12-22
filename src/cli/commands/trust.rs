@@ -64,6 +64,7 @@ fn standing_text(standing: &Standing, root: &Path) -> String {
 }
 
 pub fn run_trust(
+    daemon: &crate::cli::connect::Daemon<'_>,
     path: Option<PathBuf>,
     list: bool,
     no_trunc: bool,
@@ -84,8 +85,7 @@ pub fn run_trust(
         return run_list(&registry);
     }
     let Some(path) = path else {
-        crate::cli::report::error("trust", "name a file to review, or --list");
-        return Outcome::Error;
+        return run_pending_inbox(daemon, &mut registry, style);
     };
     let home = std::env::var("HOME").ok();
     let head = match registry.open(&path) {
@@ -95,7 +95,8 @@ pub fn run_trust(
             return Outcome::Error;
         }
     };
-    let (closure, keep) = if is_library(&head.bytes) {
+    let is_bin = is_library(&head.bytes) || is_managed_ditty_bin(&head.path);
+    let (closure, keep, mut items, read_only) = if is_bin {
         let closure = match registry.closure(&path) {
             Ok(c) => c,
             Err(e) => {
@@ -107,8 +108,44 @@ pub fn run_trust(
             "{}",
             plugin_review(&registry, &closure, &path, config, no_trunc, style)
         );
-        // Kept, so a changed library's review can say what changed.
-        (closure, true)
+        let scope = closure.root().path.to_string_lossy().into_owned();
+        let sha256 = closure.root().sha256.clone();
+        let kind = if is_managed_ditty_bin(&closure.root().path) {
+            trust::ui::ItemKind::Bin
+        } else {
+            trust::ui::ItemKind::Plugin
+        };
+        let call = if kind == trust::ui::ItemKind::Bin {
+            "bin"
+        } else {
+            "plugin"
+        };
+        let staged = if closure.standing() == Standing::Approved {
+            trust::ui::Staged::Approve
+        } else {
+            trust::ui::Staged::from_decision(registry.leaf_decision_hash(&scope, "*", &sha256))
+        };
+        let item = trust::ui::ReviewItem {
+            kind,
+            scope,
+            provider: String::new(),
+            leaf: "*".into(),
+            path: None,
+            text: format!(
+                "{} ({} bytes, sha256:{})",
+                shown(&closure.root().path),
+                closure.root().bytes.len(),
+                &sha256[..12.min(sha256.len())]
+            ),
+            was: None,
+            sha256,
+            calls: vec![call.into()],
+            detail: Some(shown(&closure.root().path)),
+            staged,
+            expand: trust::ui::ExpandLevel::Compact,
+            cascade: None,
+        };
+        (closure, true, vec![item], Vec::new())
     } else {
         let read = match crate::project::read(&registry, &path, home.as_deref()) {
             Ok(r) => r,
@@ -118,7 +155,8 @@ pub fn run_trust(
             }
         };
         print!("{}", project_review(&registry, &read, style));
-        (read.closure, true)
+        let (items, read_only) = build_project_review_items(&registry, &read);
+        (read.closure, true, items, read_only)
     };
     let standing = closure.standing();
     println!();
@@ -137,8 +175,58 @@ pub fn run_trust(
         );
         return Outcome::Error;
     }
-    match trust::confirm(&format!("Trust {}?", shown(&closure.root().path))) {
-        Ok(true) => match registry.approve(&closure, How::Terminal, keep) {
+    // If a file has no acting leaves at all, keep the fast single-file confirmation.
+    if items.is_empty() {
+        return match trust::confirm(&format!("Trust {}?", shown(&closure.root().path))) {
+            Ok(true) => match registry.approve(&closure, How::Terminal, keep) {
+                Ok(()) => {
+                    println!("Trusted. The daemon applies it in full from its next read.");
+                    Outcome::Done
+                }
+                Err(e) => {
+                    crate::cli::report::error("trust", e);
+                    Outcome::Error
+                }
+            },
+            Ok(false) => {
+                println!("Not trusted.");
+                Outcome::Done
+            }
+            Err(e) => {
+                crate::cli::report::error("trust", e);
+                Outcome::Error
+            }
+        };
+    }
+    // Ensure interactive review starts cleanly on the file's flagged leaves.
+    for it in &mut items {
+        it.expand = trust::ui::ExpandLevel::Compact;
+    }
+    let mut session = trust::ui::ReviewSession::new(items, read_only);
+    let outcome = match trust::ui::run_interactive(
+        &mut session,
+        |item| fetch_cascade(daemon, item, style),
+        style.color,
+        style.ascii,
+    ) {
+        Ok(o) => o,
+        Err(e) => {
+            crate::cli::report::error("trust", e);
+            return Outcome::Error;
+        }
+    };
+    if outcome == trust::ui::ReviewOutcome::Cancel {
+        println!("Not trusted.");
+        return Outcome::Done;
+    }
+    // If every flagged leaf in this file was approved, approve the whole file closure.
+    let all_approved = !session.items.is_empty()
+        && session
+            .items
+            .iter()
+            .all(|it| it.staged == trust::ui::Staged::Approve);
+    if all_approved {
+        match registry.approve(&closure, How::Terminal, keep) {
             Ok(()) => {
                 println!("Trusted. The daemon applies it in full from its next read.");
                 Outcome::Done
@@ -147,15 +235,9 @@ pub fn run_trust(
                 crate::cli::report::error("trust", e);
                 Outcome::Error
             }
-        },
-        Ok(false) => {
-            println!("Not trusted.");
-            Outcome::Done
         }
-        Err(e) => {
-            crate::cli::report::error("trust", e);
-            Outcome::Error
-        }
+    } else {
+        apply_staged_decisions(&mut registry, &session.items)
     }
 }
 
@@ -167,6 +249,23 @@ pub fn run_untrust(path: &Path) -> Outcome {
             return Outcome::Error;
         }
     };
+    let raw = path.to_string_lossy();
+    if raw.starts_with("put:") || raw.starts_with("persist:") {
+        return match registry.clear_scope_leaves(&raw) {
+            Ok(true) => {
+                println!("{raw}: no longer trusted.");
+                Outcome::Done
+            }
+            Ok(false) => {
+                println!("{raw}: was not trusted.");
+                Outcome::Done
+            }
+            Err(e) => {
+                crate::cli::report::error("untrust", format!("{raw}: {e}"));
+                Outcome::Error
+            }
+        };
+    }
     match registry.revoke(path) {
         Ok(true) => {
             println!("{}: no longer trusted.", path.display());
@@ -181,6 +280,396 @@ pub fn run_untrust(path: &Path) -> Outcome {
             Outcome::Error
         }
     }
+}
+
+/// Zero-arg `comb trust`: query the daemon for all pending untrusted items
+/// plus scan installed ditty `record.json` files for untrusted plugins and `[[bins]]`.
+fn run_pending_inbox(
+    daemon: &crate::cli::connect::Daemon<'_>,
+    registry: &mut Registry,
+    style: Style,
+) -> Outcome {
+    let mut items = Vec::new();
+    let mut seen_scopes: std::collections::BTreeSet<(String, String)> =
+        std::collections::BTreeSet::new();
+
+    // 1. Query daemon `introspect trust`.
+    let mut daemon_err: Option<String> = None;
+    match crate::cli::connect::connect(daemon) {
+        Ok(socket_path) => {
+            let client = crate::client::build_client(&socket_path);
+            match client.introspect(libbeachcomber::IntrospectSubject::Trust, None) {
+                Ok(libbeachcomber::IntrospectResponse::Other(data)) => {
+                    if let Some(pending) = data.get("pending")
+                        && let Ok(parsed) = serde_json::from_value::<
+                            Vec<libbeachcomber::protocol::PendingTrustItem>,
+                        >(pending.clone())
+                    {
+                        for p in parsed {
+                            seen_scopes.insert((p.scope.clone(), p.leaf.clone()));
+                            items.push(trust::ui::ReviewItem {
+                                kind: trust::ui::ItemKind::from_str_kind(&p.kind),
+                                scope: p.scope,
+                                provider: p.provider,
+                                leaf: p.leaf,
+                                path: p.path,
+                                text: p.text,
+                                was: p.was,
+                                sha256: p.sha256,
+                                calls: p.calls,
+                                detail: p.detail,
+                                staged: trust::ui::Staged::Undecided,
+                                expand: trust::ui::ExpandLevel::Compact,
+                                cascade: None,
+                            });
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => daemon_err = Some(e.to_string()),
+            }
+        }
+        Err(_) => daemon_err = Some("daemon unreachable".into()),
+    }
+
+    // 2. Scan installed ditty `record.json` manifests for untrusted plugins and `[[bins]]`.
+    for ditty_item in scan_pending_ditty_artifacts(registry) {
+        if seen_scopes.insert((ditty_item.scope.clone(), ditty_item.leaf.clone())) {
+            items.push(ditty_item);
+        }
+    }
+
+    if items.is_empty() {
+        if let Some(err) = daemon_err {
+            crate::cli::report::error("trust", format!("could not query daemon ({err})"));
+            return Outcome::Error;
+        }
+        println!("Nothing pending trust.");
+        return Outcome::Done;
+    }
+
+    let mut session = trust::ui::ReviewSession::new(items, Vec::new());
+    if !trust::is_terminal() {
+        print!("{}", session.render_overview(style.color, style.ascii));
+        crate::cli::report::error(
+            "trust",
+            "no terminal to ask on: run comb trust in a terminal to approve this",
+        );
+        return Outcome::Error;
+    }
+
+    let outcome = match trust::ui::run_interactive(
+        &mut session,
+        |item| fetch_cascade(daemon, item, style),
+        style.color,
+        style.ascii,
+    ) {
+        Ok(o) => o,
+        Err(e) => {
+            crate::cli::report::error("trust", e);
+            return Outcome::Error;
+        }
+    };
+    if outcome == trust::ui::ReviewOutcome::Cancel {
+        println!("No changes made.");
+        return Outcome::Done;
+    }
+    apply_staged_decisions(registry, &session.items)
+}
+
+/// Apply staged `Approve` / `Deny` decisions to `trust.json`:
+/// - Approved plugins/bins write a normal `Closure` approval (and clear any `"*"` denial).
+/// - All other decisions write per-leaf entries atomically via `apply_leaf_decisions`.
+fn apply_staged_decisions(registry: &mut Registry, items: &[trust::ui::ReviewItem]) -> Outcome {
+    let mut approved_count = 0usize;
+    let mut denied_count = 0usize;
+    let mut leaf_updates: Vec<(String, String, String, Option<trust::Decision>)> = Vec::new();
+    let mut binary_approvals: Vec<trust::Closure> = Vec::new();
+
+    for item in items {
+        let Some(dec) = item.staged.to_decision() else {
+            continue;
+        };
+        match dec {
+            trust::Decision::Approve => approved_count += 1,
+            trust::Decision::Deny => denied_count += 1,
+        }
+        if matches!(
+            item.kind,
+            trust::ui::ItemKind::Plugin | trust::ui::ItemKind::Bin
+        ) && dec == trust::Decision::Approve
+        {
+            match registry.closure(&item.scope) {
+                Ok(c) => binary_approvals.push(c),
+                Err(e) => {
+                    crate::cli::report::error("trust", format!("{}: {e}", item.scope));
+                    return Outcome::Error;
+                }
+            }
+        } else {
+            leaf_updates.push((
+                item.scope.clone(),
+                item.leaf.clone(),
+                item.sha256.clone(),
+                Some(dec),
+            ));
+        }
+    }
+
+    if !binary_approvals.is_empty() {
+        let pairs: Vec<(&trust::Closure, How)> = binary_approvals
+            .iter()
+            .map(|c| (c, How::Terminal))
+            .collect();
+        if let Err(e) = registry.approve_all(pairs, true) {
+            crate::cli::report::error("trust", e);
+            return Outcome::Error;
+        }
+    }
+    if !leaf_updates.is_empty()
+        && let Err(e) = registry.apply_leaf_decisions(&leaf_updates, How::Terminal)
+    {
+        crate::cli::report::error("trust", e);
+        return Outcome::Error;
+    }
+
+    println!("Applied: {approved_count} approved, {denied_count} denied.");
+    Outcome::Done
+}
+
+fn is_managed_ditty_bin(path: &Path) -> bool {
+    let xdg = xdg::BaseDirectories::with_prefix("beachcomber");
+    let data_dir = xdg.get_data_home().unwrap_or_else(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        PathBuf::from(format!("{home}/.local/share/beachcomber"))
+    });
+    let data_dir = data_dir.canonicalize().unwrap_or(data_dir);
+    let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    canon.starts_with(data_dir.join("bin"))
+        || (canon.starts_with(data_dir.join("ditties"))
+            && canon.parent().and_then(|p| p.file_name()) == Some(std::ffi::OsStr::new("bin")))
+}
+
+/// Scan `$XDG_DATA_HOME/beachcomber/ditties/<repo>/<name>/record.json` for
+/// installed ditty plugins and managed `[[bins]]` that are pending trust.
+fn scan_pending_ditty_artifacts(registry: &Registry) -> Vec<trust::ui::ReviewItem> {
+    #[derive(serde::Deserialize)]
+    struct RecordFile {
+        path: PathBuf,
+    }
+    #[derive(serde::Deserialize)]
+    struct DittyRecord {
+        id: String,
+        version: String,
+        #[serde(default)]
+        plugins: Vec<RecordFile>,
+        #[serde(default)]
+        bins: Vec<RecordFile>,
+    }
+
+    let xdg = xdg::BaseDirectories::with_prefix("beachcomber");
+    let data_dir = xdg.get_data_home().unwrap_or_else(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        PathBuf::from(format!("{home}/.local/share/beachcomber"))
+    });
+    let ditties_root = data_dir.join("ditties");
+    let Ok(repos) = std::fs::read_dir(&ditties_root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for repo_entry in repos.flatten() {
+        let Ok(ditties) = std::fs::read_dir(repo_entry.path()) else {
+            continue;
+        };
+        for ditty_entry in ditties.flatten() {
+            let record_path = ditty_entry.path().join("record.json");
+            let Ok(bytes) = std::fs::read(&record_path) else {
+                continue;
+            };
+            let Ok(rec) = serde_json::from_slice::<DittyRecord>(&bytes) else {
+                continue;
+            };
+            let iter = rec
+                .plugins
+                .into_iter()
+                .map(|f| (trust::ui::ItemKind::Plugin, "plugin", f.path))
+                .chain(
+                    rec.bins
+                        .into_iter()
+                        .map(|f| (trust::ui::ItemKind::Bin, "bin", f.path)),
+                );
+            for (kind, call, path) in iter {
+                let Ok(verified) = registry.open(&path) else {
+                    continue;
+                };
+                if verified.standing == Standing::Approved {
+                    continue;
+                }
+                let scope = verified.path.to_string_lossy().into_owned();
+                if registry.leaf_decision_hash(&scope, "*", &verified.sha256)
+                    == Some(trust::Decision::Deny)
+                {
+                    continue;
+                }
+                let bin_name = verified
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("binary");
+                let text = if kind == trust::ui::ItemKind::Bin {
+                    let cmd_hint = bin_name
+                        .strip_prefix("comb-")
+                        .map(|c| format!("comb {c}"))
+                        .unwrap_or_else(|| format!("comb ditty run {}/{bin_name}", rec.id));
+                    format!(
+                        "{cmd_hint} -> {} ({} bytes, sha256:{})",
+                        shown(&verified.path),
+                        verified.bytes.len(),
+                        &verified.sha256[..12.min(verified.sha256.len())]
+                    )
+                } else {
+                    format!(
+                        "{} ({} bytes, sha256:{})",
+                        shown(&verified.path),
+                        verified.bytes.len(),
+                        &verified.sha256[..12.min(verified.sha256.len())]
+                    )
+                };
+                out.push(trust::ui::ReviewItem {
+                    kind,
+                    scope,
+                    provider: String::new(),
+                    leaf: "*".into(),
+                    path: None,
+                    text,
+                    was: None,
+                    sha256: verified.sha256,
+                    calls: vec![call.into()],
+                    detail: Some(format!("ditty {} v{}", rec.id, rec.version)),
+                    staged: trust::ui::Staged::Undecided,
+                    expand: trust::ui::ExpandLevel::Compact,
+                    cascade: None,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn build_project_review_items(
+    registry: &Registry,
+    read: &crate::project::Read,
+) -> (Vec<trust::ui::ReviewItem>, Vec<String>) {
+    let file_scope = read.closure.root().path.to_string_lossy().into_owned();
+    let shown_path = shown(&read.closure.root().path);
+    let approved_items: Vec<Item> = crate::project::approved_layer(registry, &read.closure)
+        .map(|v| crate::project::items(&v, None))
+        .unwrap_or_default();
+    let current_items = crate::project::items(&read.layer, None);
+    let mut acting = Vec::new();
+    let mut read_only = Vec::new();
+    for entry in trust::review::diff(&approved_items, &current_items) {
+        if matches!(entry.diff, Diff::Removed) {
+            continue;
+        }
+        let leaf_key = entry.item.key.join(".");
+        if entry.item.class != Class::Acts {
+            read_only.push(format!("{leaf_key} = {}", entry.item.text));
+            continue;
+        }
+        let staged = trust::ui::Staged::from_decision(registry.leaf_decision(
+            &file_scope,
+            &leaf_key,
+            &entry.item.text,
+        ));
+        let was = match &entry.diff {
+            Diff::Changed { was } => Some(was.text.clone()),
+            _ => None,
+        };
+        let provider = entry.item.key.get(2).cloned().unwrap_or_default();
+        let calls = crate::project::acting_calls(&entry.item.text)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        acting.push(trust::ui::ReviewItem {
+            kind: trust::ui::ItemKind::File,
+            scope: file_scope.clone(),
+            provider,
+            leaf: leaf_key,
+            path: read
+                .closure
+                .root()
+                .path
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned()),
+            sha256: trust::sha256_hex(entry.item.text.as_bytes()),
+            text: entry.item.text,
+            was,
+            calls,
+            detail: Some(shown_path.clone()),
+            staged,
+            expand: trust::ui::ExpandLevel::Compact,
+            cascade: None,
+        });
+    }
+    (acting, read_only)
+}
+
+/// Level 2 expand: fetch a `comb inspect`-like cascade view for `item` from the daemon.
+fn fetch_cascade(
+    daemon: &crate::cli::connect::Daemon<'_>,
+    item: &trust::ui::ReviewItem,
+    _style: Style,
+) -> Option<String> {
+    if item.provider.is_empty() || item.leaf == "*" {
+        return Some(format!(
+            "{} ({})\n  path:   {}\n  sha256: {}",
+            item.kind.label(),
+            item.detail.as_deref().unwrap_or(""),
+            item.scope,
+            item.sha256
+        ));
+    }
+    let socket_path = crate::cli::connect::connect(daemon).ok()?;
+    let client = crate::client::build_client(&socket_path);
+    let rows = client.status().ok()?;
+    let leaf_tail = item.leaf.rsplit('.').next().unwrap_or(&item.leaf);
+    let matching: Vec<_> = rows
+        .into_iter()
+        .filter(|r| {
+            r.provider == item.provider
+                && (r.field == item.leaf || r.field == leaf_tail || item.leaf.ends_with(&r.field))
+        })
+        .collect();
+    let mut out = String::new();
+    out.push_str(&format!(
+        "cascade for {}.{} ({})\n",
+        item.provider,
+        item.leaf,
+        item.path.as_deref().unwrap_or("~")
+    ));
+    out.push_str(&format!(
+        "  ▶ pending [{}] ({})\n",
+        item.kind.label(),
+        item.detail.as_deref().unwrap_or(&item.scope)
+    ));
+    if matching.is_empty() {
+        out.push_str("  (no warm cache rows for this provider yet)\n");
+    } else {
+        for r in matching.iter().take(8) {
+            let val = if r.value.is_null() {
+                "—".to_string()
+            } else {
+                r.value.to_string()
+            };
+            let dir = r.path.as_deref().unwrap_or("~");
+            out.push_str(&format!(
+                "  ├─ {} ({})  {}  {}\n",
+                r.field, r.source, dir, val
+            ));
+        }
+    }
+    Some(out)
 }
 
 pub fn run_trust_author(author: &str, repo: Option<&str>) -> Outcome {
@@ -369,6 +858,32 @@ fn run_list(registry: &Registry) -> Outcome {
             String::new()
         };
         println!("{now:8} {}{members}  {at}  {how}", shown(root));
+    }
+    for (scope, leaf_map) in registry.leaves() {
+        for (leaf, dec) in leaf_map {
+            any = true;
+            let status = match dec.decision {
+                trust::Decision::Approve => "approved",
+                trust::Decision::Deny => "denied",
+            };
+            let at = format!(
+                "{} ago",
+                crate::cli::status_format::format_age(
+                    u128::from(now_s.saturating_sub(dec.at)) * 1000
+                )
+            );
+            let how = match &dec.how {
+                How::Terminal => "terminal".to_string(),
+                How::Grant { file, .. } => format!("grant {}", file.display()),
+                How::Api { note } => format!("api ({note})"),
+            };
+            let display_scope = if scope.starts_with("put:") || scope.starts_with("persist:") {
+                scope.clone()
+            } else {
+                shown(Path::new(scope))
+            };
+            println!("{status:8} {display_scope} [{leaf}]  {at}  {how}");
+        }
     }
     let authors_path = crate::ditties::author_trust_path();
     let authors = match crate::ditties::load_author_trust(&authors_path) {
