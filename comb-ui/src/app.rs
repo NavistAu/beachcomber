@@ -7,7 +7,6 @@ use crate::rows::{
 };
 use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
 use ratatui::layout::Rect;
-use ratatui::widgets::TableState;
 use std::collections::{HashMap, HashSet};
 
 /// Duration (in milliseconds) that a value-changed cell highlights in the table.
@@ -48,6 +47,16 @@ impl ConnectionMode {
     }
 }
 
+/// Expandable Level-1 metadata node inside an expanded parent row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MetaKind {
+    Stats,
+    History,
+    Cache,
+    Value,
+    Template,
+}
+
 /// Navigable inline sub-row belonging to an expanded parent cache row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubRowId {
@@ -61,13 +70,27 @@ pub enum SubRowId {
     Value,
 }
 
-/// Focused scrollable drill-down modal state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModalState {
-    pub key: RowKey,
-    pub target: SubRowId,
-    pub scroll: u16,
-    pub max_scroll: u16,
+impl SubRowId {
+    /// Return the corresponding [`MetaKind`] for Level-2 expandable meta nodes.
+    pub fn meta_kind(self) -> Option<MetaKind> {
+        match self {
+            SubRowId::Stats => Some(MetaKind::Stats),
+            SubRowId::History => Some(MetaKind::History),
+            SubRowId::Cache => Some(MetaKind::Cache),
+            SubRowId::Value => Some(MetaKind::Value),
+            SubRowId::Template => Some(MetaKind::Template),
+            SubRowId::Layer(_) | SubRowId::Warn | SubRowId::Error => None,
+        }
+    }
+}
+
+/// Metadata for one rendered body line in the custom table renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderedRow {
+    pub vis_idx: usize,
+    pub sub: Option<SubRowId>,
+    /// True for Level-2 child lines or wrapped continuation lines of a sub-row.
+    pub is_child: bool,
 }
 
 /// Lazily fetched detail data for an expanded row.
@@ -163,17 +186,18 @@ pub struct AppState {
     pub selected: usize,
     pub selected_key: Option<RowKey>,
     pub selected_sub: Option<SubRowId>,
-    pub table_state: TableState,
+    pub scroll_offset: usize,
+    pub viewport_height: usize,
     pub expanded: HashSet<RowKey>,
+    pub expanded_meta: HashSet<(RowKey, MetaKind)>,
     pub details: HashMap<RowKey, DetailData>,
-    pub modal: Option<ModalState>,
 
     // Last rendered screen geometry for exact mouse hit-testing.
     pub filter_area: Rect,
     pub table_area: Rect,
-    pub modal_area: Option<Rect>,
+    pub help_area: Option<Rect>,
     pub column_bounds: Vec<(u16, u16, SortCol)>,
-    pub rendered_visual_rows: Vec<(usize, Option<SubRowId>)>,
+    pub rendered_visual_rows: Vec<RenderedRow>,
     pub last_value_width: usize,
 
     pub flash_until_ms: HashMap<RowKey, u64>,
@@ -186,6 +210,7 @@ pub struct AppState {
     pub notice: Option<String>,
     pub help_open: bool,
 
+    pub pending_scroll_to_selected: bool,
     has_initial_snapshot: bool,
     poll_tick_accum_ms: u64,
 }
@@ -282,14 +307,16 @@ impl AppState {
         };
         self.now_unix_ms = now;
 
+        let mut next_rows = snapshot.rows;
         if self.has_initial_snapshot {
             let prev: HashMap<RowKey, &CacheRow> =
                 self.daemon_rows.iter().map(|r| (row_key(r), r)).collect();
-            for row in &snapshot.rows {
+            for row in &mut next_rows {
                 let key = row_key(row);
                 let changed = match prev.get(&key) {
                     None => true,
                     Some(old) => {
+                        clamp_monotonic_timers(old, row);
                         old.value != row.value || old.failure != row.failure || old.warn != row.warn
                     }
                 };
@@ -303,7 +330,7 @@ impl AppState {
             self.has_initial_snapshot = true;
         }
 
-        self.daemon_rows = snapshot.rows;
+        self.daemon_rows = next_rows;
         self.layer_stacks = snapshot.layer_stacks;
         self.health = snapshot.health;
         self.config_errors = snapshot.config_errors;
@@ -454,6 +481,7 @@ impl AppState {
         if self.visible.is_empty() {
             self.selected = 0;
             self.selected_sub = None;
+            self.scroll_offset = 0;
             return;
         }
 
@@ -635,6 +663,7 @@ impl AppState {
         let next = (pos + 1).min(items.len() - 1);
         self.selected = items[next].0;
         self.selected_sub = items[next].1;
+        self.pending_scroll_to_selected = true;
         self.update_selected_key();
     }
 
@@ -650,6 +679,7 @@ impl AppState {
         let prev = pos.saturating_sub(1);
         self.selected = items[prev].0;
         self.selected_sub = items[prev].1;
+        self.pending_scroll_to_selected = true;
         self.update_selected_key();
     }
 
@@ -657,6 +687,7 @@ impl AppState {
     pub fn select_first(&mut self) {
         self.selected = 0;
         self.selected_sub = None;
+        self.pending_scroll_to_selected = true;
         self.update_selected_key();
     }
 
@@ -672,6 +703,7 @@ impl AppState {
             self.selected = vis;
             self.selected_sub = sub;
         }
+        self.pending_scroll_to_selected = true;
         self.update_selected_key();
     }
 
@@ -687,6 +719,7 @@ impl AppState {
         let next = pos.saturating_add(page_size).min(items.len() - 1);
         self.selected = items[next].0;
         self.selected_sub = items[next].1;
+        self.pending_scroll_to_selected = true;
         self.update_selected_key();
     }
 
@@ -702,50 +735,59 @@ impl AppState {
         let prev = pos.saturating_sub(page_size);
         self.selected = items[prev].0;
         self.selected_sub = items[prev].1;
+        self.pending_scroll_to_selected = true;
         self.update_selected_key();
     }
 
-    /// Open the focused drill-down modal for the currently selected sub-row.
-    pub fn open_modal_for_selected(&mut self) -> bool {
-        let (Some(row), Some(target)) = (self.selected_row(), self.selected_sub) else {
+    /// Maximum valid `scroll_offset` based on last rendered visual rows and viewport height.
+    pub fn max_scroll(&self) -> usize {
+        self.rendered_visual_rows
+            .len()
+            .saturating_sub(self.viewport_height)
+    }
+
+    /// Scroll the viewport up without changing `selected` or `selected_sub`.
+    pub fn scroll_view_up(&mut self, lines: usize) {
+        self.pending_scroll_to_selected = false;
+        self.scroll_offset = self.scroll_offset.saturating_sub(lines);
+    }
+
+    /// Scroll the viewport down without changing `selected` or `selected_sub`.
+    pub fn scroll_view_down(&mut self, lines: usize) {
+        self.pending_scroll_to_selected = false;
+        let max_scroll = self.max_scroll();
+        self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max_scroll);
+    }
+
+    /// Returns `true` if the Level-2 meta node `(key, kind)` is expanded inline.
+    pub fn is_meta_expanded(&self, key: &RowKey, kind: MetaKind) -> bool {
+        self.expanded_meta.contains(&(key.clone(), kind))
+    }
+
+    /// Toggle inline Level-2 expansion for the currently selected meta sub-row.
+    pub fn toggle_meta_selected(&mut self) -> bool {
+        let (Some(row), Some(kind)) = (
+            self.selected_row(),
+            self.selected_sub.and_then(SubRowId::meta_kind),
+        ) else {
             return false;
         };
-        self.modal = Some(ModalState {
-            key: row_key(row),
-            target,
-            scroll: 0,
-            max_scroll: 0,
-        });
+        let entry = (row_key(row), kind);
+        if !self.expanded_meta.remove(&entry) {
+            self.expanded_meta.insert(entry);
+        }
         true
     }
 
-    /// Close the drill-down modal if open.
-    pub fn close_modal(&mut self) {
-        self.modal = None;
-    }
-
-    pub fn scroll_modal_down(&mut self, lines: u16) {
-        if let Some(modal) = self.modal.as_mut() {
-            modal.scroll = modal.scroll.saturating_add(lines).min(modal.max_scroll);
-        }
-    }
-
-    pub fn scroll_modal_up(&mut self, lines: u16) {
-        if let Some(modal) = self.modal.as_mut() {
-            modal.scroll = modal.scroll.saturating_sub(lines);
-        }
-    }
-
-    pub fn scroll_modal_top(&mut self) {
-        if let Some(modal) = self.modal.as_mut() {
-            modal.scroll = 0;
-        }
-    }
-
-    pub fn scroll_modal_bottom(&mut self) {
-        if let Some(modal) = self.modal.as_mut() {
-            modal.scroll = modal.max_scroll;
-        }
+    /// Expand inline Level-2 details for the currently selected meta sub-row.
+    pub fn expand_meta_selected(&mut self) -> bool {
+        let (Some(row), Some(kind)) = (
+            self.selected_row(),
+            self.selected_sub.and_then(SubRowId::meta_kind),
+        ) else {
+            return false;
+        };
+        self.expanded_meta.insert((row_key(row), kind))
     }
 
     /// Currently selected visible row, if any.
@@ -816,9 +858,12 @@ impl AppState {
         let row = self.selected_row()?.clone();
         let key = row_key(&row);
         if self.expanded.remove(&key) {
+            self.expanded_meta.retain(|(k, _)| k != &key);
+            self.pending_scroll_to_selected = true;
             return None;
         }
         self.expanded.insert(key);
+        self.pending_scroll_to_selected = true;
         Some(self.prepare_fetch_detail(&row))
     }
 
@@ -832,23 +877,34 @@ impl AppState {
         if !self.expanded.insert(key) {
             return None;
         }
+        self.pending_scroll_to_selected = true;
         Some(self.prepare_fetch_detail(&row))
     }
 
-    /// Collapse the currently selected row (`h` / `Left`), returning the
-    /// cursor to the parent row when invoked from a sub-row.
+    /// Collapse an expanded Level-2 meta node when selected, otherwise collapse
+    /// the parent row and return the cursor to it (`h` / `Left`).
     pub fn collapse_selected(&mut self) {
         if let Some(row) = self.selected_row() {
             let key = row_key(row);
+            if let Some(kind) = self.selected_sub.and_then(SubRowId::meta_kind)
+                && self.expanded_meta.remove(&(key.clone(), kind))
+            {
+                self.pending_scroll_to_selected = true;
+                return;
+            }
             self.expanded.remove(&key);
+            self.expanded_meta.retain(|(k, _)| k != &key);
         }
         self.selected_sub = None;
+        self.pending_scroll_to_selected = true;
     }
 
-    /// Collapse all expanded rows (`Esc` when any rows are expanded).
+    /// Collapse all expanded rows and Level-2 meta nodes (`Esc` when expanded).
     pub fn collapse_all(&mut self) {
         self.expanded.clear();
+        self.expanded_meta.clear();
         self.selected_sub = None;
+        self.pending_scroll_to_selected = true;
     }
 
     /// Build a [`WorkerCmd::RefreshRow`] for the currently selected row (`r`),
@@ -1062,6 +1118,30 @@ impl AppState {
         }
         self.filter_expr = tokens.join(" ");
         self.rebuild_view();
+    }
+}
+
+fn clamp_monotonic_timers(old: &CacheRow, new: &mut CacheRow) {
+    let age_reset = match (old.age_ms, new.age_ms) {
+        (Some(old_age), Some(new_age)) => new_age.saturating_add(1_500) < old_age,
+        _ => false,
+    };
+    let refreshed = new.value != old.value
+        || new.failure != old.failure
+        || new.polls_elapsed != old.polls_elapsed
+        || age_reset;
+    if refreshed {
+        return;
+    }
+    if let (Some(old_age), Some(new_age)) = (old.age_ms, new.age_ms.as_mut()) {
+        *new_age = (*new_age).max(old_age);
+    }
+    if let (Some(old_poll), Some(new_poll)) =
+        (old.next_poll_in_secs, new.next_poll_in_secs.as_mut())
+        && *new_poll > old_poll
+        && new_poll.saturating_sub(old_poll) <= 1
+    {
+        *new_poll = old_poll;
     }
 }
 
@@ -1389,7 +1469,7 @@ mod tests {
     }
 
     #[test]
-    fn subrow_navigation_parent_actions_template_lookup_and_modal_work() {
+    fn subrow_navigation_parent_actions_template_lookup_and_level2_meta_collapse_work() {
         let mut app = AppState::new();
         let tpl = CacheRow {
             provider: "showcase:template".into(),
@@ -1432,7 +1512,7 @@ mod tests {
             ..DetailData::default()
         }));
 
-        // Navigate: parent -> Template -> Stats -> History -> Cache -> next parent
+        // Navigate: parent -> Template -> Stats -> History
         app.select_next();
         assert_eq!(app.selected_sub, Some(SubRowId::Template));
         app.select_next();
@@ -1447,19 +1527,103 @@ mod tests {
                 path: Some("/ws/app".into()),
             })
         );
-        // Enter on meta sub-row opens drill-down modal for that sub-row.
-        assert!(app.open_modal_for_selected());
-        assert_eq!(
-            app.modal.as_ref().map(|m| m.target),
-            Some(SubRowId::History)
-        );
-        app.close_modal();
-        assert!(app.modal.is_none());
-
-        // Collapse from sub-row collapses parent and moves cursor to parent.
+        // Toggle Level-2 inline expansion for History.
+        assert!(app.toggle_meta_selected());
+        assert!(app.is_meta_expanded(&prod_key, MetaKind::History));
+        // First collapse_selected collapses only the Level-2 meta node.
+        app.collapse_selected();
+        assert!(!app.is_meta_expanded(&prod_key, MetaKind::History));
+        assert!(app.is_expanded(&prod_key));
+        assert_eq!(app.selected_sub, Some(SubRowId::History));
+        // Second collapse_selected collapses the parent row and moves cursor to parent.
         app.collapse_selected();
         assert!(!app.is_expanded(&prod_key));
         assert_eq!(app.selected_sub, None);
-        assert_eq!(app.selected_row().map(row_key), Some(prod_key));
+        assert_eq!(app.selected_row().map(row_key), Some(prod_key.clone()));
+
+        // Re-expand parent + meta, then collapse_all clears both.
+        let _ = app.expand_selected();
+        app.select_next();
+        assert!(app.expand_meta_selected());
+        assert!(app.is_meta_expanded(&prod_key, MetaKind::Template));
+        app.collapse_all();
+        assert!(app.expanded.is_empty());
+        assert!(app.expanded_meta.is_empty());
+        assert_eq!(app.selected_sub, None);
+    }
+
+    #[test]
+    fn apply_snapshot_clamps_monotonic_timers_until_real_refresh() {
+        let mut app = AppState::new();
+        app.apply_snapshot(Snapshot {
+            rows: vec![sample_row("git", Some("/repo"), "branch", 5_000, 11)],
+            now_unix_ms: 1_000_000,
+            ..Snapshot::default()
+        });
+
+        // Local 1s tick advances age_ms to 6_000 and decrements next_poll_in_secs to 10.
+        app.tick_local(1_000);
+        assert_eq!(app.rows[0].age_ms, Some(6_000));
+        assert_eq!(app.rows[0].next_poll_in_secs, Some(10));
+
+        // Unrelated snapshot arrives with stale age_ms (5_400) and stale integer-second
+        // next_poll_in_secs (11) — must NOT backtrack either field.
+        app.apply_snapshot(Snapshot {
+            rows: vec![sample_row("git", Some("/repo"), "branch", 5_400, 11)],
+            now_unix_ms: 1_001_000,
+            ..Snapshot::default()
+        });
+        assert_eq!(app.rows[0].age_ms, Some(6_000));
+        assert_eq!(app.rows[0].next_poll_in_secs, Some(10));
+
+        // Tick down to 0s countdown, then real poll reset (age_ms -> 0, next_poll_in_secs -> 15)
+        // updates immediately.
+        app.tick_local(10_000);
+        assert_eq!(app.rows[0].next_poll_in_secs, Some(0));
+        assert_eq!(app.rows[0].age_ms, Some(16_000));
+
+        app.apply_snapshot(Snapshot {
+            rows: vec![sample_row("git", Some("/repo"), "branch", 0, 15)],
+            now_unix_ms: 1_011_000,
+            ..Snapshot::default()
+        });
+        assert_eq!(app.rows[0].age_ms, Some(0));
+        assert_eq!(app.rows[0].next_poll_in_secs, Some(15));
+    }
+
+    #[test]
+    fn independent_scroll_moves_viewport_without_changing_selection() {
+        let mut app = AppState::new();
+        let rows: Vec<CacheRow> = (0..10)
+            .map(|i| sample_row(&format!("p{i:02}"), None, "val", 1_000, 10))
+            .collect();
+        app.apply_snapshot(Snapshot {
+            rows,
+            ..Snapshot::default()
+        });
+        app.viewport_height = 4;
+        app.rendered_visual_rows = (0..10)
+            .map(|vis_idx| RenderedRow {
+                vis_idx,
+                sub: None,
+                is_child: false,
+            })
+            .collect();
+
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.scroll_offset, 0);
+
+        app.scroll_view_down(2);
+        assert_eq!(app.scroll_offset, 2);
+        assert_eq!(app.selected, 0);
+        assert!(!app.pending_scroll_to_selected);
+
+        app.scroll_view_down(100);
+        assert_eq!(app.scroll_offset, 6);
+        assert_eq!(app.selected, 0);
+
+        app.scroll_view_up(3);
+        assert_eq!(app.scroll_offset, 3);
+        assert_eq!(app.selected, 0);
     }
 }

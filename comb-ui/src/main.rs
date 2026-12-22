@@ -288,35 +288,6 @@ fn handle_key(
         return false;
     }
 
-    if app.modal.is_some() {
-        let modal_page = page_size.min(u16::MAX as usize) as u16;
-        match key.code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
-                app.close_modal();
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                app.scroll_modal_down(1);
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                app.scroll_modal_up(1);
-            }
-            KeyCode::PageDown => {
-                app.scroll_modal_down(modal_page.max(1));
-            }
-            KeyCode::PageUp => {
-                app.scroll_modal_up(modal_page.max(1));
-            }
-            KeyCode::Char('g') | KeyCode::Home => {
-                app.scroll_modal_top();
-            }
-            KeyCode::Char('G') | KeyCode::End => {
-                app.scroll_modal_bottom();
-            }
-            _ => {}
-        }
-        return false;
-    }
-
     if app.filter_editing {
         match key.code {
             KeyCode::Enter => {
@@ -398,15 +369,15 @@ fn handle_key(
         }
         KeyCode::Enter => {
             if app.selected_sub.is_some() {
-                app.open_modal_for_selected();
+                app.toggle_meta_selected();
             } else if let Some(cmd) = app.toggle_expand_selected() {
                 let _ = cmd_tx.send(cmd);
             }
         }
         KeyCode::Right | KeyCode::Char('l') => {
-            if app.selected_sub.is_none()
-                && let Some(cmd) = app.expand_selected()
-            {
+            if app.selected_sub.is_some() {
+                app.expand_meta_selected();
+            } else if let Some(cmd) = app.expand_selected() {
                 let _ = cmd_tx.send(cmd);
             }
         }
@@ -414,7 +385,7 @@ fn handle_key(
             app.collapse_selected();
         }
         KeyCode::Esc => {
-            if !app.expanded.is_empty() {
+            if !app.expanded.is_empty() || !app.expanded_meta.is_empty() {
                 app.collapse_all();
             } else {
                 app.clear_filter();
@@ -480,30 +451,16 @@ fn handle_mouse(
     };
 
     match mouse.kind {
-        MouseEventKind::ScrollUp => {
-            if app.modal.is_some() {
-                app.scroll_modal_up(1);
-            } else if !app.help_open {
-                app.select_prev();
-            }
+        MouseEventKind::ScrollUp if !app.help_open => {
+            app.scroll_view_up(1);
         }
-        MouseEventKind::ScrollDown => {
-            if app.modal.is_some() {
-                app.scroll_modal_down(1);
-            } else if !app.help_open {
-                app.select_next();
-            }
+        MouseEventKind::ScrollDown if !app.help_open => {
+            app.scroll_view_down(1);
         }
         MouseEventKind::Down(MouseButton::Left) => {
             if app.help_open {
-                if app.modal_area.is_none_or(|r| !r.contains(pos)) {
+                if app.help_area.is_none_or(|r| !r.contains(pos)) {
                     app.help_open = false;
-                }
-                return;
-            }
-            if app.modal.is_some() {
-                if app.modal_area.is_none_or(|r| !r.contains(pos)) {
-                    app.close_modal();
                 }
                 return;
             }
@@ -535,18 +492,22 @@ fn handle_mouse(
             let body_y = app.table_area.y.saturating_add(1);
             let body_end = app.table_area.y.saturating_add(app.table_area.height);
             if app.table_area.height > 1 && mouse.row >= body_y && mouse.row < body_end {
-                let visual_idx = app.table_state.offset() + (mouse.row - body_y) as usize;
-                let Some(&(vis_idx, sub)) = app.rendered_visual_rows.get(visual_idx) else {
+                let visual_idx = app.scroll_offset + (mouse.row - body_y) as usize;
+                let Some(&rendered_row) = app.rendered_visual_rows.get(visual_idx) else {
                     return;
                 };
-                if app.selected == vis_idx && app.selected_sub == sub {
-                    if sub.is_some() {
-                        app.open_modal_for_selected();
+                if rendered_row.is_child {
+                    app.select_visual(rendered_row.vis_idx, rendered_row.sub);
+                } else if app.selected == rendered_row.vis_idx
+                    && app.selected_sub == rendered_row.sub
+                {
+                    if rendered_row.sub.is_some() {
+                        app.toggle_meta_selected();
                     } else if let Some(cmd) = app.toggle_expand_selected() {
                         let _ = cmd_tx.send(cmd);
                     }
                 } else {
-                    app.select_visual(vis_idx, sub);
+                    app.select_visual(rendered_row.vis_idx, rendered_row.sub);
                 }
             }
         }
@@ -729,8 +690,8 @@ mod tests {
     }
 
     #[test]
-    fn mouse_clicks_filter_header_sort_row_select_expand_modal_and_outside_close() {
-        use comb_ui::app::{DetailData, Snapshot, SubRowId, row_key};
+    fn mouse_clicks_filter_header_sort_row_select_inline_meta_and_wheel_scroll() {
+        use comb_ui::app::{DetailData, MetaKind, Snapshot, SubRowId, row_key};
         use comb_ui::ui::render;
         use libbeachcomber::protocol::CacheRow;
         use ratatui::backend::TestBackend;
@@ -804,42 +765,96 @@ mod tests {
             k_aws.clone(),
             DetailData {
                 key: k_aws.clone(),
-                cache: Some(serde_json::json!({"decay": 0})),
+                cache: Some(serde_json::json!({"decay": 0, "executing": false})),
                 loading: false,
                 ..DetailData::default()
             },
         );
         draw(&mut app);
 
-        // Clicking :cache sub-row selects it; clicking again opens modal.
+        // Clicking :cache sub-row selects it; clicking again toggles Level-2 inline expansion.
         let cache_visual = app
             .rendered_visual_rows
             .iter()
-            .position(|&(vis, sub)| vis == 0 && sub == Some(SubRowId::Cache))
+            .position(|r| r.vis_idx == 0 && r.sub == Some(SubRowId::Cache) && !r.is_child)
             .expect(":cache sub-row rendered");
         let cache_y = 3 + cache_visual as u16;
         handle_mouse(&mut app, click(4, cache_y), &mut saved_filter, &cmd_tx);
         assert_eq!(app.selected_sub, Some(SubRowId::Cache));
-        assert!(app.modal.is_none());
+        assert!(!app.is_meta_expanded(&k_aws, MetaKind::Cache));
         handle_mouse(&mut app, click(4, cache_y), &mut saved_filter, &cmd_tx);
-        assert_eq!(app.modal.as_ref().map(|m| m.target), Some(SubRowId::Cache));
+        assert!(app.is_meta_expanded(&k_aws, MetaKind::Cache));
         draw(&mut app);
 
-        // 'q' closes modal instead of quitting the app.
+        // Clicking a Level-2 child line under :cache does not collapse it.
+        let child_visual = app
+            .rendered_visual_rows
+            .iter()
+            .position(|r| r.vis_idx == 0 && r.sub == Some(SubRowId::Cache) && r.is_child)
+            .expect(":cache Level-2 child rendered");
+        handle_mouse(
+            &mut app,
+            click(6, 3 + child_visual as u16),
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.is_meta_expanded(&k_aws, MetaKind::Cache));
+
+        // Enter on selected :cache meta node collapses Level-2 inline expansion.
         let quit = handle_key(
             &mut app,
-            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             10,
             &mut saved_filter,
             &cmd_tx,
         );
         assert!(!quit);
-        assert!(app.modal.is_none());
+        assert!(!app.is_meta_expanded(&k_aws, MetaKind::Cache));
 
-        // Reopen modal and click outside (0, 0) closes it.
-        app.open_modal_for_selected();
-        draw(&mut app);
-        handle_mouse(&mut app, click(0, 0), &mut saved_filter, &cmd_tx);
-        assert!(app.modal.is_none());
+        // Mouse wheel scrolls viewport independently without changing selection.
+        let extra: Vec<CacheRow> = (0..12)
+            .map(|i| CacheRow {
+                provider: format!("p{i:02}"),
+                field: "k".into(),
+                value: serde_json::json!("v"),
+                ..CacheRow::default()
+            })
+            .collect();
+        app.apply_snapshot(Snapshot {
+            rows: extra,
+            ..Snapshot::default()
+        });
+        let backend = TestBackend::new(120, 8);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal.draw(|f| render(f, &mut app)).expect("draw");
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.scroll_offset, 0);
+
+        let wheel = |kind| MouseEvent {
+            kind,
+            column: 10,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse(
+            &mut app,
+            wheel(MouseEventKind::ScrollDown),
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.scroll_offset, 1);
+        assert_eq!(app.selected, 0);
+        terminal.draw(|f| render(f, &mut app)).expect("draw");
+        assert_eq!(app.scroll_offset, 1);
+        assert_eq!(app.selected, 0);
+
+        handle_mouse(
+            &mut app,
+            wheel(MouseEventKind::ScrollUp),
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.scroll_offset, 0);
+        assert_eq!(app.selected, 0);
     }
 }

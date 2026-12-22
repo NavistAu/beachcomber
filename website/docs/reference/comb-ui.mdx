@@ -57,28 +57,30 @@ The top bar summarizes daemon health and connection state:
 
 The filter bar displays `/ filter: ...` on the left and `sort: <col> ↑/↓  [a]ll:on/off` on the right.
 
-- **Responsive columns:** On wide terminals (`>= 100` columns), the table shows `KEY` (`provider.field`, with `:template` and facet portions distinctly styled), `SOURCE`, `VALUE`, `PATH`, `AGE`, `POLL`, `TTL`, and `RUN`. On narrower terminals, it compacts to `KEY`, `VALUE`, `AGE`, `POLL`, and `TTL`.
+- **Responsive columns:** On wide terminals (`>= 100` columns), the table shows `PATH`, `KEY` (`provider.field`, with `:template` and facet portions distinctly styled), `SOURCE`, `TTL`, `POLL`, `AGE`, `RUN`, and `VALUE` (rightmost, taking all remaining horizontal width). On narrower terminals, it compacts to `KEY`, `TTL`, `POLL`, `AGE`, and `VALUE`.
 - **Default filters:** Unless `-a` / `a` is enabled or overridden by a matching filter key, `comb-ui` applies `facet=-`, `value!=-` (still showing failing Sources with `last_error`), and `shadowed=false`.
 - **Filter syntax:** Type `/` to enter space-separated tokens: `key=value`, `key!=value` (with `*` glob wildcards), or case-insensitive substring matches across key (`provider.field`), source, value, and path. Supported filter keys match [`comb status`](./cli-commands.mdx#filters): `provider`, `facet`, `path`, `field`, `source`, `value`, `shadowed`, and `lifecycle` (`active`, `decay<N>`, `once`, `static`, `product` / `rendered`, `transient`).
 
-### Inline row expansion and drill-down modal
+### All-inline multi-level row expansion
 
-Press `Enter` (or `l` / `Right`) on any row to expand it inline directly underneath the row using tree connectors (`├─` / `└─`, or `|-` / `\-` under `--ascii`). Multiple rows can be expanded simultaneously, and the table keeps the full vertical height of the terminal:
+Press `Enter` (or `l` / `Right`) on any row to expand it inline directly underneath the row using tree connectors (`├─` / `└─`, or `|-` / `\-` under `--ascii`). Expanded rows break out of table column widths and span the full terminal width all the way to the right edge. Multiple rows can be expanded simultaneously with no modal popups:
 
-- **Layer cascade (under `SOURCE` on wide terminals):** Shows the layer stack aligned directly under `SOURCE` (`●`/`○`, or `*`/`o` under `--ascii`), with each layer's `VALUE`, `PATH`, and `AGE` aligned in their respective columns. For `product` / `memo` rows, `comb-ui` also looks up the underlying `<provider>:template` expression and displays `template: {{ ... }}` inline without needing `-a`.
-- **Meta / drill-down nodes (under `KEY`):** Shows `:stats` timings (`last`, `p50`, `p95`, `max`, `runs`, `slow`, `failed`, `slow>...ms`), persisted `:history` samples (with a sparkline for numeric series), lazily fetched `:cache` metadata, row warnings or failures when present, and expanded `value` lines (for JSON objects/arrays, multiline strings, or values wider than `VALUE`).
-- **Navigable sub-rows & drill-down modal:** Move `↑`/`↓` (`j`/`k`) across both parent rows and expanded sub-rows. Press `Enter` (or click an already-selected sub-row) to open a focused, scrollable modal showing the full content (history sparkline and timestamped samples, pretty-printed `:cache` / `:stats` / `value` JSON, template expression, layer details, warnings, or errors).
+- **Level 1 (parent row expanded):**
+  - **`:template`** (for `product` / `memo` rows): Looks up the underlying `<provider>:template` expression and shows `├─ ▸ :template  {{ ... }}` without needing `-a`.
+  - **Layer cascade:** Shows every layer (`●`/`○`, or `*`/`o` under `--ascii`) with its label, value, path, and age full-width.
+  - **Expandable meta nodes (`▸`/`▾`, or `>`/`v` under `--ascii`):** Shows compact one-line summaries for `:stats` (`last`, `p50`, `p95`, `max`, `runs`, `slow`, `failed`, `slow>...ms`), `:history` (sparkline and sample count, when present), `:cache`, and `value` (when a JSON object/array, multiline string, or truncated value), plus full-width wrapped `warn` and `error` lines when present.
+- **Level 2 (meta node expanded inline):** Press `Enter` / `l` / `Right` (or click an already-selected meta node) to expand its children directly underneath (`│  ├─` / `│  └─`): per-metric `:stats` rows, `:history` sparkline plus timestamped samples, per-key `:cache` entries, full un-truncated wrapped or pretty-printed JSON `value`, or full wrapped `:template` text.
 
 ## Keybindings and mouse
 
 | Input | Action |
 |---|---|
-| `j` / `k`, `Down` / `Up` | Move selection across rows and sub-rows (or scroll active modal). |
-| `PageDown` / `PageUp` | Scroll table (or active modal) by one page. |
-| `g` / `Home`, `G` / `End` | Jump to first / last visible row (or top / bottom of active modal). |
-| `Enter` | Toggle inline expansion on a parent row, open drill-down modal on a sub-row, or close an open modal. |
-| `l` / `Right`, `h` / `Left` | Expand parent row / collapse parent row (returning cursor from sub-row to parent). |
-| `Esc` | Close active modal -> collapse all expanded rows -> clear active filter. |
+| `j` / `k`, `Down` / `Up` | Move selection across rows and Level-1 sub-rows. |
+| `PageDown` / `PageUp` | Move selection by one page. |
+| `g` / `Home`, `G` / `End` | Jump to first / last visible row. |
+| `Enter` | Toggle inline expansion on a parent row or Level-2 meta node. |
+| `l` / `Right`, `h` / `Left` | Expand row / meta node inline; collapse expanded meta node or parent row. |
+| `Esc` | Collapse all expanded rows and meta nodes -> clear active filter. |
 | `/` | Edit live filter (`Enter` confirm, `Esc` revert, `Ctrl-U` clear, `Backspace` delete). |
 | `p` / `P` | Toggle filter to include (`provider=<p>`) or exclude (`provider!=<p>`) the selected row's provider. |
 | `d` / `D` | Toggle filter to include (`path=<dir>`) or exclude (`path!=<dir>`) the selected row's path. |
@@ -89,7 +91,7 @@ Press `Enter` (or `l` / `Right`) on any row to expand it inline directly underne
 | `Space` | Pause / unpause updates and local countdown ticks. |
 | `r` | Force-refresh the selected row (`refresh` op on the daemon). |
 | `R` | Render visible `:template` rows immediately (never writes memos back). |
-| Mouse wheel | Scroll active modal or move selection up/down. |
-| Left click | Click filter bar to edit, header column to sort (re-click reverses), row to select/expand/open modal, or outside a modal to close it. |
+| Mouse wheel | Scroll the viewport up/down independently without moving selection. |
+| Left click | Click filter bar to edit, header column to sort (re-click reverses), row or meta node to select/toggle inline expansion. |
 | `?` | Toggle the help and glyph legend modal. |
-| `q` / `Ctrl-C` | Close active modal (on `q`), or quit `comb-ui`. |
+| `q` / `Ctrl-C` | Quit `comb-ui`. |
