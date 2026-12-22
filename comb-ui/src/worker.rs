@@ -8,7 +8,7 @@ use crate::rows::{
     LayerRecord, address_chain, extract_layer_stack, flatten_rows, mark_shadowed, row_base,
     row_facet,
 };
-use libbeachcomber::protocol::{CacheRow, EventKind, RowKind};
+use libbeachcomber::protocol::{CacheRow, EventKind, FailureSnapshot, RowKind};
 use libbeachcomber::resolve::{Inputs, Slot, resolve_traced};
 use libbeachcomber::{
     Client, ClientConfig, CombError, DaemonEvent, EventStream, HistoryOptions, IntrospectResponse,
@@ -680,7 +680,7 @@ fn render_templates(
     let mut rendered = Vec::with_capacity(addrs.len());
     for (provider, field) in addrs {
         let key = libbeachcomber::key::join(&provider, &field);
-        let (value, age_ms, source) = match resolve_traced(&key, &inputs, session) {
+        let (value, age_ms, source, failure) = match resolve_traced(&key, &inputs, session) {
             Ok(traced) => (
                 traced.value.unwrap_or(serde_json::Value::Null),
                 traced.oldest_input_ms,
@@ -689,11 +689,18 @@ fn render_templates(
                 } else {
                     PRODUCT_SOURCE
                 },
+                None,
             ),
             Err(err) => (
-                serde_json::Value::String(err.to_string()),
+                serde_json::Value::Null,
                 None,
                 PRODUCT_SOURCE,
+                Some(FailureSnapshot {
+                    consecutive_failures: 1,
+                    suppressed_until_unix_ms: None,
+                    stopped: false,
+                    last_error: Some(err.to_string()),
+                }),
             ),
         };
         rendered.push(CacheRow {
@@ -703,6 +710,7 @@ fn render_templates(
             field,
             value,
             age_ms,
+            failure,
             kind: Some(RowKind::Rendered),
             ..CacheRow::default()
         });

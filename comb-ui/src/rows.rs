@@ -51,58 +51,237 @@ pub fn sanitize_plain(s: &str) -> String {
     cleaned
 }
 
-/// Beachcomber facet name for a [`LayerRecord`] in the `KEY` column
-/// (e.g. `:put`, `:persist`, `:source`, `:memo`, `:config`, `:config:user`, `:ditty`, `:eval`).
-pub fn layer_facet_label(layer: &LayerRecord) -> String {
-    if layer.facet.as_deref() == Some("memo") || layer.label == "memo" {
-        return ":memo".to_string();
+/// Display mode for nested facets (`:template:*`, `:config:*`, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FacetMode {
+    /// Group multi-segment facets into a nested tree (e.g. `:template` -> `:put`, `:config`).
+    #[default]
+    Nested,
+    /// Show every layer flat at Level 1 with its full colon-separated facet name.
+    Flat,
+}
+
+impl FacetMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            FacetMode::Nested => FacetMode::Flat,
+            FacetMode::Flat => FacetMode::Nested,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FacetMode::Nested => "tree",
+            FacetMode::Flat => "flat",
+        }
+    }
+}
+
+/// Canonical colon-separated facet segments for a [`LayerRecord`], e.g.:
+/// - `put` -> `["put"]`
+/// - `config(...)` with `tier: Some("user")` -> `["config", "user"]`
+/// - `config(...)` with `tier: Some("ditty(cove/a)")` -> `["config", "ditty"]`
+/// - `put` with `facet: Some("template")` -> `["template", "put"]`
+/// - `memo` with `facet: Some("memo")` -> `["memo"]`
+pub fn layer_facet_path(layer: &LayerRecord) -> Vec<String> {
+    let mut segs = Vec::new();
+    if let Some(facet) = layer.facet.as_deref() {
+        for part in facet.split(':').filter(|s| !s.is_empty()) {
+            segs.push(part.to_string());
+        }
     }
     match layer.label.as_str() {
-        "put" => ":put".to_string(),
-        "persist" => ":persist".to_string(),
-        s if s.starts_with("source(") => ":source".to_string(),
-        s if s.starts_with("computed(") => ":eval".to_string(),
-        s if s.starts_with("config(") => match layer.tier.as_deref() {
-            Some("project") => ":config:project".to_string(),
-            Some("user") => ":config:user".to_string(),
-            Some("default") => ":config:default".to_string(),
-            Some(t) if t.starts_with("ditty(") => ":ditty".to_string(),
-            _ => ":config".to_string(),
-        },
+        "memo" => {
+            if segs.first().map(String::as_str) != Some("memo") {
+                segs.push("memo".to_string());
+            }
+        }
+        "put" => segs.push("put".to_string()),
+        "persist" => segs.push("persist".to_string()),
+        s if s.starts_with("source(") => segs.push("source".to_string()),
+        s if s.starts_with("computed(") => segs.push("eval".to_string()),
+        s if s.starts_with("config(") => {
+            segs.push("config".to_string());
+            match layer.tier.as_deref() {
+                Some("project") => segs.push("project".to_string()),
+                Some("user") => segs.push("user".to_string()),
+                Some("default") => segs.push("default".to_string()),
+                Some(t) if t.starts_with("ditty(") => segs.push("ditty".to_string()),
+                _ => {}
+            }
+        }
         other => {
             let clean = sanitize_plain(other);
-            if clean.starts_with(':') {
-                clean
-            } else {
-                format!(":{clean}")
+            for part in clean.split(':').filter(|s| !s.is_empty()) {
+                segs.push(part.to_string());
             }
         }
     }
+    if segs.is_empty() {
+        segs.push("layer".to_string());
+    }
+    segs
 }
 
-/// Split a leaf's layer stack into `(template_layers, other_layers)` preserving
-/// precedence order in each group.
-pub fn partition_layers(layers: &[LayerRecord]) -> (Vec<&LayerRecord>, Vec<&LayerRecord>) {
-    let mut tpl = Vec::new();
-    let mut other = Vec::new();
-    for layer in layers {
-        if layer.facet.as_deref() == Some("template") {
-            tpl.push(layer);
+/// Full colon-prefixed facet name for a [`LayerRecord`] (e.g. `:template:put`, `:config:user`).
+pub fn layer_facet_label(layer: &LayerRecord) -> String {
+    format!(":{}", layer_facet_path(layer).join(":"))
+}
+
+/// One node in the recursive facet tree built from a key's [`LayerRecord`] stack.
+#[derive(Debug, Clone)]
+pub struct FacetNode<'a> {
+    /// Stable node identifier within its parent row (e.g. `"template"`, `"template/put#0"`).
+    pub id: String,
+    /// Display label in the `KEY` column (e.g. `":template"`, `":put"`, `":config:user"`).
+    pub label: String,
+    /// Top-level facet name for color styling (e.g. `"template"` -> magenta).
+    pub root_facet: String,
+    /// Winning layer for this node (first `answered`, else first in precedence order).
+    pub winner: &'a LayerRecord,
+    /// Whether any layer in this node's subtree answered the query.
+    pub answered: bool,
+    /// Nested child facet nodes (empty for leaf layers or in [`FacetMode::Flat`]).
+    pub children: Vec<FacetNode<'a>>,
+}
+
+impl<'a> FacetNode<'a> {
+    /// Whether this node can be expanded inline (either it has nested facet
+    /// children, or its winning layer's `SOURCE` or `VALUE` is truncated/multiline/JSON).
+    pub fn is_expandable(&self, source_w: usize, value_w: usize) -> bool {
+        !self.children.is_empty() || layer_is_expandable(self.winner, source_w, value_w)
+    }
+}
+
+/// Build the facet tree for `layers` in `mode` (`Nested` or `Flat`).
+///
+/// Works uniformly for all nested facets (`:template:*`, `:config:*`, `:memo`,
+/// `:put`, `:persist`, `:source`, etc.) with zero facet-specific special cases.
+pub fn build_facet_tree<'a>(layers: &'a [LayerRecord], mode: FacetMode) -> Vec<FacetNode<'a>> {
+    if layers.is_empty() {
+        return Vec::new();
+    }
+    let items: Vec<(Vec<String>, &'a LayerRecord)> =
+        layers.iter().map(|l| (layer_facet_path(l), l)).collect();
+
+    match mode {
+        FacetMode::Flat => items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (path, layer))| {
+                let root_facet = path.first().cloned().unwrap_or_default();
+                let label = format!(":{}", path.join(":"));
+                let id = format!("{}#{idx}", path.join("/"));
+                FacetNode {
+                    id,
+                    label,
+                    root_facet,
+                    winner: layer,
+                    answered: layer.answered,
+                    children: Vec::new(),
+                }
+            })
+            .collect(),
+        FacetMode::Nested => build_nested_nodes(&items, "", None),
+    }
+}
+
+type PathLayer<'a> = (Vec<String>, &'a LayerRecord);
+
+fn build_nested_nodes<'a>(
+    items: &[PathLayer<'a>],
+    id_prefix: &str,
+    root_override: Option<&str>,
+) -> Vec<FacetNode<'a>> {
+    // Group by first segment while preserving first-seen precedence order.
+    let mut group_order: Vec<String> = Vec::new();
+    let mut groups: Vec<(String, Vec<PathLayer<'a>>)> = Vec::new();
+
+    for (path, layer) in items {
+        let head = path.first().cloned().unwrap_or_else(|| "layer".to_string());
+        let tail = if path.len() > 1 {
+            path[1..].to_vec()
         } else {
-            other.push(layer);
+            Vec::new()
+        };
+        if let Some(pos) = group_order.iter().position(|h| h == &head) {
+            groups[pos].1.push((tail, *layer));
+        } else {
+            group_order.push(head.clone());
+            groups.push((head, vec![(tail, *layer)]));
         }
     }
-    (tpl, other)
-}
 
-/// Return the winning template layer from a precedence-ordered slice of
-/// `:template` layers: the one marked `answered`, falling back to the first.
-pub fn winning_template_layer<'a>(tpl_layers: &[&'a LayerRecord]) -> Option<&'a LayerRecord> {
-    tpl_layers
-        .iter()
-        .copied()
-        .find(|l| l.answered)
-        .or_else(|| tpl_layers.first().copied())
+    let mut out = Vec::with_capacity(groups.len());
+    for (head, group) in groups {
+        let node_id = if id_prefix.is_empty() {
+            head.clone()
+        } else {
+            format!("{id_prefix}/{head}")
+        };
+        let root_facet = root_override.unwrap_or(&head).to_string();
+        let answered = group.iter().any(|(_, l)| l.answered);
+        let winner = group
+            .iter()
+            .find(|(_, l)| l.answered)
+            .map(|(_, l)| *l)
+            .unwrap_or_else(|| group[0].1);
+
+        if group.len() == 1 {
+            // Single-layer group: collapse any trailing single-child path chain
+            // so we don't wrap a single leaf in redundant 1-child folders.
+            out.push(FacetNode {
+                id: node_id,
+                label: format!(":{head}"),
+                root_facet,
+                winner,
+                answered,
+                children: Vec::new(),
+            });
+            continue;
+        }
+
+        // Multiple layers share `head`: if all tails are empty (e.g. multiple
+        // paths for `:put` or multiple `:config` files with no tier), emit each
+        // layer directly as a child; otherwise recurse on the remaining segments.
+        let any_tail = group.iter().any(|(tail, _)| !tail.is_empty());
+        let children = if any_tail {
+            let normalized: Vec<(Vec<String>, &'a LayerRecord)> = group
+                .into_iter()
+                .map(|(tail, layer)| {
+                    if tail.is_empty() {
+                        (vec![head.clone()], layer)
+                    } else {
+                        (tail, layer)
+                    }
+                })
+                .collect();
+            build_nested_nodes(&normalized, &node_id, Some(&root_facet))
+        } else {
+            group
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (_, layer))| FacetNode {
+                    id: format!("{node_id}#{idx}"),
+                    label: format!(":{head}"),
+                    root_facet: root_facet.clone(),
+                    winner: layer,
+                    answered: layer.answered,
+                    children: Vec::new(),
+                })
+                .collect()
+        };
+
+        out.push(FacetNode {
+            id: node_id,
+            label: format!(":{head}"),
+            root_facet,
+            winner,
+            answered,
+            children,
+        });
+    }
+    out
 }
 
 /// Whether a layer's `SOURCE` label is wider than `source_w`.
@@ -118,25 +297,6 @@ pub fn layer_is_expandable(layer: &LayerRecord, source_w: usize, value_w: usize)
     }
     let val_raw = render::csv_cell(Some(&layer.value));
     needs_expanded_value(&layer.value, &val_raw, value_w)
-}
-
-/// Whether the `:template` node is expandable (has >1 template layer, or the
-/// winning template's `SOURCE` or `VALUE` is truncated/multiline).
-pub fn template_is_expandable(
-    tpl_layers: &[&LayerRecord],
-    fallback_expr: Option<&str>,
-    source_w: usize,
-    value_w: usize,
-) -> bool {
-    if tpl_layers.len() > 1 {
-        return true;
-    }
-    if let Some(winner) = winning_template_layer(tpl_layers) {
-        return layer_is_expandable(winner, source_w, value_w);
-    }
-    fallback_expr.is_some_and(|expr| {
-        UnicodeWidthStr::width(sanitize_plain(expr).as_str()) > value_w || expr.contains('\n')
-    })
 }
 
 /// Sort column for the main table.
@@ -748,6 +908,9 @@ pub fn format_cycle(
     };
 
     if let Some(f) = &row.failure {
+        if matches!(row.kind, Some(RowKind::Rendered)) {
+            return format!("{warn} err");
+        }
         if f.stopped {
             return format!("{warn} stop");
         }

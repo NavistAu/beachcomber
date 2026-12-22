@@ -450,6 +450,9 @@ fn handle_key(
         KeyCode::Char('t') => {
             app.toggle_time_mode();
         }
+        KeyCode::Char('f') => {
+            app.toggle_facet_mode();
+        }
         KeyCode::Char(' ') => {
             for cmd in app.toggle_pause() {
                 let _ = cmd_tx.send(cmd);
@@ -542,7 +545,7 @@ fn handle_mouse(
             let body_end = app.table_area.y.saturating_add(app.table_area.height);
             if app.table_area.height > 1 && mouse.row >= body_y && mouse.row < body_end {
                 let visual_idx = app.scroll_offset + (mouse.row - body_y) as usize;
-                let Some(&rendered_row) = app.rendered_visual_rows.get(visual_idx) else {
+                let Some(rendered_row) = app.rendered_visual_rows.get(visual_idx).cloned() else {
                     return;
                 };
                 if rendered_row.is_child {
@@ -728,7 +731,7 @@ mod tests {
 
     #[test]
     fn mouse_clicks_filter_header_sort_row_select_inline_meta_and_wheel_scroll() {
-        use comb_ui::app::{DetailData, MetaKind, Snapshot, SubRowId, row_key};
+        use comb_ui::app::{DetailData, Snapshot, SubRowId, row_key};
         use comb_ui::ui::render;
         use libbeachcomber::protocol::CacheRow;
         use ratatui::backend::TestBackend;
@@ -818,9 +821,9 @@ mod tests {
         let cache_y = 3 + cache_visual as u16;
         handle_mouse(&mut app, click(4, cache_y), &mut saved_filter, &cmd_tx);
         assert_eq!(app.selected_sub, Some(SubRowId::Cache));
-        assert!(!app.is_meta_expanded(&k_aws, MetaKind::Cache));
+        assert!(!app.is_meta_expanded(&k_aws, &SubRowId::Cache));
         handle_mouse(&mut app, click(4, cache_y), &mut saved_filter, &cmd_tx);
-        assert!(app.is_meta_expanded(&k_aws, MetaKind::Cache));
+        assert!(app.is_meta_expanded(&k_aws, &SubRowId::Cache));
         draw(&mut app);
 
         // Clicking a Level-2 child line under :cache does not collapse it.
@@ -835,7 +838,7 @@ mod tests {
             &mut saved_filter,
             &cmd_tx,
         );
-        assert!(app.is_meta_expanded(&k_aws, MetaKind::Cache));
+        assert!(app.is_meta_expanded(&k_aws, &SubRowId::Cache));
 
         // Enter on selected :cache meta node collapses Level-2 inline expansion.
         let quit = handle_key(
@@ -846,7 +849,7 @@ mod tests {
             &cmd_tx,
         );
         assert!(!quit);
-        assert!(!app.is_meta_expanded(&k_aws, MetaKind::Cache));
+        assert!(!app.is_meta_expanded(&k_aws, &SubRowId::Cache));
 
         // Mouse wheel scrolls viewport independently without changing selection.
         let extra: Vec<CacheRow> = (0..12)
@@ -952,7 +955,7 @@ mod tests {
             &cmd_tx,
         );
         let screen = draw_text(&mut terminal, &mut app);
-        assert!(screen.contains("▸ value"), "{screen}");
+        assert!(screen.contains("├▶   value"), "{screen}");
 
         // Move to `:cache` (last selectable row) and expand its Level-2 body via Enter.
         // Give the row a 6-key cache object so its children overflow the 5-line viewport.
@@ -984,7 +987,7 @@ mod tests {
             &cmd_tx,
         );
         let screen = draw_text(&mut terminal, &mut app);
-        assert!(screen.contains("▾ :cache"), "{screen}");
+        assert!(screen.contains("└▼   :cache"), "{screen}");
         assert!(screen.contains("k4: \"c4\""), "{screen}");
         assert!(!screen.contains("k6: \"c6\""), "{screen}");
 

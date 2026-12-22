@@ -3,13 +3,13 @@
 //! and `?` help modal.
 
 use crate::app::{
-    AppState, ConnectionMode, DetailData, MetaKind, OptionalCol, RenderedRow, SubRowId, row_key,
+    AppState, ConnectionMode, DetailData, OptionalCol, RenderedRow, SubRowId, row_key,
 };
 use crate::rows::{
-    CycleWidths, LayerRecord, SortCol, TimeMode, format_age, format_age_with_polls, format_cycle,
-    format_poll, format_run, format_ttl, layer_facet_label, layer_is_expandable,
-    layer_source_truncated, needs_expanded_value, partition_layers, row_facet, sanitize_cell,
-    sanitize_plain, shown_path, shown_value, template_is_expandable, winning_template_layer,
+    CycleWidths, FacetNode, LayerRecord, SortCol, TimeMode, build_facet_tree, format_age,
+    format_age_with_polls, format_cycle, format_poll, format_run, format_ttl,
+    layer_source_truncated, needs_expanded_value, row_facet, sanitize_cell, sanitize_plain,
+    shown_path, shown_value,
 };
 use libbeachcomber::path::Home;
 use libbeachcomber::protocol::{CacheRow, RowKind};
@@ -344,10 +344,11 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     };
     let all_label = if app.all { "on" } else { "off" };
     let right_text = format!(
-        "sort: {} {}  [a]ll:{}  [t]ime:{} ",
+        "sort: {} {}  [a]ll:{}  [f]acets:{}  [t]ime:{} ",
         app.sort_col.name(),
         arrow,
         all_label,
+        app.facet_mode.label(),
         app.time_mode.label()
     );
     let right_width = (UnicodeWidthStr::width(right_text.as_str()) as u16).min(area.width);
@@ -889,7 +890,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
     let ascii = app.ascii;
     let now_unix_ms = app.now_unix_ms;
     let selected_vis = app.selected.min(app.visible.len() - 1);
-    let selected_sub = app.selected_sub;
+    let selected_sub = app.selected_sub.clone();
     let mut selected_visual_idx = 0usize;
     let mut visual_lines: Vec<Line<'static>> = Vec::with_capacity(app.visible.len());
 
@@ -974,12 +975,19 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
         });
 
         if app.is_expanded(&key) {
+            let effective_layers = app.effective_layers_for(row);
+            let facet_tree = build_facet_tree(&effective_layers, app.facet_mode);
+            let error_owner = app
+                .template_error_owner(&key, row, &facet_tree)
+                .map(str::to_string);
+            let show_value = app.needs_value_subrow(row);
             let sub_lines = build_full_width_subrows(
                 row,
                 &key,
                 &val_raw,
-                app.template_expr_for(row),
-                app.layers_for(row),
+                show_value,
+                &facet_tree,
+                error_owner.as_deref(),
                 app.detail_for(&key),
                 &app.expanded_meta,
                 &cols,
@@ -995,7 +1003,8 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                 home,
             );
             for (sub_spans, id, is_child) in sub_lines {
-                let row_selected = vis_pos == selected_vis && selected_sub == Some(id) && !is_child;
+                let row_selected =
+                    vis_pos == selected_vis && selected_sub.as_ref() == Some(&id) && !is_child;
                 if row_selected {
                     selected_visual_idx = visual_lines.len();
                 }
@@ -1031,14 +1040,22 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                 .enumerate()
                 .skip(selected_visual_idx + 1)
             {
-                let belongs = match selected_sub {
+                let belongs = match selected_sub.as_ref() {
                     None => rr.vis_idx == selected_vis,
-                    Some(SubRowId::Template) => {
+                    Some(SubRowId::Facet(id)) => {
                         rr.vis_idx == selected_vis
-                            && ((rr.sub == Some(SubRowId::Template) && rr.is_child)
-                                || matches!(rr.sub, Some(SubRowId::TemplateLayer(_))))
+                            && match rr.sub.as_ref() {
+                                Some(SubRowId::Facet(other)) => {
+                                    (other == id && rr.is_child)
+                                        || other.starts_with(&format!("{id}/"))
+                                        || other.starts_with(&format!("{id}#"))
+                                }
+                                _ => false,
+                            }
                     }
-                    Some(sub) => rr.vis_idx == selected_vis && rr.sub == Some(sub) && rr.is_child,
+                    Some(sub) => {
+                        rr.vis_idx == selected_vis && rr.sub.as_ref() == Some(sub) && rr.is_child
+                    }
                 };
                 if belongs {
                     reveal_end_idx = i;
@@ -1155,10 +1172,12 @@ const META_LABEL_WIDTH: usize = 9;
 struct TreeGlyphs {
     mid: &'static str,
     end: &'static str,
+    mid_closed: &'static str,
+    end_closed: &'static str,
+    mid_open: &'static str,
+    end_open: &'static str,
     cont_mid: &'static str,
     cont_end: &'static str,
-    chev_closed: &'static str,
-    chev_open: &'static str,
     answered: &'static str,
     shadowed: &'static str,
 }
@@ -1169,10 +1188,12 @@ impl TreeGlyphs {
             Self {
                 mid: "|- ",
                 end: "\\- ",
+                mid_closed: "|> ",
+                end_closed: "\\> ",
+                mid_open: "|v ",
+                end_open: "\\v ",
                 cont_mid: "|  ",
                 cont_end: "   ",
-                chev_closed: ">",
-                chev_open: "v",
                 answered: "*",
                 shadowed: "o",
             }
@@ -1180,10 +1201,12 @@ impl TreeGlyphs {
             Self {
                 mid: "├─ ",
                 end: "└─ ",
+                mid_closed: "├▶ ",
+                end_closed: "└▶ ",
+                mid_open: "├▼ ",
+                end_open: "└▼ ",
                 cont_mid: "│  ",
                 cont_end: "   ",
-                chev_closed: "▸",
-                chev_open: "▾",
                 answered: "●",
                 shadowed: "○",
             }
@@ -1194,19 +1217,20 @@ impl TreeGlyphs {
         if is_last { self.end } else { self.mid }
     }
 
+    fn conn_expandable(&self, is_last: bool, open: bool) -> &'static str {
+        match (is_last, open) {
+            (false, false) => self.mid_closed,
+            (true, false) => self.end_closed,
+            (false, true) => self.mid_open,
+            (true, true) => self.end_open,
+        }
+    }
+
     fn cont(&self, is_last: bool) -> &'static str {
         if is_last {
             self.cont_end
         } else {
             self.cont_mid
-        }
-    }
-
-    fn chev(&self, open: bool) -> &'static str {
-        if open {
-            self.chev_open
-        } else {
-            self.chev_closed
         }
     }
 }
@@ -1275,7 +1299,7 @@ impl<'a> SubRowWriter<'a> {
 
     fn push_children_with_lead(
         &mut self,
-        id: SubRowId,
+        id: &SubRowId,
         lead_prefix: &str,
         children: Vec<Vec<(String, Style)>>,
     ) {
@@ -1288,14 +1312,14 @@ impl<'a> SubRowWriter<'a> {
             let mut spans = vec![Span::styled(lead, self.theme.dim())];
             let clipped = clip_styled_segments(&segs, avail, self.ascii);
             spans.extend(clipped.spans);
-            self.out.push((spans, id, true));
+            self.out.push((spans, id.clone(), true));
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     fn push_layer_detail_children(
         &mut self,
-        id: SubRowId,
+        id: &SubRowId,
         lead_prefix: &str,
         layer: &LayerRecord,
         source_w: usize,
@@ -1336,9 +1360,49 @@ impl<'a> SubRowWriter<'a> {
         }
     }
 
+    fn push_error_children(
+        &mut self,
+        id: &SubRowId,
+        lead_prefix: &str,
+        has_following_siblings: bool,
+        err_text: &str,
+    ) {
+        let style = if self.muted {
+            self.theme.dim()
+        } else {
+            self.theme.error()
+        };
+        let lead_w = UnicodeWidthStr::width(lead_prefix) + 3;
+        let avail = self.full_w.saturating_sub(lead_w + 7).max(8);
+        let mut wrapped = Vec::new();
+        for seg in err_text.split('\n') {
+            wrapped.extend(wrap_single_line(seg, avail));
+        }
+        if wrapped.is_empty() {
+            wrapped.push(String::new());
+        }
+        let count = wrapped.len();
+        for (i, line) in wrapped.into_iter().enumerate() {
+            let is_last = !has_following_siblings && i + 1 == count;
+            let lead = if i == 0 {
+                format!("{lead_prefix}{}", self.glyphs.conn(is_last))
+            } else {
+                format!("{lead_prefix}{}", self.glyphs.cont(!has_following_siblings))
+            };
+            let mut spans = vec![Span::styled(lead, self.theme.dim())];
+            if i == 0 {
+                spans.push(Span::styled("error: ".to_string(), style));
+            } else {
+                spans.push(Span::raw("       "));
+            }
+            spans.push(Span::styled(line, style));
+            self.out.push((spans, id.clone(), true));
+        }
+    }
+
     fn push_meta_header(
         &mut self,
-        id: SubRowId,
+        id: &SubRowId,
         is_last: bool,
         open: bool,
         label: &str,
@@ -1346,7 +1410,9 @@ impl<'a> SubRowWriter<'a> {
         summary_spans: Vec<Span<'static>>,
     ) {
         let dim = self.theme.dim();
-        let prefix_str = format!("  {}{} ", self.glyphs.conn(is_last), self.glyphs.chev(open));
+        // 2-col indent + 3-col connector (`├▶ ` / `├▼ `) + 2-col status slot (`  `)
+        // matches facet rows (`  ├▶ ● :facet`) so every label aligns vertically.
+        let prefix_str = format!("  {}  ", self.glyphs.conn_expandable(is_last, open));
         let padded_label = format!("{label:<META_LABEL_WIDTH$}  ");
         let used = UnicodeWidthStr::width(prefix_str.as_str())
             + UnicodeWidthStr::width(padded_label.as_str());
@@ -1361,12 +1427,12 @@ impl<'a> SubRowWriter<'a> {
             .collect();
         let clipped = clip_styled_segments(&segs, avail, self.ascii);
         spans.extend(clipped.spans);
-        self.out.push((spans, id, false));
+        self.out.push((spans, id.clone(), false));
     }
 
     fn push_child(
         &mut self,
-        id: SubRowId,
+        id: &SubRowId,
         parent_is_last: bool,
         child_is_last: bool,
         content_segs: &[(String, Style)],
@@ -1382,12 +1448,12 @@ impl<'a> SubRowWriter<'a> {
         let mut spans = vec![Span::styled(lead, self.theme.dim())];
         let clipped = clip_styled_segments(content_segs, avail, self.ascii);
         spans.extend(clipped.spans);
-        self.out.push((spans, id, true));
+        self.out.push((spans, id.clone(), true));
     }
 
     fn push_children(
         &mut self,
-        id: SubRowId,
+        id: &SubRowId,
         parent_is_last: bool,
         children: Vec<Vec<(String, Style)>>,
     ) {
@@ -1399,7 +1465,7 @@ impl<'a> SubRowWriter<'a> {
 
     fn push_plain_wrapped(
         &mut self,
-        id: SubRowId,
+        id: &SubRowId,
         is_last: bool,
         label: &str,
         lead_prefix: &str,
@@ -1410,7 +1476,7 @@ impl<'a> SubRowWriter<'a> {
         let first_lead = format!("  {}", self.glyphs.conn(is_last));
         let cont_lead = format!("  {}", self.glyphs.cont(is_last));
         let padded_label = format!("{label:<META_LABEL_WIDTH$}  ");
-        // Extra 2 cols matches the "▸ " chevron slot used on expandable meta rows.
+        // Extra 2 cols matches the `● ` / `  ` status slot so labels align vertically.
         let label_pad_w = 2 + UnicodeWidthStr::width(padded_label.as_str());
         let head_w = UnicodeWidthStr::width(first_lead.as_str()) + label_pad_w;
         let body_prefix_w = UnicodeWidthStr::width(lead_prefix);
@@ -1443,7 +1509,125 @@ impl<'a> SubRowWriter<'a> {
                 spans.push(Span::raw(" ".repeat(body_prefix_w)));
             }
             spans.push(Span::styled(line, style));
-            self.out.push((spans, id, i > 0));
+            self.out.push((spans, id.clone(), i > 0));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_facet_nodes(
+    writer: &mut SubRowWriter<'_>,
+    nodes: &[FacetNode<'_>],
+    lead_prefix: &str,
+    has_following_siblings: bool,
+    key: &crate::app::RowKey,
+    row: &CacheRow,
+    error_owner: Option<&str>,
+    expanded_meta: &std::collections::HashSet<(crate::app::RowKey, SubRowId)>,
+    cols: &[TableCol],
+    widths: &[usize],
+    source_w: usize,
+    value_w: usize,
+    muted: bool,
+    theme: &Theme,
+    home: &Home,
+) {
+    let dim = theme.dim();
+    let count = nodes.len();
+    for (idx, node) in nodes.iter().enumerate() {
+        let is_last = !has_following_siblings && idx + 1 == count;
+        let sub = SubRowId::Facet(node.id.clone());
+        let expandable = node.is_expandable(source_w, value_w);
+        let open = expandable && expanded_meta.contains(&(key.clone(), sub.clone()));
+        let active = node.answered && !muted;
+        let glyph = if node.answered {
+            writer.glyphs.answered
+        } else {
+            writer.glyphs.shadowed
+        };
+        let conn = if expandable {
+            writer.glyphs.conn_expandable(is_last, open)
+        } else {
+            writer.glyphs.conn(is_last)
+        };
+        let accent = if active {
+            if node.root_facet == "template" {
+                theme.facet("template")
+            } else {
+                theme.accent()
+            }
+        } else {
+            dim
+        };
+        let text_style = if active { Style::default() } else { dim };
+        let key_segs = vec![
+            (format!("{lead_prefix}{conn}"), dim),
+            (format!("{glyph} "), accent),
+            (node.label.clone(), accent),
+        ];
+        let path_clean = shown_path(node.winner.path.as_deref(), home);
+        let source_clean = sanitize_plain(&node.winner.label);
+        let val_clean = sanitize_plain(&render::csv_cell(Some(&node.winner.value)));
+
+        writer.push_aligned_row(
+            sub.clone(),
+            false,
+            cols,
+            widths,
+            key_segs,
+            &path_clean,
+            text_style,
+            &source_clean,
+            accent,
+            &val_clean,
+            text_style,
+        );
+
+        let child_lead = format!("{lead_prefix}{}", writer.glyphs.cont(is_last));
+        let owns_error = error_owner == Some(node.id.as_str());
+        let has_open_body = open
+            && (!node.children.is_empty()
+                || layer_source_truncated(node.winner, source_w)
+                || needs_expanded_value(
+                    &node.winner.value,
+                    &render::csv_cell(Some(&node.winner.value)),
+                    value_w,
+                ));
+
+        if owns_error && let Some(err) = row.failure.as_ref().and_then(|f| f.last_error.as_deref())
+        {
+            writer.push_error_children(&sub, &child_lead, has_open_body, err);
+        }
+
+        if open {
+            if !node.children.is_empty() {
+                render_facet_nodes(
+                    writer,
+                    &node.children,
+                    &child_lead,
+                    false,
+                    key,
+                    row,
+                    error_owner,
+                    expanded_meta,
+                    cols,
+                    widths,
+                    source_w,
+                    value_w,
+                    muted,
+                    theme,
+                    home,
+                );
+            } else {
+                writer.push_layer_detail_children(
+                    &sub,
+                    &child_lead,
+                    node.winner,
+                    source_w,
+                    value_w,
+                    text_style,
+                );
+            }
         }
     }
 }
@@ -1453,10 +1637,11 @@ fn build_full_width_subrows(
     row: &CacheRow,
     key: &crate::app::RowKey,
     val_raw: &str,
-    template_expr: Option<(String, Option<String>)>,
-    layers: Option<&[LayerRecord]>,
+    show_value: bool,
+    facet_tree: &[FacetNode<'_>],
+    error_owner: Option<&str>,
     detail: Option<&DetailData>,
-    expanded_meta: &std::collections::HashSet<(crate::app::RowKey, MetaKind)>,
+    expanded_meta: &std::collections::HashSet<(crate::app::RowKey, SubRowId)>,
     cols: &[TableCol],
     widths: &[usize],
     source_w: usize,
@@ -1479,309 +1664,99 @@ fn build_full_width_subrows(
     };
     let dim = theme.dim();
     let is_rendered = matches!(row.kind, Some(RowKind::Rendered));
-    let is_open = |kind: MetaKind| expanded_meta.contains(&(key.clone(), kind));
+    let is_open = |sub: &SubRowId| expanded_meta.contains(&(key.clone(), sub.clone()));
 
-    let (tpl_layers, other_layers) = layers.map(partition_layers).unwrap_or_default();
-    let show_value = needs_expanded_value(&row.value, val_raw, value_w)
-        && (is_rendered || other_layers.is_empty());
-
-    // Collect ordered Level-1 node IDs (matching `AppState::subrows_for` and
-    // beachcomber's resolution precedence) so only the very last node gets `└─`.
-    let mut nodes: Vec<SubRowId> = Vec::new();
-    if show_value {
-        nodes.push(SubRowId::Value);
-    }
-    for (i, layer) in other_layers.iter().enumerate() {
-        if layer.facet.as_deref() == Some("memo") {
-            nodes.push(SubRowId::Layer(i));
-        }
-    }
-    if !tpl_layers.is_empty() || template_expr.is_some() {
-        nodes.push(SubRowId::Template);
-    }
-    for (i, layer) in other_layers.iter().enumerate() {
-        if layer.facet.as_deref() != Some("memo") {
-            nodes.push(SubRowId::Layer(i));
-        }
-    }
-    nodes.push(SubRowId::Stats);
+    let mut meta_nodes: Vec<SubRowId> = Vec::new();
+    meta_nodes.push(SubRowId::Stats);
     if detail.is_some_and(|d| !d.history.is_empty()) {
-        nodes.push(SubRowId::History);
+        meta_nodes.push(SubRowId::History);
     }
-    nodes.push(SubRowId::Cache);
+    meta_nodes.push(SubRowId::Cache);
     if row.warn.is_some() || detail.is_some_and(|d| d.error.is_some()) {
-        nodes.push(SubRowId::Warn);
+        meta_nodes.push(SubRowId::Warn);
     }
-    if row.failure.is_some() {
-        nodes.push(SubRowId::Error);
+    if row.failure.is_some() && error_owner.is_none() {
+        meta_nodes.push(SubRowId::Error);
     }
 
-    let total_nodes = nodes.len();
-    for (idx, id) in nodes.into_iter().enumerate() {
-        let is_last = idx + 1 == total_nodes;
+    if show_value {
+        let id = SubRowId::Value;
+        let is_last = facet_tree.is_empty() && meta_nodes.is_empty();
+        let open = is_open(&id);
+        let label = if is_rendered { "product" } else { "value" };
+        let preview = if row.value.is_null() {
+            "(null)".to_string()
+        } else {
+            sanitize_plain(val_raw)
+        };
+        let preview_style = if muted || row.value.is_null() {
+            dim
+        } else if is_rendered {
+            theme.accent()
+        } else {
+            Style::default()
+        };
+        let lead = format!("  {}  ", writer.glyphs.conn_expandable(is_last, open));
+        let key_segs = vec![(lead, dim), (label.into(), dim)];
+        writer.push_aligned_row(
+            id.clone(),
+            false,
+            cols,
+            widths,
+            key_segs,
+            "",
+            dim,
+            "",
+            dim,
+            &preview,
+            preview_style,
+        );
+        if open {
+            let l2_avail = full_w.saturating_sub(8).max(8);
+            let raw_lines = format_expanded_value_lines(&row.value, val_raw);
+            let mut children: Vec<Vec<(String, Style)>> = Vec::new();
+            for raw_line in raw_lines {
+                for wrapped in wrap_single_line(&raw_line, l2_avail) {
+                    children.push(vec![(
+                        wrapped,
+                        if muted || row.value.is_null() {
+                            dim
+                        } else {
+                            Style::default()
+                        },
+                    )]);
+                }
+            }
+            writer.push_children(&id, is_last, children);
+        }
+    }
+
+    if !facet_tree.is_empty() {
+        render_facet_nodes(
+            &mut writer,
+            facet_tree,
+            "  ",
+            !meta_nodes.is_empty(),
+            key,
+            row,
+            error_owner,
+            expanded_meta,
+            cols,
+            widths,
+            source_w,
+            value_w,
+            muted,
+            theme,
+            home,
+        );
+    }
+
+    let total_meta = meta_nodes.len();
+    for (idx, id) in meta_nodes.into_iter().enumerate() {
+        let is_last = idx + 1 == total_meta;
         match id {
-            SubRowId::Value => {
-                let open = is_open(MetaKind::Value);
-                let label = if is_rendered { "product" } else { "value" };
-                let preview = if row.value.is_null() {
-                    "(null)".to_string()
-                } else {
-                    sanitize_plain(val_raw)
-                };
-                let preview_style = if muted || row.value.is_null() {
-                    dim
-                } else if is_rendered {
-                    theme.accent()
-                } else {
-                    Style::default()
-                };
-                let lead = format!(
-                    "  {}{} ",
-                    writer.glyphs.conn(is_last),
-                    writer.glyphs.chev(open)
-                );
-                let key_segs = vec![(lead, dim), (label.into(), dim)];
-                writer.push_aligned_row(
-                    id,
-                    false,
-                    cols,
-                    widths,
-                    key_segs,
-                    "",
-                    dim,
-                    "",
-                    dim,
-                    &preview,
-                    preview_style,
-                );
-                if open {
-                    let l2_avail = full_w.saturating_sub(8).max(8);
-                    let raw_lines = format_expanded_value_lines(&row.value, val_raw);
-                    let mut children: Vec<Vec<(String, Style)>> = Vec::new();
-                    for raw_line in raw_lines {
-                        for wrapped in wrap_single_line(&raw_line, l2_avail) {
-                            children.push(vec![(
-                                wrapped,
-                                if muted || row.value.is_null() {
-                                    dim
-                                } else {
-                                    Style::default()
-                                },
-                            )]);
-                        }
-                    }
-                    writer.push_children(id, is_last, children);
-                }
-            }
-            SubRowId::Template => {
-                let winner = winning_template_layer(&tpl_layers);
-                let expandable = template_is_expandable(
-                    &tpl_layers,
-                    template_expr.as_ref().map(|(e, _)| e.as_str()),
-                    source_w,
-                    value_w,
-                );
-                let open = expandable && is_open(MetaKind::Template);
-                let answered =
-                    winner.is_some_and(|l| l.answered) || (winner.is_none() && is_rendered);
-                let active = answered && !muted;
-                let glyph = if answered {
-                    writer.glyphs.answered
-                } else {
-                    writer.glyphs.shadowed
-                };
-
-                let (path_clean, source_clean, val_clean) = if let Some(w) = winner {
-                    (
-                        shown_path(w.path.as_deref(), home),
-                        sanitize_plain(&w.label),
-                        sanitize_plain(&render::csv_cell(Some(&w.value))),
-                    )
-                } else if let Some((expr, tpl_path)) = template_expr.as_ref() {
-                    (
-                        shown_path(tpl_path.as_deref(), home),
-                        "template".to_string(),
-                        sanitize_plain(expr),
-                    )
-                } else {
-                    continue;
-                };
-
-                let tpl_style = if active { theme.facet("template") } else { dim };
-                let text_style = if active { Style::default() } else { dim };
-                let lead = if expandable {
-                    format!(
-                        "  {}{} ",
-                        writer.glyphs.conn(is_last),
-                        writer.glyphs.chev(open)
-                    )
-                } else {
-                    format!("  {}", writer.glyphs.conn(is_last))
-                };
-                let key_segs = vec![
-                    (lead, dim),
-                    (format!("{glyph} "), tpl_style),
-                    (":template".into(), tpl_style),
-                ];
-
-                writer.push_aligned_row(
-                    id,
-                    false,
-                    cols,
-                    widths,
-                    key_segs,
-                    &path_clean,
-                    text_style,
-                    &source_clean,
-                    tpl_style,
-                    &val_clean,
-                    text_style,
-                );
-
-                if open {
-                    let parent_lead = format!("  {}", writer.glyphs.cont(is_last));
-                    if tpl_layers.len() > 1 {
-                        let tpl_count = tpl_layers.len();
-                        for (ti, tl) in tpl_layers.iter().enumerate() {
-                            let tl_is_last = ti + 1 == tpl_count;
-                            let tl_id = SubRowId::TemplateLayer(ti);
-                            let tl_expandable = layer_is_expandable(tl, source_w, value_w);
-                            let tl_open = tl_expandable && is_open(MetaKind::TemplateLayer(ti));
-                            let tl_active = tl.answered && !muted;
-                            let tl_glyph = if tl.answered {
-                                writer.glyphs.answered
-                            } else {
-                                writer.glyphs.shadowed
-                            };
-                            let tl_accent = if tl_active {
-                                theme.facet("template")
-                            } else {
-                                dim
-                            };
-                            let tl_text = if tl_active { Style::default() } else { dim };
-                            let tl_lead = if tl_expandable {
-                                format!(
-                                    "{parent_lead}{}{} ",
-                                    writer.glyphs.conn(tl_is_last),
-                                    writer.glyphs.chev(tl_open)
-                                )
-                            } else {
-                                format!("{parent_lead}{}", writer.glyphs.conn(tl_is_last))
-                            };
-                            let facet_name = layer_facet_label(tl);
-                            let tl_key_segs = vec![
-                                (tl_lead, dim),
-                                (format!("{tl_glyph} "), tl_accent),
-                                (facet_name, tl_accent),
-                            ];
-                            let tl_path = shown_path(tl.path.as_deref(), home);
-                            let tl_src = sanitize_plain(&tl.label);
-                            let tl_val = sanitize_plain(&render::csv_cell(Some(&tl.value)));
-
-                            writer.push_aligned_row(
-                                tl_id,
-                                false,
-                                cols,
-                                widths,
-                                tl_key_segs,
-                                &tl_path,
-                                tl_text,
-                                &tl_src,
-                                tl_accent,
-                                &tl_val,
-                                tl_text,
-                            );
-
-                            if tl_open {
-                                let l3_lead =
-                                    format!("{parent_lead}{}", writer.glyphs.cont(tl_is_last));
-                                writer.push_layer_detail_children(
-                                    tl_id, &l3_lead, tl, source_w, value_w, tl_text,
-                                );
-                            }
-                        }
-                    } else if let Some(w) = winner {
-                        writer.push_layer_detail_children(
-                            id,
-                            &parent_lead,
-                            w,
-                            source_w,
-                            value_w,
-                            text_style,
-                        );
-                    } else if let Some((expr, _)) = template_expr.as_ref() {
-                        let l2_avail = full_w.saturating_sub(8).max(8);
-                        let mut children: Vec<Vec<(String, Style)>> = Vec::new();
-                        for raw_line in expr.split('\n') {
-                            for wrapped in wrap_single_line(raw_line, l2_avail) {
-                                children.push(vec![(wrapped, text_style)]);
-                            }
-                        }
-                        writer.push_children(id, is_last, children);
-                    }
-                }
-            }
-            SubRowId::TemplateLayer(_) => {}
-            SubRowId::Layer(i) => {
-                if let Some(layer) = other_layers.get(i).copied() {
-                    let expandable = layer_is_expandable(layer, source_w, value_w);
-                    let open = expandable && is_open(MetaKind::Layer(i));
-                    let active = layer.answered && !muted;
-                    let glyph = if layer.answered {
-                        writer.glyphs.answered
-                    } else {
-                        writer.glyphs.shadowed
-                    };
-                    let lead = if expandable {
-                        format!(
-                            "  {}{} ",
-                            writer.glyphs.conn(is_last),
-                            writer.glyphs.chev(open)
-                        )
-                    } else {
-                        format!("  {}", writer.glyphs.conn(is_last))
-                    };
-                    let facet_name = layer_facet_label(layer);
-                    let label_clean = sanitize_plain(&layer.label);
-                    let path_clean = shown_path(layer.path.as_deref(), home);
-                    let val_clean = sanitize_plain(&render::csv_cell(Some(&layer.value)));
-                    let accent_style = if active { theme.accent() } else { dim };
-                    let text_style = if active { Style::default() } else { dim };
-
-                    let key_segs = vec![
-                        (lead, dim),
-                        (format!("{glyph} "), accent_style),
-                        (facet_name, accent_style),
-                    ];
-                    writer.push_aligned_row(
-                        id,
-                        false,
-                        cols,
-                        widths,
-                        key_segs,
-                        &path_clean,
-                        text_style,
-                        &label_clean,
-                        accent_style,
-                        &val_clean,
-                        text_style,
-                    );
-
-                    if open {
-                        let parent_lead = format!("  {}", writer.glyphs.cont(is_last));
-                        writer.push_layer_detail_children(
-                            id,
-                            &parent_lead,
-                            layer,
-                            source_w,
-                            value_w,
-                            text_style,
-                        );
-                    }
-                }
-            }
             SubRowId::Stats => {
-                let open = is_open(MetaKind::Stats);
+                let open = is_open(&id);
                 let stats_val = detail.and_then(|d| d.stats.as_ref());
                 let stats_tokens = collect_stats_tokens(stats_val, row);
                 let (summary_text, is_dim) = if !stats_tokens.is_empty() {
@@ -1797,7 +1772,7 @@ fn build_full_width_subrows(
                     Style::default()
                 };
                 writer.push_meta_header(
-                    id,
+                    &id,
                     is_last,
                     open,
                     ":stats",
@@ -1821,14 +1796,14 @@ fn build_full_width_subrows(
                     } else {
                         vec![vec![("no timings".into(), dim)]]
                     };
-                    writer.push_children(id, is_last, children);
+                    writer.push_children(&id, is_last, children);
                 }
             }
             SubRowId::History => {
                 if let Some(detail) = detail
                     && !detail.history.is_empty()
                 {
-                    let open = is_open(MetaKind::History);
+                    let open = is_open(&id);
                     let n = detail.history.len();
                     let count_str = if n == 1 {
                         "1 sample".to_string()
@@ -1862,7 +1837,7 @@ fn build_full_width_subrows(
                         ));
                         summary.push(Span::styled(format!("  ({count_str})"), dim));
                     }
-                    writer.push_meta_header(id, is_last, open, ":history", dim, summary);
+                    writer.push_meta_header(&id, is_last, open, ":history", dim, summary);
                     if open {
                         let mut children: Vec<Vec<(String, Style)>> = Vec::new();
                         for entry in &detail.history {
@@ -1878,12 +1853,12 @@ fn build_full_width_subrows(
                                 (val, if muted { dim } else { Style::default() }),
                             ]);
                         }
-                        writer.push_children(id, is_last, children);
+                        writer.push_children(&id, is_last, children);
                     }
                 }
             }
             SubRowId::Cache => {
-                let open = is_open(MetaKind::Cache);
+                let open = is_open(&id);
                 let cache_val = detail.and_then(|d| d.cache.as_ref());
                 let (summary_text, is_dim) =
                     summarize_cache(cache_val, detail.is_some_and(|d| d.loading), ascii);
@@ -1893,7 +1868,7 @@ fn build_full_width_subrows(
                     Style::default()
                 };
                 writer.push_meta_header(
-                    id,
+                    &id,
                     is_last,
                     open,
                     ":cache",
@@ -1935,7 +1910,7 @@ fn build_full_width_subrows(
                             children.push(vec![("none".into(), dim)]);
                         }
                     }
-                    writer.push_children(id, is_last, children);
+                    writer.push_children(&id, is_last, children);
                 }
             }
             SubRowId::Warn => {
@@ -1948,7 +1923,7 @@ fn build_full_width_subrows(
                     msg_parts.push(format!("detail: {err}"));
                 }
                 let combined = msg_parts.join("\n");
-                writer.push_plain_wrapped(id, is_last, "warn", "", &combined, style);
+                writer.push_plain_wrapped(&id, is_last, "warn", "", &combined, style);
             }
             SubRowId::Error => {
                 if let Some(f) = row.failure.as_ref() {
@@ -1959,9 +1934,10 @@ fn build_full_width_subrows(
                         format!("#{} backoff: ", f.consecutive_failures)
                     };
                     let err = f.last_error.as_deref().unwrap_or("unknown error");
-                    writer.push_plain_wrapped(id, is_last, "error", &status, err, style);
+                    writer.push_plain_wrapped(&id, is_last, "error", &status, err, style);
                 }
             }
+            SubRowId::Value | SubRowId::Facet(_) => {}
         }
     }
     writer.out
@@ -2211,9 +2187,9 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     let text = if let Some(notice) = app.notice.as_deref() {
         format!(" {notice}  |  [?] help  [q] quit")
     } else if app.ascii {
-        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [f] facets  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     } else {
-        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [f] facets  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     };
     let footer =
         Paragraph::new(sanitize_cell(&text, area.width as usize, app.ascii)).style(theme.dim());
@@ -2310,6 +2286,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         Line::from("  /                              Filter (text, key=val, key!=val; * globs)"),
         Line::from("  p / P, d / D, c                Quick filter provider / path / clear"),
         Line::from("  C                              Toggle column picker (show/hide columns)"),
+        Line::from("  f                              Toggle facet layout (nested tree / flat)"),
         Line::from("  t                              Toggle time format (smart <600s / seconds)"),
         Line::from("  s / S                          Cycle sort column / reverse direction"),
         Line::from("  a / i / Space                  Toggle --all / cwd scope / pause"),
@@ -2689,14 +2666,29 @@ mod tests {
             .expect("answered :source layer line");
         let layer1_line = screen
             .lines()
-            .find(|l| l.contains("○ :config:user"))
-            .expect("shadowed :config:user layer line");
+            .find(|l| l.contains("○ :config"))
+            .expect("shadowed :config layer line");
+        let stats_line = screen
+            .lines()
+            .find(|l| l.contains(":stats"))
+            .expect(":stats line");
         let char_col = |line: &str, needle: &str| -> usize {
             let byte_idx = line
                 .find(needle)
                 .unwrap_or_else(|| panic!("missing {needle:?} in {line:?}"));
             UnicodeWidthStr::width(&line[..byte_idx])
         };
+        // Every facet and metadata label aligns vertically on the exact same column!
+        assert_eq!(
+            char_col(layer0_line, ":source"),
+            char_col(layer1_line, ":config"),
+            "facet labels must align:\n{layer0_line}\n{layer1_line}"
+        );
+        assert_eq!(
+            char_col(layer0_line, ":source"),
+            char_col(stats_line, ":stats"),
+            "meta labels must align with facet labels:\n{layer0_line}\n{stats_line}"
+        );
         assert_eq!(char_col(layer0_line, "/ws/beachcomber"), path_col);
         assert_eq!(char_col(layer0_line, "source(head)"), source_col);
         assert_eq!(char_col(layer0_line, "main"), value_col);
@@ -2705,13 +2697,13 @@ mod tests {
         assert_eq!(char_col(layer1_line, "fallback"), value_col);
         // Sub-rows must not include cycle data
         assert!(!layer0_line.contains("56s/60s"), "{layer0_line}");
-        // Collapsed Level-1 meta nodes carry ▸ chevron
-        assert!(screen.contains("├─ ▸ :stats"), "{screen}");
-        assert!(screen.contains("├─ ▸ :history"), "{screen}");
-        assert!(screen.contains("├─ ▸ :cache"), "{screen}");
+        // Collapsed Level-1 meta nodes carry fixed-width `├▶   ` connector
+        assert!(screen.contains("├▶   :stats"), "{screen}");
+        assert!(screen.contains("├▶   :history"), "{screen}");
+        assert!(screen.contains("├▶   :cache"), "{screen}");
         assert!(screen.contains("decay=0"), "{screen}");
         // No redundant `value` sub-row when data layers already exist for a non-rendered key
-        assert!(!screen.contains("├─ ▸ value"), "{screen}");
+        assert!(!screen.contains("├▶   value"), "{screen}");
         // Stats summary tokens
         assert!(screen.contains("last 12ms"), "{screen}");
         assert!(screen.contains("p50 9ms"), "{screen}");
@@ -2732,25 +2724,25 @@ mod tests {
 
         // Expand Level-2 inline details for :stats, :history, and :cache
         let key = row_key(&app.rows[0]);
-        app.expanded_meta.insert((key.clone(), MetaKind::Stats));
-        app.expanded_meta.insert((key.clone(), MetaKind::History));
-        app.expanded_meta.insert((key.clone(), MetaKind::Cache));
+        app.expanded_meta.insert((key.clone(), SubRowId::Stats));
+        app.expanded_meta.insert((key.clone(), SubRowId::History));
+        app.expanded_meta.insert((key.clone(), SubRowId::Cache));
         let expanded_l2 = render_to_string(&mut app, 130, 50);
-        assert!(expanded_l2.contains("├─ ▾ :stats"), "{expanded_l2}");
+        assert!(expanded_l2.contains("├▼   :stats"), "{expanded_l2}");
         assert!(expanded_l2.contains("│  ├─ last     12ms"), "{expanded_l2}");
         assert!(
             expanded_l2.contains("│  └─ slow_ms  1000ms"),
             "{expanded_l2}"
         );
-        assert!(expanded_l2.contains("├─ ▾ :history"), "{expanded_l2}");
+        assert!(expanded_l2.contains("├▼   :history"), "{expanded_l2}");
         assert!(expanded_l2.contains("2023-11-14"), "{expanded_l2}");
-        assert!(expanded_l2.contains("├─ ▾ :cache"), "{expanded_l2}");
+        assert!(expanded_l2.contains("├▼   :cache"), "{expanded_l2}");
         assert!(
             expanded_l2.contains("hash: \"9c6001d328a94690\""),
             "{expanded_l2}"
         );
 
-        // ASCII mode uses |- / \- connectors, > / v chevrons, and * / o layer glyphs
+        // ASCII mode uses |- / \- / |> / |v connectors and * / o layer glyphs
         app.ascii = true;
         let ascii_screen = render_to_string(&mut app, 130, 50);
         assert!(ascii_screen.contains("|-"), "{ascii_screen}");
@@ -2764,10 +2756,10 @@ mod tests {
         assert!(
             ascii_screen
                 .lines()
-                .any(|l| l.contains("|- o :config:user") && l.contains("config(~/c.toml)")),
+                .any(|l| l.contains("|- o :config") && l.contains("config(~/c.toml)")),
             "{ascii_screen}"
         );
-        assert!(ascii_screen.contains("|- v :stats"), "{ascii_screen}");
+        assert!(ascii_screen.contains("|v   :stats"), "{ascii_screen}");
     }
 
     #[test]
@@ -2809,10 +2801,10 @@ mod tests {
         // Short scalar "prod" omits redundant `value` sub-row; long_str emits column-aligned `value`.
         assert!(screen.contains("last 5ms"), "{screen}");
         assert!(screen.contains("last 11ms"), "{screen}");
-        assert!(!screen.contains("▸ value      prod"), "{screen}");
+        assert!(!screen.contains("value      prod"), "{screen}");
         let val_line = screen
             .lines()
-            .find(|l| l.contains("├─ ▸ value"))
+            .find(|l| l.contains("├▶   value"))
             .expect("truncated value sub-row");
         let val_pos =
             UnicodeWidthStr::width(&val_line[..val_line.find("this-is-a-very-long").unwrap()]);
@@ -2821,9 +2813,9 @@ mod tests {
             "value sub-row must align to VALUE column:\n{header}\n{val_line}"
         );
         // Level-2 expanded long value renders full wrapped text with no truncation.
-        app.expanded_meta.insert((k2, MetaKind::Value));
+        app.expanded_meta.insert((k2, SubRowId::Value));
         let l2 = render_to_string(&mut app, 120, 30);
-        assert!(l2.contains("├─ ▾ value"), "{l2}");
+        assert!(l2.contains("├▼   value"), "{l2}");
         assert!(
             l2.contains("exceeds-the-value-column-width-by-a-lot"),
             "{l2}"
@@ -2945,7 +2937,8 @@ mod tests {
         assert!(overlay.contains("4 [ ] AGE"), "{overlay}");
         assert!(overlay.contains("7 [ ] RUN"), "{overlay}");
         assert!(overlay.contains("[C] cols"), "{overlay}");
-        assert!(overlay.contains("[t] time"), "{overlay}");
+        assert!(overlay.contains("[f] facets"), "{overlay}");
+        assert!(overlay.contains("[t]ime:smart"), "{overlay}");
 
         // Toggle AGE on and SOURCE off, close overlay, and verify table header updates.
         app.toggle_col(OptionalCol::Age);
@@ -3103,7 +3096,7 @@ mod tests {
         let value_col = header_line.find("VALUE").expect("VALUE header");
         let tpl_line = text
             .lines()
-            .find(|l| l.contains("▸ ● :template"))
+            .find(|l| l.contains("├▶ ● :template"))
             .expect(":template sub-row line");
         let char_col = |line: &str, needle: &str| -> usize {
             let byte_idx = line
@@ -3118,16 +3111,16 @@ mod tests {
             value_col,
             "collapsed :template must show actual template in VALUE column:\n{tpl_line}"
         );
-        // No redundant `product` row for short non-truncated scalar `main`.
-        assert!(!text.contains("▸ product"), "{text}");
+        // No redundant `product` sub-row for short non-truncated scalar `main`.
+        assert!(!text.contains("├▶   product"), "{text}");
 
         // Expanding Level-2 :template, :history, and :cache renders all details inline,
         // including full untruncated `source:` path under :template and only ONE sparkline in :history.
         app.expanded_meta
-            .insert((prod_key.clone(), MetaKind::Template));
+            .insert((prod_key.clone(), SubRowId::Facet("template".into())));
         app.expanded_meta
-            .insert((prod_key.clone(), MetaKind::History));
-        app.expanded_meta.insert((prod_key, MetaKind::Cache));
+            .insert((prod_key.clone(), SubRowId::History));
+        app.expanded_meta.insert((prod_key, SubRowId::Cache));
         let inline_l2 = render_to_string(&mut app, 120, 34);
         assert!(
             inline_l2.contains("source: config(~/.config/beachcomber/conf.d/99-showcase.toml)"),
@@ -3189,19 +3182,19 @@ mod tests {
             "header stayed visible:\n{screen}"
         );
         assert!(
-            screen.contains("▸ value"),
+            screen.contains("├▶   value"),
             "expanded children revealed:\n{screen}"
         );
 
         // Navigate to `value` (first sub-row at visual idx 8) and expand its 6-line body.
         // Because 1 header + 6 children = 7 > viewport_height (5), scroll_offset clamps to
-        // selected_visual_idx (8) so the `▾ value` header stays at the top of the viewport.
+        // selected_visual_idx (8) so the `├▼   value` header stays at the top of the viewport.
         app.select_next();
         assert_eq!(app.selected_sub, Some(SubRowId::Value));
         assert!(app.expand_meta_selected());
         let l2_screen = render_to_string(&mut app, 120, 9);
         assert_eq!(app.scroll_offset, 8);
-        assert!(l2_screen.contains("▾ value"), "{l2_screen}");
+        assert!(l2_screen.contains("├▼   value"), "{l2_screen}");
         assert!(l2_screen.contains("line1"), "{l2_screen}");
         assert!(l2_screen.contains("line4"), "{l2_screen}");
     }
@@ -3253,9 +3246,10 @@ mod tests {
         );
 
         let collapsed = render_to_string(&mut app, 130, 20);
+        assert!(collapsed.contains("[f]acets:tree"), "{collapsed}");
         let tpl_line = collapsed
             .lines()
-            .find(|l| l.contains("▸ ● :template"))
+            .find(|l| l.contains("├▶ ● :template"))
             .expect(":template header");
         // Winning layer is :put -> :template header MUST reflect :put's path, source, and value.
         assert!(tpl_line.contains("/ws/app"), "{tpl_line}");
@@ -3263,30 +3257,170 @@ mod tests {
         assert!(tpl_line.contains("{{ override }}"), "{tpl_line}");
         assert!(!tpl_line.contains("config("), "{tpl_line}");
 
-        // Expanding :template reveals nested ● :put and ○ :config:user layers.
+        // Expanding :template reveals nested ● :put and ○ :config layers.
         app.expanded_meta
-            .insert((prod_key.clone(), MetaKind::Template));
+            .insert((prod_key.clone(), SubRowId::Facet("template".into())));
         let expanded = render_to_string(&mut app, 130, 20);
         assert!(
             expanded
                 .lines()
-                .any(|l| l.contains("● :put") && l.contains("{{ override }}")),
+                .any(|l| l.contains("├─ ● :put") && l.contains("{{ override }}")),
             "{expanded}"
         );
         assert!(
             expanded
                 .lines()
-                .any(|l| l.contains("▸ ○ :config:user") && l.contains("{{ default_badge }}")),
+                .any(|l| l.contains("└▶ ○ :config") && l.contains("{{ default_badge }}")),
             "{expanded}"
         );
 
-        // Expanding the shadowed :config:user layer reveals its full untruncated config path.
+        // Expanding the shadowed :config layer reveals its full untruncated config path.
         app.expanded_meta
-            .insert((prod_key, MetaKind::TemplateLayer(1)));
+            .insert((prod_key.clone(), SubRowId::Facet("template/config".into())));
         let l3 = render_to_string(&mut app, 130, 22);
         assert!(
             l3.contains("source: config(~/.config/beachcomber/conf.d/99-showcase.toml)"),
             "{l3}"
+        );
+
+        // Toggling `f` switches to flat facet mode showing :template:put and :template:config:user at Level 1.
+        app.toggle_facet_mode();
+        let flat = render_to_string(&mut app, 130, 22);
+        assert!(flat.contains("[f]acets:flat"), "{flat}");
+        assert!(
+            flat.lines()
+                .any(|l| l.contains("├─ ● :template:put") && l.contains("{{ override }}")),
+            "{flat}"
+        );
+        assert!(
+            flat.lines()
+                .any(|l| l.contains("├▶ ○ :template:config:user")
+                    && l.contains("{{ default_badge }}")),
+            "{flat}"
+        );
+    }
+
+    #[test]
+    fn nested_config_facets_and_red_template_eval_error_render_under_causing_node() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+
+        // 1. Nested :config layers (:user > :ditty > :default) group under :config in Nested mode.
+        let cfg_row = sample_row("aws", "region", json!("ap-southeast-2"));
+        let cfg_key = row_key(&cfg_row);
+        // 2. Failed template product renders in red with `⚠ err` and error under winning :template.
+        let bad_prod = CacheRow {
+            provider: "showcase".into(),
+            path: Some("/ws/app".into()),
+            source: "product".into(),
+            field: "badge".into(),
+            value: json!(null),
+            failure: Some(FailureSnapshot {
+                consecutive_failures: 1,
+                suppressed_until_unix_ms: None,
+                stopped: false,
+                last_error: Some("_.get is unknown".into()),
+            }),
+            kind: Some(RowKind::Rendered),
+            ..CacheRow::default()
+        };
+        let bad_key = row_key(&bad_prod);
+
+        app.daemon_rows = vec![cfg_row];
+        app.rendered_rows = vec![bad_prod];
+        app.rebuild_view();
+        app.expanded.insert(cfg_key.clone());
+        app.expanded.insert(bad_key.clone());
+        app.details.insert(
+            cfg_key.clone(),
+            DetailData {
+                key: cfg_key.clone(),
+                layers: vec![
+                    LayerRecord {
+                        label: "config(~/user.toml)".into(),
+                        facet: None,
+                        path: None,
+                        value: json!("ap-southeast-2"),
+                        age_ms: 1000,
+                        answered: true,
+                        tier: Some("user".into()),
+                    },
+                    LayerRecord {
+                        label: "config(ditty.toml)".into(),
+                        facet: None,
+                        path: None,
+                        value: json!("us-east-1"),
+                        age_ms: 2000,
+                        answered: false,
+                        tier: Some("ditty(cove/aws)".into()),
+                    },
+                ],
+                loading: false,
+                ..DetailData::default()
+            },
+        );
+        app.details.insert(
+            bad_key.clone(),
+            DetailData {
+                key: bad_key.clone(),
+                layers: vec![
+                    LayerRecord {
+                        label: "put".into(),
+                        facet: Some("template".into()),
+                        path: Some("/ws/app".into()),
+                        value: json!("{{ _.get('x') }}"),
+                        age_ms: 1000,
+                        answered: true,
+                        tier: None,
+                    },
+                    LayerRecord {
+                        label: "config(~/s.toml)".into(),
+                        facet: Some("template".into()),
+                        path: None,
+                        value: json!("{{ ok }}"),
+                        age_ms: 2000,
+                        answered: false,
+                        tier: Some("user".into()),
+                    },
+                ],
+                loading: false,
+                ..DetailData::default()
+            },
+        );
+
+        let screen = render_to_string(&mut app, 130, 26);
+        // Multi-tier :config groups under `├▶ ● :config` in Nested mode.
+        assert!(screen.contains("├▶ ● :config"), "{screen}");
+        // Failed product shows `⚠ err` in CYCLE, suppresses cyan `product`, and puts `error:` directly under `:template`.
+        assert!(screen.contains("⚠ err"), "{screen}");
+        assert!(!screen.contains("├▶   product"), "{screen}");
+        let lines: Vec<&str> = screen.lines().collect();
+        let tpl_idx = lines
+            .iter()
+            .position(|l| l.contains("├▶ ● :template"))
+            .expect(":template line");
+        assert!(
+            lines[tpl_idx + 1].contains("error: _.get is unknown"),
+            "template error must render directly under winning :template:\n{screen}"
+        );
+
+        // Expanding :config reveals :user and :ditty children.
+        app.expanded_meta
+            .insert((cfg_key, SubRowId::Facet("config".into())));
+        // Expanding :template moves the error directly under the winning `:put` child!
+        app.expanded_meta
+            .insert((bad_key, SubRowId::Facet("template".into())));
+        let expanded = render_to_string(&mut app, 130, 30);
+        assert!(expanded.contains("├▶ ● :user"), "{expanded}");
+        assert!(expanded.contains("└▶ ○ :ditty"), "{expanded}");
+        let exp_lines: Vec<&str> = expanded.lines().collect();
+        let put_idx = exp_lines
+            .iter()
+            .position(|l| l.contains("├─ ● :put"))
+            .expect(":put child under :template");
+        assert!(
+            exp_lines[put_idx + 1].contains("error: _.get is unknown"),
+            "expanded :template must move error under winning :put child:\n{expanded}"
         );
     }
 

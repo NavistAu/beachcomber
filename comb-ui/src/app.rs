@@ -1,13 +1,14 @@
 //! UI application state, local 1s countdown tick, selection/filter/sort
 //! preservation across snapshots and reconnects, and worker message types.
 
-pub use crate::rows::TimeMode;
+pub use crate::rows::{FacetMode, TimeMode};
 use crate::rows::{
-    LayerRecord, SortCol, address_chain, filter_rows, layer_is_expandable, needs_expanded_value,
-    partition_layers, row_base, shown_value, sort_rows, template_is_expandable,
+    FacetNode, LayerRecord, SortCol, address_chain, build_facet_tree, filter_rows,
+    needs_expanded_value, row_base, shown_value, sort_rows,
 };
 use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
 use ratatui::layout::Rect;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Duration (in milliseconds) that a value-changed cell highlights in the table.
@@ -121,25 +122,12 @@ impl OptionalCol {
     }
 }
 
-/// Expandable Level-1/Level-2 node inside an expanded parent row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MetaKind {
-    Stats,
-    History,
-    Cache,
-    Value,
-    Template,
-    Layer(usize),
-    TemplateLayer(usize),
-}
-
 /// Navigable inline sub-row belonging to an expanded parent cache row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SubRowId {
     Value,
-    Template,
-    TemplateLayer(usize),
-    Layer(usize),
+    /// A node in the recursive facet tree (e.g. `"template"`, `"template/put"`, `"config/user"`, `"put#0"`).
+    Facet(String),
     Stats,
     History,
     Cache,
@@ -147,28 +135,12 @@ pub enum SubRowId {
     Error,
 }
 
-impl SubRowId {
-    /// Return the corresponding [`MetaKind`] for expandable sub-row nodes.
-    pub fn meta_kind(self) -> Option<MetaKind> {
-        match self {
-            SubRowId::Stats => Some(MetaKind::Stats),
-            SubRowId::History => Some(MetaKind::History),
-            SubRowId::Cache => Some(MetaKind::Cache),
-            SubRowId::Value => Some(MetaKind::Value),
-            SubRowId::Template => Some(MetaKind::Template),
-            SubRowId::Layer(i) => Some(MetaKind::Layer(i)),
-            SubRowId::TemplateLayer(i) => Some(MetaKind::TemplateLayer(i)),
-            SubRowId::Warn | SubRowId::Error => None,
-        }
-    }
-}
-
 /// Metadata for one rendered body line in the custom table renderer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedRow {
     pub vis_idx: usize,
     pub sub: Option<SubRowId>,
-    /// True for Level-2 child lines or wrapped continuation lines of a sub-row.
+    /// True for non-navigable detail lines (wrapped text, stats metrics, history entries, etc.).
     pub is_child: bool,
 }
 
@@ -268,7 +240,7 @@ pub struct AppState {
     pub scroll_offset: usize,
     pub viewport_height: usize,
     pub expanded: HashSet<RowKey>,
-    pub expanded_meta: HashSet<(RowKey, MetaKind)>,
+    pub expanded_meta: HashSet<(RowKey, SubRowId)>,
     pub details: HashMap<RowKey, DetailData>,
 
     // Last rendered screen geometry for exact mouse hit-testing.
@@ -286,6 +258,7 @@ pub struct AppState {
     pub columns_open: bool,
     pub columns_cursor: usize,
     pub time_mode: TimeMode,
+    pub facet_mode: FacetMode,
 
     pub flash_until_ms: HashMap<RowKey, u64>,
     pub ascii: bool,
@@ -343,6 +316,16 @@ impl AppState {
     /// Toggle duration formatting between [`TimeMode::Smart`] and [`TimeMode::Seconds`] (`t`).
     pub fn toggle_time_mode(&mut self) {
         self.time_mode = self.time_mode.toggle();
+    }
+
+    /// Toggle facet tree display between [`FacetMode::Nested`] and [`FacetMode::Flat`] (`f`).
+    pub fn toggle_facet_mode(&mut self) {
+        self.facet_mode = self.facet_mode.toggle();
+        self.expanded_meta
+            .retain(|(_, sub)| !matches!(sub, SubRowId::Facet(_)));
+        if matches!(self.selected_sub, Some(SubRowId::Facet(_))) {
+            self.selected_sub = None;
+        }
     }
 
     /// Move the column-picker cursor down (wrapping around).
@@ -590,7 +573,7 @@ impl AppState {
             .selected_key
             .clone()
             .or_else(|| self.selected_row().map(row_key));
-        let prev_sub = self.selected_sub;
+        let prev_sub = self.selected_sub.clone();
 
         self.rows = Vec::with_capacity(self.daemon_rows.len() + self.rendered_rows.len());
         self.rows.extend(self.daemon_rows.iter().cloned());
@@ -709,94 +692,107 @@ impl AppState {
         best.map(|(_, expr, path)| (expr, path))
     }
 
-    /// Whether `row` needs a dedicated `product`/`value` sub-row (only when its
-    /// rendered value is truncated, multiline, or structured JSON, AND either it
-    /// is a `product` row whose rendered value isn't held by a data layer, or it
-    /// has no non-template layers).
+    /// Effective layer stack for `row`, falling back to a synthetic `:template`
+    /// layer from `daemon_rows` when `layers()` has not yet returned one.
+    pub fn effective_layers_for<'a>(&'a self, row: &CacheRow) -> Cow<'a, [LayerRecord]> {
+        if let Some(layers) = self.layers_for(row) {
+            return Cow::Borrowed(layers);
+        }
+        if let Some((expr, tpl_path)) = self.template_expr_for(row) {
+            return Cow::Owned(vec![LayerRecord {
+                label: "template".to_string(),
+                facet: Some("template".to_string()),
+                path: tpl_path,
+                value: serde_json::Value::String(expr),
+                age_ms: 0,
+                answered: true,
+                tier: None,
+            }]);
+        }
+        Cow::Borrowed(&[])
+    }
+
+    /// Whether `row` needs a dedicated `product`/`value` sub-row (only when it
+    /// has no failure, its value is truncated/multiline/JSON, AND either it is a
+    /// `product` row or it has no non-template layers).
     pub fn needs_value_subrow(&self, row: &CacheRow) -> bool {
+        if row.failure.is_some() {
+            return false;
+        }
         let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
         if !needs_expanded_value(&row.value, &val_raw, self.last_value_width) {
             return false;
         }
         let is_rendered = matches!(row.kind, Some(RowKind::Rendered));
-        let has_other_layers = self
-            .layers_for(row)
-            .is_some_and(|layers| !partition_layers(layers).1.is_empty());
-        is_rendered || !has_other_layers
+        let layers = self.effective_layers_for(row);
+        let has_data_layers = layers
+            .iter()
+            .any(|l| l.facet.as_deref() != Some("template"));
+        is_rendered || !has_data_layers
+    }
+
+    /// Find the facet node id that owns a template eval error for `row`:
+    /// descends along expanded winning `:template` nodes so the error always
+    /// renders directly under the visible line causing it.
+    pub fn template_error_owner<'a>(
+        &self,
+        key: &RowKey,
+        row: &CacheRow,
+        tree: &'a [FacetNode<'a>],
+    ) -> Option<&'a str> {
+        if !matches!(row.kind, Some(RowKind::Rendered)) || row.failure.is_none() {
+            return None;
+        }
+        let mut node = tree
+            .iter()
+            .find(|n| n.root_facet == "template" && n.answered)
+            .or_else(|| tree.iter().find(|n| n.root_facet == "template"))?;
+        loop {
+            if !self.is_meta_expanded(key, &SubRowId::Facet(node.id.clone()))
+                || node.children.is_empty()
+            {
+                return Some(node.id.as_str());
+            }
+            if let Some(child) = node
+                .children
+                .iter()
+                .find(|c| c.answered)
+                .or_else(|| node.children.first())
+            {
+                node = child;
+            } else {
+                return Some(node.id.as_str());
+            }
+        }
     }
 
     /// Whether `sub` under `row` can be expanded further inline.
-    pub fn is_subrow_expandable(&self, row: &CacheRow, sub: SubRowId) -> bool {
+    pub fn is_subrow_expandable(&self, row: &CacheRow, sub: &SubRowId) -> bool {
         match sub {
             SubRowId::Stats | SubRowId::History | SubRowId::Cache | SubRowId::Value => true,
-            SubRowId::Template => {
-                let tpl_layers = self
-                    .layers_for(row)
-                    .map(|l| partition_layers(l).0)
-                    .unwrap_or_default();
-                let fallback = self.template_expr_for(row);
-                template_is_expandable(
-                    &tpl_layers,
-                    fallback.as_ref().map(|(e, _)| e.as_str()),
-                    self.last_source_width,
-                    self.last_value_width,
-                )
+            SubRowId::Facet(id) => {
+                let layers = self.effective_layers_for(row);
+                let tree = build_facet_tree(&layers, self.facet_mode);
+                find_facet_node(&tree, id)
+                    .is_some_and(|n| n.is_expandable(self.last_source_width, self.last_value_width))
             }
-            SubRowId::TemplateLayer(i) => self.layers_for(row).is_some_and(|l| {
-                partition_layers(l).0.get(i).is_some_and(|layer| {
-                    layer_is_expandable(layer, self.last_source_width, self.last_value_width)
-                })
-            }),
-            SubRowId::Layer(i) => self.layers_for(row).is_some_and(|l| {
-                partition_layers(l).1.get(i).is_some_and(|layer| {
-                    layer_is_expandable(layer, self.last_source_width, self.last_value_width)
-                })
-            }),
             SubRowId::Warn | SubRowId::Error => false,
         }
     }
 
     /// Ordered navigable sub-rows for an expanded row `row`.
-    ///
-    /// Follows beachcomber's resolution precedence:
-    /// optional truncated `product`/`value` → `:memo` layers → `:template`
-    /// (with nested `:template` layers when expanded and >1) → data layers
-    /// (`:put`, `:persist`, `:source`, `:config`, `:ditty`, ...) → `:stats` →
-    /// `:history` → `:cache` → `warn` → `error`.
     pub fn subrows_for(&self, row: &CacheRow) -> Vec<SubRowId> {
         let mut out = Vec::new();
         let key = row_key(row);
         let detail = self.details.get(&key);
-        let (tpl_layers, other_layers) = self
-            .layers_for(row)
-            .map(partition_layers)
-            .unwrap_or_default();
+        let layers = self.effective_layers_for(row);
+        let tree = build_facet_tree(&layers, self.facet_mode);
 
         if self.needs_value_subrow(row) {
             out.push(SubRowId::Value);
         }
 
-        // Memo layers sit above `:template` in precedence.
-        for (i, layer) in other_layers.iter().enumerate() {
-            if layer.facet.as_deref() == Some("memo") {
-                out.push(SubRowId::Layer(i));
-            }
-        }
-
-        if !tpl_layers.is_empty() || self.template_expr_for(row).is_some() {
-            out.push(SubRowId::Template);
-            if self.is_meta_expanded(&key, MetaKind::Template) && tpl_layers.len() > 1 {
-                for i in 0..tpl_layers.len() {
-                    out.push(SubRowId::TemplateLayer(i));
-                }
-            }
-        }
-
-        for (i, layer) in other_layers.iter().enumerate() {
-            if layer.facet.as_deref() != Some("memo") {
-                out.push(SubRowId::Layer(i));
-            }
-        }
+        collect_visible_facet_subrows(&tree, &key, &self.expanded_meta, &mut out);
 
         out.push(SubRowId::Stats);
         if detail.is_some_and(|d| !d.history.is_empty()) {
@@ -806,7 +802,7 @@ impl AppState {
         if row.warn.is_some() || detail.is_some_and(|d| d.error.is_some()) {
             out.push(SubRowId::Warn);
         }
-        if row.failure.is_some() {
+        if row.failure.is_some() && self.template_error_owner(&key, row, &tree).is_none() {
             out.push(SubRowId::Error);
         }
         out
@@ -830,13 +826,13 @@ impl AppState {
     fn current_nav_pos(&self, items: &[(usize, Option<SubRowId>)]) -> usize {
         if let Some(pos) = items
             .iter()
-            .position(|&(vis, sub)| vis == self.selected && sub == self.selected_sub)
+            .position(|(vis, sub)| *vis == self.selected && *sub == self.selected_sub)
         {
             return pos;
         }
         items
             .iter()
-            .position(|&(vis, sub)| vis == self.selected && sub.is_none())
+            .position(|(vis, sub)| *vis == self.selected && sub.is_none())
             .unwrap_or(0)
     }
 
@@ -880,7 +876,7 @@ impl AppState {
         }
         let next = pos + 1;
         self.selected = items[next].0;
-        self.selected_sub = items[next].1;
+        self.selected_sub = items[next].1.clone();
         self.pending_scroll_to_selected = true;
         self.update_selected_key();
     }
@@ -897,7 +893,7 @@ impl AppState {
         let pos = self.current_nav_pos(&items);
         let prev = pos.saturating_sub(1);
         self.selected = items[prev].0;
-        self.selected_sub = items[prev].1;
+        self.selected_sub = items[prev].1.clone();
         self.pending_scroll_to_selected = true;
         self.update_selected_key();
     }
@@ -919,9 +915,9 @@ impl AppState {
             return;
         }
         let items = self.nav_items();
-        if let Some(&(vis, sub)) = items.last() {
-            self.selected = vis;
-            self.selected_sub = sub;
+        if let Some((vis, sub)) = items.last() {
+            self.selected = *vis;
+            self.selected_sub = sub.clone();
         }
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = false;
@@ -939,7 +935,7 @@ impl AppState {
         let pos = self.current_nav_pos(&items);
         let next = pos.saturating_add(page_size).min(items.len() - 1);
         self.selected = items[next].0;
-        self.selected_sub = items[next].1;
+        self.selected_sub = items[next].1.clone();
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = false;
         self.update_selected_key();
@@ -956,7 +952,7 @@ impl AppState {
         let pos = self.current_nav_pos(&items);
         let prev = pos.saturating_sub(page_size);
         self.selected = items[prev].0;
-        self.selected_sub = items[prev].1;
+        self.selected_sub = items[prev].1.clone();
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = false;
         self.update_selected_key();
@@ -984,27 +980,32 @@ impl AppState {
         self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max_scroll);
     }
 
-    /// Returns `true` if the Level-2 meta node `(key, kind)` is expanded inline.
-    pub fn is_meta_expanded(&self, key: &RowKey, kind: MetaKind) -> bool {
-        self.expanded_meta.contains(&(key.clone(), kind))
+    /// Returns `true` if the sub-row `(key, sub)` is expanded inline.
+    pub fn is_meta_expanded(&self, key: &RowKey, sub: &SubRowId) -> bool {
+        self.expanded_meta.contains(&(key.clone(), sub.clone()))
     }
 
-    /// Toggle inline Level-2 expansion for the currently selected expandable sub-row.
+    fn remove_meta_and_descendants(&mut self, key: &RowKey, sub: &SubRowId) {
+        self.expanded_meta.remove(&(key.clone(), sub.clone()));
+        if let SubRowId::Facet(id) = sub {
+            let prefix_slash = format!("{id}/");
+            let prefix_hash = format!("{id}#");
+            self.expanded_meta.retain(|(k, m)| {
+                k != key
+                    || !matches!(m, SubRowId::Facet(other) if other.starts_with(&prefix_slash) || other.starts_with(&prefix_hash))
+            });
+        }
+    }
+
+    /// Toggle inline expansion for the currently selected expandable sub-row.
     pub fn toggle_meta_selected(&mut self) -> bool {
-        let (Some(row), Some(sub)) = (self.selected_row(), self.selected_sub) else {
-            return false;
-        };
-        let Some(kind) = sub.meta_kind() else {
+        let (Some(row), Some(sub)) = (self.selected_row(), self.selected_sub.clone()) else {
             return false;
         };
         let key = row_key(row);
-        let expandable = self.is_subrow_expandable(row, sub);
-        let entry = (key.clone(), kind);
-        if self.expanded_meta.remove(&entry) {
-            if kind == MetaKind::Template {
-                self.expanded_meta
-                    .retain(|(k, m)| k != &key || !matches!(m, MetaKind::TemplateLayer(_)));
-            }
+        let expandable = self.is_subrow_expandable(row, &sub);
+        if self.is_meta_expanded(&key, &sub) {
+            self.remove_meta_and_descendants(&key, &sub);
             self.pending_scroll_to_selected = true;
             self.pending_reveal_expanded = false;
             return true;
@@ -1012,24 +1013,22 @@ impl AppState {
         if !expandable {
             return false;
         }
-        self.expanded_meta.insert(entry);
+        self.expanded_meta.insert((key, sub));
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = true;
         true
     }
 
-    /// Expand inline Level-2 details for the currently selected expandable sub-row.
+    /// Expand inline details for the currently selected expandable sub-row.
     pub fn expand_meta_selected(&mut self) -> bool {
-        let (Some(row), Some(sub)) = (self.selected_row(), self.selected_sub) else {
+        let (Some(row), Some(sub)) = (self.selected_row(), self.selected_sub.clone()) else {
             return false;
         };
-        let Some(kind) = sub.meta_kind() else {
-            return false;
-        };
-        if !self.is_subrow_expandable(row, sub) {
+        if !self.is_subrow_expandable(row, &sub) {
             return false;
         }
-        if self.expanded_meta.insert((row_key(row), kind)) {
+        let key = row_key(row);
+        if self.expanded_meta.insert((key, sub)) {
             self.pending_scroll_to_selected = true;
             self.pending_reveal_expanded = true;
             return true;
@@ -1131,32 +1130,30 @@ impl AppState {
         Some(self.prepare_fetch_detail(&row))
     }
 
-    /// Collapse an expanded Level-2 meta node when selected, otherwise collapse
-    /// the parent `:template` or parent row and return the cursor to it (`h` / `Left`).
+    /// Collapse an expanded sub-row when selected, otherwise collapse its
+    /// parent facet node (if nested) or the parent cache row (`h` / `Left`).
     pub fn collapse_selected(&mut self) {
-        if let Some(row) = self.selected_row() {
-            let key = row_key(row);
-            if let Some(sub) = self.selected_sub
-                && let Some(kind) = sub.meta_kind()
-                && self.expanded_meta.remove(&(key.clone(), kind))
-            {
-                if kind == MetaKind::Template {
-                    self.expanded_meta
-                        .retain(|(k, m)| k != &key || !matches!(m, MetaKind::TemplateLayer(_)));
+        if let Some(row) = self.selected_row().cloned() {
+            let key = row_key(&row);
+            if let Some(sub) = self.selected_sub.clone() {
+                if self.is_meta_expanded(&key, &sub) {
+                    self.remove_meta_and_descendants(&key, &sub);
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                    return;
                 }
-                self.pending_scroll_to_selected = true;
-                self.pending_reveal_expanded = false;
-                return;
-            }
-            if matches!(self.selected_sub, Some(SubRowId::TemplateLayer(_))) {
-                self.expanded_meta
-                    .remove(&(key.clone(), MetaKind::Template));
-                self.expanded_meta
-                    .retain(|(k, m)| k != &key || !matches!(m, MetaKind::TemplateLayer(_)));
-                self.selected_sub = Some(SubRowId::Template);
-                self.pending_scroll_to_selected = true;
-                self.pending_reveal_expanded = false;
-                return;
+                if let SubRowId::Facet(ref id) = sub {
+                    let layers = self.effective_layers_for(&row);
+                    let tree = build_facet_tree(&layers, self.facet_mode);
+                    if let Some(parent_id) = find_facet_parent_id(&tree, id) {
+                        let parent_sub = SubRowId::Facet(parent_id);
+                        self.remove_meta_and_descendants(&key, &parent_sub);
+                        self.selected_sub = Some(parent_sub);
+                        self.pending_scroll_to_selected = true;
+                        self.pending_reveal_expanded = false;
+                        return;
+                    }
+                }
             }
             self.expanded.remove(&key);
             self.expanded_meta.retain(|(k, _)| k != &key);
@@ -1387,6 +1384,48 @@ impl AppState {
         self.filter_expr = tokens.join(" ");
         self.rebuild_view();
     }
+}
+
+fn collect_visible_facet_subrows(
+    nodes: &[FacetNode<'_>],
+    key: &RowKey,
+    expanded_meta: &HashSet<(RowKey, SubRowId)>,
+    out: &mut Vec<SubRowId>,
+) {
+    for node in nodes {
+        let sub = SubRowId::Facet(node.id.clone());
+        let is_open = expanded_meta.contains(&(key.clone(), sub.clone()));
+        out.push(sub);
+        if is_open && !node.children.is_empty() {
+            collect_visible_facet_subrows(&node.children, key, expanded_meta, out);
+        }
+    }
+}
+
+fn find_facet_node<'a>(nodes: &'a [FacetNode<'a>], id: &str) -> Option<&'a FacetNode<'a>> {
+    for node in nodes {
+        if node.id == id {
+            return Some(node);
+        }
+        if let Some(found) = find_facet_node(&node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_facet_parent_id(nodes: &[FacetNode<'_>], target_id: &str) -> Option<String> {
+    for node in nodes {
+        for child in &node.children {
+            if child.id == target_id {
+                return Some(node.id.clone());
+            }
+        }
+        if let Some(found) = find_facet_parent_id(&node.children, target_id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn clamp_monotonic_timers(old: &CacheRow, new: &mut CacheRow) {
@@ -1782,9 +1821,9 @@ mod tests {
             ..DetailData::default()
         }));
 
-        // Navigate: parent -> Template -> Stats -> History
+        // Navigate: parent -> Facet("template") -> Stats -> History
         app.select_next();
-        assert_eq!(app.selected_sub, Some(SubRowId::Template));
+        assert_eq!(app.selected_sub, Some(SubRowId::Facet("template".into())));
         app.select_next();
         assert_eq!(app.selected_sub, Some(SubRowId::Stats));
         app.select_next();
@@ -1799,10 +1838,10 @@ mod tests {
         );
         // Toggle Level-2 inline expansion for History.
         assert!(app.toggle_meta_selected());
-        assert!(app.is_meta_expanded(&prod_key, MetaKind::History));
+        assert!(app.is_meta_expanded(&prod_key, &SubRowId::History));
         // First collapse_selected collapses only the Level-2 meta node.
         app.collapse_selected();
-        assert!(!app.is_meta_expanded(&prod_key, MetaKind::History));
+        assert!(!app.is_meta_expanded(&prod_key, &SubRowId::History));
         assert!(app.is_expanded(&prod_key));
         assert_eq!(app.selected_sub, Some(SubRowId::History));
         // Second collapse_selected collapses the parent row and moves cursor to parent.
@@ -1814,9 +1853,9 @@ mod tests {
         // Re-expand parent + meta, then collapse_all clears both.
         app.last_value_width = 10; // make `{{ comb.git.branch }}` truncated so :template is expandable
         let _ = app.expand_selected();
-        app.select_next(); // Template
+        app.select_next(); // Facet("template")
         assert!(app.expand_meta_selected());
-        assert!(app.is_meta_expanded(&prod_key, MetaKind::Template));
+        assert!(app.is_meta_expanded(&prod_key, &SubRowId::Facet("template".into())));
         app.collapse_all();
         assert!(app.expanded.is_empty());
         assert!(app.expanded_meta.is_empty());
