@@ -473,7 +473,6 @@ fn highlight_expr(escaped: &str, ansi: bool) -> String {
 pub enum Stage {
     Overview,
     Step,
-    Confirm,
 }
 
 /// Final outcome of an interactive review session.
@@ -525,35 +524,28 @@ impl ReviewSession {
         match self.stage {
             Stage::Overview => match key {
                 TermKey::Char('A') => {
-                    let (_, _, u) = self.counts();
-                    if u > 0 {
-                        for it in &mut self.items {
-                            if it.staged == Staged::Undecided {
-                                it.staged = Staged::Approve;
-                            }
+                    for it in &mut self.items {
+                        if it.staged == Staged::Undecided {
+                            it.staged = Staged::Approve;
                         }
-                        self.stage = Stage::Confirm;
                     }
                     None
                 }
                 TermKey::Char('D') => {
-                    let (_, _, u) = self.counts();
-                    if u > 0 {
-                        for it in &mut self.items {
-                            if it.staged == Staged::Undecided {
-                                it.staged = Staged::Deny;
-                            }
+                    for it in &mut self.items {
+                        if it.staged == Staged::Undecided {
+                            it.staged = Staged::Deny;
                         }
-                        self.stage = Stage::Confirm;
                     }
                     None
                 }
                 TermKey::Enter => {
                     let (a, d, _) = self.counts();
                     if a + d > 0 {
-                        self.stage = Stage::Confirm;
+                        Some(ReviewOutcome::Apply)
+                    } else {
+                        None
                     }
-                    None
                 }
                 TermKey::Char('s' | 'S') => {
                     // Start at the first undecided item if any, else 0.
@@ -632,31 +624,13 @@ impl ReviewSession {
                     self.stage = Stage::Overview;
                     None
                 }
-                TermKey::Enter | TermKey::Char('f' | 'F') => {
-                    let (a, d, _) = self.counts();
-                    self.stage = if a + d > 0 {
-                        Stage::Confirm
-                    } else {
-                        Stage::Overview
-                    };
-                    None
-                }
-                TermKey::Esc | TermKey::Char('o' | 'O' | 'b' | 'B') => {
+                TermKey::Esc
+                | TermKey::Enter
+                | TermKey::Char('o' | 'O' | 'b' | 'B' | 'f' | 'F') => {
                     self.stage = Stage::Overview;
                     None
                 }
                 TermKey::Char('q' | 'Q') | TermKey::CtrlC => Some(ReviewOutcome::Cancel),
-                _ => None,
-            },
-            Stage::Confirm => match key {
-                TermKey::Char('y' | 'Y') | TermKey::Enter => Some(ReviewOutcome::Apply),
-                TermKey::Char('b' | 'B') | TermKey::Esc => {
-                    self.stage = Stage::Overview;
-                    None
-                }
-                TermKey::Char('q' | 'Q' | 'n' | 'N') | TermKey::CtrlC => {
-                    Some(ReviewOutcome::Cancel)
-                }
                 _ => None,
             },
         }
@@ -862,37 +836,8 @@ impl ReviewSession {
         let (a, d, u) = self.counts();
         let _ = writeln!(
             out,
-            "  {dim}j/k/↑↓ move · a approve · d deny · u skip · e/Space expand · Esc overview · Enter confirm · q quit  ({a}✓ {d}✗ {u}·){reset}"
+            "  {dim}j/k/↑↓ move · a approve · d deny · u skip · e/Space expand · Esc/Enter overview · q quit  ({a}✓ {d}✗ {u}·){reset}"
         );
-        out
-    }
-
-    /// Render the Stage 3 final confirmation recap.
-    pub fn render_confirm(&self, ansi: bool, ascii: bool) -> String {
-        let mut out = String::new();
-        let bold = if ansi { "\x1b[1m" } else { "" };
-        let dim = if ansi { "\x1b[2m" } else { "" };
-        let reset = if ansi { "\x1b[0m" } else { "" };
-        let (a, d, u) = self.counts();
-        let _ = writeln!(
-            out,
-            "\n{bold}Summary:{reset} {a} approve · {d} deny · {u} undecided"
-        );
-        for item in &self.items {
-            let status = item.staged.styled_box(ansi, ascii);
-            let src = item.source_label();
-            let note = if item.staged == Staged::Undecided {
-                " (stays pending)"
-            } else {
-                ""
-            };
-            let _ = writeln!(
-                out,
-                "  {status} {bold}{}{reset}  {dim}{}{note}{reset}",
-                escape_ctrl(&item.display_key()),
-                escape_ctrl(&src),
-            );
-        }
         out
     }
 }
@@ -958,25 +903,6 @@ where
                 let Some(key) = super::read_term_key()? else {
                     return Ok(ReviewOutcome::Cancel);
                 };
-                if let Some(outcome) = session.handle_key(key) {
-                    return Ok(outcome);
-                }
-            }
-            Stage::Confirm => {
-                clear_drawn(&mut stdout, &mut drawn_lines)?;
-                print!("{}", session.render_confirm(ansi, ascii));
-                let (a, d, _) = session.counts();
-                if a == 0 && d == 0 {
-                    println!("No changes to apply.");
-                    return Ok(ReviewOutcome::Cancel);
-                }
-                print!("\nApply these decisions? [y/Enter] apply  [b]ack  [q]uit > ");
-                stdout.flush()?;
-                let Some(key) = super::read_term_key()? else {
-                    println!();
-                    return Ok(ReviewOutcome::Cancel);
-                };
-                println!();
                 if let Some(outcome) = session.handle_key(key) {
                     return Ok(outcome);
                 }
@@ -1078,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn two_stage_approve_all_and_deny_all_require_confirm() {
+    fn two_stage_approve_all_stages_on_overview_then_enter_applies() {
         let mut s = ReviewSession::new(
             vec![
                 sample_item("a", "{{ _.exec('a') }}", "exec"),
@@ -1087,21 +1013,18 @@ mod tests {
             vec![],
         );
         assert_eq!(s.stage, Stage::Overview);
+        // Enter before any decisions does nothing.
+        assert_eq!(s.handle_key(TermKey::Enter), None);
+        // 'A' stages all items and stays on Overview with reduced actions.
         assert_eq!(s.handle_key(TermKey::Char('A')), None);
-        assert_eq!(s.stage, Stage::Confirm);
-        assert_eq!(s.counts(), (2, 0, 0));
-        // 'b' returns to Overview with staged decisions preserved and reduced actions.
-        assert_eq!(s.handle_key(TermKey::Char('b')), None);
         assert_eq!(s.stage, Stage::Overview);
         assert_eq!(s.counts(), (2, 0, 0));
         let prompt = s.overview_prompt(false);
         assert!(prompt.contains("[Enter] apply (2✓)"), "{prompt}");
         assert!(prompt.contains("[s]tep to edit"), "{prompt}");
         assert!(!prompt.contains("[A]pprove"), "{prompt}");
-        // Enter -> Confirm, then 'y' -> Apply.
-        assert_eq!(s.handle_key(TermKey::Enter), None);
-        assert_eq!(s.stage, Stage::Confirm);
-        assert_eq!(s.handle_key(TermKey::Char('y')), Some(ReviewOutcome::Apply));
+        // Enter on Overview applies immediately (no second confirm dialog).
+        assert_eq!(s.handle_key(TermKey::Enter), Some(ReviewOutcome::Apply));
     }
 
     #[test]
@@ -1151,6 +1074,7 @@ mod tests {
         let prompt = s.overview_prompt(false);
         assert!(prompt.contains("[Enter] apply (1✓ 1✗)"), "{prompt}");
         assert!(!prompt.contains("[A]pprove"), "{prompt}");
+        assert_eq!(s.handle_key(TermKey::Enter), Some(ReviewOutcome::Apply));
     }
 
     #[test]
