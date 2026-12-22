@@ -2,7 +2,10 @@
 //! preservation across snapshots and reconnects, and worker message types.
 
 pub use crate::rows::TimeMode;
-use crate::rows::{LayerRecord, SortCol, address_chain, filter_rows, row_base, sort_rows};
+use crate::rows::{
+    LayerRecord, SortCol, address_chain, filter_rows, layer_is_expandable, needs_expanded_value,
+    partition_layers, row_base, shown_value, sort_rows, template_is_expandable,
+};
 use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
 use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet};
@@ -118,7 +121,7 @@ impl OptionalCol {
     }
 }
 
-/// Expandable Level-1 metadata node inside an expanded parent row.
+/// Expandable Level-1/Level-2 node inside an expanded parent row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MetaKind {
     Stats,
@@ -126,23 +129,26 @@ pub enum MetaKind {
     Cache,
     Value,
     Template,
+    Layer(usize),
+    TemplateLayer(usize),
 }
 
 /// Navigable inline sub-row belonging to an expanded parent cache row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubRowId {
+    Value,
     Template,
+    TemplateLayer(usize),
     Layer(usize),
     Stats,
     History,
     Cache,
     Warn,
     Error,
-    Value,
 }
 
 impl SubRowId {
-    /// Return the corresponding [`MetaKind`] for Level-2 expandable meta nodes.
+    /// Return the corresponding [`MetaKind`] for expandable sub-row nodes.
     pub fn meta_kind(self) -> Option<MetaKind> {
         match self {
             SubRowId::Stats => Some(MetaKind::Stats),
@@ -150,7 +156,9 @@ impl SubRowId {
             SubRowId::Cache => Some(MetaKind::Cache),
             SubRowId::Value => Some(MetaKind::Value),
             SubRowId::Template => Some(MetaKind::Template),
-            SubRowId::Layer(_) | SubRowId::Warn | SubRowId::Error => None,
+            SubRowId::Layer(i) => Some(MetaKind::Layer(i)),
+            SubRowId::TemplateLayer(i) => Some(MetaKind::TemplateLayer(i)),
+            SubRowId::Warn | SubRowId::Error => None,
         }
     }
 }
@@ -270,6 +278,7 @@ pub struct AppState {
     pub columns_area: Option<Rect>,
     pub column_bounds: Vec<(u16, u16, SortCol)>,
     pub rendered_visual_rows: Vec<RenderedRow>,
+    pub last_source_width: usize,
     pub last_value_width: usize,
     pub last_table_wide: bool,
 
@@ -298,6 +307,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             color: true,
+            last_source_width: 17,
             last_value_width: 24,
             last_table_wide: true,
             ..Self::default()
@@ -699,18 +709,91 @@ impl AppState {
         best.map(|(_, expr, path)| (expr, path))
     }
 
+    /// Whether `row` needs a dedicated `product`/`value` sub-row (only when its
+    /// rendered value is truncated, multiline, or structured JSON, AND either it
+    /// is a `product` row whose rendered value isn't held by a data layer, or it
+    /// has no non-template layers).
+    pub fn needs_value_subrow(&self, row: &CacheRow) -> bool {
+        let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
+        if !needs_expanded_value(&row.value, &val_raw, self.last_value_width) {
+            return false;
+        }
+        let is_rendered = matches!(row.kind, Some(RowKind::Rendered));
+        let has_other_layers = self
+            .layers_for(row)
+            .is_some_and(|layers| !partition_layers(layers).1.is_empty());
+        is_rendered || !has_other_layers
+    }
+
+    /// Whether `sub` under `row` can be expanded further inline.
+    pub fn is_subrow_expandable(&self, row: &CacheRow, sub: SubRowId) -> bool {
+        match sub {
+            SubRowId::Stats | SubRowId::History | SubRowId::Cache | SubRowId::Value => true,
+            SubRowId::Template => {
+                let tpl_layers = self
+                    .layers_for(row)
+                    .map(|l| partition_layers(l).0)
+                    .unwrap_or_default();
+                let fallback = self.template_expr_for(row);
+                template_is_expandable(
+                    &tpl_layers,
+                    fallback.as_ref().map(|(e, _)| e.as_str()),
+                    self.last_source_width,
+                    self.last_value_width,
+                )
+            }
+            SubRowId::TemplateLayer(i) => self.layers_for(row).is_some_and(|l| {
+                partition_layers(l).0.get(i).is_some_and(|layer| {
+                    layer_is_expandable(layer, self.last_source_width, self.last_value_width)
+                })
+            }),
+            SubRowId::Layer(i) => self.layers_for(row).is_some_and(|l| {
+                partition_layers(l).1.get(i).is_some_and(|layer| {
+                    layer_is_expandable(layer, self.last_source_width, self.last_value_width)
+                })
+            }),
+            SubRowId::Warn | SubRowId::Error => false,
+        }
+    }
+
     /// Ordered navigable sub-rows for an expanded row `row`.
+    ///
+    /// Follows beachcomber's resolution precedence:
+    /// optional truncated `product`/`value` → `:memo` layers → `:template`
+    /// (with nested `:template` layers when expanded and >1) → data layers
+    /// (`:put`, `:persist`, `:source`, `:config`, `:ditty`, ...) → `:stats` →
+    /// `:history` → `:cache` → `warn` → `error`.
     pub fn subrows_for(&self, row: &CacheRow) -> Vec<SubRowId> {
         let mut out = Vec::new();
         let key = row_key(row);
         let detail = self.details.get(&key);
+        let (tpl_layers, other_layers) = self
+            .layers_for(row)
+            .map(partition_layers)
+            .unwrap_or_default();
 
-        out.push(SubRowId::Value);
-        if self.template_expr_for(row).is_some() {
-            out.push(SubRowId::Template);
+        if self.needs_value_subrow(row) {
+            out.push(SubRowId::Value);
         }
-        if let Some(layers) = self.layers_for(row) {
-            for i in 0..layers.len() {
+
+        // Memo layers sit above `:template` in precedence.
+        for (i, layer) in other_layers.iter().enumerate() {
+            if layer.facet.as_deref() == Some("memo") {
+                out.push(SubRowId::Layer(i));
+            }
+        }
+
+        if !tpl_layers.is_empty() || self.template_expr_for(row).is_some() {
+            out.push(SubRowId::Template);
+            if self.is_meta_expanded(&key, MetaKind::Template) && tpl_layers.len() > 1 {
+                for i in 0..tpl_layers.len() {
+                    out.push(SubRowId::TemplateLayer(i));
+                }
+            }
+        }
+
+        for (i, layer) in other_layers.iter().enumerate() {
+            if layer.facet.as_deref() != Some("memo") {
                 out.push(SubRowId::Layer(i));
             }
         }
@@ -906,34 +989,46 @@ impl AppState {
         self.expanded_meta.contains(&(key.clone(), kind))
     }
 
-    /// Toggle inline Level-2 expansion for the currently selected meta sub-row.
+    /// Toggle inline Level-2 expansion for the currently selected expandable sub-row.
     pub fn toggle_meta_selected(&mut self) -> bool {
-        let (Some(row), Some(kind)) = (
-            self.selected_row(),
-            self.selected_sub.and_then(SubRowId::meta_kind),
-        ) else {
+        let (Some(row), Some(sub)) = (self.selected_row(), self.selected_sub) else {
             return false;
         };
-        let entry = (row_key(row), kind);
+        let Some(kind) = sub.meta_kind() else {
+            return false;
+        };
+        let key = row_key(row);
+        let expandable = self.is_subrow_expandable(row, sub);
+        let entry = (key.clone(), kind);
         if self.expanded_meta.remove(&entry) {
+            if kind == MetaKind::Template {
+                self.expanded_meta
+                    .retain(|(k, m)| k != &key || !matches!(m, MetaKind::TemplateLayer(_)));
+            }
             self.pending_scroll_to_selected = true;
             self.pending_reveal_expanded = false;
-        } else {
-            self.expanded_meta.insert(entry);
-            self.pending_scroll_to_selected = true;
-            self.pending_reveal_expanded = true;
+            return true;
         }
+        if !expandable {
+            return false;
+        }
+        self.expanded_meta.insert(entry);
+        self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = true;
         true
     }
 
-    /// Expand inline Level-2 details for the currently selected meta sub-row.
+    /// Expand inline Level-2 details for the currently selected expandable sub-row.
     pub fn expand_meta_selected(&mut self) -> bool {
-        let (Some(row), Some(kind)) = (
-            self.selected_row(),
-            self.selected_sub.and_then(SubRowId::meta_kind),
-        ) else {
+        let (Some(row), Some(sub)) = (self.selected_row(), self.selected_sub) else {
             return false;
         };
+        let Some(kind) = sub.meta_kind() else {
+            return false;
+        };
+        if !self.is_subrow_expandable(row, sub) {
+            return false;
+        }
         if self.expanded_meta.insert((row_key(row), kind)) {
             self.pending_scroll_to_selected = true;
             self.pending_reveal_expanded = true;
@@ -1037,13 +1132,28 @@ impl AppState {
     }
 
     /// Collapse an expanded Level-2 meta node when selected, otherwise collapse
-    /// the parent row and return the cursor to it (`h` / `Left`).
+    /// the parent `:template` or parent row and return the cursor to it (`h` / `Left`).
     pub fn collapse_selected(&mut self) {
         if let Some(row) = self.selected_row() {
             let key = row_key(row);
-            if let Some(kind) = self.selected_sub.and_then(SubRowId::meta_kind)
+            if let Some(sub) = self.selected_sub
+                && let Some(kind) = sub.meta_kind()
                 && self.expanded_meta.remove(&(key.clone(), kind))
             {
+                if kind == MetaKind::Template {
+                    self.expanded_meta
+                        .retain(|(k, m)| k != &key || !matches!(m, MetaKind::TemplateLayer(_)));
+                }
+                self.pending_scroll_to_selected = true;
+                self.pending_reveal_expanded = false;
+                return;
+            }
+            if matches!(self.selected_sub, Some(SubRowId::TemplateLayer(_))) {
+                self.expanded_meta
+                    .remove(&(key.clone(), MetaKind::Template));
+                self.expanded_meta
+                    .retain(|(k, m)| k != &key || !matches!(m, MetaKind::TemplateLayer(_)));
+                self.selected_sub = Some(SubRowId::Template);
                 self.pending_scroll_to_selected = true;
                 self.pending_reveal_expanded = false;
                 return;
@@ -1502,6 +1612,7 @@ mod tests {
                 value: json!("val"),
                 age_ms: 5_000,
                 answered: true,
+                tier: None,
             }],
         );
         app.apply_snapshot(Snapshot {
@@ -1513,17 +1624,16 @@ mod tests {
 
         // Default sort: aws is index 0, git is index 1.
         // Expand aws (index 0) with expand_selected(), navigate past its sub-rows
-        // (Stats, Cache, Value) to git (index 1), then expand git with toggle_expand_selected().
+        // (Stats, Cache — no redundant Value on short scalar "val") to git (index 1),
+        // then expand git with toggle_expand_selected().
         let cmd2 = app.expand_selected();
         assert!(matches!(cmd2, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k2));
         // Calling expand_selected again on an already-expanded row is a no-op.
         assert_eq!(app.expand_selected(), None);
 
         app.select_next();
-        assert_eq!(app.selected_sub, Some(SubRowId::Value));
-        assert_eq!(app.selected_row().map(row_key), Some(k2.clone()));
-        app.select_next();
         assert_eq!(app.selected_sub, Some(SubRowId::Stats));
+        assert_eq!(app.selected_row().map(row_key), Some(k2.clone()));
         app.select_next();
         assert_eq!(app.selected_sub, Some(SubRowId::Cache));
         app.select_next();
@@ -1672,9 +1782,7 @@ mod tests {
             ..DetailData::default()
         }));
 
-        // Navigate: parent -> Value -> Template -> Stats -> History
-        app.select_next();
-        assert_eq!(app.selected_sub, Some(SubRowId::Value));
+        // Navigate: parent -> Template -> Stats -> History
         app.select_next();
         assert_eq!(app.selected_sub, Some(SubRowId::Template));
         app.select_next();
@@ -1704,8 +1812,8 @@ mod tests {
         assert_eq!(app.selected_row().map(row_key), Some(prod_key.clone()));
 
         // Re-expand parent + meta, then collapse_all clears both.
+        app.last_value_width = 10; // make `{{ comb.git.branch }}` truncated so :template is expandable
         let _ = app.expand_selected();
-        app.select_next(); // Value
         app.select_next(); // Template
         assert!(app.expand_meta_selected());
         assert!(app.is_meta_expanded(&prod_key, MetaKind::Template));
@@ -1791,20 +1899,23 @@ mod tests {
     }
 
     #[test]
-    fn subrows_always_include_value_and_expand_sets_reveal_and_down_scrolls_trailing_children() {
+    fn subrows_omit_short_scalars_and_expand_sets_reveal_and_down_scrolls_trailing_children() {
         let mut app = AppState::new();
         let short = sample_row("aws", None, "profile", 1_000, 10);
         let mut null_row = sample_row("git", None, "tag", 1_000, 10);
         null_row.value = json!(null);
+        let mut long_row = sample_row("zed", None, "summary", 1_000, 10);
+        long_row.value = json!("this-is-a-very-long-value-that-exceeds-the-value-column");
         app.all = true;
         app.apply_snapshot(Snapshot {
-            rows: vec![short.clone(), null_row.clone()],
+            rows: vec![short.clone(), null_row.clone(), long_row.clone()],
             ..Snapshot::default()
         });
 
-        // Both short scalar and null rows include SubRowId::Value in their Level-1 subtree.
-        assert!(app.subrows_for(&short).contains(&SubRowId::Value));
-        assert!(app.subrows_for(&null_row).contains(&SubRowId::Value));
+        // Short scalar and null rows omit redundant SubRowId::Value; truncated row without layers includes it.
+        assert!(!app.subrows_for(&short).contains(&SubRowId::Value));
+        assert!(!app.subrows_for(&null_row).contains(&SubRowId::Value));
+        assert!(app.subrows_for(&long_row).contains(&SubRowId::Value));
 
         // Expanding a parent row sets pending_reveal_expanded.
         assert!(!app.pending_reveal_expanded);

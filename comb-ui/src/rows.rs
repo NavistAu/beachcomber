@@ -24,6 +24,119 @@ pub struct LayerRecord {
     pub age_ms: u128,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answered: bool,
+    /// Config tier owning this record when ditties are installed
+    /// (e.g. `"project"`, `"user"`, `"ditty(cove/alpha)"`, `"default"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+}
+
+/// Strip ANSI escape sequences and flatten newlines/tabs/control chars without truncating.
+pub fn sanitize_plain(s: &str) -> String {
+    let stripped = term::strip_escapes(s);
+    let mut cleaned = String::with_capacity(stripped.len());
+    let mut chars = stripped.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                cleaned.push(' ');
+            }
+            '\n' | '\t' => cleaned.push(' '),
+            c if c.is_control() => {}
+            c => cleaned.push(c),
+        }
+    }
+    cleaned
+}
+
+/// Beachcomber facet name for a [`LayerRecord`] in the `KEY` column
+/// (e.g. `:put`, `:persist`, `:source`, `:memo`, `:config`, `:config:user`, `:ditty`, `:eval`).
+pub fn layer_facet_label(layer: &LayerRecord) -> String {
+    if layer.facet.as_deref() == Some("memo") || layer.label == "memo" {
+        return ":memo".to_string();
+    }
+    match layer.label.as_str() {
+        "put" => ":put".to_string(),
+        "persist" => ":persist".to_string(),
+        s if s.starts_with("source(") => ":source".to_string(),
+        s if s.starts_with("computed(") => ":eval".to_string(),
+        s if s.starts_with("config(") => match layer.tier.as_deref() {
+            Some("project") => ":config:project".to_string(),
+            Some("user") => ":config:user".to_string(),
+            Some("default") => ":config:default".to_string(),
+            Some(t) if t.starts_with("ditty(") => ":ditty".to_string(),
+            _ => ":config".to_string(),
+        },
+        other => {
+            let clean = sanitize_plain(other);
+            if clean.starts_with(':') {
+                clean
+            } else {
+                format!(":{clean}")
+            }
+        }
+    }
+}
+
+/// Split a leaf's layer stack into `(template_layers, other_layers)` preserving
+/// precedence order in each group.
+pub fn partition_layers(layers: &[LayerRecord]) -> (Vec<&LayerRecord>, Vec<&LayerRecord>) {
+    let mut tpl = Vec::new();
+    let mut other = Vec::new();
+    for layer in layers {
+        if layer.facet.as_deref() == Some("template") {
+            tpl.push(layer);
+        } else {
+            other.push(layer);
+        }
+    }
+    (tpl, other)
+}
+
+/// Return the winning template layer from a precedence-ordered slice of
+/// `:template` layers: the one marked `answered`, falling back to the first.
+pub fn winning_template_layer<'a>(tpl_layers: &[&'a LayerRecord]) -> Option<&'a LayerRecord> {
+    tpl_layers
+        .iter()
+        .copied()
+        .find(|l| l.answered)
+        .or_else(|| tpl_layers.first().copied())
+}
+
+/// Whether a layer's `SOURCE` label is wider than `source_w`.
+pub fn layer_source_truncated(layer: &LayerRecord, source_w: usize) -> bool {
+    source_w > 0 && UnicodeWidthStr::width(sanitize_plain(&layer.label).as_str()) > source_w
+}
+
+/// Whether a layer row should be expandable (its `SOURCE` is truncated, or its
+/// `VALUE` is truncated, multiline, or a non-empty JSON object/array).
+pub fn layer_is_expandable(layer: &LayerRecord, source_w: usize, value_w: usize) -> bool {
+    if layer_source_truncated(layer, source_w) {
+        return true;
+    }
+    let val_raw = render::csv_cell(Some(&layer.value));
+    needs_expanded_value(&layer.value, &val_raw, value_w)
+}
+
+/// Whether the `:template` node is expandable (has >1 template layer, or the
+/// winning template's `SOURCE` or `VALUE` is truncated/multiline).
+pub fn template_is_expandable(
+    tpl_layers: &[&LayerRecord],
+    fallback_expr: Option<&str>,
+    source_w: usize,
+    value_w: usize,
+) -> bool {
+    if tpl_layers.len() > 1 {
+        return true;
+    }
+    if let Some(winner) = winning_template_layer(tpl_layers) {
+        return layer_is_expandable(winner, source_w, value_w);
+    }
+    fallback_expr.is_some_and(|expr| {
+        UnicodeWidthStr::width(sanitize_plain(expr).as_str()) > value_w || expr.contains('\n')
+    })
 }
 
 /// Sort column for the main table.
@@ -1472,6 +1585,7 @@ mod tests {
                 value: json!("feat"),
                 age_ms: 10,
                 answered: true,
+                tier: None,
             },
             LayerRecord {
                 label: "source(main)".into(),
@@ -1480,6 +1594,7 @@ mod tests {
                 value: json!("main"),
                 age_ms: 20,
                 answered: false,
+                tier: None,
             },
         ];
         mark_shadowed(&mut rows, &[Some(stack.clone()), Some(stack)], &chain);
