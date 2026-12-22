@@ -525,26 +525,50 @@ impl ReviewSession {
         match self.stage {
             Stage::Overview => match key {
                 TermKey::Char('A') => {
-                    for it in &mut self.items {
-                        it.staged = Staged::Approve;
+                    let (_, _, u) = self.counts();
+                    if u > 0 {
+                        for it in &mut self.items {
+                            if it.staged == Staged::Undecided {
+                                it.staged = Staged::Approve;
+                            }
+                        }
+                        self.stage = Stage::Confirm;
                     }
-                    self.stage = Stage::Confirm;
                     None
                 }
                 TermKey::Char('D') => {
-                    for it in &mut self.items {
-                        it.staged = Staged::Deny;
+                    let (_, _, u) = self.counts();
+                    if u > 0 {
+                        for it in &mut self.items {
+                            if it.staged == Staged::Undecided {
+                                it.staged = Staged::Deny;
+                            }
+                        }
+                        self.stage = Stage::Confirm;
                     }
-                    self.stage = Stage::Confirm;
+                    None
+                }
+                TermKey::Enter => {
+                    let (a, d, _) = self.counts();
+                    if a + d > 0 {
+                        self.stage = Stage::Confirm;
+                    }
                     None
                 }
                 TermKey::Char('s' | 'S') => {
-                    self.cursor = 0;
+                    // Start at the first undecided item if any, else 0.
+                    self.cursor = self
+                        .items
+                        .iter()
+                        .position(|it| it.staged == Staged::Undecided)
+                        .unwrap_or(0);
                     self.stage = Stage::Step;
                     None
                 }
                 TermKey::Char('v' | 'V') => {
-                    self.show_read_only = !self.show_read_only;
+                    if !self.read_only_summary.is_empty() {
+                        self.show_read_only = !self.show_read_only;
+                    }
                     None
                 }
                 TermKey::Char('q' | 'Q') | TermKey::Esc | TermKey::CtrlC => {
@@ -567,21 +591,21 @@ impl ReviewSession {
                     if let Some(it) = self.items.get_mut(self.cursor) {
                         it.staged = Staged::Approve;
                     }
-                    self.advance_cursor();
+                    self.advance_or_overview();
                     None
                 }
                 TermKey::Char('d' | 'n') => {
                     if let Some(it) = self.items.get_mut(self.cursor) {
                         it.staged = Staged::Deny;
                     }
-                    self.advance_cursor();
+                    self.advance_or_overview();
                     None
                 }
                 TermKey::Char('u' | 's') => {
                     if let Some(it) = self.items.get_mut(self.cursor) {
                         it.staged = Staged::Undecided;
                     }
-                    self.advance_cursor();
+                    self.advance_or_overview();
                     None
                 }
                 TermKey::Char('e' | 'E' | ' ') => {
@@ -596,7 +620,7 @@ impl ReviewSession {
                             it.staged = Staged::Approve;
                         }
                     }
-                    self.stage = Stage::Confirm;
+                    self.stage = Stage::Overview;
                     None
                 }
                 TermKey::Char('D') => {
@@ -605,25 +629,32 @@ impl ReviewSession {
                             it.staged = Staged::Deny;
                         }
                     }
-                    self.stage = Stage::Confirm;
+                    self.stage = Stage::Overview;
                     None
                 }
                 TermKey::Enter | TermKey::Char('f' | 'F') => {
-                    self.stage = Stage::Confirm;
+                    let (a, d, _) = self.counts();
+                    self.stage = if a + d > 0 {
+                        Stage::Confirm
+                    } else {
+                        Stage::Overview
+                    };
                     None
                 }
-                TermKey::Char('q' | 'Q') | TermKey::Esc | TermKey::CtrlC => {
-                    Some(ReviewOutcome::Cancel)
+                TermKey::Esc | TermKey::Char('o' | 'O' | 'b' | 'B') => {
+                    self.stage = Stage::Overview;
+                    None
                 }
+                TermKey::Char('q' | 'Q') | TermKey::CtrlC => Some(ReviewOutcome::Cancel),
                 _ => None,
             },
             Stage::Confirm => match key {
                 TermKey::Char('y' | 'Y') | TermKey::Enter => Some(ReviewOutcome::Apply),
-                TermKey::Char('b' | 'B') => {
-                    self.stage = Stage::Step;
+                TermKey::Char('b' | 'B') | TermKey::Esc => {
+                    self.stage = Stage::Overview;
                     None
                 }
-                TermKey::Char('q' | 'Q' | 'n' | 'N') | TermKey::Esc | TermKey::CtrlC => {
+                TermKey::Char('q' | 'Q' | 'n' | 'N') | TermKey::CtrlC => {
                     Some(ReviewOutcome::Cancel)
                 }
                 _ => None,
@@ -631,10 +662,50 @@ impl ReviewSession {
         }
     }
 
-    fn advance_cursor(&mut self) {
+    fn advance_or_overview(&mut self) {
         if self.cursor + 1 < self.items.len() {
             self.cursor += 1;
+        } else {
+            self.stage = Stage::Overview;
         }
+    }
+
+    /// Context-sensitive prompt for Stage 1 (Overview), reducing available actions
+    /// as items are staged.
+    pub fn overview_prompt(&self, ascii: bool) -> String {
+        let (a, d, u) = self.counts();
+        let mut parts: Vec<String> = Vec::new();
+        if a + d > 0 {
+            let mut tally = Vec::new();
+            if a > 0 {
+                tally.push(format!("{a}{}", Staged::Approve.glyph(ascii)));
+            }
+            if d > 0 {
+                tally.push(format!("{d}{}", Staged::Deny.glyph(ascii)));
+            }
+            parts.push(format!("[Enter] apply ({})", tally.join(" ")));
+        }
+        if u > 0 {
+            if a + d == 0 {
+                parts.push("[A]pprove all".into());
+                parts.push("[D]eny all".into());
+            } else {
+                parts.push("[A]pprove rest".into());
+                parts.push("[D]eny rest".into());
+            }
+            parts.push("[s]tep".into());
+        } else {
+            parts.push("[s]tep to edit".into());
+        }
+        if !self.read_only_summary.is_empty() {
+            if self.show_read_only {
+                parts.push("[v]hide read-only".into());
+            } else {
+                parts.push("[v]iew read-only".into());
+            }
+        }
+        parts.push("[q]uit".into());
+        format!("{} > ", parts.join("  "))
     }
 
     /// Render the Stage 1 overview (safe for both TTY and non-TTY inspection).
@@ -791,7 +862,7 @@ impl ReviewSession {
         let (a, d, u) = self.counts();
         let _ = writeln!(
             out,
-            "  {dim}j/k/↑↓ move · a approve · d deny · u skip · e/Space expand · A/D rest · Enter confirm · q quit  ({a}✓ {d}✗ {u}·){reset}"
+            "  {dim}j/k/↑↓ move · a approve · d deny · u skip · e/Space expand · Esc overview · Enter confirm · q quit  ({a}✓ {d}✗ {u}·){reset}"
         );
         out
     }
@@ -852,7 +923,7 @@ where
             Stage::Overview => {
                 clear_drawn(&mut stdout, &mut drawn_lines)?;
                 print!("{}", session.render_overview(ansi, ascii));
-                print!("[A]pprove all  [D]eny all  [s]tep  [v]iew read-only  [q]uit > ");
+                print!("{}", session.overview_prompt(ascii));
                 stdout.flush()?;
                 let Some(key) = super::read_term_key()? else {
                     println!();
@@ -1019,9 +1090,15 @@ mod tests {
         assert_eq!(s.handle_key(TermKey::Char('A')), None);
         assert_eq!(s.stage, Stage::Confirm);
         assert_eq!(s.counts(), (2, 0, 0));
+        // 'b' returns to Overview with staged decisions preserved and reduced actions.
         assert_eq!(s.handle_key(TermKey::Char('b')), None);
-        assert_eq!(s.stage, Stage::Step);
+        assert_eq!(s.stage, Stage::Overview);
         assert_eq!(s.counts(), (2, 0, 0));
+        let prompt = s.overview_prompt(false);
+        assert!(prompt.contains("[Enter] apply (2✓)"), "{prompt}");
+        assert!(prompt.contains("[s]tep to edit"), "{prompt}");
+        assert!(!prompt.contains("[A]pprove"), "{prompt}");
+        // Enter -> Confirm, then 'y' -> Apply.
         assert_eq!(s.handle_key(TermKey::Enter), None);
         assert_eq!(s.stage, Stage::Confirm);
         assert_eq!(s.handle_key(TermKey::Char('y')), Some(ReviewOutcome::Apply));
@@ -1040,6 +1117,12 @@ mod tests {
         assert_eq!(s.stage, Stage::Step);
         assert_eq!(s.cursor, 0);
 
+        // Esc in Step Mode returns to Overview instead of cancelling.
+        assert_eq!(s.handle_key(TermKey::Esc), None);
+        assert_eq!(s.stage, Stage::Overview);
+        assert_eq!(s.handle_key(TermKey::Char('s')), None);
+        assert_eq!(s.stage, Stage::Step);
+
         assert_eq!(s.items[0].expand, ExpandLevel::Compact);
         s.handle_key(TermKey::Char('e'));
         assert_eq!(s.items[0].expand, ExpandLevel::Full);
@@ -1048,20 +1131,26 @@ mod tests {
         s.handle_key(TermKey::Char('e'));
         assert_eq!(s.items[0].expand, ExpandLevel::Compact);
 
-        s.handle_key(TermKey::Char('a'));
-        assert_eq!(s.items[0].staged, Staged::Approve);
-        assert_eq!(s.cursor, 1);
-        s.handle_key(TermKey::Char('d'));
-        assert_eq!(s.items[1].staged, Staged::Deny);
-
-        s.handle_key(TermKey::Up);
-        assert_eq!(s.cursor, 0);
         s.handle_key(TermKey::Down);
         assert_eq!(s.cursor, 1);
-        s.handle_key(TermKey::Char('k'));
+        s.handle_key(TermKey::Up);
         assert_eq!(s.cursor, 0);
         s.handle_key(TermKey::Char('j'));
         assert_eq!(s.cursor, 1);
+        s.handle_key(TermKey::Char('k'));
+        assert_eq!(s.cursor, 0);
+
+        // Approving item 0 advances to item 1; denying last item returns to Overview.
+        s.handle_key(TermKey::Char('a'));
+        assert_eq!(s.items[0].staged, Staged::Approve);
+        assert_eq!(s.stage, Stage::Step);
+        assert_eq!(s.cursor, 1);
+        s.handle_key(TermKey::Char('d'));
+        assert_eq!(s.items[1].staged, Staged::Deny);
+        assert_eq!(s.stage, Stage::Overview);
+        let prompt = s.overview_prompt(false);
+        assert!(prompt.contains("[Enter] apply (1✓ 1✗)"), "{prompt}");
+        assert!(!prompt.contains("[A]pprove"), "{prompt}");
     }
 
     #[test]
