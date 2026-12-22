@@ -7,6 +7,16 @@ title: Authoring and contributing
 
 A ditty is a directory containing a `ditty.toml` manifest and any `.toml` config files it references.
 
+## Scaffolding a new ditty (`comb ditty init`)
+
+Use `comb ditty init` to scaffold a starter ditty directory with a valid `ditty.toml` and provider config:
+
+```shell-session
+$ comb ditty init my-ditty --author your-name --description "My custom provider"
+```
+
+Pass `--dir <DIR>` to create `<DIR>/<name>` instead of `./<name>`. `comb ditty init` refuses to overwrite an existing `ditty.toml`, and the generated `<name>.toml` is a valid pure-MiniJinja Source that passes `comb check config` out of the box.
+
 ## Manifest format (`ditty.toml`)
 
 ```toml title="ditty.toml"
@@ -52,6 +62,23 @@ sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 Compiled release assets in v1 are raw compiled binaries or shared libraries; `sha256` is always verified against the downloaded bytes before staging or installation.
 
+## Validating locally (`comb ditty check`)
+
+Run `comb ditty check` to validate a single ditty directory or an entire multi-ditty repository before opening a pull request:
+
+```shell-session
+# Validate a single ditty directory (defaults to '.')
+$ comb ditty check ./my-ditty
+
+# Validate all ditties in a cove repository (supports <name>/ and <topic>/<name>/)
+$ comb ditty check
+
+# Validate official NavistAu ditties (checks NavistAu release URL prefix)
+$ comb ditty check --official
+```
+
+`comb ditty check` verifies `ditty.toml` schema rules, config file existence, traversal/basename-collision safety, TOML syntax, top-level config tables (`daemon`/`client` only), HTTPS URLs, and 64-character hex SHA-256 digests. In repository mode it also rejects duplicate ditty names across subdirectories.
+
 ## Testing locally
 
 Install directly from your working directory during development:
@@ -75,11 +102,23 @@ $ comb get myprovider:ditty:local/my-ditty
 $ comb check config --origins
 ```
 
+## Generating and verifying `index.toml` (`comb ditty index`)
+
+Multi-ditty repositories (including `NavistAu/beachcomber-cove`) expose a root `index.toml` consumed by `comb ditty search`:
+
+```shell-session
+# Generate (or regenerate) index.toml in the current repository
+$ comb ditty index
+
+# CI drift check: exits non-zero with a diff if index.toml is missing or out of date
+$ comb ditty index --check
+```
+
 ## Contributing to `NavistAu/beachcomber-cove`
 
 The default community repository is [`NavistAu/beachcomber-cove`](https://github.com/NavistAu/beachcomber-cove). Pull requests are welcome:
 
-1. Create a top-level directory `<name>/` containing `ditty.toml` and any `.toml` config files.
+1. Scaffold a ditty with `comb ditty init <name> --author <your-handle>` (or create `<name>/ditty.toml` and any `.toml` config files).
 2. Do **not** commit compiled binaries or `.so`/`.dylib` libraries into the repository — host compiled artifacts on your own GitHub Releases (or HTTPS release host) and reference them by URL and `sha256` in `ditty.toml`.
 3. Include `source` pointing to the public source repository whenever you declare `[[plugins]]` or `[[bins]]`.
-4. Open a pull request. CI validates the manifest and regenerates the root `index.toml` on merge so `comb ditty search` picks it up automatically.
+4. Run `comb ditty check` and `comb ditty index --check` locally, then open a pull request. CI validates the manifest and verifies `index.toml` so `comb ditty search` picks it up automatically.

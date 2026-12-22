@@ -1,17 +1,20 @@
-//! `comb-ditty` CLI commands: `add`, `rm`, `list`, `update`, `search`, `run`.
+//! `comb-ditty` CLI commands: `add`, `rm`, `list`, `update`, `search`, `run`, `init`, `check`, `index`.
 
 use crate::fetch::{
-    FetchError, SourceBase, StagedDitty, Transport, fetch_config_digests, fetch_manifest,
-    fetch_manifest_for_update, parse_spec, plugin_file_name, resolve_index_url, resolve_origin,
-    resolve_subpath, stage_from_manifest,
+    FetchError, SourceBase, StagedDitty, Transport, config_basename, fetch_config_digests,
+    fetch_manifest, fetch_manifest_for_update, join_safe_relative, parse_spec, plugin_file_name,
+    resolve_index_url, resolve_origin, resolve_subpath, stage_from_manifest,
 };
-use crate::manifest::{DittyManifest, is_official_auto_trusted};
+use crate::manifest::{
+    DittyManifest, ManifestOrigin, is_official_auto_trusted, parse_manifest, validate_ditty_author,
+    validate_ditty_name, validate_manifest, validate_manifest_for_origin,
+};
 use crate::registry::{
     AssetKind, AuthorTrustStore, DittyStore, InstalledFile, InstalledRecord, RegistryError,
     resolve_target_asset,
 };
 use beachcomber::trust::{self, How, Registry, Standing, review};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -64,22 +67,22 @@ pub enum CommandError {
     Cancelled(String),
 }
 
-#[derive(Debug, Deserialize)]
-struct IndexFile {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexFile {
     #[serde(default, rename = "ditty")]
-    ditties: Vec<IndexEntry>,
+    pub ditties: Vec<IndexEntry>,
 }
 
-#[derive(Debug, Deserialize)]
-struct IndexEntry {
-    name: String,
-    version: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexEntry {
+    pub name: String,
+    pub version: String,
     #[serde(default)]
-    description: String,
+    pub description: String,
     #[serde(default)]
-    author: String,
+    pub author: String,
     #[serde(default)]
-    assets: Vec<String>,
+    pub assets: Vec<String>,
 }
 
 /// Backup of a single destination file or symlink used to roll back partial installs.
@@ -620,6 +623,427 @@ pub fn cmd_run(env: &Env<'_>, target: &str, args: &[OsString]) -> Result<(), Com
             source,
         })?;
         std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+/// Scaffold a new ditty directory containing a starter `ditty.toml` and `<name>.toml`.
+pub fn cmd_init(
+    name: &str,
+    dir: Option<&Path>,
+    author: Option<&str>,
+    description: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(), CommandError> {
+    validate_ditty_name(name).map_err(FetchError::from)?;
+    let author = author.unwrap_or("your-name");
+    validate_ditty_author(author).map_err(FetchError::from)?;
+    let description = description
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{name} provider for beachcomber"));
+
+    let parent = dir.unwrap_or_else(|| Path::new("."));
+    let target_dir = parent.join(name);
+    let manifest_path = target_dir.join("ditty.toml");
+    if path_exists_any(&manifest_path) {
+        return Err(CommandError::Refused(format!(
+            "refusing to overwrite existing {}",
+            manifest_path.display()
+        )));
+    }
+
+    let config_filename = format!("{name}.toml");
+    let config_path = target_dir.join(&config_filename);
+    if path_exists_any(&config_path) {
+        return Err(CommandError::Refused(format!(
+            "refusing to overwrite existing {}",
+            config_path.display()
+        )));
+    }
+
+    let manifest_content = format!(
+        r#"# Ditty manifest — see https://beachcomber.sh/docs/ditties/authoring
+name = {name_val}
+version = "0.1.0"
+description = {desc_val}
+author = {author_val}
+
+# Config files relative to this ditty directory
+configs = [{cfg_val}]
+
+# Required when declaring [[plugins]] or [[bins]]:
+# source = "https://github.com/<owner>/<repo>"
+"#,
+        name_val = toml::Value::String(name.to_string()),
+        desc_val = toml::Value::String(description),
+        author_val = toml::Value::String(author.to_string()),
+        cfg_val = toml::Value::String(config_filename),
+    );
+
+    let config_content = format!(
+        r#"# Starter provider config for {name}.
+# Edit this file to define your daemon Sources and client templates.
+
+[daemon.providers.{name}.sources.status]
+data = "{{{{ 'hello from {name}' }}}}"
+result.message = "{{{{ data }}}}"
+return = "{{{{ result | poll('60s') }}}}"
+"#
+    );
+
+    atomic_write_file(&manifest_path, manifest_content.as_bytes(), false)?;
+    atomic_write_file(&config_path, config_content.as_bytes(), false)?;
+
+    let display_dir = match dir {
+        None => format!("./{name}"),
+        Some(_) => {
+            let s = target_dir.display().to_string();
+            if s.starts_with('/') || s.starts_with("./") || s.starts_with("../") {
+                s
+            } else {
+                format!("./{s}")
+            }
+        }
+    };
+
+    let _ = writeln!(out, "Created ditty '{name}' in {}:", target_dir.display());
+    let _ = writeln!(out, "  {}", manifest_path.display());
+    let _ = writeln!(out, "  {}", config_path.display());
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Next steps:");
+    let _ = writeln!(out, "  comb ditty check {display_dir}");
+    let _ = writeln!(out, "  comb ditty add {display_dir}");
+    Ok(())
+}
+
+/// Validate a single ditty directory (if `PATH/ditty.toml` exists) or all ditties
+/// in a multi-ditty repository (`<name>/ditty.toml` and `<topic>/<name>/ditty.toml`).
+pub fn cmd_check(
+    path: Option<&Path>,
+    official: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), CommandError> {
+    let root = path.unwrap_or_else(|| Path::new("."));
+    if !root.exists() {
+        return Err(CommandError::NotFound(format!(
+            "path '{}' does not exist",
+            root.display()
+        )));
+    }
+
+    if root.join("ditty.toml").is_file() {
+        let manifest = validate_single_ditty_dir(root, official)?;
+        let _ = writeln!(
+            out,
+            "OK {} ({} {})",
+            root.display(),
+            manifest.name,
+            manifest.version
+        );
+        return Ok(());
+    }
+
+    if !root.is_dir() {
+        return Err(CommandError::InvalidInput(format!(
+            "path '{}' is not a directory",
+            root.display()
+        )));
+    }
+
+    let discovered = discover_ditty_dirs(root)?;
+    if discovered.is_empty() {
+        return Err(CommandError::NotFound(format!(
+            "no ditties found under '{}'",
+            root.display()
+        )));
+    }
+
+    let mut seen_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut failures = 0usize;
+
+    for (rel_id, ditty_dir) in &discovered {
+        match validate_single_ditty_dir(ditty_dir, official) {
+            Ok(manifest) => {
+                if let Some(first) = seen_names.insert(manifest.name.clone(), rel_id.clone()) {
+                    failures += 1;
+                    let _ = writeln!(
+                        err,
+                        "FAIL {rel_id}: duplicate ditty name '{}' (already defined in {first})",
+                        manifest.name
+                    );
+                } else {
+                    let _ = writeln!(out, "OK {rel_id} ({} {})", manifest.name, manifest.version);
+                }
+            }
+            Err(e) => {
+                failures += 1;
+                let _ = writeln!(err, "FAIL {rel_id}: {e}");
+            }
+        }
+    }
+
+    if failures > 0 {
+        return Err(CommandError::InvalidInput(format!(
+            "{failures} of {} ditty check(s) failed",
+            discovered.len()
+        )));
+    }
+
+    let noun = if discovered.len() == 1 {
+        "ditty"
+    } else {
+        "ditties"
+    };
+    let _ = writeln!(out, "Checked {} {noun}: OK.", discovered.len());
+    Ok(())
+}
+
+/// Generate or verify `index.toml` for a multi-ditty repository directory.
+pub fn cmd_index(
+    dir: Option<&Path>,
+    check: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), CommandError> {
+    let root = dir.unwrap_or_else(|| Path::new("."));
+    if !root.is_dir() {
+        return Err(CommandError::NotFound(format!(
+            "directory '{}' does not exist",
+            root.display()
+        )));
+    }
+
+    let discovered = discover_ditty_dirs(root)?;
+    let mut seen_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut entries: Vec<IndexEntry> = Vec::with_capacity(discovered.len());
+
+    for (rel_id, ditty_dir) in &discovered {
+        let manifest_path = ditty_dir.join("ditty.toml");
+        let text = fs::read_to_string(&manifest_path).map_err(|source| CommandError::Io {
+            path: manifest_path.clone(),
+            source,
+        })?;
+        let manifest = parse_manifest(&text)
+            .map_err(|e| CommandError::InvalidInput(format!("{rel_id}: {e}")))?;
+        validate_manifest(&manifest)
+            .map_err(|e| CommandError::InvalidInput(format!("{rel_id}: {e}")))?;
+        if let Some(first) = seen_names.insert(manifest.name.clone(), rel_id.clone()) {
+            return Err(CommandError::InvalidInput(format!(
+                "{rel_id}: duplicate ditty name '{}' (already defined in {first})",
+                manifest.name
+            )));
+        }
+        entries.push(IndexEntry {
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            description: manifest.description.clone(),
+            author: manifest.author.clone(),
+            assets: manifest_asset_kinds(&manifest),
+        });
+    }
+
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let count = entries.len();
+    let rendered = render_index_toml(&IndexFile { ditties: entries })?;
+    let index_path = root.join("index.toml");
+
+    if check {
+        let existing = match fs::read_to_string(&index_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(CommandError::InvalidInput(format!(
+                    "{} is missing; run 'comb ditty index' to generate it",
+                    index_path.display()
+                )));
+            }
+            Err(source) => {
+                return Err(CommandError::Io {
+                    path: index_path,
+                    source,
+                });
+            }
+        };
+        if existing == rendered {
+            let noun = if count == 1 { "ditty" } else { "ditties" };
+            let _ = writeln!(
+                out,
+                "{} is up to date ({count} {noun}).",
+                index_path.display()
+            );
+            return Ok(());
+        }
+        write_line_diff(err, &existing, &rendered);
+        return Err(CommandError::InvalidInput(format!(
+            "{} is out of date; run 'comb ditty index' to regenerate it",
+            index_path.display()
+        )));
+    }
+
+    atomic_write_file(&index_path, rendered.as_bytes(), false)?;
+    let noun = if count == 1 { "ditty" } else { "ditties" };
+    let _ = writeln!(out, "Wrote {} ({count} {noun}).", index_path.display());
+    Ok(())
+}
+
+fn validate_single_ditty_dir(dir: &Path, official: bool) -> Result<DittyManifest, CommandError> {
+    let canonical_dir = dir.canonicalize().map_err(|source| CommandError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let manifest_path = canonical_dir.join("ditty.toml");
+    let text = fs::read_to_string(&manifest_path).map_err(|source| CommandError::Io {
+        path: manifest_path.clone(),
+        source,
+    })?;
+    let manifest = parse_manifest(&text).map_err(FetchError::from)?;
+    let origin = if official {
+        ManifestOrigin::official_cove()
+    } else {
+        ManifestOrigin::LocalPath {
+            path: canonical_dir.clone(),
+        }
+    };
+    validate_manifest_for_origin(&manifest, &origin).map_err(FetchError::from)?;
+
+    let mut seen_basenames: BTreeMap<String, String> = BTreeMap::new();
+    for rel in &manifest.configs {
+        let basename = config_basename(rel)?;
+        if let Some(first) = seen_basenames.insert(basename.clone(), rel.clone()) {
+            return Err(FetchError::ConfigCollision {
+                basename,
+                first,
+                second: rel.clone(),
+            }
+            .into());
+        }
+
+        let joined = join_safe_relative(&canonical_dir, rel)?;
+        let canonical_cfg = joined.canonicalize().map_err(|source| {
+            CommandError::InvalidInput(format!("config '{rel}' is missing or unreadable: {source}"))
+        })?;
+        if !canonical_cfg.starts_with(&canonical_dir) {
+            return Err(CommandError::InvalidInput(format!(
+                "config '{rel}' escapes ditty directory '{}'",
+                canonical_dir.display()
+            )));
+        }
+        if !canonical_cfg.is_file() {
+            return Err(CommandError::InvalidInput(format!(
+                "config '{rel}' is not a regular file"
+            )));
+        }
+
+        let cfg_text = fs::read_to_string(&canonical_cfg).map_err(|source| CommandError::Io {
+            path: canonical_cfg.clone(),
+            source,
+        })?;
+        let table: toml::Table = toml::from_str(&cfg_text).map_err(|e| {
+            CommandError::InvalidInput(format!("config '{rel}' is not valid TOML: {e}"))
+        })?;
+        for (key, val) in &table {
+            if key != "daemon" && key != "client" {
+                return Err(CommandError::InvalidInput(format!(
+                    "config '{rel}': unknown top-level key '{key}' (only 'daemon' and 'client' are allowed)"
+                )));
+            }
+            if !val.is_table() {
+                return Err(CommandError::InvalidInput(format!(
+                    "config '{rel}': top-level key '{key}' must be a table"
+                )));
+            }
+        }
+    }
+
+    Ok(manifest)
+}
+
+/// Discover ditty directories under `root`, supporting both 1-level `<name>/ditty.toml`
+/// and 2-level `<topic>/<name>/ditty.toml`, skipping hidden directories.
+fn discover_ditty_dirs(root: &Path) -> Result<Vec<(String, PathBuf)>, CommandError> {
+    let mut found = Vec::new();
+    for (name, path) in sorted_visible_subdirs(root)? {
+        if path.join("ditty.toml").is_file() {
+            found.push((name, path));
+            continue;
+        }
+        for (sub_name, sub_path) in sorted_visible_subdirs(&path)? {
+            if sub_path.join("ditty.toml").is_file() {
+                found.push((format!("{name}/{sub_name}"), sub_path));
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn sorted_visible_subdirs(dir: &Path) -> Result<Vec<(String, PathBuf)>, CommandError> {
+    let mut subdirs = Vec::new();
+    let entries = fs::read_dir(dir).map_err(|source| CommandError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| CommandError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let file_type = entry.file_type().map_err(|source| CommandError::Io {
+            path: entry.path(),
+            source,
+        })?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        subdirs.push((name, entry.path()));
+    }
+    subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(subdirs)
+}
+
+fn manifest_asset_kinds(manifest: &DittyManifest) -> Vec<String> {
+    let mut kinds = Vec::new();
+    if !manifest.configs.is_empty() {
+        kinds.push("config".to_string());
+    }
+    if !manifest.plugins.is_empty() {
+        kinds.push("plugin".to_string());
+    }
+    if !manifest.bins.is_empty() {
+        kinds.push("bin".to_string());
+    }
+    kinds
+}
+
+fn render_index_toml(index: &IndexFile) -> Result<String, CommandError> {
+    let body = toml::to_string_pretty(index)
+        .map_err(|e| CommandError::InvalidInput(format!("failed to serialize index.toml: {e}")))?;
+    Ok(format!(
+        "# Generated by comb-ditty index — do not edit by hand.\n\n{body}"
+    ))
+}
+
+fn write_line_diff(err: &mut dyn Write, existing: &str, expected: &str) {
+    let old_lines: Vec<&str> = existing.lines().collect();
+    let new_lines: Vec<&str> = expected.lines().collect();
+    let max_len = old_lines.len().max(new_lines.len());
+    let _ = writeln!(err, "--- index.toml (existing)");
+    let _ = writeln!(err, "+++ index.toml (expected)");
+    for i in 0..max_len {
+        let old = old_lines.get(i).copied();
+        let new = new_lines.get(i).copied();
+        if old != new {
+            if let Some(o) = old {
+                let _ = writeln!(err, "-{o}");
+            }
+            if let Some(n) = new {
+                let _ = writeln!(err, "+{n}");
+            }
+        }
     }
 }
 

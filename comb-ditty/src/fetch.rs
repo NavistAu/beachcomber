@@ -673,7 +673,7 @@ fn read_relative(
     }
 }
 
-fn join_safe_relative(root: &Path, rel: &str) -> Result<PathBuf, FetchError> {
+pub(crate) fn join_safe_relative(root: &Path, rel: &str) -> Result<PathBuf, FetchError> {
     let mut out = root.to_path_buf();
     for comp in Path::new(rel).components() {
         match comp {
@@ -688,7 +688,7 @@ fn join_safe_relative(root: &Path, rel: &str) -> Result<PathBuf, FetchError> {
     Ok(out)
 }
 
-fn config_basename(rel: &str) -> Result<String, FetchError> {
+pub(crate) fn config_basename(rel: &str) -> Result<String, FetchError> {
     let name = Path::new(rel)
         .file_name()
         .and_then(|s| s.to_str())

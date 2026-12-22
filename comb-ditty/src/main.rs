@@ -5,6 +5,7 @@ use comb_ditty::fetch::HttpTransport;
 use comb_ditty::registry::{DittyStore, current_host_target};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -52,6 +53,35 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    /// Scaffold a new ditty directory with ditty.toml and a starter provider config
+    Init {
+        name: String,
+        /// Parent directory in which to create <NAME> (defaults to current directory)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Author name for ditty.toml
+        #[arg(long)]
+        author: Option<String>,
+        /// Short description for ditty.toml
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Validate a ditty directory or a multi-ditty repository
+    Check {
+        /// Path to a ditty directory or repository root (defaults to '.')
+        path: Option<PathBuf>,
+        /// Validate as official NavistAu/beachcomber-cove ditties
+        #[arg(long)]
+        official: bool,
+    },
+    /// Generate or verify index.toml for a ditty repository
+    Index {
+        /// Repository root directory to scan (defaults to '.')
+        dir: Option<PathBuf>,
+        /// Verify existing index.toml matches generated output without writing
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 fn color_enabled() -> bool {
@@ -66,42 +96,67 @@ fn color_enabled() -> bool {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let store = DittyStore::from_xdg();
-    let repo_override = match store.effective_repo() {
-        Ok(repo) => repo,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let transport = HttpTransport::new();
-    let env = Env {
-        store,
-        trust_path: trust::registry_path(),
-        transport: &transport,
-        host_target: current_host_target().to_string(),
-        is_terminal: trust::is_terminal(),
-        repo_override,
-        ascii: cli.ascii,
-        color: color_enabled(),
-        confirm: &trust::confirm,
-    };
-
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
+
     let result = match cli.command {
-        Command::Add {
-            spec,
-            allow_bin,
-            force,
-        } => commands::cmd_add(&env, &spec, allow_bin, force, &mut out, &mut err),
-        Command::Rm { name } => commands::cmd_rm(&env, &name, &mut out, &mut err),
-        Command::List => commands::cmd_list(&env, &mut out),
-        Command::Update { name, allow_bin } => {
-            commands::cmd_update(&env, name.as_deref(), allow_bin, &mut out, &mut err)
+        Command::Init {
+            name,
+            dir,
+            author,
+            description,
+        } => commands::cmd_init(
+            &name,
+            dir.as_deref(),
+            author.as_deref(),
+            description.as_deref(),
+            &mut out,
+        ),
+        Command::Check { path, official } => {
+            commands::cmd_check(path.as_deref(), official, &mut out, &mut err)
         }
-        Command::Search { query } => commands::cmd_search(&env, query.as_deref(), &mut out),
-        Command::Run { target, args } => commands::cmd_run(&env, &target, &args),
+        Command::Index { dir, check } => {
+            commands::cmd_index(dir.as_deref(), check, &mut out, &mut err)
+        }
+        other => {
+            let store = DittyStore::from_xdg();
+            let repo_override = match store.effective_repo() {
+                Ok(repo) => repo,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let transport = HttpTransport::new();
+            let env = Env {
+                store,
+                trust_path: trust::registry_path(),
+                transport: &transport,
+                host_target: current_host_target().to_string(),
+                is_terminal: trust::is_terminal(),
+                repo_override,
+                ascii: cli.ascii,
+                color: color_enabled(),
+                confirm: &trust::confirm,
+            };
+            match other {
+                Command::Add {
+                    spec,
+                    allow_bin,
+                    force,
+                } => commands::cmd_add(&env, &spec, allow_bin, force, &mut out, &mut err),
+                Command::Rm { name } => commands::cmd_rm(&env, &name, &mut out, &mut err),
+                Command::List => commands::cmd_list(&env, &mut out),
+                Command::Update { name, allow_bin } => {
+                    commands::cmd_update(&env, name.as_deref(), allow_bin, &mut out, &mut err)
+                }
+                Command::Search { query } => commands::cmd_search(&env, query.as_deref(), &mut out),
+                Command::Run { target, args } => commands::cmd_run(&env, &target, &args),
+                Command::Init { .. } | Command::Check { .. } | Command::Index { .. } => {
+                    unreachable!()
+                }
+            }
+        }
     };
 
     match result {

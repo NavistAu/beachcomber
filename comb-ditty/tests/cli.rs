@@ -1901,3 +1901,426 @@ fn search_and_list_sanitize_ansi_and_control_chars() {
     assert!(!list_text.contains('\x07'), "BEL leaked: {list_text:?}");
     assert!(list_text.contains("alice/repo"), "{list_text:?}");
 }
+
+#[test]
+fn init_scaffolds_valid_ditty_and_refuses_overwrite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+
+    commands::cmd_init(
+        "weather-check",
+        Some(tmp.path()),
+        Some("alice"),
+        Some("Weather status provider"),
+        &mut out,
+    )
+    .unwrap();
+
+    let stdout = String::from_utf8(out).unwrap();
+    assert!(stdout.contains("ditty.toml"), "{stdout}");
+    assert!(stdout.contains("weather-check.toml"), "{stdout}");
+    assert!(stdout.contains("comb ditty check"), "{stdout}");
+    assert!(stdout.contains("comb ditty add"), "{stdout}");
+
+    let ditty_dir = tmp.path().join("weather-check");
+    assert!(ditty_dir.join("ditty.toml").is_file());
+    assert!(ditty_dir.join("weather-check.toml").is_file());
+
+    // Generated ditty must pass `comb ditty check` out of the box.
+    let mut check_out = Vec::new();
+    commands::cmd_check(Some(&ditty_dir), false, &mut check_out, &mut err).unwrap();
+    assert!(err.is_empty());
+
+    // Generated starter config must also pass beachcomber's config loader & validator.
+    let cfg_path = ditty_dir.join("weather-check.toml");
+    let cfg_text = fs::read_to_string(&cfg_path).unwrap();
+    let cfg_val: toml::Value = toml::from_str(&cfg_text).unwrap();
+    let layer_errors = beachcomber::config::Config::validate_layers(&[(cfg_path.clone(), cfg_val)]);
+    assert!(
+        layer_errors.is_empty(),
+        "unexpected config layer errors: {layer_errors:?}"
+    );
+    let parsed = beachcomber::config::Config::load_from(&cfg_path);
+    assert!(
+        parsed.errors().is_empty(),
+        "unexpected config errors: {:?}",
+        parsed.errors()
+    );
+    assert!(
+        parsed
+            .named_providers()
+            .iter()
+            .any(|p| p == "weather-check"),
+        "expected starter provider 'weather-check' in {:?}",
+        parsed.named_providers()
+    );
+
+    // Refuses to overwrite an existing ditty.toml.
+    let mut dup_out = Vec::new();
+    let res = commands::cmd_init("weather-check", Some(tmp.path()), None, None, &mut dup_out);
+    assert!(
+        matches!(res, Err(CommandError::Refused(_))),
+        "expected Refused on existing ditty.toml, got {res:?}"
+    );
+
+    // Rejects invalid ditty names and invalid authors.
+    for bad_name in ["BadName", "../escape", "foo/bar", ""] {
+        let res = commands::cmd_init(bad_name, Some(tmp.path()), None, None, &mut dup_out);
+        assert!(res.is_err(), "expected error for invalid name {bad_name:?}");
+    }
+    let res = commands::cmd_init(
+        "valid-name",
+        Some(tmp.path()),
+        Some("bad/author"),
+        None,
+        &mut dup_out,
+    );
+    assert!(res.is_err(), "expected error for invalid author");
+}
+
+#[test]
+fn check_single_ditty_validates_manifest_configs_and_official_origin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let valid_sha = "a".repeat(64);
+
+    // 1. Valid single ditty passes.
+    let good = tmp.path().join("good");
+    write_local_ditty(
+        &good,
+        r#"
+name = "good"
+version = "0.1.0"
+description = "Good ditty"
+author = "alice"
+configs = ["good.toml"]
+"#,
+        &[(
+            "good.toml",
+            b"[daemon.providers.good.sources.ping]\ndata = \"{{ 'ok' }}\"\nresult.val = \"{{ data }}\"\nreturn = \"{{ result | poll('60s') }}\"\n",
+        )],
+    );
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    commands::cmd_check(Some(&good), false, &mut out, &mut err).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("OK"));
+
+    // 2. Missing config file fails.
+    let missing_cfg = tmp.path().join("missing-cfg");
+    write_local_ditty(
+        &missing_cfg,
+        r#"
+name = "missing-cfg"
+version = "0.1.0"
+author = "alice"
+configs = ["does-not-exist.toml"]
+"#,
+        &[],
+    );
+    assert!(
+        commands::cmd_check(Some(&missing_cfg), false, &mut Vec::new(), &mut Vec::new()).is_err()
+    );
+
+    // 3. Unknown top-level table in config file fails.
+    let bad_table = tmp.path().join("bad-table");
+    write_local_ditty(
+        &bad_table,
+        r#"
+name = "bad-table"
+version = "0.1.0"
+author = "alice"
+configs = ["bad.toml"]
+"#,
+        &[("bad.toml", b"[unknown]\nfoo = 1\n")],
+    );
+    let e =
+        commands::cmd_check(Some(&bad_table), false, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+    assert!(
+        e.to_string().contains("unknown top-level key 'unknown'"),
+        "unexpected error: {e}"
+    );
+
+    // 4. Config basename collision fails.
+    let collision = tmp.path().join("collision");
+    write_local_ditty(
+        &collision,
+        r#"
+name = "collision"
+version = "0.1.0"
+author = "alice"
+configs = ["a/same.toml", "b/same.toml"]
+"#,
+        &[
+            ("a/same.toml", b"[client]\n"),
+            ("b/same.toml", b"[daemon]\n"),
+        ],
+    );
+    assert!(
+        commands::cmd_check(Some(&collision), false, &mut Vec::new(), &mut Vec::new()).is_err()
+    );
+
+    // 5. Invalid manifest (missing source for bins) fails.
+    let no_source = tmp.path().join("no-source");
+    write_local_ditty(
+        &no_source,
+        &format!(
+            r#"
+name = "no-source"
+version = "0.1.0"
+author = "alice"
+
+[[bins]]
+name = "comb-nosrc"
+[bins.targets."{HOST}"]
+url = "https://github.com/alice/nosrc/releases/download/v0.1.0/comb-nosrc"
+sha256 = "{valid_sha}"
+"#
+        ),
+        &[],
+    );
+    assert!(
+        commands::cmd_check(Some(&no_source), false, &mut Vec::new(), &mut Vec::new()).is_err()
+    );
+
+    // 6. Official NavistAu ditty: fails without --official, passes with --official.
+    let official = tmp.path().join("official");
+    write_local_ditty(
+        &official,
+        &format!(
+            r#"
+name = "ui"
+version = "0.15.0"
+author = "NavistAu"
+source = "https://github.com/NavistAu/beachcomber"
+
+[[bins]]
+name = "comb-ui"
+[bins.targets."{HOST}"]
+url = "{OFFICIAL_RELEASE_URL_PREFIX}v0.15.0/comb-ui-{HOST}"
+sha256 = "{valid_sha}"
+"#
+        ),
+        &[],
+    );
+    assert!(
+        commands::cmd_check(Some(&official), false, &mut Vec::new(), &mut Vec::new()).is_err(),
+        "NavistAu ditty should be rejected without --official"
+    );
+    commands::cmd_check(Some(&official), true, &mut Vec::new(), &mut Vec::new()).unwrap();
+}
+
+#[test]
+fn check_repo_root_supports_flat_and_topic_layouts_and_detects_duplicates() {
+    let repo = tempfile::tempdir().unwrap();
+
+    // Empty repo fails.
+    assert!(
+        commands::cmd_check(Some(repo.path()), false, &mut Vec::new(), &mut Vec::new()).is_err()
+    );
+
+    // Hidden directory with a broken ditty.toml is ignored.
+    write_local_ditty(&repo.path().join(".git"), "not valid toml {{{", &[]);
+
+    // 1-level ditty.
+    write_local_ditty(
+        &repo.path().join("alpha"),
+        r#"
+name = "alpha"
+version = "1.0.0"
+author = "alice"
+configs = ["alpha.toml"]
+"#,
+        &[("alpha.toml", b"[client.providers.alpha]\n")],
+    );
+
+    // 2-level topic/name ditty.
+    write_local_ditty(
+        &repo.path().join("cloud/aws-extra"),
+        r#"
+name = "aws-extra"
+version = "0.2.0"
+author = "bob"
+configs = ["aws-extra.toml"]
+"#,
+        &[("aws-extra.toml", b"[daemon]\n")],
+    );
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    commands::cmd_check(Some(repo.path()), false, &mut out, &mut err).unwrap();
+    let stdout = String::from_utf8(out).unwrap();
+    assert!(stdout.contains("OK alpha (alpha 1.0.0)"), "{stdout}");
+    assert!(
+        stdout.contains("OK cloud/aws-extra (aws-extra 0.2.0)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Checked 2 ditties: OK."), "{stdout}");
+    assert!(err.is_empty());
+
+    // Adding a duplicate ditty name in another topic causes check to fail.
+    write_local_ditty(
+        &repo.path().join("other/alpha-dup"),
+        r#"
+name = "alpha"
+version = "2.0.0"
+author = "charlie"
+"#,
+        &[],
+    );
+    let mut dup_err = Vec::new();
+    assert!(commands::cmd_check(Some(repo.path()), false, &mut Vec::new(), &mut dup_err).is_err());
+    let stderr = String::from_utf8(dup_err).unwrap();
+    assert!(stderr.contains("duplicate ditty name 'alpha'"), "{stderr}");
+}
+
+#[test]
+fn index_generates_deterministic_index_checks_drift_and_roundtrips_with_search() {
+    let repo = tempfile::tempdir().unwrap();
+    let valid_sha = "b".repeat(64);
+
+    // Unsorted directory creation order: zed (1-level), media/spotify (2-level), alpha (1-level).
+    write_local_ditty(
+        &repo.path().join("zed"),
+        r#"
+name = "zed"
+version = "0.3.0"
+description = "Zed integration"
+author = "zoe"
+configs = ["zed.toml"]
+"#,
+        &[("zed.toml", b"[client]\n")],
+    );
+    write_local_ditty(
+        &repo.path().join("media/spotify"),
+        &format!(
+            r#"
+name = "spotify"
+version = "1.2.0"
+description = "Now playing"
+author = "bob"
+source = "https://github.com/bob/spotify-ditty"
+configs = ["spotify.toml"]
+
+[[plugins]]
+name = "spotify"
+[plugins.targets."{HOST}"]
+url = "https://github.com/bob/spotify-ditty/releases/download/v1.2.0/libspotify.dylib"
+sha256 = "{valid_sha}"
+
+[[bins]]
+name = "comb-spotify"
+[bins.targets."{HOST}"]
+url = "https://github.com/bob/spotify-ditty/releases/download/v1.2.0/comb-spotify"
+sha256 = "{valid_sha}"
+"#
+        ),
+        &[("spotify.toml", b"[daemon]\n")],
+    );
+    write_local_ditty(
+        &repo.path().join("alpha"),
+        r#"
+name = "alpha"
+version = "0.1.0"
+description = "Alpha ditty"
+author = "alice"
+"#,
+        &[],
+    );
+
+    // `--check` fails when index.toml does not exist yet.
+    let missing =
+        commands::cmd_index(Some(repo.path()), true, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+    assert!(missing.to_string().contains("is missing"), "{missing}");
+
+    // Generate index.toml.
+    let mut out = Vec::new();
+    commands::cmd_index(Some(repo.path()), false, &mut out, &mut Vec::new()).unwrap();
+    let index_path = repo.path().join("index.toml");
+    let generated = fs::read_to_string(&index_path).unwrap();
+
+    // Parsed index has deterministic alphabetical order and accurate asset tags.
+    let parsed: commands::IndexFile = toml::from_str(&generated).unwrap();
+    let names: Vec<&str> = parsed.ditties.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, vec!["alpha", "spotify", "zed"]);
+    assert!(parsed.ditties[0].assets.is_empty());
+    assert_eq!(parsed.ditties[1].assets, vec!["config", "plugin", "bin"]);
+    assert_eq!(parsed.ditties[2].assets, vec!["config"]);
+
+    // `--check` passes when index.toml is up to date.
+    let mut check_out = Vec::new();
+    commands::cmd_index(Some(repo.path()), true, &mut check_out, &mut Vec::new()).unwrap();
+    assert!(String::from_utf8(check_out).unwrap().contains("up to date"));
+
+    // Generated index.toml works seamlessly with `comb-ditty search`.
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env = make_env(&dirs, &transport, true, None, &yes);
+    server
+        .mock(
+            "GET",
+            format!("/{DEFAULT_COVE_REPO}/{DEFAULT_COVE_BRANCH}/index.toml").as_str(),
+        )
+        .with_status(200)
+        .with_body(generated.as_str())
+        .create();
+    let mut search_out = Vec::new();
+    commands::cmd_search(&env, Some("spotify"), &mut search_out).unwrap();
+    let search_text = String::from_utf8(search_out).unwrap();
+    assert!(search_text.contains("spotify"), "{search_text}");
+    assert!(search_text.contains("config,plugin,bin"), "{search_text}");
+
+    // Mutate a ditty version and verify `--check` detects drift with a diff.
+    fs::write(
+        repo.path().join("alpha/ditty.toml"),
+        "name = \"alpha\"\nversion = \"0.2.0\"\ndescription = \"Alpha ditty\"\nauthor = \"alice\"\n",
+    )
+    .unwrap();
+    let mut diff_err = Vec::new();
+    let drift =
+        commands::cmd_index(Some(repo.path()), true, &mut Vec::new(), &mut diff_err).unwrap_err();
+    assert!(drift.to_string().contains("out of date"), "{drift}");
+    let diff_text = String::from_utf8(diff_err).unwrap();
+    assert!(diff_text.contains("-version = \"0.1.0\""), "{diff_text}");
+    assert!(diff_text.contains("+version = \"0.2.0\""), "{diff_text}");
+}
+
+#[test]
+fn cli_binary_init_check_and_index_end_to_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = env!("CARGO_BIN_EXE_comb-ditty");
+
+    let init_status = Command::new(bin)
+        .args([
+            "init",
+            "demo",
+            "--dir",
+            tmp.path().to_str().unwrap(),
+            "--author",
+            "alice",
+            "--description",
+            "Demo ditty",
+        ])
+        .status()
+        .unwrap();
+    assert!(init_status.success());
+
+    let check_status = Command::new(bin)
+        .args(["check", tmp.path().to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(check_status.success());
+
+    let index_status = Command::new(bin)
+        .args(["index", tmp.path().to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(index_status.success());
+
+    let index_check_status = Command::new(bin)
+        .args(["index", tmp.path().to_str().unwrap(), "--check"])
+        .status()
+        .unwrap();
+    assert!(index_check_status.success());
+}

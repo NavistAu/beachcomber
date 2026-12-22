@@ -181,11 +181,30 @@ pub fn parse_manifest(text: &str) -> Result<DittyManifest, ManifestError> {
     toml::from_str(text).map_err(|e| ManifestError::Parse(e.to_string()))
 }
 
+/// Validate a ditty name against the lowercase ASCII identifier rule.
+pub fn validate_ditty_name(name: &str) -> Result<(), ManifestError> {
+    if !is_valid_lowercase_id(name) {
+        return Err(ManifestError::InvalidName(name.to_string()));
+    }
+    Ok(())
+}
+
+/// Validate a ditty author string.
+pub fn validate_ditty_author(author: &str) -> Result<(), ManifestError> {
+    if author.trim().is_empty()
+        || author != author.trim()
+        || author
+            .chars()
+            .any(|c| c.is_control() || c == '/' || c == '\\')
+    {
+        return Err(ManifestError::InvalidAuthor(author.to_string()));
+    }
+    Ok(())
+}
+
 /// Validate a [`DittyManifest`] against all schema, path, naming, URL, and SHA-256 rules.
 pub fn validate_manifest(manifest: &DittyManifest) -> Result<(), ManifestError> {
-    if !is_valid_lowercase_id(&manifest.name) {
-        return Err(ManifestError::InvalidName(manifest.name.clone()));
-    }
+    validate_ditty_name(&manifest.name)?;
     if manifest.version.trim().is_empty()
         || manifest
             .version
@@ -194,15 +213,7 @@ pub fn validate_manifest(manifest: &DittyManifest) -> Result<(), ManifestError> 
     {
         return Err(ManifestError::InvalidVersion(manifest.version.clone()));
     }
-    if manifest.author.trim().is_empty()
-        || manifest.author != manifest.author.trim()
-        || manifest
-            .author
-            .chars()
-            .any(|c| c.is_control() || c == '/' || c == '\\')
-    {
-        return Err(ManifestError::InvalidAuthor(manifest.author.clone()));
-    }
+    validate_ditty_author(&manifest.author)?;
 
     let mut seen_configs = BTreeSet::new();
     for cfg in &manifest.configs {

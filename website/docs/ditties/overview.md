@@ -37,6 +37,11 @@ $ comb ditty update spotify
 
 # Remove a ditty, its installed files, and its trust entries
 $ comb ditty rm spotify
+
+# Authoring & CI: scaffold, validate, and index ditties
+$ comb ditty init my-ditty
+$ comb ditty check ./my-ditty
+$ comb ditty index --check
 ```
 
 ### Target spec formats
