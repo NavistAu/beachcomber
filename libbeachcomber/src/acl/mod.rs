@@ -471,6 +471,8 @@ impl AclStore {
                     "!_:{put,persist,template:put,template:persist,eval:memo}.theme".to_string(),
                     "!_:{put,persist}.theme_overrides".to_string(),
                     "!_:{put,persist}.theme_overrides.**".to_string(),
+                    "!_:{put,persist}.ditty".to_string(),
+                    "!_:{put,persist}.ditty.**".to_string(),
                 ],
                 conditions: Vec::new(),
             }],
