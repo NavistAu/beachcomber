@@ -7,6 +7,8 @@ title: comb-ui (combtop)
 
 `comb-ui` (titled `combtop` in the terminal) is a live interactive terminal UI for inspecting, filtering, and reviewing the Beachcomber daemon cache. It ships as a separate ditty binary (`comb ditty add comb/ui`, invoked via `comb ui`) so TUI dependencies (`ratatui` and `crossterm`) stay out of `comb` itself.
 
+![comb-ui live demo](/img/comb-ui-demo.gif)
+
 ```sh
 comb ui                       # live tree view of the warm daemon cache
 comb ui --inspect             # scoped to current directory's ancestor chain
@@ -45,6 +47,8 @@ comb ui --theme monokai       # override active theme
 | `-V, --version` | — | — | Print version. |
 
 ## Interface layout
+
+![Annotated anatomy of comb-ui showing header bar, pending trust badge, view cycle, inline facet tree, column-aligned meta rows, and tabular CYCLE column](/img/comb-ui-anatomy.svg)
 
 ### Header bar
 
