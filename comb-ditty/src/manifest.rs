@@ -1280,4 +1280,36 @@ defaults = "defaults/tail.toml"
             );
         }
     }
+
+    #[test]
+    fn official_comb_tail_manifest_validates_and_auto_trusts() {
+        let text = format!(
+            r#"
+name = "tail"
+version = "0.15.0"
+description = "Chronological log and state-change tailer (CLI + TUI) for beachcomber"
+author = "https://github.com/NavistAu"
+source = "https://github.com/NavistAu/beachcomber"
+defaults = "tail.toml"
+
+[[bins]]
+name = "comb-tail"
+[bins.targets."aarch64-apple-darwin"]
+url = "https://github.com/NavistAu/beachcomber/releases/download/v0.15.0/comb-tail-aarch64-apple-darwin"
+sha256 = "{VALID_SHA}"
+[bins.targets."x86_64-unknown-linux-gnu"]
+url = "https://github.com/NavistAu/beachcomber/releases/download/v0.15.0/comb-tail-x86_64-unknown-linux-gnu"
+sha256 = "{VALID_SHA}"
+"#
+        );
+        let manifest = parse_manifest(&text).expect("valid comb/tail/ditty.toml");
+        validate_manifest(&manifest).expect("manifest should validate");
+        let origin = ManifestOrigin::official_cove();
+        validate_manifest_for_origin(&manifest, &origin)
+            .expect("official comb/tail manifest should validate for default cove");
+        assert!(
+            is_official_auto_trusted(&manifest, &origin),
+            "official comb/tail manifest must qualify for official auto-trust"
+        );
+    }
 }

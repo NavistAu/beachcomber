@@ -7,12 +7,35 @@ title: Debugging
 
 ## Log file
 
-The daemon writes logs to `~/.local/state/beachcomber/daemon.log` (XDG state home). Both the foreground and background (socket-activated) daemon use this file. Logs are appended across restarts.
+The daemon writes structured JSON Lines (JSONL) logs to `~/.local/state/beachcomber/daemon.log` (XDG state home). Both the foreground and background (socket-activated) daemon use this file. Logs are appended across restarts, with one JSON object per line (`timestamp`, `level`, `target`, `fields`).
 
 ```sh
-# Watch live daemon logs
+# Pretty-print and follow daemon logs and state events with comb tail
+comb tail -f
+
+# Or inspect raw JSONL lines directly
 tail -f ~/.local/state/beachcomber/daemon.log
 ```
+
+## Tailing logs and live events with `comb tail`
+
+`comb tail` merges historical and live `daemon.log` entries with live daemon state, lifecycle, and stats events into a single chronological timeline. It ships as an official ditty (`comb/tail`): running `comb tail` for the first time prompts to install it automatically (or install explicitly with `comb ditty add comb/tail`).
+
+```sh
+comb tail                         # last 100 matching entries (exits like tail)
+comb tail -f                      # stream live logs and state changes
+comb tail --ui                    # fullscreen interactive TUI (implies --follow)
+comb tail git                     # filter to the git provider
+comb tail git@~/ws/my-repo        # scope by provider and path
+comb tail --logs --level warn     # daemon logs only, warn and error
+comb tail --events --since 5m     # state/lifecycle events from the last 5 minutes
+comb tail --json -f               # normalized NDJSON stream for scripting
+comb tail -a                      # include hidden noise (provider=_ and kind=stats)
+```
+
+In `--ui` mode, use `/` to search, `l` to cycle log levels, `e`/`g` to toggle events and logs, `p` to pause/resume live updates, `Enter` to inspect the full JSON payload, and `q` to quit.
+
+Defaults can be configured passively under `[_.ditty.tail]` (without auto-starting the daemon) or via `COMB_TAIL_*` environment variables (`COMB_TAIL_LINES`, `COMB_TAIL_LEVEL`, `COMB_TAIL_MAX_SCAN_BYTES`, `COMB_TAIL_MAX_TUI_ENTRIES`, `COMB_TAIL_GLOBAL_LOGS`).
 
 ## Changing the log level
 

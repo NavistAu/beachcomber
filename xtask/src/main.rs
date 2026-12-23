@@ -191,21 +191,26 @@ fn release_targets(old: &str) -> Vec<Target> {
     };
     vec![
         // Root manifest: [workspace.package] version, [package] version, and
-        // the libbeachcomber path-dep pin. The lockfile carries beachcomber,
-        // libbeachcomber, and libbeachcomber-ffi (workspace-inherited) — matched
-        // by package name, never by count (third-party crates share versions).
+        // the libbeachcomber path-dep pin. The lockfile carries all workspace
+        // crates (workspace-inherited) — matched by package name, never by
+        // count (third-party crates share versions).
         t("Cargo.toml", 3),
         Target {
             path: "Cargo.lock".to_string(),
-            expected: 3,
+            expected: 6,
             rename: false,
             lock_names: Some(vec![
                 "beachcomber".to_string(),
+                "comb-ditty".to_string(),
+                "comb-tail".to_string(),
+                "comb-ui".to_string(),
                 "libbeachcomber".to_string(),
                 "libbeachcomber-ffi".to_string(),
             ]),
         },
         t("libbeachcomber/Cargo.toml", 1),
+        t("comb-tail/Cargo.toml", 1),
+        t("comb-ui/Cargo.toml", 1),
         t("sdks/c/Makefile", 1),
         t("sdks/node/package.json", 1),
         t("sdks/node/package-lock.json", 2),
@@ -594,6 +599,8 @@ mod tests {
             "Cargo.toml",
             "Cargo.lock",
             "libbeachcomber/Cargo.toml",
+            "comb-tail/Cargo.toml",
+            "comb-ui/Cargo.toml",
             "sdks/c/Makefile",
             "sdks/node/package.json",
             "sdks/node/package-lock.json",
@@ -613,7 +620,33 @@ mod tests {
         ] {
             assert!(paths.contains(&expected), "missing target: {expected}");
         }
-        assert_eq!(t.len(), 19, "manifest should be exactly 19 files");
+        assert_eq!(t.len(), 21, "manifest should be exactly 21 files");
+    }
+
+    #[test]
+    fn release_targets_includes_comb_tail_and_comb_ui_pins_and_lock_names() {
+        let t = release_targets("0.14.0");
+        let lock = t.iter().find(|x| x.path == "Cargo.lock").unwrap();
+        let names = lock.lock_names.as_ref().unwrap();
+        for pkg in [
+            "beachcomber",
+            "comb-ditty",
+            "comb-tail",
+            "comb-ui",
+            "libbeachcomber",
+            "libbeachcomber-ffi",
+        ] {
+            assert!(
+                names.iter().any(|n| n == pkg),
+                "missing {pkg} in Cargo.lock lock_names: {names:?}"
+            );
+        }
+        assert_eq!(lock.expected, names.len());
+
+        let tail_toml = t.iter().find(|x| x.path == "comb-tail/Cargo.toml").unwrap();
+        assert_eq!(tail_toml.expected, 1);
+        let ui_toml = t.iter().find(|x| x.path == "comb-ui/Cargo.toml").unwrap();
+        assert_eq!(ui_toml.expected, 1);
     }
 
     #[test]
@@ -634,7 +667,9 @@ mod tests {
     fn release_targets_expected_counts_are_right() {
         let t = release_targets("0.6.1");
         let by_path = |p: &str| t.iter().find(|x| x.path == p).unwrap().expected;
-        assert_eq!(by_path("Cargo.lock"), 3);
+        assert_eq!(by_path("Cargo.lock"), 6);
+        assert_eq!(by_path("comb-tail/Cargo.toml"), 1);
+        assert_eq!(by_path("comb-ui/Cargo.toml"), 1);
         assert_eq!(by_path("sdks/node/package-lock.json"), 2);
         assert_eq!(
             by_path("sdks/lua/rockspec/libbeachcomber-0.6.1-1.rockspec"),
@@ -643,6 +678,6 @@ mod tests {
         assert_eq!(by_path("Cargo.toml"), 3);
         // Total occurrences the tool will rewrite across the tree.
         let total: usize = t.iter().map(|x| x.expected).sum();
-        assert_eq!(total, 36);
+        assert_eq!(total, 41);
     }
 }

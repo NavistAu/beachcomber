@@ -11,8 +11,8 @@
 //! 4. `PATH` lookup for `comb-<name>` (direct `exec`).
 //!
 //! Global flags parsed by `comb` before `<name>` are forwarded via
-//! `BEACHCOMBER_*` / `NO_COLOR` / `CLICOLOR_FORCE` environment variables and
-//! never injected into `<name>`'s argv.
+//! `BEACHCOMBER_*` / `COMB_THEME` / `NO_COLOR` / `CLICOLOR_FORCE` environment
+//! variables and never injected into `<name>`'s argv.
 
 use crate::cli::args::Cli;
 use crate::cli::exit::Outcome;
@@ -25,10 +25,10 @@ use std::process::Command;
 
 /// Known official ditties eligible for first-run install handoff via `comb-ditty`,
 /// mapping `<command>` to its canonical path in `NavistAu/beachcomber-cove`.
-const OFFICIAL_DITTIES: &[(&str, &str)] = &[("ui", "comb/ui")];
+const OFFICIAL_DITTIES: &[(&str, &str)] = &[("ui", "comb/ui"), ("tail", "comb/tail")];
 
-/// Author name reserved for official `NavistAu` ditties in `cove`.
-const OFFICIAL_AUTHOR: &str = "NavistAu";
+/// Canonical HTTPS author URL reserved for official `NavistAu` ditties in `cove`.
+const OFFICIAL_AUTHOR: &str = "https://github.com/NavistAu";
 
 /// Branch pinned for official `NavistAu` ditties in `cove`.
 const OFFICIAL_BRANCH: &str = "main";
@@ -296,6 +296,9 @@ fn apply_forwarded_env(cmd: &mut Command, cli: &Cli) {
     if let Some(socket) = &cli.socket {
         cmd.env("BEACHCOMBER_SOCKET", socket);
     }
+    if let Some(theme) = &cli.theme {
+        cmd.env("COMB_THEME", theme);
+    }
     match cli.color {
         ColorChoice::Always => {
             cmd.env("CLICOLOR_FORCE", "1").env_remove("NO_COLOR");
@@ -420,20 +423,67 @@ mod tests {
     }
 
     #[test]
+    fn official_ditties_includes_ui_and_tail() {
+        assert!(OFFICIAL_DITTIES.contains(&("ui", "comb/ui")));
+        assert!(OFFICIAL_DITTIES.contains(&("tail", "comb/tail")));
+    }
+
+    #[test]
+    fn apply_forwarded_env_forwards_comb_theme() {
+        use clap::Parser;
+        let cli_with_theme = Cli::parse_from(["comb", "--theme", "monokai", "tail"]);
+        let mut cmd = Command::new("comb-tail");
+        apply_forwarded_env(&mut cmd, &cli_with_theme);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.contains(&(
+                std::ffi::OsStr::new("COMB_THEME"),
+                Some(std::ffi::OsStr::new("monokai"))
+            )),
+            "expected COMB_THEME=monokai in forwarded envs: {envs:?}"
+        );
+
+        let cli_without_theme = Cli::parse_from(["comb", "tail"]);
+        let mut cmd2 = Command::new("comb-tail");
+        apply_forwarded_env(&mut cmd2, &cli_without_theme);
+        let envs2: Vec<_> = cmd2.get_envs().collect();
+        assert!(
+            !envs2
+                .iter()
+                .any(|(k, _)| *k == std::ffi::OsStr::new("COMB_THEME")),
+            "COMB_THEME should not be forwarded when --theme is unset: {envs2:?}"
+        );
+    }
+
+    #[test]
     fn official_ditty_requires_navistau_author_and_official_cove_record_origin() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!is_official_ditty(dir.path()));
 
         fs::write(
             dir.path().join("ditty.toml"),
-            "name = \"x\"\nauthor = \"someone-else\"\n",
+            "name = \"x\"\nauthor = \"https://github.com/someone-else\"\n",
         )
         .unwrap();
         assert!(!is_official_ditty(dir.path()));
 
+        // Bare "NavistAu" (non-canonical) must be rejected.
         fs::write(
             dir.path().join("ditty.toml"),
             "name = \"ui\"\nauthor = \"NavistAu\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("record.json"),
+            r#"{"origin":{"kind":"official_cove","repo":"NavistAu/beachcomber-cove","branch":"main"}}"#,
+        )
+        .unwrap();
+        assert!(!is_official_ditty(dir.path()));
+
+        fs::remove_file(dir.path().join("record.json")).unwrap();
+        fs::write(
+            dir.path().join("ditty.toml"),
+            "name = \"ui\"\nauthor = \"https://github.com/NavistAu\"\n",
         )
         .unwrap();
         // Missing record.json must fail closed.
@@ -472,7 +522,7 @@ mod tests {
         fs::create_dir_all(nested.join("bin")).unwrap();
         fs::write(
             nested.join("ditty.toml"),
-            "name = \"ui\"\nauthor = \"NavistAu\"\n",
+            "name = \"ui\"\nauthor = \"https://github.com/NavistAu\"\n",
         )
         .unwrap();
         fs::write(
@@ -491,7 +541,7 @@ mod tests {
         fs::create_dir_all(hidden.join("bin")).unwrap();
         fs::write(
             hidden.join("ditty.toml"),
-            "name = \"ui\"\nauthor = \"NavistAu\"\n",
+            "name = \"ui\"\nauthor = \"https://github.com/NavistAu\"\n",
         )
         .unwrap();
         fs::write(
