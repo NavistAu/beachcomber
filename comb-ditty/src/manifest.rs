@@ -353,7 +353,9 @@ pub fn validate_manifest(manifest: &DittyManifest) -> Result<(), ManifestError> 
 }
 
 /// Validate a [`DittyManifest`] together with its [`ManifestOrigin`], rejecting
-/// spoofed `author = "https://github.com/NavistAu"` claims and unofficial release URLs.
+/// spoofed `author = "https://github.com/NavistAu"` claims on remote non-official
+/// origins and unofficial release URLs. Local path checkouts are allowed for
+/// development/testing, but never receive official auto-trust.
 pub fn validate_manifest_for_origin(
     manifest: &DittyManifest,
     origin: &ManifestOrigin,
@@ -361,7 +363,8 @@ pub fn validate_manifest_for_origin(
     validate_manifest(manifest)?;
 
     if manifest.author.trim().eq_ignore_ascii_case(OFFICIAL_AUTHOR) {
-        if !origin.is_default_cove() || manifest.author != OFFICIAL_AUTHOR {
+        let is_local = matches!(origin, ManifestOrigin::LocalPath { .. });
+        if (!origin.is_default_cove() && !is_local) || manifest.author != OFFICIAL_AUTHOR {
             return Err(ManifestError::SpoofedOfficialAuthor {
                 author: manifest.author.clone(),
                 origin: origin.repo_key(),
@@ -983,8 +986,8 @@ sha256 = "{VALID_SHA}"
             ));
         }
 
-        // Any custom or overridden repo (even if pointing at NavistAu/beachcomber-cove) =>
-        // disables auto-trust and rejects spoofed author = "NavistAu".
+        // Any custom or overridden remote repo (even if pointing at NavistAu/beachcomber-cove) =>
+        // disables auto-trust and rejects spoofed author = "https://github.com/NavistAu".
         for non_official in [
             ManifestOrigin::CustomRepo {
                 repo: "evil/cove".into(),
@@ -993,9 +996,6 @@ sha256 = "{VALID_SHA}"
             ManifestOrigin::CustomRepo {
                 repo: DEFAULT_COVE_REPO.into(),
                 branch: Some("main".into()),
-            },
-            ManifestOrigin::LocalPath {
-                path: PathBuf::from("/tmp/fake-ui"),
             },
         ] {
             assert!(
@@ -1010,6 +1010,14 @@ sha256 = "{VALID_SHA}"
                 "must reject spoofed NavistAu from {non_official:?}"
             );
         }
+
+        // Local path checkouts allow installing official manifests for local dev/testing,
+        // but NEVER receive official auto-trust.
+        let local_origin = ManifestOrigin::LocalPath {
+            path: PathBuf::from("/tmp/beachcomber-cove/themes/monokai"),
+        };
+        assert!(!is_official_auto_trusted(&manifest, &local_origin));
+        assert!(validate_manifest_for_origin(&manifest, &local_origin).is_ok());
 
         // Official cove + NavistAu, but release URL outside official prefix => rejected.
         let mut bad_url = manifest.clone();
