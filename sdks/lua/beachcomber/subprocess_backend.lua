@@ -154,6 +154,8 @@ local function run(cmd)
     ef:close()
   end
   os.remove(errfile)
+  -- Strip ANSI SGR sequences (e.g. styled `error:` when `--color always` is passed).
+  err = err:gsub("\27%[[0-9;]*m", "")
   local body, code = out:match("^(.-)\n?BC_EXIT:(%d+)%s*$")
   if not body then
     return out, false, err

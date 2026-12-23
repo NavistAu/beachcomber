@@ -204,7 +204,13 @@ function runComb(
     if (code === 'ETIMEDOUT') throw new TimeoutError(message, identity);
     throw new IoError(message, identity);
   }
-  return { code: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  return { code: result.status, stdout: result.stdout ?? '', stderr: stripAnsi(result.stderr ?? '') };
+}
+
+/** Strip ANSI SGR sequences (e.g. styled `error:` when `--color always` is passed). */
+function stripAnsi(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/\x1b\[[0-9;]*m/g, '');
 }
 
 /** What `comb` says of a daemon whose protocol major is not its own. */
@@ -533,15 +539,16 @@ function arrival(w: SubprocessWatchHandle, timeoutMs: number): Promise<boolean> 
  */
 function watchFailure(w: SubprocessWatchHandle): Error {
   const identity = `subprocess:${w.combBin}`;
-  const mismatch = protocolRefusal(w.stderr);
+  const stderr = stripAnsi(w.stderr);
+  const mismatch = protocolRefusal(stderr);
   if (mismatch !== undefined) return errorFromEnvelope(mismatch.error, identity);
   const prefix = `error: ${w.key}: `;
-  const own = w.stderr
+  const own = stderr
     .split('\n')
     .find((line) => line.startsWith(prefix))
     ?.slice(prefix.length);
   if (own !== undefined) return new ServerError(own, identity);
-  return errorFromEnvelope(envelopeFromFailure(w.stderr).error, identity);
+  return errorFromEnvelope(envelopeFromFailure(stderr).error, identity);
 }
 
 /** End the stream: the child is sent SIGTERM, and a waiting `watchNext` answers `cancelled`. */

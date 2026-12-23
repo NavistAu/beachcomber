@@ -503,6 +503,7 @@ final class SubprocessTransport implements TransportInterface
         }
 
         $code = proc_close($proc);
+        $stderr = preg_replace('/\x1b\[[0-9;]*m/', '', $stderr) ?? $stderr;
 
         return ['code' => $code, 'stdout' => $stdout, 'stderr' => $stderr];
     }

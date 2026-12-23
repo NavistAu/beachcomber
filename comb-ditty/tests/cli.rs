@@ -920,6 +920,7 @@ sha256 = "{bin_official_sha}"
     );
 
     // Clashing plugin owned by alice/one is refused even with --force.
+    let shared_file = plugin_file_for_host("shared");
     server
         .mock("GET", "/carol/plugclash/main/ditty.toml")
         .with_status(200)
@@ -933,7 +934,7 @@ source = "https://github.com/carol/plugclash"
 [[plugins]]
 name = "shared"
 [plugins.targets."{HOST}"]
-url = "https://github.com/carol/plugclash/releases/download/v1/libshared.dylib"
+url = "https://github.com/carol/plugclash/releases/download/v1/{shared_file}"
 sha256 = "{plugin_a_sha}"
 "#
         ))
@@ -941,7 +942,7 @@ sha256 = "{plugin_a_sha}"
     server
         .mock(
             "GET",
-            "/carol/plugclash/releases/download/v1/libshared.dylib",
+            format!("/carol/plugclash/releases/download/v1/{shared_file}").as_str(),
         )
         .with_status(200)
         .with_body(plugin_a.as_slice())
@@ -951,7 +952,8 @@ sha256 = "{plugin_a_sha}"
     assert!(matches!(res_plugin_clash, Err(CommandError::Refused(_))));
 
     // Unmanaged user file in plugins/ is refused even with --force.
-    let user_plugin = store.plugins_dir().join(plugin_file_for_host("userown"));
+    let userown_file = plugin_file_for_host("userown");
+    let user_plugin = store.plugins_dir().join(&userown_file);
     fs::create_dir_all(store.plugins_dir()).unwrap();
     fs::write(&user_plugin, b"user-managed").unwrap();
     server
@@ -967,7 +969,7 @@ source = "https://github.com/carol/unmanaged"
 [[plugins]]
 name = "userown"
 [plugins.targets."{HOST}"]
-url = "https://github.com/carol/unmanaged/releases/download/v1/libuserown.dylib"
+url = "https://github.com/carol/unmanaged/releases/download/v1/{userown_file}"
 sha256 = "{plugin_a_sha}"
 "#
         ))
@@ -975,7 +977,7 @@ sha256 = "{plugin_a_sha}"
     server
         .mock(
             "GET",
-            "/carol/unmanaged/releases/download/v1/libuserown.dylib",
+            format!("/carol/unmanaged/releases/download/v1/{userown_file}").as_str(),
         )
         .with_status(200)
         .with_body(plugin_a.as_slice())
