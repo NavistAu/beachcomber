@@ -669,6 +669,10 @@ fn render_timeline(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Ta
     } else if selected >= app.scroll_offset + viewport_height {
         app.scroll_offset = selected + 1 - viewport_height;
     }
+    let max_offset = app.visible.len().saturating_sub(viewport_height);
+    if app.scroll_offset > max_offset {
+        app.scroll_offset = max_offset;
+    }
 
     let end = (app.scroll_offset + viewport_height).min(app.visible.len());
     let gutter_sel = if app.ascii { "> " } else { "▶ " };
@@ -1051,5 +1055,79 @@ mod tests {
             help_text.contains("comb tail --ui Help"),
             "help modal must render:\n{help_text}"
         );
+    }
+
+    #[test]
+    fn ui_clamps_scroll_offset_without_trailing_blank_rows_when_visible_shrinks() {
+        let mut app = AppState::new(100, TailTheme::default());
+        app.connection = ConnectionState::Live;
+        for i in 0..10u64 {
+            app.push_entry(TailEntry {
+                at_ms: 1_700_000_000_000 + i * 2,
+                generation: Some(i),
+                kind: EntryKind::Write,
+                level: None,
+                provider: Some("myapp".into()),
+                facet: None,
+                source: None,
+                field: Some(format!("f{i}")),
+                path: None,
+                target: None,
+                old: None,
+                new: Some(json!(i)),
+                truncated: false,
+                message: None,
+                raw_json: None,
+            });
+            app.push_entry(TailEntry {
+                at_ms: 1_700_000_000_001 + i * 2,
+                generation: None,
+                kind: EntryKind::Log,
+                level: Some(LogLevel::Info),
+                provider: Some("myapp".into()),
+                facet: None,
+                source: None,
+                field: None,
+                path: None,
+                target: Some("daemon::test".into()),
+                old: None,
+                new: None,
+                truncated: false,
+                message: Some(format!("log {i}")),
+                raw_json: None,
+            });
+        }
+
+        // Height 12 -> 1 header + 1 filter + 1 col header + 8 timeline body rows + 1 footer.
+        let backend = TestBackend::new(100, 12);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .expect("draw");
+        assert_eq!(app.viewport_height, 8);
+        assert_eq!(app.scroll_offset, 12);
+
+        // Pause near bottom, then hide logs so visible shrinks from 20 to 10 (> viewport 8).
+        app.toggle_pause();
+        app.toggle_kind(EntryKind::Log);
+        assert_eq!(app.visible.len(), 10);
+
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .expect("redraw after shrink");
+        assert_eq!(
+            app.scroll_offset, 2,
+            "scroll_offset must clamp to visible.len() - viewport_height"
+        );
+
+        let buf = terminal.backend().buffer();
+        // Timeline body rows are y = 3..11 (8 rows); every row must have a WRITE entry.
+        for y in 3..11 {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            assert!(
+                row.contains("WRITE"),
+                "row {y} should not be blank after shrinking visible:\n{row:?}"
+            );
+        }
     }
 }

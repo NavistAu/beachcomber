@@ -39,8 +39,11 @@ pub struct AppState {
     pub filter_area: Rect,
     pub timeline_area: Rect,
     pub help_area: Option<Rect>,
+    parsed_filter: ParsedInteractiveFilter,
+    parsed_filter_src: String,
 }
 
+#[derive(Debug, Clone, Default)]
 struct ParsedInteractiveFilter {
     text_terms: Vec<FilterRule>,
     includes: HashMap<FilterKey, Vec<FilterRule>>,
@@ -139,33 +142,65 @@ impl AppState {
             filter_area: Rect::default(),
             timeline_area: Rect::default(),
             help_area: None,
+            parsed_filter: ParsedInteractiveFilter::default(),
+            parsed_filter_src: String::new(),
         }
     }
 
-    /// Push a single live entry, enforcing the bounded `max_tui_entries` ring cap.
+    fn sync_parsed_filter(&mut self) {
+        if self.parsed_filter_src != self.filter_input {
+            self.parsed_filter = ParsedInteractiveFilter::parse(&self.filter_input);
+            self.parsed_filter_src.clone_from(&self.filter_input);
+        }
+    }
+
+    /// Push a single live entry, enforcing the bounded `max_tui_entries` ring cap
+    /// and updating `self.visible` incrementally.
     pub fn push_entry(&mut self, entry: TailEntry) {
         if self.max_tui_entries == 0 {
             return;
         }
-        let mut evicted_visible = 0usize;
+        self.sync_parsed_filter();
+
         let mut evicted_total = 0usize;
         while self.entries.len() >= self.max_tui_entries {
-            if self.visible.get(evicted_visible) == Some(&evicted_total) {
-                evicted_visible += 1;
-            }
             self.entries.pop_front();
             evicted_total += 1;
         }
-        self.entries.push_back(entry);
-
-        if self.paused {
-            self.paused_new_count = self.paused_new_count.saturating_add(1);
-            if evicted_visible > 0 {
-                self.selected = self.selected.saturating_sub(evicted_visible);
-                self.scroll_offset = self.scroll_offset.saturating_sub(evicted_visible);
+        if evicted_total > 0 {
+            let drop_count = self.visible.partition_point(|&i| i < evicted_total);
+            if drop_count > 0 {
+                self.visible.drain(..drop_count);
+            }
+            for idx in &mut self.visible {
+                *idx -= evicted_total;
+            }
+            if self.paused && drop_count > 0 {
+                self.selected = self.selected.saturating_sub(drop_count);
+                self.scroll_offset = self.scroll_offset.saturating_sub(drop_count);
             }
         }
-        self.rebuild_visible();
+
+        let new_idx = self.entries.len();
+        let matched = self.entry_matches(&entry, &self.parsed_filter);
+        self.entries.push_back(entry);
+
+        if matched {
+            self.visible.push(new_idx);
+            if self.paused {
+                self.paused_new_count = self.paused_new_count.saturating_add(1);
+            }
+        }
+
+        if self.visible.is_empty() {
+            self.selected = 0;
+            self.scroll_offset = 0;
+        } else if !self.paused {
+            self.selected = self.visible.len() - 1;
+        } else {
+            self.selected = self.selected.min(self.visible.len() - 1);
+            self.scroll_offset = self.scroll_offset.min(self.visible.len() - 1);
+        }
     }
 
     /// Apply an initial backfill snapshot, enforcing `max_tui_entries`.
@@ -201,10 +236,10 @@ impl AppState {
 
     /// Recompute `self.visible` from `self.entries` and all active TUI filters/toggles.
     pub fn rebuild_visible(&mut self) {
-        let parsed = ParsedInteractiveFilter::parse(&self.filter_input);
+        self.sync_parsed_filter();
         self.visible.clear();
         for (idx, entry) in self.entries.iter().enumerate() {
-            if self.entry_matches(entry, &parsed) {
+            if self.entry_matches(entry, &self.parsed_filter) {
                 self.visible.push(idx);
             }
         }
@@ -603,5 +638,53 @@ mod tests {
 
         app.handle_worker_event(WorkerEvent::Theme(custom.clone()));
         assert_eq!(app.theme, custom);
+    }
+
+    #[test]
+    fn app_paused_new_count_ignores_hidden_entries_and_eviction_keeps_visible_exact() {
+        let mut app = AppState::new(5, TailTheme::default());
+        app.min_level = Some(LogLevel::Warn);
+
+        // Seed 3 visible entries (at_ms 1, 2, 3).
+        for i in 1..=3 {
+            app.push_entry(make_entry(
+                i,
+                EntryKind::Write,
+                Some("myapp"),
+                &format!("w{i}"),
+            ));
+        }
+        // Scroll up to select at_ms=2 and pause.
+        app.select_prev();
+        assert!(app.paused);
+        assert_eq!(app.selected_entry().unwrap().at_ms, 2);
+        assert_eq!(app.paused_new_count, 0);
+
+        // Push hidden entries: Stats, `_` provider write, and sub-min_level Info log.
+        app.push_entry(make_entry(4, EntryKind::Stats, Some("myapp"), "10ms"));
+        app.push_entry(make_entry(5, EntryKind::Write, Some("_"), "theme"));
+        assert_eq!(
+            app.paused_new_count, 0,
+            "hidden stats and `_` entries must not increment paused_new_count"
+        );
+        // Buffer is now full (5 entries: [1, 2, 3, 4(hidden), 5(hidden)]).
+        // Next hidden Info log evicts visible entry at_ms=1 from the front.
+        app.push_entry(make_entry(6, EntryKind::Log, Some("myapp"), "info msg"));
+        assert_eq!(
+            app.paused_new_count, 0,
+            "sub-min_level log must not increment paused_new_count"
+        );
+        assert_eq!(app.entries.len(), 5);
+        // Visible entries are now [at_ms=2 (idx 0), at_ms=3 (idx 1)]; selection stays on at_ms=2.
+        assert_eq!(app.visible, vec![0, 1]);
+        assert_eq!(app.selected_entry().unwrap().at_ms, 2);
+
+        // Push a matching visible entry: evicts at_ms=2 (selected), increments paused_new_count.
+        app.push_entry(make_entry(7, EntryKind::Write, Some("myapp"), "w7"));
+        assert_eq!(app.paused_new_count, 1);
+        assert_eq!(app.entries.len(), 5);
+        // Buffer: [3(vis), 4(hid), 5(hid), 6(hid), 7(vis)] -> visible indices [0, 4].
+        assert_eq!(app.visible, vec![0, 4]);
+        assert_eq!(app.selected_entry().unwrap().at_ms, 3);
     }
 }
