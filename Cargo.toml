@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "comb-ditty", "comb-ui", "libbeachcomber", "libbeachcomber-ffi", "tests/fixtures/test_provider_lib", "xtask"]
+members = [".", "comb-ditty", "comb-tail", "comb-ui", "libbeachcomber", "libbeachcomber-ffi", "tests/fixtures/test_provider_lib", "xtask"]
 
 [workspace.package]
 version = "0.14.0"
