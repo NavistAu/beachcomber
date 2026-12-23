@@ -716,7 +716,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NavistAu/beachcomber-cove
-          token: ${{ secrets.COVE_TOKEN }}
+          ssh-key: ${{ secrets.COVE_DEPLOY_KEY }}
           path: cove
 
       - name: Download standalone ditty binaries
