@@ -312,6 +312,7 @@ fn run(cli: Cli) -> Outcome {
                 false,
                 None,
                 effective_path.as_deref(),
+                cli_verbose > 0,
             )
         }
         Commands::Persist {
@@ -334,6 +335,7 @@ fn run(cli: Cli) -> Outcome {
                 true,
                 store.as_deref(),
                 effective_path.as_deref(),
+                cli_verbose > 0,
             )
         }
         Commands::Rm {
@@ -710,6 +712,14 @@ mod cli_flag_tests {
             cli.command,
             Commands::Migrate { dry_run: true, .. }
         ));
+        let cli = Cli::try_parse_from(["comb", "put", "-v", "ps.v", "1"]).unwrap();
+        assert_eq!(cli.verbose, 1);
+        assert!(matches!(cli.command, Commands::Put { .. }));
+
+        let cli = Cli::try_parse_from(["comb", "persist", "--verbose", "ps.v", "1"]).unwrap();
+        assert_eq!(cli.verbose, 1);
+        assert!(matches!(cli.command, Commands::Persist { .. }));
+
         let cli = Cli::try_parse_from(["comb", "kill", "-W", "2s"]).unwrap();
         assert!(matches!(cli.command, Commands::Kill { .. }));
 

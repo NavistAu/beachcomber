@@ -109,7 +109,8 @@ pub struct Cli {
     /// `get`: say how each value was read, on stderr, through the same `-f`.
     /// `-v` its age, source and layer with error and warn lines; `-vv` adds
     /// where it answered from, what it hid and info lines; `-vvv` the rest of
-    /// its `:cache` and debug lines
+    /// its `:cache` and debug lines. `put`/`persist`: `-v` also warns when the
+    /// put hides a lower Source value
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     pub verbose: u8,
     #[command(subcommand)]

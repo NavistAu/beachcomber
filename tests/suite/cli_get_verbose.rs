@@ -371,7 +371,17 @@ fn a_put_says_what_it_hides_replaces_and_stops_keeping(d: &TestDaemon, home: &st
         String::from_utf8(out.stderr).unwrap()
     };
     d.comb(home).args(["get", "ps.v"]).assert().success();
-    assert!(put(&["ps.v", r#""P""#]).contains("warning: ps.v: the put hides source(main) at ~"),);
+    // Hiding a lower Source is silent by default and reported under `-v`.
+    let quiet_hide = put(&["ps.v", r#""P""#]);
+    assert!(
+        quiet_hide.is_empty(),
+        "default put hiding a lower source should be silent, got: {quiet_hide}"
+    );
+    let verbose_hide = put(&["-v", "ps.v", r#""P2""#]);
+    assert!(
+        verbose_hide.contains("warning: ps.v: the put hides source(main) at ~"),
+        "{verbose_hide}"
+    );
     assert!(put(&["q", r#"{"a":1,"b":2}"#]).is_empty());
     let replaced = put(&["q", r#"{"a":1}"#]);
     assert!(
