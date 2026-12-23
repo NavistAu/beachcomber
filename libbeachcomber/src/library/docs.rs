@@ -49,6 +49,11 @@ pub const FUNCTIONS: &[DocItem] = &[
         summary: "Run a command and return {stdout, stderr, exit_code, signal} without failing on non-zero exit.",
     },
     DocItem {
+        name: "exit",
+        signature: "_.exit(code)",
+        summary: "Signal comb watch --until to exit immediately with status code (0..=255).",
+    },
+    DocItem {
         name: "fail",
         signature: "_.fail(msg)",
         summary: "Abort the render with msg (alias for _.log.error).",
@@ -117,6 +122,11 @@ pub const FUNCTIONS: &[DocItem] = &[
         name: "secret",
         signature: "_.secret(name)",
         summary: "Resolve a scoped secret from [daemon.secrets] for a daemon Source (scrubbed from logs and caches).",
+    },
+    DocItem {
+        name: "self",
+        signature: "_.self()",
+        summary: "Return {key, provider, facet, field, path} for the current template evaluation target.",
     },
     DocItem {
         name: "spark",
@@ -236,6 +246,11 @@ pub const FILTERS: &[DocItem] = &[
         name: "execa",
         signature: "cmd | execa(ok=, timeout=, stdin=, sh=)",
         summary: "Run cmd and return {stdout, stderr, exit_code, signal} without failing on non-zero exit.",
+    },
+    DocItem {
+        name: "exit",
+        signature: "cond | exit(code=0)",
+        summary: "When cond is truthy in comb watch --until, exit with status code (0..=255); otherwise return false.",
     },
     DocItem {
         name: "expanduser",

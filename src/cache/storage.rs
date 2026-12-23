@@ -119,6 +119,10 @@ pub struct CacheSourceEntry {
     /// What a read checks before answering from a Source's record; `None`
     /// for a static record and a Source with no stat inputs.
     pub validity: Option<Validity>,
+    /// Canonical ditty id (`"<repo>/<name>"`) when this config map came from
+    /// an installed ditty, so colliding top-level template/macro/var keys
+    /// across different ditties replace whole instead of half-merging.
+    pub ditty: Option<Arc<str>>,
 }
 
 impl CacheSourceEntry {
@@ -130,6 +134,7 @@ impl CacheSourceEntry {
             last_refreshed: now,
             expected_interval_secs: None,
             validity: None,
+            ditty: None,
         }
     }
 
@@ -605,6 +610,13 @@ impl Cache {
         self.barrier.get()
     }
 
+    pub(super) fn diff_budget(&self) -> Option<diff::DiffBudget> {
+        self.watchers
+            .as_ref()
+            .filter(|w| w.should_capture_diff())
+            .map(|w| diff::DiffBudget::new(w.diff_limits()))
+    }
+
     /// Write a single source's result into the cache entry for (provider, path).
     /// Other sources at the same (provider, path) are not touched.
     /// Creates the entry if absent; updates only `source_name`'s record if present.
@@ -623,8 +635,10 @@ impl Cache {
         validity: Option<Validity>,
     ) {
         let now = Instant::now();
+        let mut budget = self.diff_budget();
         let stored = schedule.stored_keys(validity.as_ref());
         let mut schedule_same = true;
+        let mut cache_diff: Option<(HashMap<String, Value>, HashMap<String, Value>)> = None;
         if !stored.is_empty() {
             let facet_key = make_cache_key(&facet_of(provider, Facet::Cache), path);
             // A record rewritten with the schedule it already carries only has
@@ -646,20 +660,30 @@ impl Cache {
                 .unwrap_or(false);
             schedule_same = unchanged;
             if !unchanged {
-                let per_field = fields
+                let per_field: HashMap<String, Value> = fields
                     .keys()
                     .map(|f| (f.clone(), Value::Object(stored.clone())))
                     .collect();
-                self.insert_source_map(
-                    facet_key,
-                    source_name,
-                    CacheSourceEntry {
-                        fields: per_field,
-                        last_refreshed: now,
-                        expected_interval_secs: None,
-                        validity: None,
-                    },
-                );
+                let next_cache = budget.is_some().then(|| per_field.clone());
+                let prev_cache = self
+                    .entries
+                    .entry(facet_key)
+                    .or_insert_with(|| CacheEntry::empty(now))
+                    .sources
+                    .insert(
+                        Arc::from(source_name),
+                        CacheSourceEntry {
+                            fields: per_field,
+                            last_refreshed: now,
+                            expected_interval_secs: None,
+                            validity: None,
+                            ditty: None,
+                        },
+                    )
+                    .map(|e| e.fields);
+                if let Some(next_cache) = next_cache {
+                    cache_diff = Some((prev_cache.unwrap_or_default(), next_cache));
+                }
             }
         }
         let written: Vec<String> = if self.memo_paths.contains_key(provider) {
@@ -671,55 +695,132 @@ impl Cache {
             Vec::new()
         };
         let key = make_cache_key(provider, path);
-        let same = self
-            .entries
-            .get(&key)
-            .and_then(|entry| {
-                entry
-                    .sources
-                    .get(source_name)
-                    .map(|held| held.fields == fields)
-            })
-            .unwrap_or(false);
+        let origin = Origin::source(source_name);
+        let facet_label = diff::stored_facet(provider, &origin);
+        let source_label = origin.presented_label();
+        let (same, renewal) = match self.entries.entry(key.clone()) {
+            dashmap::Entry::Occupied(mut occupied) => {
+                let entry = occupied.get_mut();
+                if let Some(held) = entry.sources.get_mut(source_name) {
+                    let same = held.fields == fields;
+                    let renewal = same && schedule_same;
+                    if !renewal {
+                        if let Some(ref mut b) = budget {
+                            diff::diff_maps_into(
+                                &held.fields,
+                                &fields,
+                                facet_label,
+                                Some(&source_label),
+                                b,
+                            );
+                            if let Some((old_cache, new_cache)) = cache_diff.take() {
+                                diff::diff_maps_into(
+                                    &old_cache,
+                                    &new_cache,
+                                    Facet::Cache.canonical_name(),
+                                    Some(&source_label),
+                                    b,
+                                );
+                            }
+                        }
+                        if let Some(ref watchers) = self.watchers {
+                            let changes = budget
+                                .take()
+                                .map(diff::DiffBudget::finish)
+                                .unwrap_or_default();
+                            watchers.record_write(provider, path, changes);
+                        }
+                    }
+                    held.fields = fields;
+                    held.last_refreshed = now;
+                    held.expected_interval_secs = schedule.expected_interval_secs();
+                    held.validity = validity;
+                    held.ditty = None;
+                    (same, renewal)
+                } else {
+                    if let Some(ref mut b) = budget {
+                        let empty = HashMap::new();
+                        diff::diff_maps_into(&empty, &fields, facet_label, Some(&source_label), b);
+                        if let Some((old_cache, new_cache)) = cache_diff.take() {
+                            diff::diff_maps_into(
+                                &old_cache,
+                                &new_cache,
+                                Facet::Cache.canonical_name(),
+                                Some(&source_label),
+                                b,
+                            );
+                        }
+                    }
+                    if let Some(ref watchers) = self.watchers {
+                        let changes = budget
+                            .take()
+                            .map(diff::DiffBudget::finish)
+                            .unwrap_or_default();
+                        watchers.record_write(provider, path, changes);
+                    }
+                    entry.sources.insert(
+                        Arc::from(source_name),
+                        CacheSourceEntry {
+                            fields,
+                            last_refreshed: now,
+                            expected_interval_secs: schedule.expected_interval_secs(),
+                            validity,
+                            ditty: None,
+                        },
+                    );
+                    (false, false)
+                }
+            }
+            dashmap::Entry::Vacant(vacant) => {
+                if let Some(ref mut b) = budget {
+                    let empty = HashMap::new();
+                    diff::diff_maps_into(&empty, &fields, facet_label, Some(&source_label), b);
+                    if let Some((old_cache, new_cache)) = cache_diff.take() {
+                        diff::diff_maps_into(
+                            &old_cache,
+                            &new_cache,
+                            Facet::Cache.canonical_name(),
+                            Some(&source_label),
+                            b,
+                        );
+                    }
+                }
+                if let Some(ref watchers) = self.watchers {
+                    let changes = budget
+                        .take()
+                        .map(diff::DiffBudget::finish)
+                        .unwrap_or_default();
+                    watchers.record_write(provider, path, changes);
+                }
+                let mut entry = CacheEntry::empty(now);
+                entry.sources.insert(
+                    Arc::from(source_name),
+                    CacheSourceEntry {
+                        fields,
+                        last_refreshed: now,
+                        expected_interval_secs: schedule.expected_interval_secs(),
+                        validity,
+                        ditty: None,
+                    },
+                );
+                vacant.insert(entry);
+                (false, false)
+            }
+        };
         if !same {
-            self.changed
-                .insert((key.clone(), source_name.to_string()), now);
+            self.changed.insert((key, source_name.to_string()), now);
         }
         // A result equal to the stored one, under the same schedule, only moves
         // its clock: nothing to wake a watcher for or to drop a memo of.
-        let renewal = same && schedule_same;
-        self.insert_source_map(
-            key,
-            source_name,
-            CacheSourceEntry {
-                fields,
-                last_refreshed: now,
-                expected_interval_secs: schedule.expected_interval_secs(),
-                validity,
-            },
-        );
         if renewal {
             return;
         }
         if let Some(ref watchers) = self.watchers {
-            watchers.notify(provider, path);
+            watchers.wake_write(provider, path);
         }
         for field in written {
             self.drop_memo_hashes_under(provider, &field);
         }
-    }
-
-    pub(super) fn insert_source_map(
-        &self,
-        key: CacheKey,
-        source_name: &str,
-        src: CacheSourceEntry,
-    ) {
-        self.entries
-            .entry(key)
-            .or_insert_with(|| CacheEntry::empty(Instant::now()))
-            .sources
-            .insert(Arc::from(source_name), src);
     }
 
     /// Return a clone of a specific source's entry, or `None` if the (provider, path) key
@@ -994,11 +1095,14 @@ impl Cache {
     /// entry or the named source is absent — in which case no watcher
     /// notification is emitted (nothing changed).
     pub fn remove_source(&self, provider: &str, path: Option<&str>, source: &str) {
+        let mut budget = self.diff_budget();
         // Its stored `:cache` keys go with it; they describe nothing else.
         let facet_key = make_cache_key(&facet_of(provider, Facet::Cache), path);
-        if let Some(mut entry) = self.entries.get_mut(&facet_key) {
-            entry.sources.remove(source);
-        }
+        let removed_cache = if let Some(mut entry) = self.entries.get_mut(&facet_key) {
+            entry.sources.remove(source).map(|e| e.fields)
+        } else {
+            None
+        };
         self.entries
             .remove_if(&facet_key, |_, entry| entry.holds_no_map());
 
@@ -1007,13 +1111,40 @@ impl Cache {
         self.run_stats
             .remove(&(provider, path, source) as &dyn RunKeyParts);
         // Drop the source under the shard lock, recording whether anything
-        // actually changed. The `get_mut` guard must be released before the
-        // `remove_if` below or DashMap deadlocks on the same shard.
-        let mut changed = false;
-        if let Some(mut entry) = self.entries.get_mut(&key) {
-            changed = entry.sources.remove(source).is_some();
+        // actually changed and publishing into EventHub before releasing the
+        // guard so concurrent same-key writes cannot invert diff order.
+        let mut removed = false;
+        if let Some(mut entry) = self.entries.get_mut(&key)
+            && let Some(old_data) = entry.sources.remove(source).map(|e| e.fields)
+        {
+            removed = true;
+            if let Some(ref mut b) = budget {
+                let origin = Origin::source(source);
+                let source_label = origin.presented_label();
+                let empty = HashMap::new();
+                diff::diff_maps_into(
+                    &old_data,
+                    &empty,
+                    diff::stored_facet(provider, &origin),
+                    Some(&source_label),
+                    b,
+                );
+                if let Some(old_cache) = removed_cache {
+                    diff::diff_maps_into(
+                        &old_cache,
+                        &empty,
+                        Facet::Cache.canonical_name(),
+                        Some(&source_label),
+                        b,
+                    );
+                }
+            }
+            if let Some(ref watchers) = self.watchers {
+                let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                watchers.record_write(provider, path, changes);
+            }
         }
-        if changed {
+        if removed {
             // Drop the entry only if it is *still* empty when re-checked under
             // the shard lock — `remove_if` guards against a concurrent
             // `put_source` repopulating it in the window after the guard above
@@ -1021,7 +1152,7 @@ impl Cache {
             self.entries
                 .remove_if(&key, |_, entry| entry.holds_no_map());
             if let Some(ref watchers) = self.watchers {
-                watchers.notify(provider, path);
+                watchers.wake_write(provider, path);
             }
         }
     }
@@ -1048,6 +1179,41 @@ impl Cache {
         self.run_stats
             .get(&(provider, root, source) as &dyn RunKeyParts)
             .map(|s| Arc::clone(&s))
+    }
+
+    /// Snapshot of `(runs, last_slow, recent_ms_samples)` for every active
+    /// source instance whose provider is not `exclude_provider`.
+    pub fn all_source_stats_excluding(&self, exclude_provider: &str) -> Vec<(u64, bool, Vec<u32>)> {
+        self.run_stats
+            .iter()
+            .filter(|entry| &*entry.key().provider != exclude_provider)
+            .map(|entry| entry.value().stats.snapshot())
+            .collect()
+    }
+
+    /// Aggregate `(entries, providers, sources, persisted)` counts across the
+    /// cache, excluding `exclude_provider` and all of its facets.
+    pub fn cache_counts_excluding(&self, exclude_provider: &str) -> (usize, usize, usize, usize) {
+        let mut entries = 0usize;
+        let mut providers = std::collections::HashSet::new();
+        let mut sources = 0usize;
+        let mut persisted = 0usize;
+        for entry in self.entries.iter() {
+            let key = entry.key();
+            let ns = key.find('\0').map_or(key.as_str(), |sep| &key[..sep]);
+            let base = ns.split_once(':').map_or(ns, |(b, _)| b);
+            if base == exclude_provider {
+                continue;
+            }
+            entries += 1;
+            if base != "*" {
+                providers.insert(base.to_string());
+            }
+            let ce = entry.value();
+            sources += ce.sources.len();
+            persisted += ce.persists.len();
+        }
+        (entries, providers.len(), sources, persisted)
     }
 
     /// Count one finished run of `source` at `(provider, root)` into its
@@ -1148,8 +1314,25 @@ impl Cache {
     /// A run of a Source at `(provider, root)` was counted: wake the `:stats`
     /// watches there, whether or not its value changed.
     pub fn stats_ran(&self, provider: &str, root: Option<&str>) {
+        self.stats_ran_with(provider, root, String::new);
+    }
+
+    /// [`Self::stats_ran`], carrying a human-readable summary for detailed
+    /// `events` streams.
+    pub fn stats_ran_detail(&self, provider: &str, root: Option<&str>, summary: String) {
+        self.stats_ran_with(provider, root, move || summary);
+    }
+
+    /// [`Self::stats_ran`], evaluating `summary` only when a `:stats` watch or
+    /// `events` subscriber needs the detail payload.
+    pub fn stats_ran_with(
+        &self,
+        provider: &str,
+        root: Option<&str>,
+        summary: impl FnOnce() -> String,
+    ) {
         if let Some(watchers) = &self.watchers {
-            watchers.notify_stats(provider, root);
+            watchers.notify_stats_with(provider, root, summary);
         }
     }
 
@@ -1197,6 +1380,92 @@ impl Cache {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Live `Origin::Put` and `Origin::Persist` `:template` / `:macro` overlay leaves
+    /// that contain acting calls and are neither `Approve` nor `Deny` in `trust`.
+    pub fn untrusted_overlay_templates(
+        &self,
+        trust: Option<&crate::trust::Registry>,
+    ) -> Vec<libbeachcomber::protocol::PendingTrustItem> {
+        use crate::trust::{overlay_scope, sha256_hex};
+
+        fn collect_strings(
+            fields: &HashMap<String, crate::provider::Value>,
+            prefix: &str,
+            out: &mut Vec<(String, String)>,
+        ) {
+            for (k, v) in fields {
+                let addr = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    libbeachcomber::key::push(prefix, k)
+                };
+                match v {
+                    crate::provider::Value::String(s) => out.push((addr, s.clone())),
+                    crate::provider::Value::Object(map) => collect_strings(map, &addr, out),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        for entry_ref in self.entries.iter() {
+            let key = entry_ref.key();
+            let (ns, path_raw) = key.split_once('\0').unwrap_or((key.as_str(), ""));
+            let Ok((provider, Some(facet))) = libbeachcomber::key::split_facet(ns) else {
+                continue;
+            };
+            if !matches!(
+                facet,
+                libbeachcomber::key::Facet::Template | libbeachcomber::key::Facet::Macro
+            ) {
+                continue;
+            }
+            let path_opt = (!path_raw.is_empty()).then(|| path_raw.to_string());
+            let entry = entry_ref.value();
+            for (is_persist, record_opt) in [
+                (false, entry.put.as_deref()),
+                (true, entry.persist.as_deref()),
+            ] {
+                let Some(record) = record_opt else {
+                    continue;
+                };
+                let mut leaves = Vec::new();
+                collect_strings(&record.fields, "", &mut leaves);
+                let scope = overlay_scope(is_persist, ns, path_opt.as_deref());
+                for (leaf, text) in leaves {
+                    let calls = crate::project::acting_calls(&text);
+                    if calls.is_empty() {
+                        continue;
+                    }
+                    if trust
+                        .and_then(|r| r.leaf_decision(&scope, &leaf, &text))
+                        .is_some()
+                    {
+                        continue;
+                    }
+                    let kind = if is_persist { "persist" } else { "put" };
+                    let detail = Some(format!(
+                        "comb {kind} @ {}",
+                        path_opt.as_deref().unwrap_or("~")
+                    ));
+                    out.push(libbeachcomber::protocol::PendingTrustItem {
+                        kind: kind.into(),
+                        scope: scope.clone(),
+                        provider: provider.to_string(),
+                        leaf,
+                        path: path_opt.clone(),
+                        sha256: sha256_hex(text.as_bytes()),
+                        text,
+                        was: None,
+                        calls: calls.into_iter().map(String::from).collect(),
+                        detail,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Whether the cache holds nothing but what the daemon seeded from its
@@ -1409,6 +1678,7 @@ mod tests {
             last_refreshed: Instant::now(),
             expected_interval_secs: None,
             validity: None,
+            ditty: None,
         }));
         entry.sources.insert(
             "head".into(),
@@ -1417,6 +1687,7 @@ mod tests {
                 last_refreshed: Instant::now(),
                 expected_interval_secs: None,
                 validity: None,
+                ditty: None,
             },
         );
 
@@ -1446,6 +1717,7 @@ mod tests {
                     last_refreshed: Instant::now(),
                     expected_interval_secs: None,
                     validity: None,
+                    ditty: None,
                 },
             );
         }

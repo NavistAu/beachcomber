@@ -579,7 +579,7 @@ fn facet_rows() -> Vec<CacheRow> {
     tpl.source = "config:/c/config.toml".into();
     tpl.value = serde_json::json!("{{ env.B }}");
     let mut absent = rows[0].clone();
-    absent.source = "rendered".into();
+    absent.source = "product".into();
     absent.field = "nothing".into();
     absent.value = serde_json::Value::Null;
     rows.push(tpl);
@@ -648,8 +648,8 @@ fn the_defaults_hide_facets_absent_values_and_shadowed_records_unless_their_key_
         facets,
         vec![
             "facet=template".to_string(),
+            "provider!=_".to_string(),
             "value!=-".to_string(),
-            "shadowed=false".to_string()
         ]
     );
     let absent = effective_filters(&["value!=x".to_string()], false);
@@ -657,21 +657,12 @@ fn the_defaults_hide_facets_absent_values_and_shadowed_records_unless_their_key_
         absent,
         vec![
             "value!=x".to_string(),
+            "provider!=_".to_string(),
             "facet=-".to_string(),
-            "shadowed=false".to_string()
-        ]
-    );
-    let shadowed = effective_filters(&["shadowed=true".to_string()], false);
-    assert_eq!(
-        shadowed,
-        vec![
-            "shadowed=true".to_string(),
-            "facet=-".to_string(),
-            "value!=-".to_string()
         ]
     );
 
-    // --all drops them all.
+    // --all drops default facet/value filters.
     assert!(effective_filters(&[], true).is_empty());
     let all = apply_filters(facet_rows(), &effective_filters(&[], true)).unwrap();
     assert_eq!(all.len(), facet_rows().len());
@@ -884,8 +875,8 @@ async fn status_returns_rows_per_field() {
         "old 'cache_entries' key must not appear in status response"
     );
     assert!(
-        !data_str.contains("\"uptime_secs\""),
-        "old 'uptime_secs' key must not appear in status response"
+        !rows.iter().any(|r| r.get("uptime_secs").is_some()),
+        "old 'uptime_secs' key must not appear as a status row property"
     );
 
     handle.abort();
@@ -3223,6 +3214,8 @@ fn tree_dims_a_shadowed_layer_when_colour_is_on() {
         value: serde_json::json!(label),
         age_ms: 0,
         answered,
+        tier: None,
+        cache: None,
     };
     let rows = vec![sample_rows()[0].clone()];
     let children = vec![vec![layer("taken", true), layer("hidden", false)]];
@@ -3255,6 +3248,8 @@ fn tree_does_not_repeat_the_row_as_its_own_layer() {
         value: row.value.clone(),
         age_ms: 0,
         answered: true,
+        tier: None,
+        cache: None,
     };
     let opts = RenderOpts {
         no_color: true,
@@ -3305,6 +3300,7 @@ fn render_status_template(template: &str, rows: &[CacheRow]) -> String {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     };
     let mut render = |src: &str, locals: &serde_json::Map<String, serde_json::Value>| {
         eval_with(src, "-f", &inputs, &mut NoDaemon, locals)

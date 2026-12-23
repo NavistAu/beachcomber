@@ -1,0 +1,61 @@
+---
+sidebar_position: 8
+title: Self-Data Provider (_)
+---
+
+# Built-in Self-Data Provider (`_`)
+
+The daemon exposes its own runtime state, telemetry, and theme registry through an isolated, in-process provider named **`_`**.
+
+## Visibility
+
+Because `_` is internal daemon metadata rather than user-facing environment data, it is **hidden by default** from:
+
+- `comb status`
+- `comb inspect`
+- `comb ui` (`combtop`)
+
+Pass `-a` / `--all` (press `a` in `comb ui`) or filter explicitly with `provider=_` to include it:
+
+```shell-session
+# Query specific fields directly
+$ comb get _.version _.uptime_secs _.stats
+
+# Include _ in status or inspect
+$ comb status -i provider=_
+$ comb inspect -a
+```
+
+## Available keys
+
+| Key | Description |
+|---|---|
+| `_.version` | Daemon version string |
+| `_.pid` | Daemon process ID |
+| `_.uptime_secs` | Seconds since the daemon started |
+| `_.ditties` | `{ count, enabled, installed: [...] }` |
+| `_.cache` | `{ entries, providers, sources, persisted }` across managed state (excluding `_`) |
+| `_.stats` | `{ runs, failing_sources, stopped_sources, slow_sources, avg_run_ms, p95_run_ms }` pooled across Source sample windows (excluding `_`) |
+| `_.theme` | Active theme selector (default `"auto"`; writable via `put`, `persist`, `:template`, or `[theme]`) |
+| `_.themes.<name>` | Normalized `ThemeSpec` for each loaded user or ditty theme |
+| `_.theme_overrides` | Active `[theme.*]` token overrides when configured |
+
+For how `_.theme`, `_.themes.<name>`, and `_.theme_overrides` drive styling across `comb` and `comb-ui`, see [Themes](./themes.mdx).
+
+## Reading `_` in templates
+
+Inside Jinja templates, bare `_` is reserved for the [template helper library](./template-library.mdx) (`_.now()`, `_.lup()`, `_.self()`, …). Read the `_` provider through the `comb` namespace instead:
+
+```jinja
+{{ comb._.version }}
+{{ comb._.stats.failing_sources }}
+```
+
+## Isolation & ACL protection
+
+- **Reserved namespace:** External configs (`config.toml`, `conf.d/`, `.comb.toml`) and third-party ditties are rejected at runtime if they attempt to declare `_` or any `_`-prefixed provider table.
+- **Write protection:** Built-in `:acl` policies protect `_` from accidental or malicious overrides:
+  - `acl.self.readonly` denies `put`, `persist`, `rm`, and `refresh` across `_` except for `_.theme` (and `_:template.theme`).
+  - `acl.self.protect_acl` denies writes to `_:acl` and `*:acl`.
+
+See [ACL Policy Engine (`:acl`)](./acl.mdx) for policy inspection (`comb get _:acl`) and rule semantics.

@@ -95,6 +95,9 @@ pub(crate) async fn put(
     cache: &Arc<Cache>,
     registry: &Arc<ProviderRegistry>,
     scheduler: &SchedulerHandle,
+    acl: &Arc<libbeachcomber::acl::AclStore>,
+    principal: &str,
+    peer: Option<libbeachcomber::acl::PeerInfo>,
     key: &str,
     data: &serde_json::Value,
     ttl: Option<&str>,
@@ -103,7 +106,8 @@ pub(crate) async fn put(
     store_name: Option<&str>,
 ) -> Response {
     put_inner(
-        cache, registry, scheduler, key, data, ttl, path, persist, store_name, true,
+        cache, registry, scheduler, acl, principal, peer, key, data, ttl, path, persist,
+        store_name, true,
     )
     .await
 }
@@ -115,6 +119,7 @@ pub(crate) async fn put_replay(
     cache: &Arc<Cache>,
     registry: &Arc<ProviderRegistry>,
     scheduler: &SchedulerHandle,
+    acl: &Arc<libbeachcomber::acl::AclStore>,
     key: &str,
     data: &serde_json::Value,
     ttl: Option<&str>,
@@ -122,9 +127,187 @@ pub(crate) async fn put_replay(
     store_name: Option<&str>,
 ) -> Response {
     put_inner(
-        cache, registry, scheduler, key, data, ttl, path, true, store_name, false,
+        cache,
+        registry,
+        scheduler,
+        acl,
+        "tier:persist",
+        None,
+        key,
+        data,
+        ttl,
+        path,
+        true,
+        store_name,
+        false,
     )
     .await
+}
+
+fn format_acl_deny(rule_id: &str, reason: &str) -> String {
+    if reason.contains(rule_id) {
+        reason.to_string()
+    } else {
+        format!("denied by {rule_id}: {reason}")
+    }
+}
+
+/// Collect all leaf field addresses under `at` for an incoming JSON value,
+/// tagging whether each leaf is `null` (which deletes any existing value).
+fn collect_json_leaves(data: &serde_json::Value, at: &str, out: &mut Vec<(String, bool)>) {
+    match data {
+        serde_json::Value::Object(map) if !map.is_empty() => {
+            for (k, v) in map {
+                let child = libbeachcomber::key::push(at, k);
+                collect_json_leaves(v, &child, out);
+            }
+        }
+        _ => {
+            if !at.is_empty() {
+                out.push((at.to_string(), data.is_null()));
+            }
+        }
+    }
+}
+
+/// Collect all leaf field addresses under `at` for an existing cached [`crate::provider::Value`].
+fn collect_value_leaves(value: &crate::provider::Value, at: &str, out: &mut Vec<String>) {
+    match value {
+        crate::provider::Value::Object(map) if !map.is_empty() => {
+            for (k, v) in map {
+                let child = libbeachcomber::key::push(at, k);
+                collect_value_leaves(v, &child, out);
+            }
+        }
+        _ => {
+            if !at.is_empty() {
+                out.push(at.to_string());
+            }
+        }
+    }
+}
+
+/// Authorize a single `(provider, canonical_facet, field, path)` target.
+#[allow(clippy::too_many_arguments)]
+fn authorize_one(
+    acl: &libbeachcomber::acl::AclStore,
+    principal: &str,
+    peer: Option<&libbeachcomber::acl::PeerInfo>,
+    action: libbeachcomber::acl::Action,
+    provider: &str,
+    canonical_facet: &str,
+    field: &str,
+    path: Option<&str>,
+) -> Result<(), String> {
+    let req = libbeachcomber::acl::AclRequest {
+        principal,
+        action,
+        provider,
+        facet: Some(canonical_facet),
+        field,
+        path,
+        peer: peer.cloned(),
+        user: None,
+    };
+    match acl.evaluate(&req) {
+        libbeachcomber::acl::Decision::Allow => Ok(()),
+        libbeachcomber::acl::Decision::Deny { rule_id, reason } => {
+            Err(format_acl_deny(&rule_id, &reason))
+        }
+    }
+}
+
+/// Atomic pre-write `:acl` authorization: checks the addressed target, every
+/// leaf in an incoming JSON object, and any existing descendants in `existing`
+/// that would be removed or overwritten.
+#[allow(clippy::too_many_arguments)]
+fn authorize_put_tree(
+    acl: &libbeachcomber::acl::AclStore,
+    principal: &str,
+    peer: Option<&libbeachcomber::acl::PeerInfo>,
+    provider: &str,
+    canonical_facet: &str,
+    node: &str,
+    path: Option<&str>,
+    data: &serde_json::Value,
+    existing: Option<&crate::provider::Value>,
+) -> Result<(), String> {
+    use libbeachcomber::acl::Action;
+    let action = if data.is_null() {
+        Action::Delete
+    } else {
+        Action::Write
+    };
+
+    // 1. Authorize the addressed target itself.
+    authorize_one(
+        acl,
+        principal,
+        peer,
+        action,
+        provider,
+        canonical_facet,
+        node,
+        path,
+    )?;
+
+    // 2. For incoming JSON objects, authorize every leaf address under `node`.
+    //    `null` members strip/delete existing leaves, so authorize them as `Action::Delete`.
+    let mut incoming_leaves = Vec::new();
+    if data.is_object() {
+        collect_json_leaves(data, node, &mut incoming_leaves);
+        for (leaf, is_null) in &incoming_leaves {
+            if leaf == node {
+                continue;
+            }
+            let leaf_action = if *is_null {
+                Action::Delete
+            } else {
+                Action::Write
+            };
+            authorize_one(
+                acl,
+                principal,
+                peer,
+                leaf_action,
+                provider,
+                canonical_facet,
+                leaf,
+                path,
+            )?;
+        }
+    }
+
+    // 3. For removals (`null`) or replacements of an existing subtree, authorize
+    //    every existing descendant leaf that would be removed or overwritten.
+    if let Some(before) = existing {
+        let mut existing_leaves = Vec::new();
+        collect_value_leaves(before, node, &mut existing_leaves);
+        for leaf in &existing_leaves {
+            if leaf == node {
+                continue;
+            }
+            if !data.is_null()
+                && incoming_leaves
+                    .iter()
+                    .any(|(inc, is_null)| inc == leaf && !*is_null)
+            {
+                continue;
+            }
+            authorize_one(
+                acl,
+                principal,
+                peer,
+                Action::Delete,
+                provider,
+                canonical_facet,
+                leaf,
+                path,
+            )?;
+        }
+    }
+
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -132,6 +315,9 @@ async fn put_inner(
     cache: &Arc<Cache>,
     registry: &Arc<ProviderRegistry>,
     scheduler: &SchedulerHandle,
+    acl: &Arc<libbeachcomber::acl::AclStore>,
+    principal: &str,
+    peer: Option<libbeachcomber::acl::PeerInfo>,
     key: &str,
     data: &serde_json::Value,
     ttl: Option<&str>,
@@ -202,6 +388,19 @@ async fn put_inner(
                         Ok(p) => p.into_address(),
                         Err(e) => return Response::error(e),
                     };
+                if let Err(msg) = authorize_put_tree(
+                    acl,
+                    principal,
+                    peer.as_ref(),
+                    base,
+                    "eval:memo",
+                    node,
+                    effective_path.as_deref(),
+                    data,
+                    None,
+                ) {
+                    return Response::error(msg);
+                }
                 cache.evict_memo(base, effective_path.as_deref(), node);
                 if let Some(mgr) = cache.persist_manager() {
                     let canonical_key = libbeachcomber::key::join(base, node);
@@ -243,6 +442,19 @@ async fn put_inner(
                         Ok(p) => p.into_address(),
                         Err(e) => return Response::error(e),
                     };
+                if let Err(msg) = authorize_put_tree(
+                    acl,
+                    principal,
+                    peer.as_ref(),
+                    base,
+                    "eval:memo",
+                    node,
+                    effective_path.as_deref(),
+                    data,
+                    None,
+                ) {
+                    return Response::error(msg);
+                }
                 if let Some(mgr) = cache.persist_manager() {
                     let canonical_key = libbeachcomber::key::join(base, node);
                     let store_owned = store_name.map(str::to_string);
@@ -265,10 +477,38 @@ async fn put_inner(
                 "{namespace} is read-only and cannot be written directly"
             ));
         }
+        Some(Facet::Acl) => {
+            let effective_path: Option<String> =
+                match crate::query::Dir::requested(path, registry.home()) {
+                    Ok(p) => p.into_address(),
+                    Err(e) => return Response::error(e),
+                };
+            if let Err(msg) = authorize_put_tree(
+                acl,
+                principal,
+                peer.as_ref(),
+                base,
+                "acl",
+                node,
+                effective_path.as_deref(),
+                data,
+                None,
+            ) {
+                return Response::error(msg);
+            }
+            return Response::error(format!(
+                "{namespace} is read-only and cannot be written directly"
+            ));
+        }
         Some(
             Facet::Eval
             | Facet::EvalLive
             | Facet::TemplateConfig
+            | Facet::Config
+            | Facet::ConfigProject
+            | Facet::ConfigUser
+            | Facet::ConfigDitty
+            | Facet::ConfigDefault
             | Facet::SourcePersist
             | Facet::History
             | Facet::Stats,
@@ -428,6 +668,54 @@ async fn put_inner(
         Ok(p) => p.into_address(),
         Err(e) => return Response::error(e),
     };
+
+    // Atomic pre-write `:acl` authorization on the effective canonical mutation
+    // target, every incoming leaf, and any existing descendants being removed or
+    // replaced — strictly before mutating memory or SQLite.
+    let canonical_facet = match facet {
+        None | Some(Facet::Comb | Facet::Put | Facet::Persist) => {
+            if persist {
+                "comb:put:persist"
+            } else {
+                "comb:put"
+            }
+        }
+        Some(Facet::Final | Facet::FinalPut | Facet::FinalPersist) => {
+            if persist {
+                "final:put:persist"
+            } else {
+                "final:put"
+            }
+        }
+        Some(Facet::Template | Facet::TemplatePut | Facet::TemplatePersist) => {
+            if persist {
+                "template:put:persist"
+            } else {
+                "template:put"
+            }
+        }
+        Some(Facet::Macro) => "macro",
+        Some(Facet::Cache) => "cache",
+        _ => unreachable!("non-writable facets returned above"),
+    };
+    let existing_overlay = if persist {
+        cache.persist_value(namespace, effective_path.as_deref(), node)
+    } else {
+        cache.put_value(namespace, effective_path.as_deref(), node)
+    };
+    if let Err(msg) = authorize_put_tree(
+        acl,
+        principal,
+        peer.as_ref(),
+        base,
+        canonical_facet,
+        node,
+        effective_path.as_deref(),
+        data,
+        existing_overlay.as_ref(),
+    ) {
+        return Response::error(msg);
+    }
 
     // A ttl is the put's lifecycle: valid for N, stale for N more, then
     // gone. It needs a value to expire.
@@ -594,6 +882,8 @@ fn leaves(value: &crate::provider::Value, at: &str, out: &mut Vec<String>) {
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_memo(
     ctx: &Ctx,
+    principal: &str,
+    peer: Option<libbeachcomber::acl::PeerInfo>,
     key: &str,
     path: Option<&str>,
     hash: &str,
@@ -612,17 +902,29 @@ pub(super) async fn handle_memo(
     let home = registry.home().clone();
     match memo_write(key, path, hash, data, watch, ttl, log, &home) {
         Ok((provider, path, field, write)) => {
+            if let Err(msg) = authorize_one(
+                &ctx.acl,
+                principal,
+                peer.as_ref(),
+                libbeachcomber::acl::Action::Write,
+                &provider,
+                "eval:memo",
+                &field,
+                path.as_deref(),
+            ) {
+                return Response::error(msg);
+            }
             // Timed before the value lands, so whatever its write wakes reads
             // the count. An absence memo, or an old client's, is not timed.
-            let timed = render_ms.filter(|_| data.is_some()).map(|ms| {
+            if let Some(ms) = render_ms.filter(|_| data.is_some()) {
                 ctx.cache.record_memo_render(
                     &provider,
                     path.as_deref(),
                     &field,
                     std::time::Duration::from_millis(ms.into()),
                     &registry.daemon_stats(),
-                )
-            });
+                );
+            }
             let ttl_secs = write.ttl_secs;
             let watch_paths = write.watch.clone();
             let written = crate::scheduler::SchedulerMessage::MemoWritten {
@@ -634,8 +936,10 @@ pub(super) async fn handle_memo(
             };
             ctx.cache
                 .write_memo(&provider, path.as_deref(), &field, write);
-            if timed.is_some() {
-                ctx.cache.stats_ran(&provider, path.as_deref());
+            if let Some(ms) = render_ms.filter(|_| data.is_some()) {
+                ctx.cache.stats_ran_with(&provider, path.as_deref(), || {
+                    format!("memo({field}) {ms}ms")
+                });
             }
             ctx.scheduler.send(written).await;
 

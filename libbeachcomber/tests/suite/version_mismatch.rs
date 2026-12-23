@@ -214,6 +214,7 @@ fn watch_refusal_names_both_versions() {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     };
     // A facet key is one plain daemon watch: its first frame is the refusal.
     let mut watch = ResolvedWatch::open(&client, "nope:cache", &inputs).expect("opens");

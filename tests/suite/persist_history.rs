@@ -514,6 +514,7 @@ fn resolve_client(
         wait,
         allow_exec: true,
         now: std::time::SystemTime::now(),
+        passive: false,
     };
     let traced = libbeachcomber::resolve::resolve_traced(key, &inputs, &mut session).unwrap();
     libbeachcomber::resolve::write_back_for(&inputs, &traced.memos, &mut session);

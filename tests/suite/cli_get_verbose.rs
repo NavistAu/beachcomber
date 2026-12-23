@@ -240,11 +240,11 @@ fn a_failure_hidden_today_is_an_error_line(d: &TestDaemon, home: &std::path::Pat
     let group = d.comb(home).args(["get", "t", "-v"]).output().unwrap();
     assert_eq!(group.stdout, b"x  r\n");
     let text = rows(&group.stderr);
-    assert_eq!(text[0], "FIELD  SOURCE    VALUE  PATH  AGE  RUN");
-    assert_eq!(text[1], "t.bad  rendered  null   ~       -");
+    assert_eq!(text[0], "FIELD  SOURCE   VALUE  PATH  AGE  RUN");
+    assert_eq!(text[1], "t.bad  product  null   ~       -");
     assert!(text[2].starts_with("  ┆    [error] t.bad: "), "{text:?}");
     assert!(text[2].ends_with("broken leaf"), "{text:?}");
-    assert_eq!(text[3], "t.x    rendered  ▸ r    ~       -");
+    assert_eq!(text[3], "t.x    product  ▸ r    ~       -");
     assert_eq!(text[4], "  ┆    [warn] rendered warn");
     let tree = json(
         &d.comb(home)
@@ -371,7 +371,17 @@ fn a_put_says_what_it_hides_replaces_and_stops_keeping(d: &TestDaemon, home: &st
         String::from_utf8(out.stderr).unwrap()
     };
     d.comb(home).args(["get", "ps.v"]).assert().success();
-    assert!(put(&["ps.v", r#""P""#]).contains("warning: ps.v: the put hides source(main) at ~"),);
+    // Hiding a lower Source is silent by default and reported under `-v`.
+    let quiet_hide = put(&["ps.v", r#""P""#]);
+    assert!(
+        quiet_hide.is_empty(),
+        "default put hiding a lower source should be silent, got: {quiet_hide}"
+    );
+    let verbose_hide = put(&["-v", "ps.v", r#""P2""#]);
+    assert!(
+        verbose_hide.contains("warning: ps.v: the put hides source(main) at ~"),
+        "{verbose_hide}"
+    );
     assert!(put(&["q", r#"{"a":1,"b":2}"#]).is_empty());
     let replaced = put(&["q", r#"{"a":1}"#]);
     assert!(

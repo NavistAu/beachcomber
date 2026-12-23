@@ -62,6 +62,7 @@ fn main() -> ExitCode {
     };
     let cli = Cli::parse_from(args);
     cli.color.apply_to_env();
+    beachcomber::cli::report::init(cli.color, cli.theme.as_deref());
     beachcomber::cli::set_no_exec(cli.no_exec);
     beachcomber::cli::set_no_autostart(cli.no_autostart);
     let strict = cli.strict;
@@ -87,6 +88,7 @@ fn answer(args: Vec<std::ffi::OsString>) -> Option<u8> {
         return None;
     }
     cli.color.apply_to_env();
+    beachcomber::cli::report::init(cli.color, cli.theme.as_deref());
     beachcomber::cli::set_no_exec(cli.no_exec);
     beachcomber::cli::set_no_autostart(cli.no_autostart);
     let strict = cli.strict;
@@ -140,12 +142,17 @@ fn run(cli: Cli) -> Outcome {
     if let Commands::Migrate { files, dry_run } = &cli.command {
         return beachcomber::cli::commands::migrate::run_migrate(files, *dry_run);
     }
+    // External subcommands (`comb <name>`) dispatch without loading config.
+    if let Commands::External(args) = &cli.command {
+        return beachcomber::cli::external::dispatch(&cli, args);
+    }
     // A command that only talks to a running daemon needs the socket from
     // the configuration, and the rest only when it must start or restart one
     // ([`Daemon`]); only `daemon` and `check` load it whole. Loading does not
     // write: only the daemon migrates config files (and `comb migrate`).
     let mut loaded = std::cell::OnceCell::new();
     let socket_flag = cli.socket.clone();
+    let cli_theme = cli.theme.clone();
     let (cli_verbose, cli_color, cli_ascii) = (cli.verbose, cli.color, cli.ascii);
     let migrates = matches!(cli.command, Commands::Daemon { .. });
     let load = || {
@@ -254,6 +261,7 @@ fn run(cli: Cli) -> Outcome {
                 no_trunc,
                 max_width.as_deref(),
                 style,
+                cli_theme.as_deref(),
                 depth,
                 tree,
             )
@@ -264,6 +272,8 @@ fn run(cli: Cli) -> Outcome {
             include,
             exclude,
             all,
+            no_trunc,
+            max_width,
         } => {
             let resolved = match path {
                 Some(p) => match cli_path(false, Some(p)) {
@@ -279,7 +289,10 @@ fn run(cli: Cli) -> Outcome {
                 &format,
                 &filters,
                 all,
+                no_trunc,
+                max_width.as_deref(),
                 style,
+                cli_theme.as_deref(),
             )
         }
         Commands::Put {
@@ -301,6 +314,7 @@ fn run(cli: Cli) -> Outcome {
                 false,
                 None,
                 effective_path.as_deref(),
+                cli_verbose > 0,
             )
         }
         Commands::Persist {
@@ -323,6 +337,7 @@ fn run(cli: Cli) -> Outcome {
                 true,
                 store.as_deref(),
                 effective_path.as_deref(),
+                cli_verbose > 0,
             )
         }
         Commands::Rm {
@@ -379,16 +394,33 @@ fn run(cli: Cli) -> Outcome {
             run_refresh(&daemon(), &key, effective_path.as_deref())
         }
         Commands::Watch {
-            key,
-            at,
+            keys,
             path: PathArgs { path, global },
             format,
+            until,
+            timeout,
+            quiet,
         } => {
-            let effective_path = match cli_path(global, path.or(at)) {
+            let (keys, resolved_path) = split_keys_and_path(keys, path);
+            let keys = expand_brace_keys(keys);
+            if global && resolved_path.is_some() {
+                beachcomber::cli::report::error("--global", "cannot be combined with a path");
+                return Outcome::Error;
+            }
+            let effective_path = match cli_path(global, resolved_path) {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            run_watch(&daemon(), &key, effective_path.as_deref(), format, style)
+            run_watch(
+                &daemon(),
+                &keys,
+                effective_path.as_deref(),
+                format,
+                until.as_deref(),
+                timeout,
+                quiet,
+                style,
+            )
         }
         Commands::Eval {
             template,
@@ -441,8 +473,23 @@ fn run(cli: Cli) -> Outcome {
         Commands::Trust {
             path,
             all,
+            author,
+            repo,
             no_trunc,
-        } => beachcomber::cli::commands::trust::run_trust(path, all, no_trunc, load(), style),
+        } => {
+            if let Some(author) = author {
+                beachcomber::cli::commands::trust::run_trust_author(&author, repo.as_deref())
+            } else {
+                beachcomber::cli::commands::trust::run_trust(
+                    &daemon(),
+                    path,
+                    all,
+                    no_trunc,
+                    load(),
+                    style,
+                )
+            }
+        }
         Commands::Let { .. } => {
             beachcomber::cli::report::error(
                 "let",
@@ -450,8 +497,19 @@ fn run(cli: Cli) -> Outcome {
             );
             Outcome::Error
         }
-        Commands::Untrust { path } => beachcomber::cli::commands::trust::run_untrust(&path),
-        Commands::Migrate { .. } => unreachable!("run before the config is loaded"),
+        Commands::Untrust { path, author, repo } => {
+            if let Some(author) = author {
+                beachcomber::cli::commands::trust::run_untrust_author(&author, repo.as_deref())
+            } else if let Some(path) = path {
+                beachcomber::cli::commands::trust::run_untrust(&path)
+            } else {
+                beachcomber::cli::report::error("untrust", "name a file or --author");
+                Outcome::Error
+            }
+        }
+        Commands::Migrate { .. } | Commands::External(_) => {
+            unreachable!("run before the config is loaded")
+        }
     }
 }
 
@@ -627,13 +685,73 @@ mod cli_flag_tests {
 
         let cli = Cli::try_parse_from(["comb", "trust", "-a"]).unwrap();
         assert!(matches!(cli.command, Commands::Trust { all: true, .. }));
+        let cli = Cli::try_parse_from(["comb", "trust", "--author", "alice"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Trust {
+                author: Some(ref a),
+                repo: None,
+                ..
+            } if a == "alice"
+        ));
+        let cli =
+            Cli::try_parse_from(["comb", "untrust", "--author", "alice", "--repo", "o/r"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Untrust {
+                author: Some(ref a),
+                repo: Some(ref r),
+                ..
+            } if a == "alice" && r == "o/r"
+        ));
+        assert!(Cli::try_parse_from(["comb", "trust", "--repo", "o/r"]).is_err());
+        assert!(Cli::try_parse_from(["comb", "trust", "--author", "alice", "-a"]).is_err());
+        assert!(
+            Cli::try_parse_from(["comb", "untrust", "--author", "alice", ".comb.toml"]).is_err()
+        );
         let cli = Cli::try_parse_from(["comb", "migrate", "-n"]).unwrap();
         assert!(matches!(
             cli.command,
             Commands::Migrate { dry_run: true, .. }
         ));
+        let cli = Cli::try_parse_from(["comb", "put", "-v", "ps.v", "1"]).unwrap();
+        assert_eq!(cli.verbose, 1);
+        assert!(matches!(cli.command, Commands::Put { .. }));
+
+        let cli = Cli::try_parse_from(["comb", "persist", "--verbose", "ps.v", "1"]).unwrap();
+        assert_eq!(cli.verbose, 1);
+        assert!(matches!(cli.command, Commands::Persist { .. }));
+
         let cli = Cli::try_parse_from(["comb", "kill", "-W", "2s"]).unwrap();
         assert!(matches!(cli.command, Commands::Kill { .. }));
+
+        let cli = Cli::try_parse_from([
+            "comb",
+            "w",
+            "-q",
+            "-W",
+            "5s",
+            "-u",
+            "false",
+            "git.dirty",
+            "git.ahead",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Watch {
+                keys,
+                until,
+                timeout,
+                quiet,
+                ..
+            } => {
+                assert_eq!(keys, vec!["git.dirty", "git.ahead"]);
+                assert_eq!(until.as_deref(), Some("false"));
+                assert_eq!(timeout, Some(std::time::Duration::from_secs(5)));
+                assert!(quiet);
+            }
+            _ => panic!("expected Watch"),
+        }
     }
 
     #[test]

@@ -71,6 +71,18 @@ export default function Providers(): JSX.Element {
             <div className={styles.cardTime}>view all 36</div>
           </Link>
         </div>
+        <div className={styles.dittiesBanner}>
+          <div className={styles.dittiesCopy}>
+            <span className={styles.dittiesTitle}>Extend beyond built-ins with ditties</span>
+            <span className={styles.dittiesDesc}>
+              Pull community providers, native plugins, and sister commands like{' '}
+              <code>comb ui</code> with <code>comb ditty add</code>.
+            </span>
+          </div>
+          <Link to="/cove" className={styles.dittiesLink}>
+            Browse Cove &rarr;
+          </Link>
+        </div>
       </div>
     </section>
   );

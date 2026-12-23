@@ -104,13 +104,39 @@ Each stage has a distinct job in the chain:
 
 *(Value facets `:final`, `:eval*`, and `:comb*` return values; code facets `:template*` return template source text.)*
 
+## The `:config` cascade \{#the-config-cascade\}
+
+Configuration layers compose through their own `:config` facet in precedence order:
+
+```text
+:config( :project > :user > :ditty > :default )
+```
+
+| Facet | What it reads |
+|---|---|
+| `:config` | Composite of all four config tiers |
+| `:config:project` | Project `.comb.toml` files |
+| `:config:user` | Your `config.toml` and `conf.d/*.toml` |
+| `:config:ditty` (shorthand `:ditty`) | Installed [ditties](../ditties/overview.md) in `ditties.toml` order |
+| `:ditty:<name>` / `:config:ditty:<repo>/<name>` | One specific installed ditty |
+| `:config:default` | Built-in `defaults/*.toml` shipped with comb |
+
+`:ditty` is dormant when no ditties are installed. When multiple ditties are installed, each ditty is its own layer ordered by `ditties.toml`: colliding Sources or templates across two ditties never half-merge — the higher-precedence ditty wins cleanly, and only the winning Source runs on normal reads. You can inspect any tier directly:
+
+```shell-session
+# Built-in default definition vs. a specific installed ditty
+$ comb get git:config:default.branch
+$ comb get github:ditty.prs
+$ comb get github:ditty:cove/github.prs
+```
+
 ## Read-only inspection facets
 
-Three read-only suffix facets let you inspect cache metadata, execution timing, and persisted history without changing state.
+Four read-only facets let you inspect cache metadata, execution timing, persisted history, and access-control policies without changing state.
 
 ### Cache metadata (`:cache`) \{#what-the-daemon-knows\}
 
-`:cache` shows a value's age, which Source or memo produced it, and what keeps it fresh:
+Bare `<p>:cache.<f>` shows metadata for whichever layer currently wins a read of `<p>.<f>` — its age, which Source or memo produced it, and what keeps it fresh:
 
 ```shell-session
 $ comb get terraform:cache.workspace
@@ -118,6 +144,16 @@ age_ms  26326
 source  source(state)
 watch
 └─ .terraform/environment
+```
+
+`:cache` also attaches as a suffix to **any** specific layer facet — such as `:source:cache` (`:comb:source:cache`), `:memo:cache` (`:eval:memo:cache`), `:put:cache` (`:comb:put:cache`), `:persist:cache`, or `:template:put:cache` — so you can inspect that layer's metadata even when a higher layer shadows it:
+
+```shell-session
+# Inspect the underlying Source's cache metadata even when a put or template wins
+$ comb get terraform:source:cache.workspace
+
+# Inspect a memoised template leaf's cache metadata directly
+$ comb get kubecontext:memo:cache.context
 ```
 
 ### Timing and slow runs (`:stats`) \{#how-long-it-took-stats\}
@@ -148,6 +184,20 @@ To read just the single latest persisted fallback directly, query `:source:persi
 You can feed `:history` or `_.history()` into time-series helpers like `avg`, `delta`, `rate`, and `_.spark()` to build trends, rate-of-change indicators, and sparklines — that's how built-in fields like `battery.trend` and `battery.rate_per_hour` work. See the [Template library](../reference/template-library.mdx).
 :::
 
+### Access control policies (`:acl`) \{#access-control-policies\}
+
+`:acl` exposes the read-only access-control policies governing writes (`put`, `persist`), deletes (`rm`), and refreshes (`refresh`). Policies attach as facets at `*:acl` (global), `_:acl` (built-in self-provider), or `<p>:acl` (provider-scoped), and cascade across paths like any other facet:
+
+```shell-session
+# Inspect the built-in self-provider policies
+$ comb get _:acl
+
+# Inspect all active global policies
+$ comb get *:acl
+```
+
+Policies are read-only over the wire and evaluate with explicit-deny-wins semantics. For the full rule syntax, `version = 1` schema, resource globs, and sandboxed template conditions, see [Access Control (`:acl`)](../reference/acl.mdx).
+
 ## Seeing every layer at once
 
 When debugging why a key returned a specific value, two commands show the whole stack at once:
@@ -164,6 +214,7 @@ For the complete facet grammar, sub-facet chaining rules, and wire protocol deta
 You've covered all of comb's core concepts: one tree of values resolved across paths (the cascade) and layers (the flow), caching, configuration, trust, custom providers, and facets.
 
 - [Built-in Providers](../providers/built-in-providers.mdx): every provider that ships out of the box.
+- [Ditties](../ditties/overview.md): install community providers, native plugins, and external commands.
 - [Custom Providers](../custom-providers/overview.md): recipes for building your own Sources and templates.
 - [Template library](../reference/template-library.mdx): every filter and helper function.
 - [Command reference](../reference/cli-commands.mdx): every CLI command and flag.

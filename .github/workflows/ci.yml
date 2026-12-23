@@ -12,6 +12,10 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rust-version:
     name: Read Rust version
@@ -43,31 +47,6 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
 
-  check:
-    name: Check
-    needs: rust-version
-    if: needs.rust-version.outputs.code == 'true'
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-all-crates: true
-      - name: Fetch locked dependencies
-        run: cargo fetch --locked
-      - name: Check
-        run: cargo check --frozen --all-targets
-      - name: Clippy
-        run: cargo clippy --frozen --all-targets -- -D warnings
-      - name: Format
-        run: cargo fmt -- --check
-
   header-freshness:
     name: FFI header freshness
     needs: rust-version
@@ -83,8 +62,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-all-crates: true
-      - name: Install cbindgen
-        run: cargo install cbindgen --version 0.29.4 --locked
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cbindgen@0.29.4
       - name: Fetch locked dependencies
         run: cargo fetch --locked
       - name: Verify libbeachcomber-ffi/include/beachcomber.h is up to date
@@ -112,21 +92,61 @@ jobs:
           cache-all-crates: true
       - name: Fetch locked dependencies
         run: cargo fetch --locked
-      - name: Check
-        run: cargo check --frozen --all-targets
-      - name: Clippy
-        run: cargo clippy --frozen --all-targets -- -D warnings
+      - name: Clippy (Linux)
+        run: cargo clippy --frozen --workspace --all-targets -- -D warnings
       - name: Format
-        run: cargo fmt -- --check
+        run: cargo fmt --all -- --check
 
   test:
     name: Test
     needs: rust-version
     if: needs.rust-version.outputs.code == 'true'
     runs-on: macos-15
-    # Cold builds (cargo + llvm-cov instrumented compile) take 3-4 min alone;
-    # 15 min gives enough headroom without masking genuine hangs.
+    # Cold builds take 3-4 min alone; 15 min gives enough headroom without
+    # masking genuine hangs. Runs clippy + nextest on one macOS runner to avoid
+    # queueing two separate macOS runners per PR.
     timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ needs.rust-version.outputs.version }}
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest@0.9.154
+      # The shell wrappers' tests (`cli_shell_wrapper`) run each shell found on
+      # PATH and skip the rest: bash 4.4 or later (macOS ships 3.2), and fish.
+      - name: Install shells
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: brew install bash fish
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Clippy
+        run: cargo clippy --frozen --workspace --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo nextest run --frozen --workspace --profile ci -E 'not (test(watcher_) + test(uptime_provider_executes))'
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-macos
+          path: target/nextest/junit.xml
+
+  test-macos-latest:
+    name: Test (macOS latest)
+    needs: rust-version
+    if: needs.rust-version.outputs.code == 'true'
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,24 +160,14 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: nextest@0.9.154
-      # The shell wrappers' tests (`cli_shell_wrapper`) run each shell found on
-      # PATH and skip the rest: bash 4.4 or later (macOS ships 3.2), and fish.
-      - name: Install shells
-        run: brew install bash fish
       - name: Fetch locked dependencies
         run: cargo fetch --locked
       - name: Run tests
         run: cargo nextest run --frozen --workspace --profile ci -E 'not (test(watcher_) + test(uptime_provider_executes))'
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: junit-macos
-          path: target/nextest/junit.xml
 
   coverage:
     name: Coverage gate
-    needs: [rust-version, test-linux]
+    needs: rust-version
     if: needs.rust-version.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -292,6 +302,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: sdks/python/pyproject.toml
       - name: Install dependencies
         run: pip install pytest==9.2.0
       - name: Run tests
@@ -322,6 +334,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: sdks/node/package-lock.json
       - name: Install dependencies
         run: npm ci
       - name: Build
@@ -360,6 +374,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: sdks/go/go.mod
+          cache: true
+          cache-dependency-path: sdks/go/go.sum
       - name: Run tests
         run: go test -v ./...
       - name: Run conformance suite

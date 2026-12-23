@@ -191,7 +191,7 @@ template.spark_6h = '''{%- set vals = _.history('battery.percent', limit=48, sin
 
 Keeping raw high-frequency samples for a full year bloats SQLite and slows down range queries. Instead, let raw samples age out quickly and persist a **memoised rollup** once per day.
 
-This is the pattern shipped in `defaults/github.toml`:
+This is the pattern used by the official `github/stars` ditty (`comb ditty add github/stars`):
 
 ```toml
 [daemon.providers.github.sources.stars]

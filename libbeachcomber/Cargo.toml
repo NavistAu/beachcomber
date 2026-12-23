@@ -1,6 +1,6 @@
 [package]
 name = "libbeachcomber"
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 description = "Client library for querying the beachcomber (comb) shell state daemon"
 license = "MIT"
@@ -24,7 +24,7 @@ sha1 = "0.11"
 sha2 = "0.11"
 crc32fast = "1.5"
 base64 = "0.23"
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 yaml-rust2 = { version = "0.13", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case", "unicode-gencat"] }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }

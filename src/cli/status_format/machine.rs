@@ -243,7 +243,7 @@ pub fn render_sh_env(rows: &[CacheRow]) -> String {
         let value = libbeachcomber::render::csv_cell(Some(&row.value));
         let quoted = shell_quote(&value);
         out.push_str(&format!("{key}={quoted}\n"));
-        // source — which Source produced the value, `rendered` when the CLI
+        // source — which Source produced the value, `product` when the CLI
         // rendered it here rather than the daemon caching it.
         out.push_str(&format!("{key}_SOURCE={}\n", shell_quote(&row.source)));
         // kind

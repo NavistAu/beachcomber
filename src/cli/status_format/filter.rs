@@ -3,14 +3,19 @@
 use super::row::{display_source, row_base, row_facet, shown_path, shown_value};
 use crate::cache::CacheRow;
 
-/// The filters `comb status` applies on a key the user gave none on: facet
-/// rows (`aws:template`, `*:cache`), absent values and shadowed records are
-/// hidden, so the default table is the values a read would answer. `--all`
-/// drops them.
-pub const DEFAULT_FILTERS: [&str; 3] = ["facet=-", "value!=-", "shadowed=false"];
+/// The filters `comb status` applies on a key the user gave none on: the
+/// built-in `_` self-data provider, facet rows (`aws:template`, `*:cache`),
+/// and absent values are hidden by default. `--all` drops them. Shadowed layer
+/// records are always omitted from top-level rows (inspect them in tree views
+/// via `comb inspect` / `comb ui`).
+pub const DEFAULT_FILTERS: [&str; 3] = ["provider!=_", "facet=-", "value!=-"];
 
 /// The filters to apply: `user`'s, plus each [`DEFAULT_FILTERS`] entry whose
 /// key `user` does not name (with either operator), unless `all`.
+///
+/// For `provider!=_`, only a positive `provider=` filter (e.g. `-i provider=_`
+/// or `-i provider=git`) drops the default; a negative `-e provider=git` still
+/// keeps `_` hidden.
 pub fn effective_filters(user: &[String], all: bool) -> Vec<String> {
     let mut out = user.to_vec();
     if all {
@@ -18,9 +23,15 @@ pub fn effective_filters(user: &[String], all: bool) -> Vec<String> {
     }
     for default in DEFAULT_FILTERS {
         let key = split_filter(default).map(|(k, _, _)| k);
-        let named = user
-            .iter()
-            .any(|f| split_filter(f).map(|(k, _, _)| k) == key);
+        let named = user.iter().any(|f| {
+            split_filter(f).is_some_and(|(k, neg, _)| {
+                if key == Some("provider") {
+                    k == "provider" && !neg
+                } else {
+                    Some(k) == key
+                }
+            })
+        });
         if !named {
             out.push(default.to_string());
         }
@@ -33,7 +44,7 @@ pub fn effective_filters(user: &[String], all: bool) -> Vec<String> {
 /// Keys: `provider` (the base name, exact or `*` glob), `facet` (a name or
 /// glob, `-` for none), `path` (glob, `-` for none), `field` (glob), `source` (glob
 /// over the displayed label), `value` (glob over the displayed value, `-` for
-/// absent), `shadowed`, `lifecycle`. `!=` negates.
+/// absent), `lifecycle`. `!=` negates.
 /// Returns `Err` if any filter string uses an unknown key or invalid value.
 pub fn apply_filters(rows: Vec<CacheRow>, filters: &[String]) -> Result<Vec<CacheRow>, String> {
     let filters: Vec<Filter> = filters
@@ -42,7 +53,7 @@ pub fn apply_filters(rows: Vec<CacheRow>, filters: &[String]) -> Result<Vec<Cach
         .collect::<Result<_, _>>()?;
     Ok(rows
         .into_iter()
-        .filter(|r| filters.iter().all(|f| f.matches(r)))
+        .filter(|r| !r.shadowed && filters.iter().all(|f| f.matches(r)))
         .collect())
 }
 
@@ -96,8 +107,6 @@ enum Predicate {
     /// The displayed value as a glob, or absent (`-`): a failing Source's
     /// row with nothing stored displays its latest error.
     Value(Option<String>),
-    /// A record the read from the caller's directory does not take.
-    Shadowed(bool),
     /// Match Lifecycle rows with the given decay level (0=active, 1-4=decayN).
     LifecycleDecay(u8),
     /// Match Once rows.
@@ -122,16 +131,11 @@ fn parse_filter(s: &str) -> Result<Filter, String> {
         "field" => Predicate::Field(v.to_string()),
         "source" => Predicate::Source(v.to_string()),
         "value" => Predicate::Value(dash(v)),
-        "shadowed" => match v {
-            "true" => Predicate::Shadowed(true),
-            "false" => Predicate::Shadowed(false),
-            other => return Err(format!("shadowed= must be true or false, got {other}")),
-        },
         "lifecycle" => match v {
             "active" => Predicate::LifecycleDecay(0),
             "once" => Predicate::LifecycleOnce,
             "static" => Predicate::LifecycleStatic,
-            "rendered" => Predicate::LifecycleRendered,
+            "product" | "rendered" => Predicate::LifecycleRendered,
             other => match other
                 .strip_prefix("decay")
                 .and_then(|n| n.parse::<u8>().ok())
@@ -139,7 +143,7 @@ fn parse_filter(s: &str) -> Result<Filter, String> {
                 Some(n) if n >= 1 => Predicate::LifecycleDecay(n),
                 _ => {
                     return Err(format!(
-                        "lifecycle= must be active|decay<N>|once|static|rendered, got {other}"
+                        "lifecycle= must be active|decay<N>|once|static|product, got {other}"
                     ));
                 }
             },
@@ -186,7 +190,6 @@ impl Predicate {
             Predicate::Value(Some(pat)) => {
                 shown_value(r).is_some_and(|v| simple_glob_match(pat, &v))
             }
-            Predicate::Shadowed(b) => r.shadowed == *b,
             Predicate::LifecycleDecay(target) => matches!(
                 &r.kind,
                 Some(RowKind::Lifecycle { decay, .. }) if decay == target
@@ -220,4 +223,42 @@ fn simple_glob_match(pattern: &str, text: &str) -> bool {
         &pattern.chars().collect::<Vec<_>>(),
         &text.chars().collect::<Vec<_>>(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(provider: &str, field: &str) -> CacheRow {
+        CacheRow {
+            provider: provider.into(),
+            field: field.into(),
+            value: serde_json::json!("v"),
+            ..CacheRow::default()
+        }
+    }
+
+    #[test]
+    fn self_provider_is_hidden_by_default_and_shown_with_all_or_explicit_filter() {
+        let rows = vec![row("_", "theme"), row("git", "branch")];
+
+        let default_f = effective_filters(&[], false);
+        let shown = apply_filters(rows.clone(), &default_f).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].provider, "git");
+
+        let all_f = effective_filters(&[], true);
+        let shown_all = apply_filters(rows.clone(), &all_f).unwrap();
+        assert_eq!(shown_all.len(), 2);
+
+        let explicit_f = effective_filters(&["provider=_".into()], false);
+        let shown_self = apply_filters(rows.clone(), &explicit_f).unwrap();
+        assert_eq!(shown_self.len(), 1);
+        assert_eq!(shown_self[0].provider, "_");
+
+        // Excluding another provider must NOT unhide `_`.
+        let excl_f = effective_filters(&["provider!=git".into()], false);
+        let shown_excl = apply_filters(rows, &excl_f).unwrap();
+        assert!(shown_excl.is_empty());
+    }
 }

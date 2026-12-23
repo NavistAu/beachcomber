@@ -4,6 +4,7 @@ pub mod cli;
 pub mod client;
 pub mod config;
 pub mod daemon;
+pub mod ditties;
 pub mod engine;
 #[cfg(target_os = "macos")]
 mod fsevents;
@@ -17,6 +18,7 @@ pub mod query;
 pub mod run;
 pub mod scheduler;
 pub mod secrets;
+pub mod self_provider;
 pub mod server;
 pub mod shape;
 pub mod singleton;

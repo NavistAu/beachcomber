@@ -23,6 +23,7 @@ async fn init_persistence(
     cache: &Arc<Cache>,
     registry: &RegistryHandle,
     scheduler: &crate::scheduler::SchedulerHandle,
+    acl: &Arc<libbeachcomber::acl::AclStore>,
     config: &Config,
     puts_file: PathBuf,
 ) -> Arc<crate::persist::PersistManager> {
@@ -56,6 +57,7 @@ async fn init_persistence(
             cache,
             &registry,
             scheduler,
+            acl,
             &entry.key,
             &entry.data,
             ttl.as_deref(),
@@ -72,12 +74,31 @@ async fn init_persistence(
         }
     }
 
-    // Replay persisted `:eval:memo` entries from all stores.
+    // Replay persisted `:eval:memo` entries from all stores (authorized against `:acl`).
     for memo in manager.load_all_memos() {
         let Ok((provider, field)) = libbeachcomber::key::split_key(&memo.key) else {
             continue;
         };
         if field.is_empty() {
+            continue;
+        }
+        let acl_req = libbeachcomber::acl::AclRequest {
+            principal: "tier:persist",
+            action: libbeachcomber::acl::Action::Write,
+            provider,
+            facet: Some("eval:memo"),
+            field: &field,
+            path: memo.path.as_deref(),
+            peer: None,
+            user: None,
+        };
+        if let libbeachcomber::acl::Decision::Deny { rule_id, reason } = acl.evaluate(&acl_req) {
+            tracing::warn!(
+                key = %memo.key,
+                rule = %rule_id,
+                reason = %reason,
+                "skipping persisted memo blocked by :acl"
+            );
             continue;
         }
         let hash = memo
@@ -302,7 +323,7 @@ async fn run_daemon_with_cancel(
     polling_watch: Option<std::time::Duration>,
     procs: Option<Arc<dyn crate::boundaries::proc_snap::ProcessSnapshotter>>,
 ) {
-    let watchers = Arc::new(WatcherRegistry::new());
+    let watchers = Arc::new(WatcherRegistry::with_config(config.daemon().events.clone()));
     let cache = Arc::new(Cache::with_watchers(watchers.clone()));
     cache.set_overlay_dir(crate::cache::overlay_dir_for_socket(&socket_path));
     // The daemon's own environment: what every config Source's lines see as
@@ -371,8 +392,21 @@ async fn run_daemon_with_cancel(
     let scheduler_handle = handle.clone();
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
 
+    // Seed built-in v1 system `:acl` rules before `put_replay` so stale or
+    // tampered persisted SQLite rows on protected keys (e.g. `_.version`) are
+    // blocked instead of replayed into memory.
+    let acl = Arc::new(libbeachcomber::acl::AclStore::system());
+
     let persist = if let Some(file) = config.puts_file() {
-        let mgr = init_persistence(&cache, &registry, &handle, &config, file.to_path_buf()).await;
+        let mgr = init_persistence(
+            &cache,
+            &registry,
+            &handle,
+            &acl,
+            &config,
+            file.to_path_buf(),
+        )
+        .await;
         mgr.start_stats_writer();
         Some((Arc::clone(&mgr), spawn_persist_prune(mgr, cancel.clone())))
     } else {
@@ -382,6 +416,30 @@ async fn run_daemon_with_cancel(
     // Start watchdog if configured.
     let watchdog_task = spawn_watchdog(&config, heartbeat, cancel.clone());
 
+    // Populate built-in `_` self-data provider (telemetry + themes) before
+    // binding the socket so the first client read already sees warm values.
+    let start_instant = std::time::Instant::now();
+    let config_path = config.config_file().map(PathBuf::from);
+    {
+        let instances = handle.get_instances().await;
+        crate::self_provider::refresh_telemetry(
+            &cache,
+            start_instant,
+            config_path.as_deref(),
+            &instances,
+        );
+        crate::self_provider::refresh_themes(&cache, config_path.as_deref());
+        crate::self_provider::refresh_ditty_defaults(&cache, config_path.as_deref());
+    }
+    let self_provider_task = crate::self_provider::spawn_self_provider(
+        cache.clone(),
+        handle.clone(),
+        start_instant,
+        config_path,
+        polling_watch,
+        cancel.clone(),
+    );
+
     let mut server = Server::new_with_config(
         socket_path,
         cache,
@@ -390,7 +448,9 @@ async fn run_daemon_with_cancel(
         watchers,
         config.clone(),
     )
-    .with_projects(projects);
+    .with_start_instant(start_instant)
+    .with_projects(projects)
+    .with_acl(acl);
     if let Some(health) = reaper {
         server = server.with_reaper_health(health);
     }
@@ -427,6 +487,7 @@ async fn run_daemon_with_cancel(
     if let Some(task) = watchdog_task {
         task.abort();
     }
+    self_provider_task.abort();
     gate_task.abort();
     if scheduler_done || stop_scheduler(&scheduler_handle, scheduler_task).await {
         info!("Daemon shut down cleanly");

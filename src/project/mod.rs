@@ -166,7 +166,7 @@ fn compose(
     layer
 }
 
-/// `[daemon.providers]` and `[client]` of `table`; everything else warned of as ignored.
+/// `[daemon.providers]`, `[client]`, `[theme]`, and `[ditty]` of `table`; everything else warned of as ignored.
 fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<String>) -> toml::Table {
     let mut out = toml::Table::new();
     for (key, value) in table {
@@ -175,7 +175,7 @@ fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<Strin
             ("include", _) => warnings.push(format!(
                 "{shown}: include is read in the project file only, not in a file it includes"
             )),
-            ("client", value) => {
+            ("client" | "theme" | "ditty", value) => {
                 out.insert(key, value);
             }
             ("daemon", toml::Value::Table(daemon)) => {
@@ -195,8 +195,8 @@ fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<Strin
                 out.insert(key, toml::Value::Table(kept));
             }
             (other, _) => warnings.push(format!(
-                "{shown}: {other} is ignored: a project file sets [daemon.providers] and [client] \
-                 only"
+                "{shown}: {other} is ignored: a project file sets [daemon.providers], [client], \
+                 [theme] and [ditty] only"
             )),
         }
     }
@@ -235,12 +235,12 @@ fn refuse_stats_store(shown: &str, providers: &mut toml::Value, warnings: &mut V
 }
 
 /// The acting calls in a line: what runs a program (`exec`, `execa`), sends data out (`url`, a
-/// `listening` probe of another host), runs a library's code (`plugin`), queries SQL (`sql`), or
-/// writes to a persist store (`persist`). What a project file may not do until it is trusted, and
-/// what a review marks.
+/// `listening` probe of another host), runs a library's code (`plugin`), queries SQL (`sql`),
+/// reads a secret (`secret`), or writes to a persist store (`persist`). What a project file may
+/// not do until it is trusted, and what a review marks.
 pub fn acting_calls(text: &str) -> Vec<&'static str> {
     let mut found = Vec::new();
-    for name in ["execa", "exec", "url", "plugin", "sql", "persist"] {
+    for name in ["execa", "exec", "url", "plugin", "sql", "secret", "persist"] {
         if calls(text, name) {
             found.push(name);
         }
@@ -321,7 +321,14 @@ fn walk(value: &toml::Value, at: &mut Vec<String>, out: &mut Vec<review::Item>) 
             }
         }
         toml::Value::String(text) => {
-            let acts = acting_calls(text);
+            let declarative_root = at
+                .first()
+                .is_some_and(|root| root == "theme" || root == "ditty");
+            let acts = if declarative_root {
+                Vec::new()
+            } else {
+                acting_calls(text)
+            };
             let class = if acts.is_empty() {
                 review::Class::Reads
             } else {
@@ -440,5 +447,56 @@ mod tests {
                 "{key}: {warnings:?}"
             );
         }
+    }
+
+    #[test]
+    fn acting_calls_detects_secret() {
+        assert_eq!(acting_calls("{{ _.secret('token') }}"), vec!["secret"]);
+        assert_eq!(
+            acting_calls("{{ _.url('https://x', headers={'A': _.secret('tok')}) }}"),
+            vec!["url", "secret"]
+        );
+    }
+
+    #[test]
+    fn a_project_file_keeps_theme_without_trust_or_warnings() {
+        let mut warnings = Vec::new();
+        let table: toml::Table =
+            toml::from_str("[theme]\nactive = 'monokai'\n[theme.fg]\naccent = '#66d9ef'\n")
+                .unwrap();
+        let kept = allowed("f", table, true, &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(kept["theme"]["active"].as_str(), Some("monokai"));
+        assert_eq!(kept["theme"]["fg"]["accent"].as_str(), Some("#66d9ef"));
+        let review_items = items(&toml::Value::Table(kept), None);
+        assert!(
+            review_items
+                .iter()
+                .all(|it| it.class == review::Class::Reads),
+            "theme must be pure declarative data requiring no trust: {review_items:?}"
+        );
+    }
+
+    #[test]
+    fn a_project_file_keeps_ditty_without_trust_or_warnings() {
+        let mut warnings = Vec::new();
+        let table: toml::Table = toml::from_str(
+            "[ditty.tail]\nlines = 200\nmax_scan_bytes = 2097152\nlabel = 'exec(demo)'\n",
+        )
+        .unwrap();
+        let kept = allowed("f", table, true, &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(kept["ditty"]["tail"]["lines"].as_integer(), Some(200));
+        assert_eq!(
+            kept["ditty"]["tail"]["max_scan_bytes"].as_integer(),
+            Some(2097152)
+        );
+        let review_items = items(&toml::Value::Table(kept), None);
+        assert!(
+            review_items
+                .iter()
+                .all(|it| it.class == review::Class::Reads),
+            "ditty must be pure declarative data requiring no trust: {review_items:?}"
+        );
     }
 }

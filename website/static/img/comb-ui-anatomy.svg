@@ -1,0 +1,188 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="Annotated anatomy of the comb-ui (combtop) terminal interface">
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; }
+      .mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; font-weight: 600; }
+      .sans-sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 11.5px; font-weight: 400; }
+    </style>
+    <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7fe9ff"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f2cc60"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7ee787"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d2a8ff"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ffa198"/>
+    </marker>
+  </defs>
+
+  <!-- Outer canvas -->
+  <rect width="1120" height="620" rx="14" fill="#090d12"/>
+
+  <!-- ================= TOP CALLOUTS ================= -->
+  <!-- 1. Header / Daemon Health -->
+  <rect x="28" y="16" width="270" height="46" rx="8" fill="#131c26" stroke="#7fe9ff" stroke-width="1.2"/>
+  <text x="42" y="35" class="sans" fill="#7fe9ff">1. Header &amp; Daemon Health</text>
+  <text x="42" y="52" class="sans-sub" fill="#b6c2cf">Version, PID, uptime, watch backend, scope</text>
+  <path d="M 163 62 L 163 92" stroke="#7fe9ff" stroke-width="1.5" fill="none" marker-end="url(#arr-cyan)"/>
+
+  <!-- 2. Untrusted Pill -->
+  <rect x="330" y="16" width="250" height="46" rx="8" fill="#211c11" stroke="#f2cc60" stroke-width="1.2"/>
+  <text x="344" y="35" class="sans" fill="#f2cc60">2. Pending Trust Badge (U / T)</text>
+  <text x="344" y="52" class="sans-sub" fill="#b6c2cf">Press U to filter or T to review &amp; approve</text>
+  <path d="M 555 62 L 605 92" stroke="#f2cc60" stroke-width="1.5" fill="none" marker-end="url(#arr-amber)"/>
+
+  <!-- 3. Live / Connection & View Mode -->
+  <rect x="640" y="16" width="452" height="46" rx="8" fill="#112119" stroke="#7ee787" stroke-width="1.2"/>
+  <text x="654" y="35" class="sans" fill="#7ee787">3. Connection Pill &amp; View Cycle ([v]iew: tree / sourced / flat)</text>
+  <text x="654" y="52" class="sans-sub" fill="#b6c2cf">Protocol 2.3 live push ([live]), 2.2 [polling], or [disconnected]</text>
+  <path d="M 990 62 L 1020 92" stroke="#7ee787" stroke-width="1.5" fill="none" marker-end="url(#arr-green)"/>
+  <path d="M 850 62 L 850 120" stroke="#7ee787" stroke-width="1.3" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-green)"/>
+
+  <!-- ================= TERMINAL WINDOW ================= -->
+  <rect x="28" y="88" width="1064" height="404" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Header bar (y=96..122) -->
+  <rect x="29" y="89" width="1062" height="28" rx="9" fill="#1c202a"/>
+  <rect x="29" y="106" width="1062" height="11" fill="#1c202a"/>
+  <text x="42" y="108" class="mono" fill="#7fe9ff" font-weight="700">combtop</text>
+  <text x="110" y="108" class="mono" fill="#e6edf3">v0.15.0  pid 48210  up 12m35s  watch:native  16/850 rows</text>
+  <rect x="576" y="94" width="104" height="18" rx="4" fill="#3a3319"/>
+  <text x="583" y="107" class="mono-sm" fill="#f2cc60" font-weight="700">!1 untrusted</text>
+  <rect x="690" y="94" width="76" height="18" rx="4" fill="#193038"/>
+  <text x="698" y="107" class="mono-sm" fill="#7fe9ff">[global]</text>
+  <rect x="1008" y="94" width="66" height="18" rx="4" fill="#193322"/>
+  <text x="1017" y="107" class="mono-sm" fill="#7ee787" font-weight="700">[live]</text>
+
+  <!-- Filter & mode bar (y=118..142) -->
+  <text x="42" y="136" class="mono" fill="#e6edf3">/ filter: </text>
+  <rect x="120" y="122" width="148" height="18" rx="4" fill="#21262d"/>
+  <text x="128" y="135" class="mono-sm" fill="#e6edf3">provider=showcase</text>
+  <text x="668" y="136" class="mono-sm" fill="#8b949e">sort: default ↑  [v]iew:tree  [a]ll:off  [t]ime:smart</text>
+
+  <!-- Table Header (y=146..168) -->
+  <line x1="36" y1="168" x2="1084" y2="168" stroke="#30363d" stroke-width="1"/>
+  <text x="48" y="161" class="mono" fill="#b6c2cf" font-weight="700">KEY</text>
+  <text x="272" y="161" class="mono" fill="#b6c2cf" font-weight="700">PATH</text>
+  <text x="448" y="161" class="mono" fill="#b6c2cf" font-weight="700">SOURCE</text>
+  <text x="598" y="161" class="mono" fill="#b6c2cf" font-weight="700">VALUE</text>
+  <text x="930" y="161" class="mono" fill="#b6c2cf" font-weight="700">CYCLE</text>
+
+  <!-- Row 1: Provider tree group (expanded) -->
+  <text x="48" y="188" class="mono" fill="#e6edf3" font-weight="700">▼ showcase</text>
+  <text x="272" y="188" class="mono" fill="#8b949e">~</text>
+  <text x="598" y="188" class="mono" fill="#8b949e">16 fields · 1 err · 1 untrusted</text>
+
+  <!-- Row 2: Selected leaf (showcase.badge) -->
+  <rect x="30" y="196" width="1060" height="24" fill="#2a3648"/>
+  <text x="36" y="213" class="mono" fill="#ffffff" font-weight="700">▶</text>
+  <text x="48" y="213" class="mono" fill="#ffffff" font-weight="700">├▼ badge</text>
+  <text x="272" y="213" class="mono" fill="#ffffff" font-weight="700">~/ws/beachcomber</text>
+  <text x="448" y="213" class="mono" fill="#7fe9ff" font-weight="700">product</text>
+  <text x="598" y="213" class="mono" fill="#7fe9ff" font-weight="700">[metric:57] (degraded)</text>
+  <text x="930" y="213" class="mono" fill="#b6c2cf">--- 18s</text>
+
+  <!-- Subtree bg wash (y=220..312) -->
+  <rect x="30" y="220" width="1060" height="92" fill="#131922"/>
+
+  <!-- Sub-row 1: :template -->
+  <text x="48" y="237" class="mono" fill="#8b949e">│  ├▶ </text>
+  <text x="96" y="237" class="mono" fill="#d2a8ff">● :template</text>
+  <text x="272" y="237" class="mono" fill="#e6edf3">~/ws/beachcomber</text>
+  <text x="448" y="237" class="mono" fill="#d2a8ff">config(showcase…</text>
+  <text x="598" y="237" class="mono" fill="#e6edf3">{% from 'showcase:macro.pill' import pill %}…</text>
+
+  <!-- Sub-row 2: :stats (aligned to VALUE) -->
+  <text x="48" y="260" class="mono" fill="#8b949e">│  ├▶   :stats</text>
+  <text x="598" y="260" class="mono" fill="#b6c2cf">last 1ms  p50 1ms  p95 2ms  runs 14  failed 0</text>
+
+  <!-- Sub-row 3: :cache (aligned to VALUE) -->
+  <text x="48" y="283" class="mono" fill="#8b949e">│  └▼   :cache</text>
+  <text x="598" y="283" class="mono" fill="#b6c2cf">source=template</text>
+
+  <!-- Sub-row 4: :cache child -->
+  <text x="48" y="305" class="mono" fill="#8b949e">│     └─ source</text>
+  <text x="598" y="305" class="mono" fill="#e6edf3">"template"</text>
+
+  <!-- Row 3: Branch node cluster -->
+  <text x="48" y="330" class="mono" fill="#e6edf3">├▶ cluster</text>
+  <text x="272" y="330" class="mono" fill="#8b949e">~</text>
+  <text x="448" y="330" class="mono" fill="#e6edf3">source(nested)</text>
+  <text x="598" y="330" class="mono" fill="#8b949e">4 fields</text>
+  <text x="930" y="330" class="mono" fill="#7ee787">11/15s  </text>
+  <text x="996" y="330" class="mono" fill="#527a58">0</text>
+  <text x="1004" y="330" class="mono" fill="#7ee787">7/</text>
+  <text x="1020" y="330" class="mono" fill="#527a58">0</text>
+  <text x="1028" y="330" class="mono" fill="#7ee787">8/★</text>
+
+  <!-- Row 4: Decaying row -->
+  <text x="48" y="354" class="mono" fill="#e6edf3">├▶ decaying</text>
+  <text x="272" y="354" class="mono" fill="#8b949e">~</text>
+  <text x="448" y="354" class="mono" fill="#e6edf3">source(decaying)</text>
+  <text x="598" y="354" class="mono" fill="#e6edf3">tick-42</text>
+  <text x="930" y="354" class="mono" fill="#8b7a3d">0</text>
+  <text x="938" y="354" class="mono" fill="#f2cc60">2/</text>
+  <text x="954" y="354" class="mono" fill="#8b7a3d">0</text>
+  <text x="962" y="354" class="mono" fill="#f2cc60">8s  </text>
+  <text x="996" y="354" class="mono" fill="#8b7a3d">0</text>
+  <text x="1004" y="354" class="mono" fill="#f2cc60">1/</text>
+  <text x="1020" y="354" class="mono" fill="#8b7a3d">0</text>
+  <text x="1028" y="354" class="mono" fill="#f2cc60">2/3</text>
+
+  <!-- Row 5: Failing row (subtle error bg wash) -->
+  <rect x="30" y="363" width="1060" height="24" fill="#28161c"/>
+  <text x="48" y="379" class="mono" fill="#ffa198">├▶ health</text>
+  <text x="272" y="379" class="mono" fill="#ffa198">~</text>
+  <text x="448" y="379" class="mono" fill="#ffa198">source(failing)</text>
+  <text x="598" y="379" class="mono" fill="#ffa198">connection refused: upstream…</text>
+  <rect x="926" y="366" width="90" height="18" rx="4" fill="#4a1d26"/>
+  <text x="932" y="379" class="mono-sm" fill="#ffa198" font-weight="700">⚠ #02 → 08s</text>
+
+  <!-- Row 6: Untrusted row -->
+  <text x="48" y="405" class="mono" fill="#f2cc60">└▶ deploy_check</text>
+  <text x="272" y="405" class="mono" fill="#8b949e">~/ws/beachcomber</text>
+  <rect x="446" y="392" width="76" height="18" rx="4" fill="#3a3319"/>
+  <text x="453" y="405" class="mono-sm" fill="#f2cc60" font-weight="700">untrusted</text>
+  <text x="598" y="405" class="mono" fill="#f2cc60">[exec]</text>
+  <text x="650" y="405" class="mono" fill="#8b949e">kubectl get pods · press T</text>
+  <text x="930" y="405" class="mono" fill="#f2cc60">⚠ trust</text>
+
+  <!-- Row 7: Collapsed provider -->
+  <text x="48" y="432" class="mono" fill="#e6edf3">▶ git</text>
+  <text x="272" y="432" class="mono" fill="#8b949e">~/ws/beachcomber</text>
+  <text x="598" y="432" class="mono" fill="#8b949e">6 fields</text>
+
+  <!-- Footer bar (y=462..490) -->
+  <line x1="30" y1="464" x2="1090" y2="464" stroke="#30363d" stroke-width="1"/>
+  <text x="42" y="482" class="mono-sm" fill="#8b949e">[↑↓] nav  [Enter/→/←] expand  [v] view  [/] filter  [p/P] prov  [C] cols  [t] time  [T] trust  [U] untrusted  [?] help  [q] quit</text>
+
+  <!-- ================= BOTTOM CALLOUTS ================= -->
+  <!-- 4. Inline Tree & Subtree Wash -->
+  <rect x="28" y="528" width="315" height="72" rx="8" fill="#1b1526" stroke="#d2a8ff" stroke-width="1.2"/>
+  <text x="42" y="548" class="sans" fill="#d2a8ff">4. Inline Tree &amp; Facet Cascade</text>
+  <text x="42" y="566" class="sans-sub" fill="#b6c2cf">Providers → branches → leaves → :template, :stats,</text>
+  <text x="42" y="583" class="sans-sub" fill="#b6c2cf">:history, :cache grouped by subtle subtree bg tint</text>
+  <path d="M 140 528 L 105 316" stroke="#d2a8ff" stroke-width="1.4" fill="none" marker-end="url(#arr-purple)"/>
+
+  <!-- 5. Column-Aligned Meta & Untrusted Rows -->
+  <rect x="372" y="528" width="340" height="72" rx="8" fill="#211c11" stroke="#f2cc60" stroke-width="1.2"/>
+  <text x="386" y="548" class="sans" fill="#f2cc60">5. Column-Aligned Meta &amp; Untrusted Items</text>
+  <text x="386" y="566" class="sans-sub" fill="#b6c2cf">:stats/:cache align cleanly to VALUE; untrusted items</text>
+  <text x="386" y="583" class="sans-sub" fill="#b6c2cf">show extracted payloads + press T for Trust Review</text>
+  <path d="M 540 528 L 620 416" stroke="#f2cc60" stroke-width="1.4" fill="none" marker-end="url(#arr-amber)"/>
+  <path d="M 590 528 L 620 292" stroke="#f2cc60" stroke-width="1.2" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-amber)"/>
+
+  <!-- 6. CYCLE Column -->
+  <rect x="742" y="528" width="350" height="72" rx="8" fill="#261519" stroke="#ffa198" stroke-width="1.2"/>
+  <text x="756" y="548" class="sans" fill="#ffa198">6. Tabular CYCLE &amp; Fault Badges</text>
+  <text x="756" y="566" class="sans-sub" fill="#b6c2cf">&lt;next&gt;/&lt;poll&gt;  &lt;curr&gt;/&lt;total&gt;/&lt;decay&gt; with dimmed</text>
+  <text x="756" y="583" class="sans-sub" fill="#b6c2cf">leading 0s, shared units, and tinted error pills</text>
+  <path d="M 960 528 L 975 390" stroke="#ffa198" stroke-width="1.4" fill="none" marker-end="url(#arr-red)"/>
+</svg>

@@ -4,8 +4,9 @@
 |---|---|---|---|
 | `-S, --strict` | `BEACHCOMBER_STRICT` | — | A read that finds nothing exits 1 rather than 0 (`get`, `eval`) |
 | `-c, --color <WHEN>` | — | `auto` | Colour: auto (a terminal, unless NO_COLOR is set), always or never. Wins over NO_COLOR, for comb's own output and the template filters alike |
+| `--theme <THEME>` | `COMB_THEME` | — | Colour theme: auto, dark, light, ansi, mono, or a loaded theme name |
 | `--no-exec` | — | — | Render templates with `_.exec()` off: a template that calls it fails, naming why, and nothing is spawned |
 | `--no-autostart` | — | — | Do not auto-start the daemon if it is not already running |
 | `--ascii` | — | — | ASCII glyphs only (no Unicode box drawing, marks or ellipsis) |
 | `--socket <PATH>` | — | — | The daemon's socket. Beats `[daemon] socket_path` and `$BEACHCOMBER_SOCKET`, which it matches |
-| `-v, --verbose` | — | — | `get`: say how each value was read, on stderr, through the same `-f`. `-v` its age, source and layer with error and warn lines; `-vv` adds where it answered from, what it hid and info lines; `-vvv` the rest of its `:cache` and debug lines |
+| `-v, --verbose` | — | — | `get`: say how each value was read, on stderr, through the same `-f`. `-v` its age, source and layer with error and warn lines; `-vv` adds where it answered from, what it hid and info lines; `-vvv` the rest of its `:cache` and debug lines. `put`/`persist`: `-v` also warns when the put hides a lower Source value |

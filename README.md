@@ -94,8 +94,9 @@ comb put deploy.status '"passing"' --ttl 5m
 comb persist app.latency '42' --store history
 comb history app.latency --since 24h
 
-# Inspect what's warm in the shared cache
+# Inspect what's warm in the shared cache (or launch the live `comb-ui` / `combtop` TUI)
 comb s
+comb-ui
 ```
 
 ### 3. Wire into your shell (~0.2 ms reads, no fork)
@@ -145,6 +146,7 @@ Full documentation lives at **[beachcomber.sh](https://beachcomber.sh/docs)**:
 
 - **[Getting Started](https://beachcomber.sh/docs/getting-started/set-up)** — installation, setup, and first queries
 - **[CLI Reference](https://beachcomber.sh/docs/reference/cli-commands)** — commands, format suffixes, `put`/`persist`/`history`/`watch`/`inspect`
+- **[`comb-ui` (`combtop`)](https://beachcomber.sh/docs/reference/comb-ui)** — live interactive TUI (`docs/assets/comb-ui.tape` for recording a demo)
 - **[Configuration & Custom Sources](https://beachcomber.sh/docs/reference/configuration-reference)** — facets, decay, SQLite stores, `_.exec`/`_.url`/`_.sql`/`_.secret`, `.comb.toml`
 - **[Built-in Providers](https://beachcomber.sh/docs/providers/built-in-providers)** — all 36 shipped providers
 - **[Integrations](https://beachcomber.sh/docs/integrations/shell)** — zsh/bash/fish, Starship, p10k, tmux, sketchybar, waybar, Neovim

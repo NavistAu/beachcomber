@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  # Pushing a `release/*` branch (e.g. `release/v0.14.0`, cut from green `main`
+  # Pushing a `release/*` branch (e.g. `release/vX.Y.Z`, cut from green `main`
   # after the version-bump PR lands) is the release trigger. This workflow reads
   # the version from Cargo.toml and releases it unless that tag already exists.
   # There is no tag-push trigger, so no PAT / App token is needed — the
@@ -62,7 +62,7 @@ jobs:
     name: Recipes
     needs: gate
     if: needs.gate.outputs.release == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,10 +92,10 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-15
             lib_ext: dylib
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: macos-15
             lib_ext: dylib
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
@@ -124,7 +124,9 @@ jobs:
 
       - name: Install cross
         if: matrix.cross
-        run: cargo install cross --version 0.2.5 --locked
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cross@0.2.5
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -136,11 +138,11 @@ jobs:
 
       - name: Build (native)
         if: ${{ !matrix.cross }}
-        run: cargo build --frozen --release --target ${{ matrix.target }}
+        run: cargo build --frozen --release --target ${{ matrix.target }} -p beachcomber -p comb-ditty -p comb-ui -p comb-tail
 
       - name: Build (cross)
         if: matrix.cross
-        run: cross build --locked --release --target ${{ matrix.target }}
+        run: cross build --locked --release --target ${{ matrix.target }} -p beachcomber -p comb-ditty -p comb-ui -p comb-tail
 
       - name: Build cdylib (native)
         if: ${{ !matrix.cross && !matrix.musl }}
@@ -162,14 +164,36 @@ jobs:
       - name: Package
         run: |
           cd target/${{ matrix.target }}/release
-          tar czf ../../../beachcomber-${{ needs.gate.outputs.tag }}-${{ matrix.target }}.tar.gz comb libbeachcomber.${{ matrix.lib_ext }}
+          tar czf ../../../beachcomber-${{ needs.gate.outputs.tag }}-${{ matrix.target }}.tar.gz comb comb-ditty libbeachcomber.${{ matrix.lib_ext }}
           cd ../../..
+
+      - name: Package standalone ditty binaries
+        run: |
+          mkdir -p ditty-bins
+          for bin in comb-tail comb-ui comb-ditty; do
+            cp "target/${{ matrix.target }}/release/${bin}" "ditty-bins/${bin}-${{ matrix.target }}"
+          done
+          cd ditty-bins
+          for bin in comb-tail comb-ui comb-ditty; do
+            asset="${bin}-${{ matrix.target }}"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${asset}" > "${asset}.sha256"
+            else
+              shasum -a 256 "${asset}" > "${asset}.sha256"
+            fi
+          done
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: beachcomber-${{ matrix.target }}
           path: beachcomber-*.tar.gz
+
+      - name: Upload standalone ditty binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ditty-bins-${{ matrix.target }}
+          path: ditty-bins/*
 
   c-sdk-tarball:
     name: Package C SDK
@@ -307,17 +331,25 @@ jobs:
           mkdir -p target/${{ matrix.target }}/release
           tar xzf beachcomber-*.tar.gz -C target/${{ matrix.target }}/release
 
+      - name: Install cargo-deb
+        if: matrix.format == 'deb'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deb@3.8.0
+
       - name: Build deb
         if: matrix.format == 'deb'
-        run: |
-          cargo install cargo-deb --version 3.8.0 --locked
-          cargo deb --no-build --target ${{ matrix.target }}
+        run: cargo deb --no-build --target ${{ matrix.target }}
+
+      - name: Install cargo-generate-rpm
+        if: matrix.format == 'rpm'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-generate-rpm@0.21.1
 
       - name: Build rpm
         if: matrix.format == 'rpm'
-        run: |
-          cargo install cargo-generate-rpm --version 0.21.1 --locked
-          cargo generate-rpm --target ${{ matrix.target }}
+        run: cargo generate-rpm --target ${{ matrix.target }}
 
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -350,7 +382,7 @@ jobs:
       - name: Test install in container
         run: |
           docker run --rm -v ${{ github.workspace }}/pkg:/pkg ${{ matrix.image }} \
-            bash -c 'pkg_file=$(find /pkg -name "*.${{ matrix.format }}" -type f); echo "Installing $pkg_file"; if [ "${{ matrix.format }}" = "deb" ]; then dpkg -i "$pkg_file"; else dnf install -y "$pkg_file"; fi && comb --version'
+            bash -c 'pkg_file=$(find /pkg -name "*.${{ matrix.format }}" -type f); echo "Installing $pkg_file"; if [ "${{ matrix.format }}" = "deb" ]; then dpkg -i "$pkg_file"; else dnf install -y "$pkg_file"; fi && comb --version && comb-ditty --version'
 
   release:
     name: Create Release
@@ -367,13 +399,18 @@ jobs:
           merge-multiple: true
       - name: Generate SHA256SUMS
         run: |
-          find . -maxdepth 4 -type f \( -name 'beachcomber-*.tar.gz' -o -name '*.deb' -o -name '*.rpm' \) \
+          find . -maxdepth 4 -type f \( \
+            -name 'beachcomber-*.tar.gz' \
+            -o -name '*.deb' \
+            -o -name '*.rpm' \
+            -o \( \( -name 'comb-tail-*' -o -name 'comb-ui-*' -o -name 'comb-ditty-*' \) ! -name '*.sha256' \) \
+          \) \
             | sort \
             | xargs sha256sum \
             | sed 's| \./.*\/| |; s| \./| |' > SHA256SUMS
           cat SHA256SUMS
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           # Triggered on push to release/* (not a tag), so name the tag explicitly;
           # the action creates `vX.Y.Z` on this commit with GITHUB_TOKEN.
@@ -383,6 +420,9 @@ jobs:
           files: |
             SHA256SUMS
             beachcomber-*.tar.gz
+            comb-tail-*
+            comb-ui-*
+            comb-ditty-*
             **/*.deb
             **/*.rpm
 
@@ -507,7 +547,7 @@ jobs:
       - name: Install JSON library
         run: luarocks install dkjson
       - name: Publish
-        run: ${{ github.workspace }}/ci/publish-once.sh https://luarocks.org/manifests/navistau/libbeachcomber-${{ needs.gate.outputs.version }}-1.rockspec luarocks upload --skip-pack rockspec/libbeachcomber-0.14.0-1.rockspec --api-key=${{ secrets.LUAROCKS_API_KEY }}
+        run: ${{ github.workspace }}/ci/publish-once.sh https://luarocks.org/manifests/navistau/libbeachcomber-${{ needs.gate.outputs.version }}-1.rockspec luarocks upload --skip-pack rockspec/libbeachcomber-0.15.0-1.rockspec --api-key=${{ secrets.LUAROCKS_API_KEY }}
 
   publish-go:
     name: Tag Go module
@@ -591,11 +631,13 @@ jobs:
 
             def install
               bin.install "comb"
+              bin.install "comb-ditty"
               lib.install "libbeachcomber.dylib"
             end
 
             test do
               assert_match "beachcomber", shell_output("#{bin}/comb --version")
+              assert_match "comb-ditty", shell_output("#{bin}/comb-ditty --version")
             end
           end
           FORMULA
@@ -662,3 +704,230 @@ jobs:
         with:
           packages-dir: placeholders/pypi/dist/
           skip-existing: true
+
+  publish-cove:
+    name: Update beachcomber-cove manifests
+    needs: [gate, release]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-cove
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NavistAu/beachcomber-cove
+          ssh-key: ${{ secrets.COVE_DEPLOY_KEY }}
+          path: cove
+
+      - name: Download standalone ditty binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ditty-bins-*
+          merge-multiple: true
+          path: ditty-bins
+
+      - name: Monotonic semver guard
+        id: guard
+        env:
+          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          def parse_semver(v: str):
+              core_pre = v.strip().split("+", 1)[0]
+              if "-" in core_pre:
+                  core, pre_str = core_pre.split("-", 1)
+                  pre_parts = tuple(
+                      (0, int(p)) if p.isdigit() else (1, p)
+                      for p in pre_str.split(".")
+                  )
+                  is_release = 0
+              else:
+                  core = core_pre
+                  pre_parts = ()
+                  is_release = 1
+              major, minor, patch = (int(p) for p in core.split("."))
+              return (major, minor, patch, is_release, pre_parts)
+
+          release_ver = os.environ["RELEASE_VERSION"]
+          release_tuple = parse_semver(release_ver)
+          skip = False
+          for rel in ("cove/comb/tail/ditty.toml", "cove/comb/ui/ditty.toml"):
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  continue
+              m = re.search(r'^version\s*=\s*"([^"]+)"', p.read_text(), re.MULTILINE)
+              if m:
+                  cur = m.group(1)
+                  if parse_semver(cur) > release_tuple:
+                      print(f"{rel} is already at newer version {cur} > {release_ver}; skipping.")
+                      skip = True
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"skip={'true' if skip else 'false'}\n")
+          PY
+
+      - name: Bootstrap comb-ditty
+        if: steps.guard.outputs.skip != 'true'
+        id: bootstrap
+        run: |
+          if [ -f ditty-bins/comb-ditty-x86_64-unknown-linux-musl ]; then
+            BIN="${GITHUB_WORKSPACE}/ditty-bins/comb-ditty-x86_64-unknown-linux-musl"
+          else
+            BIN="${GITHUB_WORKSPACE}/ditty-bins/comb-ditty-x86_64-unknown-linux-gnu"
+          fi
+          chmod +x "${BIN}"
+          "${BIN}" --version
+          echo "bin=${BIN}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate comb/tail and comb/ui manifests
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+          RELEASE_TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+
+          version = os.environ["RELEASE_VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          base_url = f"https://github.com/NavistAu/beachcomber/releases/download/{tag}"
+          targets = [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "x86_64-unknown-linux-gnu",
+              "x86_64-unknown-linux-musl",
+              "aarch64-unknown-linux-gnu",
+          ]
+
+          def read_sha(bin_name: str, target: str) -> str:
+              sha_path = pathlib.Path("ditty-bins") / f"{bin_name}-{target}.sha256"
+              digest = sha_path.read_text().strip().split()[0]
+              assert len(digest) == 64, f"invalid sha256 in {sha_path}: {digest!r}"
+              return digest
+
+          def render_targets(bin_name: str) -> str:
+              lines = []
+              for target in targets:
+                  sha = read_sha(bin_name, target)
+                  lines.append(f'[bins.targets."{target}"]')
+                  lines.append(f'url = "{base_url}/{bin_name}-{target}"')
+                  lines.append(f'sha256 = "{sha}"')
+              return "\n".join(lines)
+
+          tail_dir = pathlib.Path("cove/comb/tail")
+          tail_dir.mkdir(parents=True, exist_ok=True)
+          tail_manifest = "\n".join([
+              'name = "tail"',
+              f'version = "{version}"',
+              'description = "Chronological log and state-change tailer (CLI + TUI) for beachcomber"',
+              'author = "https://github.com/NavistAu"',
+              'source = "https://github.com/NavistAu/beachcomber"',
+              'defaults = "tail.toml"',
+              '',
+              '[[bins]]',
+              'name = "comb-tail"',
+              render_targets("comb-tail"),
+              '',
+          ])
+          (tail_dir / "ditty.toml").write_text(tail_manifest)
+          (tail_dir / "tail.toml").write_text("\n".join([
+              'lines = 100',
+              'max_scan_bytes = 10485760',
+              'max_tui_entries = 10000',
+              'global_logs = true',
+              '',
+          ]))
+
+          ui_dir = pathlib.Path("cove/comb/ui")
+          ui_dir.mkdir(parents=True, exist_ok=True)
+          ui_manifest = "\n".join([
+              'name = "ui"',
+              f'version = "{version}"',
+              'description = "Live interactive terminal UI (combtop) for beachcomber"',
+              'author = "https://github.com/NavistAu"',
+              'source = "https://github.com/NavistAu/beachcomber"',
+              '',
+              '[[bins]]',
+              'name = "comb-ui"',
+              render_targets("comb-ui"),
+              '',
+          ])
+          (ui_dir / "ditty.toml").write_text(ui_manifest)
+          PY
+
+      - name: Validate manifests and regenerate Cove index
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          "${{ steps.bootstrap.outputs.bin }}" check --official cove/comb/tail
+          "${{ steps.bootstrap.outputs.bin }}" check --official cove/comb/ui
+          "${{ steps.bootstrap.outputs.bin }}" index cove
+
+      - name: Smoke test local-path install and dispatch
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          COMB_DITTY: ${{ steps.bootstrap.outputs.bin }}
+        run: |
+          TMP_XDG="$(mktemp -d)"
+          trap 'rm -rf "$TMP_XDG"' EXIT
+          export XDG_DATA_HOME="${TMP_XDG}/data"
+          export XDG_CONFIG_HOME="${TMP_XDG}/config"
+          export XDG_STATE_HOME="${TMP_XDG}/state"
+          export XDG_CACHE_HOME="${TMP_XDG}/cache"
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+
+          python3 - <<'PY'
+          import os, pty, select, subprocess, sys
+
+          comb_ditty = os.environ["COMB_DITTY"]
+          for ditty_path in ("cove/comb/tail", "cove/comb/ui"):
+              abs_path = os.path.abspath(ditty_path)
+              master, slave = pty.openpty()
+              proc = subprocess.Popen(
+                  [comb_ditty, "add", "--allow-bin", abs_path],
+                  stdin=slave,
+                  stdout=slave,
+                  stderr=slave,
+                  close_fds=True,
+              )
+              os.close(slave)
+              sent_yes = False
+              output = bytearray()
+              while True:
+                  rlist, _, _ = select.select([master], [], [], 0.2)
+                  if rlist:
+                      try:
+                          chunk = os.read(master, 4096)
+                      except OSError:
+                          break
+                      if not chunk:
+                          break
+                      output.extend(chunk)
+                      if not sent_yes and (b"Trust ditty" in output or b"[y/N]" in output):
+                          os.write(master, b"y\n")
+                          sent_yes = True
+                  elif proc.poll() is not None:
+                      break
+              os.close(master)
+              rc = proc.wait()
+              sys.stdout.buffer.write(output)
+              if rc != 0:
+                  sys.exit(rc)
+          PY
+
+          "${XDG_DATA_HOME}/beachcomber/bin/comb-tail" --version
+          "${XDG_DATA_HOME}/beachcomber/bin/comb-ui" --version
+
+      - name: Commit and push Cove updates
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          cd cove
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No changes to commit in beachcomber-cove."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add comb/tail comb/ui index.toml index.json
+          git commit -m "chore(cove): release comb/tail and comb/ui ${{ needs.gate.outputs.tag }}"
+          git push

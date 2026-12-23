@@ -101,7 +101,7 @@ For local services, background helpers, and dashboards using `comb` as a reactiv
 - **Keep one `Session` open** per worker/client — opening a new Unix socket per request throws away most of the 36 µs speed advantage.
 - **Batch keys in one request** (`session.get(["a.x", "a.y", "b.z"], path)`) rather than issuing sequential single-key reads.
 - **Subscribe with `watch`** instead of polling in a loop — the daemon pushes only when a key actually changes.
-- **Persist history selectively:** `comb persist --store history` writes to bundled SQLite (WAL mode) cleanly, and [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters) reads SQLite on demand — gate expensive rollups behind `| cache()` with a TTL so warm reads never hit SQLite (see the `github` opt-in provider in `defaults/github.toml`).
+- **Persist history selectively:** `comb persist --store history` writes to bundled SQLite (WAL mode) cleanly, and [`_.history()`](../reference/template-library.mdx#historical-queries-and-series-filters) reads SQLite on demand — gate expensive rollups behind `| cache()` with a TTL so warm reads never hit SQLite (see the `github/stars` ditty via `comb ditty add github/stars`).
 
 ---
 

@@ -127,7 +127,7 @@ impl Colour {
 }
 
 /// The RGB xterm shows for palette index `n`.
-fn palette_rgb(n: u8) -> (u8, u8, u8) {
+pub(crate) fn palette_rgb(n: u8) -> (u8, u8, u8) {
     const BASE: [(u8, u8, u8); 16] = [
         (0, 0, 0),
         (205, 0, 0),
@@ -166,7 +166,7 @@ fn palette_rgb(n: u8) -> (u8, u8, u8) {
 
 /// The palette index in `range` nearest `(r, g, b)` by squared RGB distance,
 /// the lowest on a tie.
-fn nearest(r: u8, g: u8, b: u8, range: std::ops::Range<u16>) -> u8 {
+pub(crate) fn nearest(r: u8, g: u8, b: u8, range: std::ops::Range<u16>) -> u8 {
     let distance = |n: u16| {
         let (pr, pg, pb) = palette_rgb(n as u8);
         let d = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);

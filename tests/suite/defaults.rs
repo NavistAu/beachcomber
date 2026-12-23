@@ -255,6 +255,7 @@ fn every_shipped_template_compiles() {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     };
     let mut checked = 0;
     for (name, body) in SHIPPED {
@@ -321,7 +322,7 @@ fn every_shipped_template_compiles() {
             }
         }
     }
-    assert_eq!(checked, 97, "every shipped template and var is covered");
+    assert_eq!(checked, 93, "every shipped template and var is covered");
 }
 
 /// A shipped Source is documented where it is written: the line under its
@@ -1110,6 +1111,7 @@ fn battery_defaults_compute_trend_rate_and_eta_from_history() {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now,
+        passive: false,
     };
 
     // 1. Discharging (-5% over 30m => -10%/hr, 50% remaining => 5h = 18000s).
@@ -1234,245 +1236,4 @@ fn battery_defaults_compute_trend_rate_and_eta_from_history() {
         resolve("battery.time_remaining_estimated_secs", &inputs, &mut fetch).unwrap(),
         None
     );
-}
-
-#[test]
-fn github_defaults_load_disabled_and_parse_pseudo_rollup_templates() {
-    use beachcomber::provider::registry::ProviderRegistry;
-    use libbeachcomber::protocol::HistoryEntry;
-    use libbeachcomber::resolve::{Inputs, Slot, resolve};
-    use std::time::{Duration, UNIX_EPOCH};
-
-    // Shipped in SHIPPED and disabled by default.
-    let (_, body) = SHIPPED
-        .iter()
-        .find(|(n, _)| *n == "github.toml")
-        .expect("github.toml must be in SHIPPED");
-    let parsed: toml::Value = toml::from_str(body).expect("github.toml parses");
-    assert_eq!(
-        parsed["daemon"]["providers"]["github"]["enabled"].as_bool(),
-        Some(false),
-        "github.toml must ship disabled by default"
-    );
-
-    let default_load = ProviderRegistry::load(
-        &beachcomber::config::Config::from_layers(beachcomber::daemon::defaults::shipped_layers()),
-        &std::env::vars().collect(),
-    );
-    assert_eq!(default_load.errors, Vec::<String>::new());
-    assert_eq!(default_load.warnings, Vec::<String>::new());
-    assert!(
-        default_load.registry.is_disabled("github"),
-        "github must be disabled by default"
-    );
-
-    // When opted in, github loads cleanly with stars persisted to history.
-    let mut layers = beachcomber::daemon::defaults::shipped_layers();
-    layers.push((
-        std::path::PathBuf::from("/config.toml"),
-        toml::from_str("[daemon.providers.github]\nenabled = true\n").unwrap(),
-    ));
-    let enabled_load = ProviderRegistry::load(
-        &beachcomber::config::Config::from_layers(layers),
-        &std::env::vars().collect(),
-    );
-    assert_eq!(enabled_load.errors, Vec::<String>::new());
-    assert_eq!(enabled_load.warnings, Vec::<String>::new());
-    assert!(
-        !enabled_load.registry.is_disabled("github"),
-        "github must be enabled when opted in"
-    );
-    let gh = enabled_load
-        .registry
-        .source("github", "stars")
-        .expect("github.stars registers when enabled");
-    assert_eq!(
-        gh.persist_store(Some("stars")),
-        Some(Some("history".to_string())),
-        "github.stars must persist to history store"
-    );
-
-    // Pseudo-rollup client templates render deltas and emit persist directives.
-    let now_ms: u64 = 1_750_000_000_000;
-    let now = UNIX_EPOCH + Duration::from_millis(now_ms);
-    let env = HashMap::new();
-    let inputs = Inputs {
-        cwd: "/",
-        env: &env,
-        slot: Slot::Global,
-        force: false,
-        wait: libbeachcomber::Wait::Budget,
-        allow_exec: false,
-        now,
-    };
-
-    let mut fetch = FixtureFetch::from_shipped("github.toml", "github");
-    fetch.history.insert(
-        "github.stars".into(),
-        vec![
-            HistoryEntry {
-                at: now_ms,
-                value: json!(112),
-            },
-            HistoryEntry {
-                at: now_ms - 12 * 3600 * 1000,
-                value: json!(100),
-            },
-        ],
-    );
-    fetch.history.insert(
-        "github.stars_delta_1d".into(),
-        vec![
-            HistoryEntry {
-                at: now_ms,
-                value: json!(12),
-            },
-            HistoryEntry {
-                at: now_ms - 86_400_000,
-                value: json!(15),
-            },
-            HistoryEntry {
-                at: now_ms - 2 * 86_400_000,
-                value: json!(18),
-            },
-        ],
-    );
-
-    for (key, expected, expected_limit) in [
-        ("github.stars_delta_1d", json!(12), Some(50)),
-        ("github.stars_delta_7d", json!(12), Some(200)),
-        ("github.stars_delta_30d", json!(45), Some(60)),
-    ] {
-        fetch.memos.clear();
-        fetch.history_queries.clear();
-        let res = resolve(key, &inputs, &mut fetch).unwrap();
-        assert_eq!(res, Some(expected), "{key}");
-        assert_eq!(
-            fetch.history_queries.len(),
-            1,
-            "{key}: cold miss queries history once"
-        );
-        assert_eq!(
-            fetch.history_queries[0].limit, expected_limit,
-            "{key}: history query limit"
-        );
-        assert_eq!(fetch.memos.len(), 1, "{key}: expected one memo write");
-        let memo = &fetch.memos[0];
-        let persist = memo
-            .persist
-            .as_ref()
-            .unwrap_or_else(|| panic!("{key}: expected persist directive on memo"));
-        assert_eq!(persist.store.as_deref(), Some("history"), "{key}");
-        assert_eq!(persist.max_rows, Some(365), "{key}");
-        assert_eq!(persist.max_age.as_deref(), Some("1y"), "{key}");
-        assert_eq!(persist.dedupe, Some(false), "{key}");
-    }
-}
-
-#[test]
-fn github_defaults_warm_memo_hits_skip_history_queries() {
-    use libbeachcomber::protocol::HistoryEntry;
-    use libbeachcomber::resolve::{Inputs, Slot, resolve};
-    use std::time::{Duration, UNIX_EPOCH};
-
-    let now_ms: u64 = 1_750_000_000_000;
-    let now = UNIX_EPOCH + Duration::from_millis(now_ms);
-    let env = HashMap::new();
-    let inputs = Inputs {
-        cwd: "/",
-        env: &env,
-        slot: Slot::Global,
-        force: false,
-        wait: libbeachcomber::Wait::Budget,
-        allow_exec: false,
-        now,
-    };
-
-    let mut fetch = FixtureFetch::from_shipped("github.toml", "github");
-    fetch.history.insert(
-        "github.stars".into(),
-        vec![
-            HistoryEntry {
-                at: now_ms,
-                value: json!(112),
-            },
-            HistoryEntry {
-                at: now_ms - 12 * 3600 * 1000,
-                value: json!(100),
-            },
-        ],
-    );
-    fetch.history.insert(
-        "github.stars_delta_1d".into(),
-        vec![
-            HistoryEntry {
-                at: now_ms,
-                value: json!(12),
-            },
-            HistoryEntry {
-                at: now_ms - 86_400_000,
-                value: json!(15),
-            },
-            HistoryEntry {
-                at: now_ms - 2 * 86_400_000,
-                value: json!(18),
-            },
-        ],
-    );
-
-    // Cold reads populate the warm memos.
-    for (key, expected) in [
-        ("github.stars_delta_1d", json!(12)),
-        ("github.stars_delta_7d", json!(12)),
-        ("github.stars_delta_30d", json!(45)),
-    ] {
-        assert_eq!(resolve(key, &inputs, &mut fetch).unwrap(), Some(expected));
-    }
-
-    // Mutate underlying history (simulating intra-day star changes).
-    fetch.history.insert(
-        "github.stars".into(),
-        vec![
-            HistoryEntry {
-                at: now_ms + 3_600_000,
-                value: json!(999),
-            },
-            HistoryEntry {
-                at: now_ms - 12 * 3600 * 1000,
-                value: json!(100),
-            },
-        ],
-    );
-    fetch.history.insert(
-        "github.stars_delta_1d".into(),
-        vec![HistoryEntry {
-            at: now_ms + 3_600_000,
-            value: json!(899),
-        }],
-    );
-
-    // Warm reads must return the memoised values without invoking Fetch::history
-    // or writing duplicate memos.
-    for (key, expected) in [
-        ("github.stars_delta_1d", json!(12)),
-        ("github.stars_delta_7d", json!(12)),
-        ("github.stars_delta_30d", json!(45)),
-    ] {
-        fetch.history_queries.clear();
-        fetch.memos.clear();
-        assert_eq!(
-            resolve(key, &inputs, &mut fetch).unwrap(),
-            Some(expected),
-            "{key}: warm memo must return cached value"
-        );
-        assert!(
-            fetch.history_queries.is_empty(),
-            "{key}: warm memo hit must not invoke Fetch::history, got {:?}",
-            fetch.history_queries
-        );
-        assert!(
-            fetch.memos.is_empty(),
-            "{key}: warm memo hit must not write a new memo"
-        );
-    }
 }

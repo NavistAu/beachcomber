@@ -9,12 +9,13 @@ title: Configuration
 
 Beachcomber ships with a full set of built-in configuration out of the box: on first run it generates its default providers into `${XDG_CONFIG_HOME:-~/.config}/beachcomber/defaults/` along with the shell init script. Most users do not need to write any configuration until they want to customize a built-in provider, name a client template, or add a Source of their own.
 
-Configuration is composed from four layers in precedence order, so later files override earlier ones:
+Configuration is composed from five layers in precedence order (`:config( :project > :user > :ditty > :default )`), so later layers override earlier ones:
 
-1. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/defaults/`** — built-in providers shipped with comb (`git`, `battery`, `terraform`, and more). Read these files to see how any shipped provider is built.
-2. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml`** — your main configuration file. Create it when you first need it; comb watches it and reloads automatically on save.
-3. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/*.toml`** — optional split files loaded in filename order after `config.toml` (for example `50-work.toml`).
-4. **`.comb.toml`** — optional project configuration placed in any path, applying to that path and its subdirectories.
+1. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/defaults/`** (`:config:default`) — built-in providers shipped with comb (`git`, `battery`, `terraform`, and more). Read these files to see how any shipped provider is built.
+2. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/ditties/`** (`:ditty` / `:config:ditty`) — optional [ditties](../ditties/overview.md) installed via `comb ditty add`, loaded in the order listed in `ditties.toml`. Later ditties override earlier ones cleanly without half-merging colliding Sources.
+3. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/config.toml`** (`:config:user`) — your main configuration file. Create it when you first need it; comb watches it and reloads automatically on save.
+4. **`${XDG_CONFIG_HOME:-~/.config}/beachcomber/conf.d/*.toml`** (`:config:user`) — optional split files loaded in filename order after `config.toml` (for example `50-work.toml`).
+5. **`.comb.toml`** (`:config:project`) — optional project configuration placed in any path, applying to that path and its subdirectories.
 
 :::warning
 Do not edit files in `defaults/` directly — comb rewrites them on upgrade. To customize a built-in provider, override its keys in `config.toml` or `conf.d/` instead (see [Change a built-in provider](../custom-providers/change-a-shipped-provider.md)).

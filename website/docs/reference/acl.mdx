@@ -1,0 +1,106 @@
+---
+sidebar_position: 9
+title: ACL Policy Engine (:acl)
+---
+
+# ACL Policy Engine (`:acl`)
+
+Beachcomber includes a versioned (`version = 1`), IAM/Cedar-style access control engine attached to the **`:acl` facet**. Policies follow the same tree and path cascade as `:cache` (`*:acl` → `<provider>:acl` → `<provider>:acl.<field>`), protecting internal daemon state today and providing a forward-compatible foundation for multi-principal and agent access control.
+
+> **v1 scope:** In `v0.15.0`, `:acl` is **system-only** — built-in rules are seeded by the daemon at startup and are read-only from external clients and configs. You can inspect active rules with `comb get _:acl` and `comb get *:acl`.
+
+## Inspecting active policies
+
+Rules attached to a node live unambiguously under `_.rules.<group>.<rule>` (matching `p:cache._.decay`), so rule groups never collide with field-attached policies:
+
+```shell-session
+# Built-in rules protecting the `_` self-data provider
+$ comb get _:acl
+
+# Inspect a single rule
+$ comb get _:acl._.rules.self.readonly
+
+# Global root rules protecting `:acl` itself
+$ comb get *:acl
+```
+
+## Built-in `v1` system rules
+
+The daemon seeds two immutable rules before replaying persisted SQLite overlays at startup:
+
+| Rule ID | Attached at | Effect | Actions | Protects |
+|---|---|---|---|---|
+| `acl.self.readonly` | `_:acl` | `deny` | `write`, `delete` | `_` root and all telemetry (`_.version`, `_.pid`, `_.uptime_secs`, `_.ditties`, `_.cache`, `_.stats`, `_.themes.*`) across all writable facets (`put`, `persist`, `final:put`, `final:persist`, `template:put`, `template:persist`, `macro`, `cache`, `eval:memo`), while allowing `_.theme` (including `:template` / `:eval:memo`) and `_.theme_overrides` (`**`). |
+| `acl.self.protect_acl` | `*:acl` | `deny` | `write`, `delete` | `*:acl` and `*:acl.**` everywhere — prevents any client from mutating `:acl` in v1. |
+
+Trying to write or delete a protected key fails atomically before mutating memory or SQLite:
+
+```shell-session
+$ comb put _.version '"fake"'
+error: _.version: denied by acl.self.readonly
+
+$ comb put _ '{"pid": 123, "theme": "monokai"}'
+error: _: denied by acl.self.readonly   # atomic: neither pid nor theme is mutated
+
+$ comb put _.theme monokai              # allowed
+```
+
+Persisted SQLite overlays and memos are also checked against `:acl` during daemon startup replay so tampered or stale rows on protected keys cannot bypass policy across restarts.
+
+## Policy schema (`version = 1`)
+
+Rules are grouped under `<group>` with an optional `_` prototype table (mirroring `[daemon.providers._]`):
+
+```toml
+[self._]
+version = 1
+principal = "*"
+
+[self.readonly]
+effect = "deny"
+action = ["write", "delete"]
+resource = [
+  "_:{put,persist,final:put,final:persist,template:put,template:persist,macro,cache,eval:memo}",
+  "_:{put,persist,final:put,final:persist,template:put,template:persist,macro,cache,eval:memo}.**",
+  "!_:{put,persist,template:put,template:persist,eval:memo}.theme",
+  "!_:{put,persist}.theme_overrides",
+  "!_:{put,persist}.theme_overrides.**",
+]
+```
+
+| Field | Required | Type | Notes |
+|---|---|---|---|
+| `version` | yes (direct or via `_`) | integer (`1`) | Mandatory static integer; unsupported versions (`> 1` or `0`) **fail closed**. |
+| `effect` | yes (direct or via `_`) | `"deny"` \| `"allow"` | Explicit `deny` always beats `allow` across rules. |
+| `principal` | yes (direct or via `_`) | string or `[string]` | Caller identity (`"*"`, `"cli"`, `"tier:persist"`, etc.). |
+| `action` | yes (direct or via `_`) | string or `[string]` | Operation verb(s): `"read"`, `"write"`, `"delete"`, `"exec"`, or `"*"`. |
+| `resource` | yes | string or `[string]` | Ordered segment-aware patterns with `{a,b}`, `*`, `**`, `!`, and optional `@<path>`. |
+| `conditions` | no | `[string]` | Optional pure MiniJinja boolean expressions (ANDed together). |
+
+### Resource pattern grammar
+
+```text
+[!] <provider-glob>[:<facet-glob>][.<field-pattern>][@<path-glob>]
+```
+
+- **Bracket-aware `@<path>`:** Splits at the last `@` outside quoted brackets (`['...']` / `["..."]`). Omitting `@` is equivalent to `@~` (cascades to all paths); `@~/ws/prod` cascades to `~/ws/prod` and subdirectories.
+- **Brace expansion (`{a,b}`):** Expands before matching (capped at 64 expansions per pattern; exceeding the cap fails closed).
+- **Canonical facets:** Shorthands normalize automatically (`:put` → `comb:put`, `:persist` → `comb:put:persist`, `:template:persist` → `template:put:persist`).
+- **Segment-aware fields:** No `.field` matches the bare provider root (`field == ""`); `*` matches one segment; `**` matches 0 or more segments (entire subtree).
+- **Scoped `!` negation:** Evaluated in order *within that single rule's `resource` list* (positive adds, `!` excludes). Because `!` is rule-local, it never weakens any *other* `deny` rule.
+
+### Evaluation semantics & sandboxed `conditions`
+
+1. **Effective target + atomic subtree check:** Mutations are authorized *after* resolving the canonical target facet (`comb:put`, `comb:put:persist`, etc.). Root and object writes authorize every incoming leaf (with JSON `null` members checked as `Action::Delete`) plus any existing descendants being removed or replaced before any mutation occurs.
+2. **Explicit `deny` wins:** If any matching rule has `effect = "deny"`, the operation is denied. Otherwise, matching `allow` rules permit it, and unmatched desktop CLI requests fall back to the default (`allow`).
+3. **Strict fail-closed `conditions`:** All fields except `version` may use pure MiniJinja (static fields pre-compile with zero per-request overhead). `conditions` run in a zero-I/O, zero-`_.exec` sandbox with `UndefinedBehavior::Strict` and require a boolean result — any parse, undefined-variable, non-boolean, render, or cycle error immediately returns an explicit **`Deny`**.
+
+Lazy helper functions available on `_` in ACL expressions:
+
+| Helper | Returns |
+|---|---|
+| `_.self()` | `{ key, provider, facet, field, path, principal, action }` (also available in regular templates as `{ key, provider, facet, field, path }`) |
+| `_.peer()` | `{ uid, gid, groups, pid, process }` from Unix socket peer credentials (`LOCAL_PEERCRED`/`LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux), or `null` for internal/replay checks |
+| `_.user()` | `{ uid, name, groups }` for the daemon process user |
+| `_.now()` | `{ unix, iso, hour, weekday }` (UTC) |
+| `_.acl(rule_id)` | Decision of another rule (`"allow"`, `"deny"`, or `null`) with cycle detection (cycles fail closed) |

@@ -529,7 +529,12 @@ async fn pg_connect(dsn: &str) -> Result<tokio_postgres::Client, String> {
     } else {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let tls_cfg = rustls::ClientConfig::builder()
+        // Keep `ring` to avoid pulling in `aws-lc-rs`'s C/CMake build dependency.
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let tls_cfg = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("postgres tls config failed: {e}"))?
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tls = tokio_postgres_rustls::MakeRustlsConnect::new(tls_cfg);

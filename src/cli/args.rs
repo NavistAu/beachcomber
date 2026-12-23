@@ -5,6 +5,7 @@ use crate::cli::output_format::{
 };
 use crate::cli::style::{ColorChoice, Glyphs};
 use clap::{Parser, Subcommand};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// The `comb status` help legend, rendered with the glyph set the user will
@@ -21,7 +22,7 @@ pub fn status_after_help() -> String {
         \n\
         \x20 PROVIDER  FIELD   SOURCE        VALUE       PATH              AGE    POLL  TTL\n\
         \x20 git       branch  source(head)  main        ~/ws/beachcomber  14s{times}2   37s  {star}  60s{times}12 (12m) {dot}\n\
-        \x20 git       branch  rendered      {rendered} main-dev  ~/ws/beachcomber  0s       -   ---\n\
+        \x20 git       branch  product       {rendered} main-dev  ~/ws/beachcomber  0s       -   ---\n\
         \n\
         \x20 Each row is one cache ENTRY, returned by a Query ie `comb get`.\n\
         \x20 - ENTRY Refreshes VALUE by SOURCE(PROVIDER.FIELD @ PATH).\n\
@@ -33,7 +34,7 @@ pub fn status_after_help() -> String {
         \n\
         \x20 SOURCE source(head)  Which Source of the PROVIDER produced VALUE; `put` / `config(<file>)` for stored data,\n\
         \x20                      `computed(return)` for a leaf a provider line computed\n\
-        \x20        rendered      Rendered here, from this shell's directory and environment — never cached\n\
+        \x20        product       Rendered here, from this shell's directory and environment — never cached\n\
         \x20 VALUE  {rendered} main-dev  A rendered VALUE, marked because it is computed, not stored (cyan with colour on)\n\
         \x20 AGE    43s         RefreshTime:  Time since VALUE Refreshed from SOURCE\n\
         \x20        {times}2          PollCount:    Polls since last Query\n\
@@ -88,6 +89,9 @@ pub struct Cli {
     /// Wins over NO_COLOR, for comb's own output and the template filters alike
     #[arg(short = 'c', long, global = true, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
     pub color: ColorChoice,
+    /// Colour theme: auto, dark, light, ansi, mono, or a loaded theme name
+    #[arg(long, global = true, env = "COMB_THEME", value_name = "THEME")]
+    pub theme: Option<String>,
     /// Render templates with `_.exec()` off: a template that calls it fails,
     /// naming why, and nothing is spawned
     #[arg(long, global = true)]
@@ -105,7 +109,8 @@ pub struct Cli {
     /// `get`: say how each value was read, on stderr, through the same `-f`.
     /// `-v` its age, source and layer with error and warn lines; `-vv` adds
     /// where it answered from, what it hid and info lines; `-vvv` the rest of
-    /// its `:cache` and debug lines
+    /// its `:cache` and debug lines. `put`/`persist`: `-v` also warns when the
+    /// put hides a lower Source value
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     pub verbose: u8,
     #[command(subcommand)]
@@ -208,16 +213,16 @@ pub enum Commands {
         #[arg(long, short = 'f', default_value = "human", value_parser = status_format, help = STATUS.help())]
         format: Format,
         /// Include rows matching KEY=VALUE (or KEY!=VALUE), repeatable, all must match. Keys: provider (base
-        /// name), facet, path, field, source, value, shadowed, lifecycle;
+        /// name), facet, path, field, source, value, lifecycle;
         /// `*` globs, and `-` means none for facet, path and value. Without a
-        /// filter on that key, facet=-, value!=- and shadowed=false apply: facet rows, absent values
-        /// and records a read here does not take are hidden.
+        /// filter on that key, facet=- and value!=- apply: facet rows and absent values
+        /// are hidden.
         #[arg(short = 'i', long, visible_alias = "filter", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
         include: Vec<String>,
         /// Exclude rows matching KEY=VALUE (shorthand for `--include KEY!=VALUE`), repeatable
         #[arg(short = 'e', long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
         exclude: Vec<String>,
-        /// Show every row: drop the default facet=-, value!=- and shadowed=false filters
+        /// Show every row: drop the default facet=- and value!=- filters
         #[arg(long, short = 'a')]
         all: bool,
         /// Sort by column: default (provider, then its facets, field, path), provider, path, field,
@@ -252,9 +257,15 @@ pub enum Commands {
         /// Exclude rows matching KEY=VALUE (same as `comb status --exclude`)
         #[arg(short = 'e', long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
         exclude: Vec<String>,
-        /// Show every row (drop the default facet=-, value!=- and shadowed=false filters)
+        /// Show every row (drop the default facet=- and value!=- filters)
         #[arg(long, short = 'a')]
         all: bool,
+        /// Disable value truncation
+        #[arg(long)]
+        no_trunc: bool,
+        /// Maximum total table width in human format: integer or 'auto' (the default): COLUMNS / terminal width, or 120 when not a terminal.
+        #[arg(long)]
+        max_width: Option<String>,
     },
     /// Put ephemeral data at any node (in-memory, shadows :persist); null data removes only the :put tier
     #[command(visible_alias = "p")]
@@ -361,22 +372,33 @@ pub enum Commands {
         #[command(flatten)]
         path: PathArgs,
     },
-    /// Watch a key and stream changes to stdout
+    /// Watch one or more keys and stream changes to stdout
     #[command(visible_alias = "w")]
     Watch {
-        /// Provider key (e.g., "git.branch")
-        key: String,
-        /// Directory to address, the same as --path; it starts with /, ~ or .
-        #[arg(
-            value_name = "PATH",
-            conflicts_with_all = ["path", "global"],
-            value_parser = trailing_dir
-        )]
-        at: Option<String>,
+        /// Keys to watch (e.g., "git.branch", "git.{dirty,ahead}"); after the first, a last one
+        /// starting with /, ~ or . is the directory to address, the same as --path
+        #[arg(required = true, num_args = 1..)]
+        keys: Vec<String>,
         #[command(flatten)]
         path: PathArgs,
         #[arg(short, long, default_value = "text", value_parser = watch_format, help = WATCH.help())]
         format: Format,
+        /// Exit once the watched value(s) satisfy EXPR: a scalar primitive (false, true, 0, main,
+        /// null — cast by type across all watched keys) or a Jinja template ({{ ... }} / {% ... %};
+        /// supports _.exit(code) and | exit(code) for custom exit codes)
+        #[arg(short = 'u', long, value_name = "EXPR")]
+        until: Option<String>,
+        /// Maximum time to wait after the initial snapshot before exiting 124 (e.g., "30s", "5m", "0s")
+        #[arg(
+            short = 'W',
+            long,
+            value_name = "DURATION",
+            value_parser = crate::config::duration_arg
+        )]
+        timeout: Option<std::time::Duration>,
+        /// Suppress printing frames to stdout
+        #[arg(short = 'q', long)]
+        quiet: bool,
     },
     /// Evaluate a value expression against cached values
     #[command(visible_alias = "e")]
@@ -439,25 +461,44 @@ pub enum Commands {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Review a project file (.comb.toml) or a plugin library and approve it by its content.
-    /// Untrusted, a project file applies its read-only parts with its acting calls off, and a
-    /// plugin does not load. Asks on a terminal; refuses without one
+    /// Review pending untrusted items (project .comb.toml files, conf.d/ edits,
+    /// plugins, ditty binaries, and acting comb put/persist templates), review a
+    /// specific file, or trust a ditty author. Asks on a terminal; refuses without one
     Trust {
-        /// The file to review
-        #[arg(value_name = "PATH", required_unless_present = "all")]
+        /// Optional file or binary to review (omit to review all pending items)
+        #[arg(
+            value_name = "PATH",
+            conflicts_with_all = ["all", "author"]
+        )]
         path: Option<PathBuf>,
         /// List every approval and whether it still holds
-        #[arg(short = 'a', long, visible_alias = "list", conflicts_with = "path")]
+        #[arg(short = 'a', long, visible_alias = "list", conflicts_with_all = ["path", "author", "repo"])]
         all: bool,
+        /// Trust a ditty author for future config and plugin updates
+        #[arg(long, value_name = "AUTHOR")]
+        author: Option<String>,
+        /// Repository scope for --author (default: NavistAu/beachcomber-cove)
+        #[arg(long, value_name = "REPO", requires = "author")]
+        repo: Option<String>,
         /// Show a plugin's sha256 whole
         #[arg(long)]
         no_trunc: bool,
     },
-    /// Withdraw the approval of a project file or plugin library
+    /// Withdraw the approval of a project file, plugin library, or ditty author
     Untrust {
         /// The file
-        #[arg(value_name = "PATH")]
-        path: PathBuf,
+        #[arg(
+            value_name = "PATH",
+            required_unless_present = "author",
+            conflicts_with = "author"
+        )]
+        path: Option<PathBuf>,
+        /// Untrust a ditty author
+        #[arg(long, value_name = "AUTHOR")]
+        author: Option<String>,
+        /// Repository scope for --author (default: NavistAu/beachcomber-cove)
+        #[arg(long, value_name = "REPO", requires = "author")]
+        repo: Option<String>,
     },
     /// Assign a query result to a shell variable without a subshell (requires the shell wrapper)
     Let {
@@ -478,6 +519,9 @@ pub enum Commands {
         )]
         timeout: std::time::Duration,
     },
+    /// Dispatch an unknown subcommand to an external `comb-<name>` executable
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 /// A trailing `[PATH]`: a directory only when it starts with `/`, `~` or

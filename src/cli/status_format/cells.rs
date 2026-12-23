@@ -237,8 +237,11 @@ pub(super) fn template_marker(
     }
     format!("{} ", Glyphs::of(ascii).rendered)
 }
-/// Visible width of the taint marker prefixed to a sanitized row's VALUE cell.
-pub(super) const MARKER_WIDTH: usize = 2;
+/// Visible width of the taint marker (`‼ ` in Unicode, `!! ` in ASCII)
+/// prefixed to a sanitized row's VALUE cell.
+pub(super) fn taint_marker_width(ascii: bool) -> usize {
+    Glyphs::of(ascii).tainted.cols() + 1
+}
 
 /// Whether `chars[i..]` begins with `lit`.
 fn starts_with_at(chars: &[char], i: usize, lit: &str) -> bool {
@@ -258,7 +261,7 @@ fn starts_with_at(chars: &[char], i: usize, lit: &str) -> bool {
 /// carry a trailing `...`. Every branch therefore tolerates running off the
 /// end: an unterminated string or number simply colours to the end of what is
 /// there.
-pub(super) fn highlight_json(s: &str) -> String {
+pub(super) fn highlight_json(s: &str, theme: &libbeachcomber::theme::ResolvedTheme) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len() + 32);
     // Container stack, so a `,` knows whether the next string is an object key
@@ -286,11 +289,11 @@ pub(super) fn highlight_json(s: &str) -> String {
                 let end = i.min(chars.len());
                 let text: String = chars[start..end].iter().collect();
                 let color = if expect_key {
-                    ansi::Color::Dim
+                    theme.json.key
                 } else {
-                    ansi::Color::BrightGreen
+                    theme.json.string
                 };
-                out.push_str(&ansi::wrap(&text, color, true));
+                out.push_str(&theme.wrap_fg(color, &text));
             }
             '{' | '[' => {
                 stack.push(c);
@@ -322,7 +325,7 @@ pub(super) fn highlight_json(s: &str) -> String {
                     i += 1;
                 }
                 let text: String = chars[start..i].iter().collect();
-                out.push_str(&ansi::wrap(&text, ansi::Color::Cyan, true));
+                out.push_str(&theme.wrap_fg(theme.json.number, &text));
             }
             't' | 'f' | 'n' => {
                 match ["true", "false", "null"]
@@ -330,7 +333,7 @@ pub(super) fn highlight_json(s: &str) -> String {
                     .find(|lit| starts_with_at(&chars, i, lit))
                 {
                     Some(lit) => {
-                        out.push_str(&ansi::wrap(lit, ansi::Color::Magenta, true));
+                        out.push_str(&theme.wrap_fg(theme.json.literal, lit));
                         i += lit.len();
                     }
                     None => {
@@ -350,47 +353,45 @@ pub(super) fn highlight_json(s: &str) -> String {
 
 /// The VALUE cell with colour on. Truncation has already happened, so this
 /// can only add escape sequences, never slice one. A taint marker (`tainted`,
-/// the first [`MARKER_WIDTH`] chars) keeps its own yellow so a rewritten row
+/// the first [`MARKER_WIDTH`] chars) keeps its own colour so a rewritten row
 /// stands out; a structured body gets JSON syntax highlighting.
-///
-/// Cyan is the colour build's mark for a rendered row (design decision 5). A
-/// structured body still gets its own JSON highlighting nested inside; each
-/// highlighted token carries a full reset, so on-screen only the cell's
-/// opening brace stays cyan — the row is marked by that lead-in plus its
-/// SOURCE, not by an unbroken cyan span.
-pub(super) fn colour_value(row: &CacheRow, value: String, tainted: bool) -> String {
+pub(super) fn colour_value(
+    row: &CacheRow,
+    value: String,
+    tainted: bool,
+    ascii: bool,
+    theme: &libbeachcomber::theme::ResolvedTheme,
+) -> String {
+    let marker_chars = Glyphs::of(ascii).tainted.chars().count() + 1;
     let (marker_text, body): (String, String) = if tainted {
         (
-            value.chars().take(MARKER_WIDTH).collect(),
-            value.chars().skip(MARKER_WIDTH).collect(),
+            value.chars().take(marker_chars).collect(),
+            value.chars().skip(marker_chars).collect(),
         )
     } else {
         (String::new(), value)
     };
     let structured = |body: String| {
         if body.starts_with(['{', '[']) {
-            highlight_json(&body)
+            highlight_json(&body, theme)
         } else {
             body
         }
     };
     let failed = row.failure.as_ref().is_some_and(|f| f.last_error.is_some());
     let body = if row.value.is_null() && failed {
-        ansi::wrap(&body, ansi::Color::Red, true)
+        theme.wrap_fg(theme.fg.error, &body)
     } else if row.value.is_null() {
-        ansi::wrap(&body, ansi::Color::Dim, true)
+        theme.wrap_fg(theme.fg.muted, &body)
     } else if matches!(row.kind, Some(crate::cache::RowKind::Rendered)) {
-        ansi::wrap(&structured(body), ansi::Color::Cyan, true)
+        theme.wrap_fg(theme.fg.product, &structured(body))
     } else {
         structured(body)
     };
     if marker_text.is_empty() {
         body
     } else {
-        format!(
-            "{}{body}",
-            ansi::wrap(&marker_text, ansi::Color::Yellow, true)
-        )
+        format!("{}{body}", theme.wrap_fg(theme.fg.tainted, &marker_text))
     }
 }
 

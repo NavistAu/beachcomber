@@ -855,6 +855,8 @@ impl Scheduler {
     ) {
         if self.registry.source(provider_name, source_name).is_none() {
             warn!(
+                provider = %provider_name,
+                path = root,
                 "Refresh for unknown source '{}.{}'",
                 provider_name, source_name
             );
@@ -994,6 +996,8 @@ impl Scheduler {
 
         for key in &plan.evict {
             debug!(
+                provider = %key.provider,
+                path = key.path.as_deref(),
                 "Reload: evicting provider={} path={:?} source={}",
                 key.provider, key.path, key.source
             );
@@ -1054,6 +1058,8 @@ impl Scheduler {
         }
         for retune in &plan.retune {
             debug!(
+                provider = %retune.key.provider,
+                path = retune.key.path.as_deref(),
                 "Reload: retuning provider={} path={:?} source={}",
                 retune.key.provider, retune.key.path, retune.key.source
             );
@@ -1080,6 +1086,7 @@ impl Scheduler {
             }
         }
         registry.replace(Arc::clone(&self.registry));
+        self.watchers.notify_reload();
         watches
     }
 
@@ -1277,7 +1284,7 @@ impl Scheduler {
                             break;
                         }
                         Some(SchedulerMessage::Refresh { provider, instances }) => {
-                            debug!("Refresh: provider={} instances={:?}", provider, instances);
+                            debug!(provider = %provider, "Refresh: provider={} instances={:?}", provider, instances);
                             self.refresh_sources(&provider, &instances);
                             last_activity = Instant::now();
                         }
@@ -1304,7 +1311,12 @@ impl Scheduler {
                         // shutdown.
                         Some(SchedulerMessage::Switch { provider, on, registry }) => {
                             if let Some(next) = self.registry.switched(&provider, on, &self.cache) {
-                                info!("{provider}: enabled.template rendered {on}; switching it {}", if on { "on" } else { "off" });
+                                let target_provider = provider.split('.').next().unwrap_or(&provider);
+                                info!(
+                                    provider = %target_provider,
+                                    "{provider}: enabled.template rendered {on}; switching it {}",
+                                    if on { "on" } else { "off" }
+                                );
                                 let watches = self.reload(next, &registry, &mut lifecycle);
                                 self.rewatch(watches, &mut watch_paths, registrar.as_ref());
                             }
@@ -1369,6 +1381,27 @@ impl Scheduler {
                                     && registrar.has_failed()
                                 {
                                     registrar.retry(paths_of(&key, &watch_paths));
+                                }
+
+                                if matches!(
+                                    outcome.transition,
+                                    StateTransition::NewlyActive
+                                        | StateTransition::Reinstated { .. }
+                                ) {
+                                    let transition = match outcome.transition {
+                                        StateTransition::NewlyActive => "active",
+                                        StateTransition::Reinstated { .. } => "reinstated",
+                                        _ => unreachable!(),
+                                    };
+                                    let summary = format!(
+                                        "{} -> {transition}",
+                                        key.source.presented_label()
+                                    );
+                                    self.watchers.notify_lifecycle_detail(
+                                        provider,
+                                        root.as_deref(),
+                                        summary,
+                                    );
                                 }
 
                                 if matches!(outcome.transition, StateTransition::NewlyActive) {
@@ -1525,6 +1558,8 @@ impl Scheduler {
 
                     for key in &actions.polls_due {
                         debug!(
+                            provider = %key.provider,
+                            path = key.path.as_deref(),
                             "Poll tick: provider={} path={:?} source={} node={}",
                             key.provider, key.path, key.source, key.node
                         );
@@ -1540,6 +1575,8 @@ impl Scheduler {
 
                     for key in &actions.evictions {
                         debug!(
+                            provider = %key.provider,
+                            path = key.path.as_deref(),
                             "Evicting source provider={} path={:?} source={}",
                             key.provider, key.path, key.source
                         );
@@ -1550,10 +1587,39 @@ impl Scheduler {
                         settling.drop_key(key);
                         drop_watches_for_key(key, &mut watch_paths, registrar.as_ref());
                         self.cache.tree_forget(&key.provider, key.path.as_deref(), key.source.name());
+                        let summary = if key.node.is_empty() {
+                            format!("{} evicted", key.source.presented_label())
+                        } else {
+                            format!("{} ({}) evicted", key.source.presented_label(), key.node)
+                        };
+                        self.watchers.notify_lifecycle_detail(
+                            &key.provider,
+                            key.path.as_deref(),
+                            summary,
+                        );
                     }
 
                     for (key, new_state) in &actions.transitions {
-                        debug!("lifecycle: key {:?} -> {:?}", key, new_state);
+                        debug!(
+                            provider = %key.provider,
+                            path = key.path.as_deref(),
+                            "lifecycle: key {:?} -> {:?}",
+                            key, new_state
+                        );
+                        let summary = if key.node.is_empty() {
+                            format!("{} -> {new_state:?}", key.source.presented_label())
+                        } else {
+                            format!(
+                                "{} ({}) -> {new_state:?}",
+                                key.source.presented_label(),
+                                key.node
+                            )
+                        };
+                        self.watchers.notify_lifecycle_detail(
+                            &key.provider,
+                            key.path.as_deref(),
+                            summary,
+                        );
                     }
 
                     // Idle shutdown: the daemon's own config seeds do not
@@ -1687,7 +1753,11 @@ fn watch_key(
     }
     for (path, sub) in watches {
         if !held.contains(&path) {
-            debug!("Watching {path:?} for {key:?}");
+            debug!(
+                provider = %key.provider,
+                path = key.path.as_deref(),
+                "Watching {path:?} for {key:?}"
+            );
             subscribe(registrar, watch_paths, path, sub);
         }
     }

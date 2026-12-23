@@ -12,12 +12,12 @@
 | `comb rm` | — | Remove user overlays (`:put` / `:persist`) or evict a cached `:eval:memo` |
 | `comb history` | — | Show persisted history samples for a key (newest first) |
 | `comb refresh` | `r` | Re-execute the Sources a key demands, each at the instance that answers for the directory |
-| `comb watch` | `w` | Watch a key and stream changes to stdout |
+| `comb watch` | `w` | Watch one or more keys and stream changes to stdout |
 | `comb eval` | `e` | Evaluate a value expression against cached values |
 | `comb init` | `i` | Detect installed tools and show integration snippets; with a shell, print the wrapper to `eval` in its rc file (`eval "$(comb init zsh)"`) |
 | `comb check` | `c` | Run health checks |
 | `comb migrate` | — | Migrate config files to this comb's schema, printing a diff of each. The daemon migrates the files migration is on for when it loads config; this migrates the files named even where `schema.migrate = false` |
-| `comb trust` | — | Review a project file (.comb.toml) or a plugin library and approve it by its content. Untrusted, a project file applies its read-only parts with its acting calls off, and a plugin does not load. Asks on a terminal; refuses without one |
-| `comb untrust` | — | Withdraw the approval of a project file or plugin library |
+| `comb trust` | — | Review pending untrusted items (project .comb.toml files, conf.d/ edits, plugins, ditty binaries, and acting comb put/persist templates), review a specific file, or trust a ditty author. Asks on a terminal; refuses without one |
+| `comb untrust` | — | Withdraw the approval of a project file, plugin library, or ditty author |
 | `comb let` | — | Assign a query result to a shell variable without a subshell (requires the shell wrapper) |
 | `comb kill` | `k` | Stop the running daemon (it will socket-activate on the next query) |

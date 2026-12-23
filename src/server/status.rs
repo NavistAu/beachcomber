@@ -122,7 +122,7 @@ pub(super) async fn handle_status(ctx: &Ctx, registry: &Arc<ProviderRegistry>) -
                     row.polls_elapsed = Some(snap.polls_elapsed);
                     row.next_poll_in_secs = snap.next_poll_in_secs;
                 }
-            } else if is_put || is_memo {
+            } else if is_put || is_memo || row.provider == crate::self_provider::SELF_PROVIDER {
                 row.kind = Some(RowKind::Static);
             } else {
                 row.kind = Some(RowKind::Transient);

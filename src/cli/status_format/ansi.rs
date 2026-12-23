@@ -43,6 +43,31 @@ pub fn wrap(s: &str, c: Color, enabled: bool) -> String {
     term::sgr(&c.params(), s)
 }
 
+/// Format a log level using `theme.log.*` (`Fatal` is bold).
+pub fn level_themed(
+    level: libbeachcomber::protocol::Level,
+    text: &str,
+    theme: &libbeachcomber::theme::ResolvedTheme,
+    enabled: bool,
+) -> String {
+    use libbeachcomber::protocol::Level;
+    if !enabled || theme.mono {
+        return text.to_string();
+    }
+    let color = match level {
+        Level::Fatal => theme.log.fatal,
+        Level::Error => theme.log.error,
+        Level::Warn => theme.log.warn,
+        Level::Info => theme.log.info,
+        Level::Debug => theme.log.debug,
+    };
+    if level == Level::Fatal {
+        color.wrap_fg_bold(text)
+    } else {
+        color.wrap_fg(text)
+    }
+}
+
 pub const RESET: &str = "\x1b[0m";
 
 /// Whether the terminal's background is light, from `COLORFGBG` ("fg;bg",
@@ -56,15 +81,6 @@ pub fn light_background() -> bool {
             .and_then(|bg| bg.parse::<u8>().ok())
             .is_some_and(|bg| !(bg <= 6 || bg == 8))
     })
-}
-
-/// Subtle background for alternating data rows: one step off the terminal's
-/// own background on the 256-colour grayscale ramp ([`light_background`]).
-/// Killed entirely by --color=never / NO_COLOR / non-TTY.
-pub fn stripe_bg() -> &'static str {
-    const DARK: &str = "\x1b[48;5;234m"; // faint lift off black
-    const LIGHT: &str = "\x1b[48;5;254m"; // faint dip off white
-    if light_background() { LIGHT } else { DARK }
 }
 
 /// `s` dimmed when colour is on, as a shadowed tree row is.
@@ -81,6 +97,7 @@ pub fn bold(s: &str, color_enabled: bool) -> String {
 /// chosen for at least 7:1 contrast (WCAG AAA) against the background
 /// [`light_background`] assumes: black for a dark terminal, white for a light
 /// one. `debug` is a grey that keeps 7:1, where SGR dim would not.
+#[cfg(test)]
 pub fn level(level: libbeachcomber::protocol::Level, text: &str, enabled: bool) -> String {
     if !enabled {
         return text.to_string();
@@ -89,6 +106,7 @@ pub fn level(level: libbeachcomber::protocol::Level, text: &str, enabled: bool) 
 }
 
 /// [`level`]'s SGR parameters, dark or `light`.
+#[cfg(test)]
 fn level_params(level: libbeachcomber::protocol::Level, light: bool) -> String {
     use libbeachcomber::protocol::Level;
     let index = match (level, light) {

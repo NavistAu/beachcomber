@@ -109,6 +109,14 @@ impl Stats {
             slow: r.last_slow,
         })
     }
+
+    /// Snapshot of lifetime run count, whether the latest run was slow, and
+    /// the raw sample window (in ms) for pooled cross-source aggregation.
+    pub fn snapshot(&self) -> (u64, bool, Vec<u32>) {
+        let r = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let samples = r.ms[..r.len].to_vec();
+        (r.runs, r.last_slow, samples)
+    }
 }
 
 /// Which series a sample belongs to (the persist row's identity).

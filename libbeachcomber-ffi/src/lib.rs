@@ -437,6 +437,7 @@ impl ReadInputs {
             wait: self.options.wait.unwrap_or_default(),
             allow_exec,
             now: std::time::SystemTime::now(),
+            passive: false,
         }
     }
 }
@@ -932,6 +933,7 @@ pub unsafe extern "C" fn bc_watch_open(
             wait: Wait::Budget,
             allow_exec: c.allow_exec(),
             now: std::time::SystemTime::now(),
+            passive: false,
         };
         ResolvedWatch::open_owned(c, key, &inputs).map_err(FfiError::from)
     }))

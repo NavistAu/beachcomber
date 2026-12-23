@@ -14,6 +14,7 @@ import StatusFields from '../_generated/protocol/status-fields.mdx';
 import WatchFields from '../_generated/protocol/watch-fields.mdx';
 import IntrospectFields from '../_generated/protocol/introspect-fields.mdx';
 import LayersFields from '../_generated/protocol/layers-fields.mdx';
+import EventsFields from '../_generated/protocol/events-fields.mdx';
 
 # Protocol Reference
 
@@ -36,7 +37,7 @@ Connect with `AF_UNIX` and `SOCK_STREAM`. Each request is a single JSON object f
 3. **Interact:** Send one or more operations and read one response per operation, in any order.
 4. **Close:** Close the socket when finished. The daemon does not send a goodbye message.
 
-A connection holds no state of its own except during a `watch` stream, which occupies the connection until the client disconnects. Connections have no working directory; every directory-scoped request carries its own `path`.
+A connection holds no state of its own except during a `watch` or `events` stream, which occupies the connection until the client disconnects. Connections have no working directory; every directory-scoped request carries its own `path`.
 
 ## Request Format
 
@@ -53,7 +54,7 @@ A connection holds no state of its own except during a `watch` stream, which occ
 
 | Field | Type | Description |
 |---|---|---|
-| `op` | string | Operation: `hello`, `get`, `refresh`, `status`, `introspect`, `put`, `memo`, `history`, `watch`, or `layers`. |
+| `op` | string | Operation: `hello`, `get`, `refresh`, `status`, `introspect`, `put`, `memo`, `history`, `watch`, `layers`, or `events`. |
 | `key` | string | Provider name (`git`) or field path (`git.branch`); see [Keys](#keys). |
 | `path` | string | Absolute directory the request addresses. |
 
@@ -113,9 +114,9 @@ The address is a sequence of segments below the head. Segments use Jinja's synta
 
 - Only a colon in the head names a facet. Below the head, a colon is an ordinary character, so `git.branch:age` is simply a miss.
 - Facets form a closed hierarchical set:
-  - Base facets: `:final`, `:eval`, `:comb`, `:template`, `:macro`, `:memo`, `:memo:persist`, `:put`, `:persist`, `:source`, `:source:persist`, `:history`, `:cache`, and `:stats`.
-  - Chained layer addresses: `:final:put`, `:final:put:persist` (`:final:persist`), `:eval:memo`, `:eval:memo:persist`, `:eval:live`, `:template:put`, `:template:put:persist` (`:template:persist`), `:template:config`, `:comb:put`, `:comb:put:persist` (`:comb:persist`), `:comb:source`, and `:comb:source:persist`.
-  - Read-only per-layer suffixes: `:cache` and `:history` (plus `:stats` on the three heads documented in [The `:stats` facet](#the-stats-facet)).
+  - Base facets: `:final`, `:eval`, `:comb`, `:config`, `:ditty`, `:template`, `:macro`, `:memo`, `:memo:persist`, `:put`, `:persist`, `:source`, `:source:persist`, `:history`, `:cache`, `:stats`, and `:acl`.
+  - Chained layer addresses: `:final:put`, `:final:put:persist` (`:final:persist`), `:eval:memo`, `:eval:memo:persist`, `:eval:live`, `:config:project`, `:config:user`, `:config:ditty` (shorthands `:ditty`, `:ditty:<name>`, `:ditty:<repo>/<name>`, `:config:ditty:<name>`, `:config:ditty:<repo>/<name>`), `:config:default`, `:template:put`, `:template:put:persist` (`:template:persist`), `:template:config`, `:comb:put`, `:comb:put:persist` (`:comb:persist`), `:comb:source`, and `:comb:source:persist`.
+  - Read-only per-layer suffixes: `:cache` (attaches to any layer, e.g. `:source:cache`, `:memo:cache`, `:put:cache`, `:template:put:cache`) and `:history` (plus `:stats` on the three heads documented in [The `:stats` facet](#the-stats-facet)).
 - Any unknown facet name or empty provider before the colon returns `invalid facet key: <head> (…)` on every operation.
 - Any other malformed key returns `invalid key: <key>`. This includes an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, or a non-canonical decimal index such as `[01]`.
 
@@ -135,14 +136,15 @@ A field's value resolves from the first layer that defines it: the effective tem
 - `<p>:memo:persist` (`:eval:memo:persist`) — the latest persisted memo record in SQLite, loaded on demand. Writing `null` tombstones the SQLite record without evicting RAM; non-null writes are refused as read-only.
 - `<p>:source:persist` (`:comb:source:persist`) — the latest persisted Source record from SQLite, loaded on demand on a cold miss and type-uniform with `:source`. Read-only.
 - `<p>:history` (or `<p>:<layer>:history`) — newest-first `[{"at": <unix_ms>, "value": <v>}, ...]` series loaded on demand from SQLite (default 50 entries). Read-only.
-- `<p>:cache` — daemon metadata about `<p>`, described in [The `:cache` facet](#the-cache-facet).
+- `<p>:cache` (or `<p>:<layer>:cache`) — daemon metadata about `<p>`'s winning layer or a specific layer (such as `:source:cache`, `:memo:cache`, `:put:cache`, `:template:put:cache`), described in [The `:cache` facet](#the-cache-facet).
 - `<p>:stats` — execution timing for `<p>`'s Source runs (`:comb:source:stats`) or memo renders (`:eval:memo:stats`), described in [The `:stats` facet](#the-stats-facet). Read-only.
+- `<p>:acl` (`*:acl`, `_:acl`) — read-only access-control policy rules governing writes, deletes, and refreshes, described in [Access Control (`:acl`)](./acl.mdx). Read-only.
 
 `<p>:put` and `<p>:source` are read-only: a `put` to either returns `<p>:put and <p>:source are read-only; write <p>.<node>`, and reading them never warms a Source or starts a lifecycle. `null` means absent, never `""`: a Source or `put` with no value for a field simply has no node for it.
 
 ### The `:cache` facet
 
-`<p>:cache.<field>` holds the daemon's metadata for `<p>.<field>` at the same path and for the exact record that a read of `<p>.<field>` resolves to, so a value is never paired with another record's metadata. It mirrors `<p>.<path>` for any node: a leaf (terminal value) returns a metadata object, and an object node returns a tree of its leaves' metadata objects.
+`<p>:cache.<field>` holds the daemon's metadata for `<p>.<field>` at the same path and for the exact record that a read of `<p>.<field>` resolves to, so a value is never paired with another record's metadata. Suffixing `:cache` onto a specific layer (for example `<p>:comb:source:cache.<field>`, `<p>:eval:memo:cache.<field>`, `<p>:comb:put:cache.<field>`, or `<p>:template:put:cache.<field>`) inspects that layer's metadata directly even when shadowed by a higher layer. Both forms mirror `<p>.<path>` for any node: a leaf (terminal value) returns a metadata object, and an object node returns a tree of its leaves' metadata objects.
 
 ```json
 {"age_ms": 1200, "source": "source(head)", "executing": false,
@@ -191,7 +193,7 @@ Version negotiation. Clients should send `hello` as the first operation on every
 Response:
 
 ```json
-{"ok":true,"data":{"daemon_version":"0.14.0","protocol_version":"2.2"},"age_ms":0}
+{"ok":true,"data":{"daemon_version":"0.15.0","protocol_version":"2.3"},"age_ms":0}
 ```
 
 - `protocol_version` follows two-part semver (`MAJOR.MINOR`) and is independent of `daemon_version` (the daemon binary's build version). See [Protocol version history](#protocol-version-history) for what each minor version added.
@@ -220,6 +222,7 @@ Read a value.
   - Evicting an instance discards its logs along with its record. A failed run leaves the previous stored run's log lines intact.
 - `physical` (optional, default `false`, protocol `2.1`) — hints that `path` is already a canonical physical path (for example, from `getcwd`), allowing the daemon to skip `realpath` canonicalization on warm reads.
 - `fresh` (optional, default `false`, protocol `2.1`) — synchronously validates recorded input files, walked root directories (`kept_root`), and tree-watch barriers (`Barrier`) before answering. By default (`false`), warm cache entries are served directly from memory and rely on background file watchers and poll timers for invalidation.
+- `passive` (optional, default `false`, protocol `2.3`) — read-only cache lookup for observers and UIs (`comb-ui`). Reads only what is already stored in memory without executing cold or stale Sources, without warming `called` Sources, without signalling scheduler demand (`QueryActivity`), without starting debug-log capture, and without loading or reloading `.comb.toml` project layers. Client resolvers in passive mode (`libbeachcomber::Session::set_passive(true)` or `Inputs { passive: true, .. }`) also suppress `memo` write-back.
 
 A record is valid while it is within its lifetime and its stat inputs (the files its Source declares, stat'd on the read) match what its run observed. Valid records and instances in failback backoff are served immediately. Otherwise, the daemon runs the instance's Source (or joins an in-flight run that sees the current inputs) and waits:
 
@@ -509,7 +512,7 @@ Diagnostic queries into daemon internals. `subject` selects what to inspect: `da
 
 ```json
 {"ok":true,"data":{
-  "pid": 12345, "version": "0.14.0", "uptime_secs": 3600,
+  "pid": 12345, "version": "0.15.0", "uptime_secs": 3600,
   "socket_path": "/tmp/beachcomber-501/sock",
   "config_path": "/home/me/.config/beachcomber/config.toml",
   "requests_total": 10293, "in_flight": 0, "stats_dropped": 0, "active_watchers": 3, "cache_entries": 42,
@@ -601,6 +604,48 @@ A leaf's array also includes any scalar record on an ancestor node that shadows 
 
 `answered: true` marks the winning layer: for a template leaf, that is the nearest live memo (has a `hash` and is not stale) or else the first template record; otherwise, it is the record the merged read resolves to.
 
+### `events`
+
+Subscribe to the daemon's passive, daemon-wide event stream (protocol `2.3`). Like `watch`, the connection switches to streaming mode until the client closes it (or writes unexpected bytes). Unlike `watch`, `events` is strictly passive: subscribing sends no scheduler demand, executes no Sources, and does not keep decaying entries active.
+
+<EventsFields />
+
+```json
+{"op":"events"}
+```
+
+Immediately upon subscribing, the daemon emits a `connected` frame carrying the current notification `generation`. Each subsequent frame carries a [`DaemonEvent`](#daemonevent) in `data`:
+
+```json
+{"ok":true,"data":{"generation":41,"kind":"connected"},"age_ms":0}
+{"ok":true,"data":{"generation":42,"kind":"write","provider":"git","path":"/home/me/ws/project"},"age_ms":0}
+{"ok":true,"data":{"generation":43,"kind":"stats","provider":"git","path":"/home/me/ws/project"},"age_ms":0}
+{"ok":true,"data":{"generation":44,"kind":"lifecycle","provider":"git","path":"/home/me/ws/project"},"age_ms":0}
+{"ok":true,"data":{"generation":45,"kind":"reload"},"age_ms":0}
+```
+
+#### `DaemonEvent`
+
+| Field | Type | Description |
+|---|---|---|
+| `generation` | uint64 | Monotonically increasing daemon notification counter. |
+| `kind` | string (`EventKind`) | One of `connected`, `write`, `stats`, `lifecycle`, `reload`, or `resync`. |
+| `provider` | string | Provider name associated with the event; omitted when not applicable (`connected`, `reload`, `resync`). |
+| `path` | string | Directory path associated with the event; omitted for global entries and daemon-wide events. |
+
+#### `EventKind`
+
+| Variant | When emitted |
+|---|---|
+| `connected` | Immediately after the `events` stream subscribes, carrying the initial `generation`. |
+| `write` | A cache write or key notification occurred (Source completion, `put`, `persist`, `memo`, or removal). |
+| `stats` | A Source run or memo render finished and updated run statistics. |
+| `lifecycle` | An entry transitioned lifecycle state (Active → Decay or eviction). |
+| `reload` | Daemon configuration or project registry reloaded. |
+| `resync` | The subscriber fell more than 256 events behind the broadcast buffer. The stream remains open and continues delivering newer events; clients should fetch a fresh `status` snapshot to reconcile state. |
+
+In `libbeachcomber`, `Client::events()` returns an `EventStream` yielding `DaemonEvent` items. Older daemons (protocol `2.2` and earlier) reject `{"op":"events"}` with an unknown-variant server error.
+
 ## Text and Shell Rendering
 
 The wire protocol is JSON-only — there is no `format` field, and any request that sets one is refused. Text (`-f text`, the default) and shell (`-f sh`, shorthand `.s`) rendering are performed client-side by the CLI and SDKs after receiving the JSON response. Because errors are carried in `ok: false` and values are escaped JSON strings, a value that looks like an error or contains blank lines cannot be mistaken for protocol framing.
@@ -635,6 +680,9 @@ The wire protocol is JSON-only — there is no `format` field, and any request t
   - `run_ms`, `p95_ms`, and `slow` fields on `status` rows.
   - `stats_dropped` field on `introspect`'s `daemon` subject.
   - Memo alternate list field renamed from `alts` to `lru` (clients still read `alts` for compatibility with `2.1` daemons).
+- **`2.3` (additive over `2.2`):**
+  - `events` operation (`DaemonEvent` / `EventKind`: `connected`, `write`, `stats`, `lifecycle`, `reload`, `resync`).
+  - Optional `passive` flag on `get`.
 
 A test pins `PROTOCOL_VERSION` to the wire types: `libbeachcomber/tests/wire_shape.json` records the shape of every request and response struct at the version it names, and the test suite fails if the shape changes without a version bump. Update the version according to the table above, then refresh the snapshot with `UPDATE_WIRE_SHAPE=1 cargo nextest run -p libbeachcomber -E 'test(wire_shape)'`.
 

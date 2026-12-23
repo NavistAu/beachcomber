@@ -18,6 +18,7 @@ pub fn ttl_arg(ttl: Option<std::time::Duration>) -> Result<Option<String>, Outco
     .transpose()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_put(
     daemon: &crate::cli::connect::Daemon<'_>,
     key: &str,
@@ -26,6 +27,7 @@ pub fn run_put(
     persist: bool,
     store: Option<&str>,
     path: Option<&str>,
+    verbose: bool,
 ) -> Outcome {
     let ttl = match ttl_arg(ttl) {
         Ok(ttl) => ttl,
@@ -73,7 +75,7 @@ pub fn run_put(
                     crate::cli::report::warning(&line.msg);
                 }
                 if !removes {
-                    for warning in layer_warnings(&client, key, path) {
+                    for warning in layer_warnings(&client, key, path, verbose) {
                         crate::cli::report::warning(warning);
                     }
                 }
@@ -120,7 +122,14 @@ pub fn run_rm(
         None | Some(Facet::Comb | Facet::Final | Facet::Template | Facet::Macro) => {
             vec![(false, None), (true, store)]
         }
-        Some(Facet::Put | Facet::FinalPut | Facet::TemplatePut | Facet::Memo | Facet::Cache) => {
+        Some(
+            Facet::Put
+            | Facet::FinalPut
+            | Facet::TemplatePut
+            | Facet::Memo
+            | Facet::Cache
+            | Facet::Acl,
+        ) => {
             vec![(false, store)]
         }
         Some(
@@ -132,6 +141,11 @@ pub fn run_rm(
             Facet::Source
             | Facet::SourcePersist
             | Facet::TemplateConfig
+            | Facet::Config
+            | Facet::ConfigProject
+            | Facet::ConfigUser
+            | Facet::ConfigDitty
+            | Facet::ConfigDefault
             | Facet::Eval
             | Facet::EvalLive
             | Facet::History
@@ -173,10 +187,16 @@ pub fn run_rm(
 }
 
 /// What a put of `key` now hides, or is hidden by, as its `layers` say: at
-/// each leaf, a put that answers over a Source's record hides it; a template
-/// (or its memo) that answers over a put leaves the put unread. A key the
-/// `layers` op does not take (a facet's) says nothing.
-fn layer_warnings(client: &crate::client::Client, key: &str, path: Option<&str>) -> Vec<String> {
+/// each leaf, a template (or its memo) that answers over a put leaves the put
+/// unread (always warned); a put that answers over a Source's record hides it
+/// (warned only when `verbose` is set). A key the `layers` op does not take
+/// (a facet's) says nothing.
+fn layer_warnings(
+    client: &crate::client::Client,
+    key: &str,
+    path: Option<&str>,
+    verbose: bool,
+) -> Vec<String> {
     let Some(layers) = client
         .connect()
         .ok()
@@ -208,7 +228,7 @@ fn layer_warnings(client: &crate::client::Client, key: &str, path: Option<&str>)
             continue;
         };
         match label(answered).as_str() {
-            "put" => {
+            "put" if verbose => {
                 for hidden in stack.iter().filter(|r| label(r).starts_with("source(")) {
                     out.push(format!(
                         "{leaf}: the put hides {} at {}",

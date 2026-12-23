@@ -7,11 +7,11 @@
 
 use super::ansi;
 use super::cells::{
-    MARKER_WIDTH, TtlCell, TtlWidths, colour_value, compute_ttl_widths, format_age_with_polls,
-    format_poll_cell, format_ttl_cell, row_is_tainted, sanitize_cell, template_marker,
+    TtlCell, TtlWidths, colour_value, compute_ttl_widths, format_age_with_polls, format_poll_cell,
+    format_ttl_cell, row_is_tainted, sanitize_cell, taint_marker_width, template_marker,
 };
 use super::row::{ChildMark, shown_path, shown_source, shown_value, tree_display_rows};
-use super::text::{Cols, ellipsis, truncate, truncate_middle, truncate_path};
+use super::text::{Cols, ellipsis, take_head, truncate, truncate_middle, truncate_path};
 use super::{FormatOptions, RenderOpts};
 use crate::cache::CacheRow;
 use crate::cli::output_format::{Format, Preset};
@@ -27,7 +27,7 @@ const COLS: usize = 9;
 const TTL_COL_IDX: usize = 7;
 // PROVIDER and FIELD sit adjacent because together they are the cache key the
 // user typed (`git.branch`); SOURCE follows, naming what produced the VALUE
-// beside it (a Source, `put`, `config(<file>)`, or `rendered` for a row this
+// beside it (a Source, `put`, `config(<file>)`, or `product` for a row this
 // CLI rendered); PATH follows VALUE as the scope qualifier rather than
 // splitting the key. Human/table presets only — the machine presets
 // (json/tsv/csv/sh) keep their own established column order.
@@ -87,7 +87,7 @@ pub fn read_shape(lifecycle: bool) -> Shape {
 /// (less at a narrow cap: a fifth of it), lifted by `--no-trunc`.
 ///
 /// SOURCE takes its natural width while the row fits, as PROVIDER does: a
-/// Source name is short (`refs`, `head`, `put`, `rendered`). One kind is not:
+/// Source name is short (`refs`, `head`, `put`, `product`). One kind is not:
 /// a `config(<file>)` label is a whole path, and cut to a fixed width it lost
 /// its file name. Only when the row overflows with FIELD, PATH and VALUE cut
 /// to their floors is it cut, from the middle, so both the directory's head
@@ -126,6 +126,17 @@ pub fn render_tree(
     children: &[Vec<crate::cache::LayerRecord>],
     opts: &RenderOpts,
 ) -> String {
+    render_tree_themed(format, rows, children, opts, None)
+}
+
+/// [`render_tree`] with an explicit [`libbeachcomber::theme::ResolvedTheme`].
+pub fn render_tree_themed(
+    format: &Format,
+    rows: &[CacheRow],
+    children: &[Vec<crate::cache::LayerRecord>],
+    opts: &RenderOpts,
+    theme: Option<&libbeachcomber::theme::ResolvedTheme>,
+) -> String {
     if format == &Format::Preset(Preset::Json) {
         let mut out = String::new();
         for (row, layers) in rows.iter().zip(children) {
@@ -139,10 +150,12 @@ pub fn render_tree(
     }
     let (display, marks) = tree_display_rows(rows, children);
     match format {
-        Format::Preset(Preset::Table) => render_table(&display, &marks, false, None, false),
+        Format::Preset(Preset::Table) => {
+            render_table_themed(&display, &marks, false, None, false, None)
+        }
         _ => {
             let trunc = if opts.no_trunc { None } else { opts.max_width };
-            render_table(&display, &marks, !opts.no_color, trunc, opts.ascii)
+            render_table_themed(&display, &marks, !opts.no_color, trunc, opts.ascii, theme)
         }
     }
 }
@@ -155,14 +168,6 @@ pub fn render_human(rows: &[CacheRow], opts: &FormatOptions) -> String {
 
 /// Render rows as aligned columns under a PROVIDER / FIELD / SOURCE / VALUE /
 /// PATH / AGE / POLL / TTL header.
-///
-/// - `marks`: parallel to `rows`; `Some` draws that row as a `--tree` layer.
-/// - `color_enabled`: apply per-cell ANSI colour (AGE yellow when its last run
-///   failed, else green, TTL by decay, failure rows red on non-TTL cells, JSON
-///   syntax highlighting in structured VALUE cells).
-/// - `trunc`: the **total table width cap** (all columns + padding); the
-///   flexible columns shrink to fit it. `None` = no truncation.
-/// - `ascii`: use ASCII-only glyphs instead of Unicode.
 pub(super) fn render_table(
     rows: &[CacheRow],
     marks: &[Option<ChildMark>],
@@ -170,7 +175,19 @@ pub(super) fn render_table(
     trunc: Option<usize>,
     ascii: bool,
 ) -> String {
-    draw(rows, marks, color_enabled, trunc, ascii, &STATUS)
+    render_table_themed(rows, marks, color_enabled, trunc, ascii, None)
+}
+
+/// [`render_table`] with an explicit [`libbeachcomber::theme::ResolvedTheme`].
+pub(super) fn render_table_themed(
+    rows: &[CacheRow],
+    marks: &[Option<ChildMark>],
+    color_enabled: bool,
+    trunc: Option<usize>,
+    ascii: bool,
+    theme: Option<&libbeachcomber::theme::ResolvedTheme>,
+) -> String {
+    draw_themed(rows, marks, color_enabled, trunc, ascii, &STATUS, theme)
 }
 
 /// [`render_table`] in `shape`: `comb status`'s, or a read's
@@ -183,8 +200,33 @@ pub fn draw(
     ascii: bool,
     shape: &Shape,
 ) -> String {
+    draw_themed(rows, marks, color_enabled, trunc, ascii, shape, None)
+}
+
+/// [`draw`] with an explicit [`libbeachcomber::theme::ResolvedTheme`].
+pub fn draw_themed(
+    rows: &[CacheRow],
+    marks: &[Option<ChildMark>],
+    color_enabled: bool,
+    trunc: Option<usize>,
+    ascii: bool,
+    shape: &Shape,
+    theme: Option<&libbeachcomber::theme::ResolvedTheme>,
+) -> String {
+    let effective_theme = match theme {
+        Some(t) => t.clone(),
+        None if color_enabled => crate::cli::style::cli_auto_theme(ansi::light_background()),
+        None => libbeachcomber::theme::ResolvedTheme::resolve(
+            None,
+            libbeachcomber::term::Depth::Basic,
+            true,
+            false,
+            None,
+        ),
+    };
+    let effective_color = color_enabled && !effective_theme.mono;
     let env = Env {
-        color: color_enabled,
+        color: effective_color,
         ascii,
         read: shape.read,
         floors: !shape.read || shape.cols.contains(&H_POLL),
@@ -199,6 +241,7 @@ pub fn draw(
         // Auto-size the TTL cell's `{P}s×{KK} (total)` sub-fields to the
         // widest values in this snapshot.
         ttl_widths: compute_ttl_widths(rows),
+        theme: effective_theme,
     };
     let mark_of = |index: usize| marks.get(index).copied().flatten();
 
@@ -217,11 +260,11 @@ pub fn draw(
         None => Caps::default(),
     };
 
-    let mut lines = vec![header_line(&widths, color_enabled)];
+    let mut lines = vec![header_line(&widths, &caps, effective_color)];
     for (index, row) in rows.iter().enumerate() {
         lines.push(data_line(row, mark_of(index), &env, &widths, &caps));
     }
-    layout(&lines, color_enabled, shape, &cols)
+    layout(&lines, effective_color, &env.theme, shape, &cols)
 }
 
 /// What every row of one render shares.
@@ -235,6 +278,7 @@ struct Env {
     home: Home,
     now_unix_ms: u64,
     ttl_widths: TtlWidths,
+    theme: libbeachcomber::theme::ResolvedTheme,
 }
 
 /// One table cell: its text, possibly carrying ANSI escapes, and the visible
@@ -355,11 +399,18 @@ fn measure(rows: &[CacheRow], mark_of: &dyn Fn(usize) -> Option<ChildMark>, env:
     };
     for (index, row) in rows.iter().enumerate() {
         let (path, value, tainted) = row_texts(row, env);
-        // Sanitizing swaps one char for one char, so it never changes a
-        // natural width. Only the taint marker does.
-        let taint_width = if tainted { MARKER_WIDTH } else { 0 };
-        w.path = w.path.max(path.cols());
-        w.source = w.source.max(shown_source(&row.source, &env.home).cols());
+        // Measure sanitized text: control chars (e.g. `\n`, `\x1b[31m`) have 0
+        // display width before sanitizing, but expand to 1-col pictures after.
+        let path_w = sanitize_cell(&path, env.ascii).cols();
+        let value_w = sanitize_cell(&value, env.ascii).cols();
+        let source_w = sanitize_cell(&shown_source(&row.source, &env.home), env.ascii).cols();
+        let taint_width = if tainted {
+            taint_marker_width(env.ascii)
+        } else {
+            0
+        };
+        w.path = w.path.max(path_w);
+        w.source = w.source.max(source_w);
         if let Some(mark) = mark_of(index).filter(|m| m.line.is_some()) {
             // A log line's text runs past the columns: only its FIELD counts.
             w.field = w.field.max(mark.field(env.ascii).cols());
@@ -369,7 +420,7 @@ fn measure(rows: &[CacheRow], mark_of: &dyn Fn(usize) -> Option<ChildMark>, env:
             // A layer row has no PROVIDER, POLL or TTL of its own.
             w.layer_field = w.layer_field.max(mark.field(env.ascii).cols());
             w.field = w.field.max(w.layer_field);
-            w.value = w.value.max(value.cols() + taint_width);
+            w.value = w.value.max(value_w + taint_width);
             w.age = w
                 .age
                 .max(format_age_with_polls(row.age_ms, None, env.ascii).cols());
@@ -377,9 +428,11 @@ fn measure(rows: &[CacheRow], mark_of: &dyn Fn(usize) -> Option<ChildMark>, env:
             continue;
         }
         let marker_width = taint_width + answer_marker(row, env).cols();
-        w.provider = w.provider.max(row.provider.cols());
-        w.field = w.field.max(row.field.cols());
-        w.value = w.value.max(value.cols() + marker_width);
+        w.provider = w
+            .provider
+            .max(sanitize_cell(&row.provider, env.ascii).cols());
+        w.field = w.field.max(sanitize_cell(&row.field, env.ascii).cols());
+        w.value = w.value.max(value_w + marker_width);
         w.age = w.age.max(age_text(row, None, env).cols());
         w.ttl = w.ttl.max(ttl_cell_of(row, env).text.cols());
         w.poll = w.poll.max(poll_text_of(row, env).cols());
@@ -402,38 +455,76 @@ fn measure(rows: &[CacheRow], mark_of: &dyn Fn(usize) -> Option<ChildMark>, env:
 /// natural width.
 #[derive(Default)]
 struct Caps {
+    provider: Option<usize>,
     source: Option<usize>,
     field: Option<usize>,
     path: Option<usize>,
     value: Option<usize>,
 }
 
+/// Split `budget` across `items` = `(natural_width, weight)` so each gets at
+/// most `natural_width` and the sum equals `min(budget, sum(natural_width))`.
+fn distribute<const N: usize>(budget: usize, items: [(usize, usize); N]) -> [usize; N] {
+    let mut alloc = [0usize; N];
+    let mut rem = budget;
+    loop {
+        let total_weight: usize = items
+            .iter()
+            .enumerate()
+            .filter(|&(i, &(nat, _))| alloc[i] < nat)
+            .map(|(_, &(_, weight))| weight)
+            .sum();
+        if rem == 0 || total_weight == 0 {
+            break;
+        }
+        let mut progress = 0usize;
+        for (i, &(nat, weight)) in items.iter().enumerate() {
+            if alloc[i] >= nat {
+                continue;
+            }
+            let room = nat - alloc[i];
+            let share = (rem * weight / total_weight).min(room);
+            alloc[i] += share;
+            progress += share;
+        }
+        rem -= progress;
+        if progress == 0 {
+            let mut order: [usize; N] = std::array::from_fn(|i| i);
+            order.sort_by(|&a, &b| items[b].1.cmp(&items[a].1));
+            for i in order {
+                if rem == 0 {
+                    break;
+                }
+                if alloc[i] < items[i].0 {
+                    alloc[i] += 1;
+                    rem -= 1;
+                }
+            }
+            break;
+        }
+    }
+    alloc
+}
+
 /// Split the total-table-width budget across the flexible columns.
 ///
 /// Layout: MARGIN provider(2sp)field(2sp)source(2sp)value(2sp)path(2sp)
-/// age(2sp)poll(2sp)ttl MARGIN. Separators: 7 × 2 = 14. Margins: 2 spaces
-/// each side (breathing room so the table doesn't hug the terminal edge).
+/// age(2sp)[run(2sp)]poll(2sp)ttl MARGIN. Margins: 2 spaces each side
+/// (breathing room so the table doesn't hug the terminal edge).
 ///
-/// VALUE, FIELD and PATH are the three flexible columns; PROVIDER, SOURCE,
-/// AGE, POLL and TTL always take their natural widths. Whatever the budget
-/// leaves after those five is `flex`.
-///
-/// All three are unbounded in practice — values are arbitrary JSON, paths
-/// carry `#session` suffixes, and destructuring makes field names as deep
-/// as the data. Any one of them left uncapped pins the other two at their
-/// floors across the whole table: that is what an uncapped PATH did to
-/// VALUE before, and what an uncapped FIELD did once destructuring landed.
-///
-/// Split: FIELD first, natural up to a flex-relative ceiling — losing a
-/// few chars of a field name hurts more than losing them from a JSON
-/// blob, so a modest name (shallow destructuring) eats from VALUE; the
-/// ceiling keeps a deep name (75+ chars at --depth 0) from starving
-/// VALUE outright. VALUE then takes what remains above PATH's floor;
-/// PATH takes what both decline.
+/// When the terminal has room for the comfortable floors (FIELD/PATH 20,
+/// VALUE 8), FIELD takes up to 2/5 of `flex`, VALUE takes what remains above
+/// PATH's floor, and PATH takes what both decline. When the terminal is
+/// tighter (e.g. 80 columns with long provider/source/TTL/RUN columns),
+/// PROVIDER and SOURCE shed excess above their header widths first, and if
+/// space is still tight the text columns shrink proportionally so the table
+/// never overflows `total_cap`.
 fn fit(w: &mut Widths, total_cap: usize, shape: &Shape, drawn: usize) -> Caps {
     // Two spaces between each pair of columns drawn, and both margins.
     let seps = 2 * drawn.saturating_sub(1) + 2 * shape.margin;
     let fixed = |w: &Widths| w.provider + w.source + w.age + w.poll + w.ttl + w.run + seps;
+    let orig_provider = w.provider;
+    let orig_source = w.source;
     // A floor never widens a column past what it actually needs, hence the
     // `.min(w.*)` on each. FIELD's is wide enough for every layer label, cut
     // below that only when VALUE, PATH and SOURCE at their floors leave no room.
@@ -447,12 +538,10 @@ fn fit(w: &mut Widths, total_cap: usize, shape: &Shape, drawn: usize) -> Caps {
     // config file's name outlasts the rest of a long value.
     let least = fixed(w) + flex_floors;
     let source_floor = MAX_SOURCE_WIDTH.min(total_cap / 5).min(w.source);
-    let source_w = w
+    w.source = w
         .source
         .saturating_sub(least.saturating_sub(total_cap))
         .max(source_floor);
-    let source = (source_w < w.source).then_some(source_w);
-    w.source = source_w;
     let mut flex = total_cap.saturating_sub(fixed(w));
     // A tight cap may not afford the AGE/POLL stability floors: if the
     // flexible columns can't stand on their own floors, give the padding
@@ -465,26 +554,97 @@ fn fit(w: &mut Widths, total_cap: usize, shape: &Shape, drawn: usize) -> Caps {
     if w.value + w.field + w.path <= flex {
         // All three fit at their natural widths: only SOURCE may be cut.
         return Caps {
-            source,
+            source: (w.source < orig_source).then_some(w.source),
             ..Caps::default()
         };
     }
-    let field_floor = field_want
-        .min(flex.saturating_sub(path_floor + value_floor))
-        .max(field_least);
 
-    let field_w = w.field.min((flex * 2 / 5).max(field_floor));
-    let value_w = w
-        .value
-        .min(flex.saturating_sub(field_w + path_floor))
-        .max(value_floor);
-    let path_w = w
-        .path
-        .min(flex.saturating_sub(value_w + field_w))
-        .max(path_floor);
+    let min_flex = field_least + path_floor + value_floor;
+    // If the comfortable floors still don't fit, reclaim width from PROVIDER
+    // and SOURCE down to their header widths before shrinking FIELD/VALUE/PATH
+    // below their floors.
+    if flex < min_flex {
+        let mut need = min_flex - flex;
+        let prov_min = HEADERS[0].len().min(w.provider);
+        let prov_cut = w.provider.saturating_sub(prov_min).min(need);
+        w.provider -= prov_cut;
+        need -= prov_cut;
+
+        let src_min = HEADERS[H_SOURCE].len().min(w.source);
+        let src_cut = w.source.saturating_sub(src_min).min(need);
+        w.source -= src_cut;
+        flex = total_cap.saturating_sub(fixed(w));
+    }
+
+    if flex >= min_flex {
+        let field_floor = field_want
+            .min(flex.saturating_sub(path_floor + value_floor))
+            .max(field_least);
+        let field_w = w
+            .field
+            .min((flex * 2 / 5).max(field_floor))
+            .min(flex.saturating_sub(path_floor + value_floor));
+        let value_w = w
+            .value
+            .min(flex.saturating_sub(field_w + path_floor))
+            .max(value_floor);
+        let path_w = w
+            .path
+            .min(flex.saturating_sub(value_w + field_w))
+            .max(path_floor);
+
+        return Caps {
+            provider: (w.provider < orig_provider).then_some(w.provider),
+            source: (w.source < orig_source).then_some(w.source),
+            field: (field_w < w.field).then_some(field_w),
+            path: (path_w < w.path).then_some(path_w),
+            value: (value_w < w.value).then_some(value_w),
+        };
+    }
+
+    // Tight terminal: distribute remaining budget proportionally so the row
+    // stays within `total_cap`. If FIELD+VALUE+PATH can at least keep their
+    // header widths, keep PROVIDER and SOURCE at their header floors; else
+    // share the total text budget across all five text columns.
+    let flex_headers = HEADERS[H_FIELD].len().min(w.field)
+        + HEADERS[3].len().min(w.value)
+        + HEADERS[4].len().min(w.path);
+    let (field_w, value_w, path_w) = if flex >= flex_headers {
+        // Reserve header widths first so short columns stay intact and headers
+        // never truncate unnecessarily, then distribute surplus proportionally.
+        let base_f = HEADERS[H_FIELD].len().min(w.field);
+        let base_v = HEADERS[3].len().min(w.value);
+        let base_p = HEADERS[4].len().min(w.path);
+        let rem = flex - (base_f + base_v + base_p);
+        let [df, dv, dp] = distribute(
+            rem,
+            [
+                (w.field - base_f, 14),
+                (w.value - base_v, 16),
+                (w.path - base_p, 10),
+            ],
+        );
+        (base_f + df, base_v + dv, base_p + dp)
+    } else {
+        let text_budget = total_cap.saturating_sub(w.age + w.poll + w.ttl + w.run + seps);
+        let [prov, f, src, v, p] = distribute(
+            text_budget,
+            [
+                (orig_provider, 10),
+                (w.field, 14),
+                (orig_source, 10),
+                (w.value, 16),
+                (w.path, 10),
+            ],
+        );
+        w.provider = prov;
+        w.source = src;
+        (f, v, p)
+    };
 
     Caps {
-        source,
+        provider: (w.provider < orig_provider).then_some(w.provider),
+        source: (w.source < orig_source).then_some(w.source),
         field: (field_w < w.field).then_some(field_w),
         path: (path_w < w.path).then_some(path_w),
         value: (value_w < w.value).then_some(value_w),
@@ -496,13 +656,27 @@ fn fit(w: &mut Widths, total_cap: usize, shape: &Shape, drawn: usize) -> Caps {
 // ---------------------------------------------------------------------------
 
 /// The header line. AGE and POLL cells are right-aligned; their headers sit
-/// over the digits by pre-padding them to the same width.
-fn header_line(w: &Widths, color: bool) -> [Cell; COLS] {
+/// over the digits by pre-padding them to the same width. Under extreme narrow
+/// caps, a header shrinks to its column cap so it never widens the column.
+fn header_line(w: &Widths, caps: &Caps, color: bool) -> [Cell; COLS] {
     let mut texts: [String; COLS] = HEADERS.map(str::to_string);
+    for (idx, cap) in [
+        (0, caps.provider),
+        (H_FIELD, caps.field),
+        (H_SOURCE, caps.source),
+        (3, caps.value),
+        (4, caps.path),
+    ] {
+        if let Some(c) = cap
+            && texts[idx].cols() > c
+        {
+            texts[idx] = take_head(&texts[idx], c);
+        }
+    }
     texts[H_AGE] = format!("{:>w$}", HEADERS[H_AGE], w = w.age);
     texts[H_POLL] = format!("{:>w$}", HEADERS[H_POLL], w = w.poll);
     texts.map(|h| Cell {
-        vis: h.len(),
+        vis: h.cols(),
         text: ansi::wrap(&h, ansi::Color::Bold, color),
         span: false,
     })
@@ -541,7 +715,12 @@ fn data_line(
 
     let provider = match mark {
         Some(_) => String::new(),
-        None => sanitize_cell(&row.provider, env.ascii),
+        None => capped(
+            sanitize_cell(&row.provider, env.ascii),
+            caps.provider,
+            truncate_middle,
+            ell,
+        ),
     };
     let field = match mark {
         Some(mark) => mark.field(env.ascii),
@@ -573,13 +752,13 @@ fn data_line(
         run_cell(row, mark, env),
     ];
 
-    // Failure-state colouring: red on all cells except TTL (which already
-    // has its own ⚠ + red from format_ttl_cell). POLL is a plain cell — it
-    // gets red-wrapped like PROVIDER/PATH/FIELD/VALUE/AGE.
+    // Failure-state colouring: error colour on all cells except TTL (which
+    // already has its own ⚠ + error colour from ttl_cell). POLL is a plain
+    // cell — it gets wrapped like PROVIDER/PATH/FIELD/VALUE/AGE.
     if env.color && row.failure.is_some() {
         for (i, cell) in cells.iter_mut().enumerate() {
             if i != TTL_COL_IDX {
-                cell.text = ansi::wrap(&cell.text, ansi::Color::Red, true);
+                cell.text = env.theme.wrap_fg(env.theme.fg.error, &cell.text);
             }
         }
     }
@@ -587,7 +766,9 @@ fn data_line(
     // FIELD cell says ([`ChildMark::field`]).
     if env.color && mark.is_some_and(|m| !m.answered) {
         for cell in cells.iter_mut() {
-            cell.text = ansi::wrap(&term::strip_escapes(&cell.text), ansi::Color::Dim, true);
+            cell.text = env
+                .theme
+                .wrap_fg(env.theme.fg.muted, &term::strip_escapes(&cell.text));
         }
     }
     cells
@@ -607,7 +788,7 @@ fn line_cells(
     cells[H_SOURCE] = Cell {
         text: format!(
             "[{}] {}",
-            ansi::level(level, level.name(), env.color),
+            ansi::level_themed(level, level.name(), &env.theme, env.color),
             sanitize_cell(text, env.ascii)
         ),
         vis: 0,
@@ -675,7 +856,7 @@ fn value_cell(
     let value = capped(value, cap, truncate, ellipsis(env.ascii));
     let vis = value.cols();
     let text = if env.color {
-        colour_value(row, value, tainted)
+        colour_value(row, value, tainted, env.ascii, &env.theme)
     } else {
         value
     };
@@ -687,7 +868,7 @@ fn value_cell(
 }
 
 /// The AGE cell, right-aligned against the floored column width (see
-/// [`AGE_MIN_WIDTH`]), yellow when its last run failed.
+/// [`AGE_MIN_WIDTH`]), warn-coloured when its last run failed.
 fn age_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env, width: usize) -> Cell {
     let text = format!("{:>width$}", age_text(row, mark, env));
     let vis = text.cols();
@@ -698,9 +879,9 @@ fn age_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env, width: usize) ->
         .as_ref()
         .is_some_and(|f| f.consecutive_failures > 0)
     {
-        ansi::wrap(&text, ansi::Color::Yellow, true)
+        env.theme.wrap_fg(env.theme.fg.warn, &text)
     } else {
-        ansi::wrap(&text, ansi::Color::BrightGreen, true)
+        env.theme.wrap_fg(env.theme.fg.active, &text)
     };
     Cell {
         text,
@@ -736,7 +917,25 @@ fn ttl_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env) -> Cell {
     };
     let vis = ttl.text.cols();
     let text = match (env.color, ttl.color) {
-        (true, Some(c)) => ansi::wrap(&ttl.text, c, true),
+        (true, Some(c)) => {
+            let resolved = match c {
+                ansi::Color::BrightGreen => env.theme.fg.active,
+                ansi::Color::Yellow => env.theme.fg.warn,
+                ansi::Color::BrightYellow => {
+                    if env.theme.fg.warn == libbeachcomber::theme::ResolvedColor::Ansi(3) {
+                        libbeachcomber::theme::ResolvedColor::Ansi(11)
+                    } else {
+                        env.theme.fg.warn
+                    }
+                }
+                ansi::Color::Red => env.theme.fg.error,
+                ansi::Color::Cyan => env.theme.fg.product,
+                ansi::Color::Magenta => env.theme.fg.template,
+                ansi::Color::Dim => env.theme.fg.muted,
+                ansi::Color::Bold => libbeachcomber::theme::ResolvedColor::Reset,
+            };
+            env.theme.wrap_fg(resolved, &ttl.text)
+        }
         _ => ttl.text,
     };
     Cell {
@@ -764,7 +963,12 @@ fn run_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env) -> Cell {
     let text = run_text(row, mark);
     let vis = text.cols();
     let text = if env.color && row.slow && vis > 0 {
-        ansi::level(libbeachcomber::protocol::Level::Warn, &text, true)
+        ansi::level_themed(
+            libbeachcomber::protocol::Level::Warn,
+            &text,
+            &env.theme,
+            true,
+        )
     } else {
         text
     };
@@ -803,7 +1007,13 @@ fn poll_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env, width: usize) -
 
 /// Join lines (the header first) into the table: margin, two-space
 /// separators, columns padded to their widest visible cell.
-fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape, cols: &[usize]) -> String {
+fn layout(
+    lines: &[[Cell; COLS]],
+    color: bool,
+    theme: &libbeachcomber::theme::ResolvedTheme,
+    shape: &Shape,
+    cols: &[usize],
+) -> String {
     let mut col_widths = [0usize; COLS];
     for line in lines {
         for (width, cell) in col_widths.iter_mut().zip(line) {
@@ -811,23 +1021,19 @@ fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape, cols: &[usize]) ->
         }
     }
 
-    // The right margin is reserved in the width budget but never painted.
-    // Emitting it padded every row out to exactly `max_width` — i.e. exactly
-    // the terminal width — which viewers that reserve a column wrap: viddy
-    // paints a scrollbar in the last column, so a full-width row spilled its
-    // trailing space onto the next screen line and the whole table rendered
-    // double-spaced. Reserving without printing keeps the two columns of
-    // breathing room and leaves the rows free of trailing whitespace.
     let left_margin = " ".repeat(shape.margin);
     let last = cols.last().copied().unwrap_or(0);
-    let stripe = ansi::stripe_bg();
+    let stripe_esc = theme
+        .surface
+        .stripe
+        .and_then(libbeachcomber::theme::ResolvedColor::bg_escape);
     let mut out = String::new();
     for (idx, line) in lines.iter().enumerate() {
         // Alternate a subtle background on every other data row so the eye
         // can track across long lines. Colour-on only, so watch/viddy
         // without --color=always (and every machine consumer) see plain
         // rows. The header (line 0) is excluded from the count.
-        let striped = color && idx >= 1 && (idx - 1) % 2 == 1;
+        let striped = color && stripe_esc.is_some() && idx >= 1 && (idx - 1) % 2 == 1;
 
         let mut text = String::new();
         for (n, &i) in cols.iter().enumerate() {
@@ -848,7 +1054,7 @@ fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape, cols: &[usize]) ->
         }
 
         out.push_str(&left_margin);
-        if striped {
+        if let Some(stripe) = stripe_esc.as_deref().filter(|_| striped) {
             // Every cell's own colour wrap ends in a full reset, which would
             // clear the background mid-stripe — re-open it after each one.
             // Cell text is sanitized, so the only resets are our own.
@@ -932,6 +1138,8 @@ mod tests {
             value: "v".into(),
             age_ms: 0,
             answered,
+            tier: None,
+            cache: None,
         };
         let (display, marks) = tree_display_rows(
             &[row],
@@ -961,6 +1169,8 @@ mod tests {
             value: "{{ 'v' | cache() | default(_.log.warn('computed')) }}".into(),
             age_ms: 0,
             answered,
+            tier: None,
+            cache: None,
         };
         let (display, marks) = tree_display_rows(
             &[row],
@@ -1048,5 +1258,213 @@ mod tests {
         // `comb inspect` draws `comb status`'s table.
         let out = render_table(&[run_row(Some(1500), None, false)], &[], false, None, true);
         assert!(out.contains("RUN") && out.contains("1s500ms"), "{out}");
+    }
+
+    fn crowded_rows() -> Vec<CacheRow> {
+        use crate::cache::RowKind;
+        vec![
+            CacheRow {
+                run_ms: Some(40),
+                p95_ms: Some(2210),
+                slow: false,
+                warn: None,
+                shadowed: false,
+                provider: "claude_statusline:template".into(),
+                path: Some("/home/user/ws/very/deep/project/directory#session-abcdef123456".into()),
+                source: "config(/home/user/.config/beachcomber/conf.d/custom-provider.toml)".into(),
+                field: "incident.updates.0.current_status_message".into(),
+                value: serde_json::json!({
+                    "status": "degraded",
+                    "detail": "x".repeat(120),
+                    "count": 42
+                }),
+                age_ms: Some(14_000),
+                kind: Some(RowKind::Lifecycle {
+                    decay: 0,
+                    depth: 4,
+                    watches_files: true,
+                }),
+                poll_interval_secs: Some(60),
+                poll_count: Some(12),
+                polls_elapsed: Some(3),
+                next_poll_in_secs: Some(42),
+                failure: None,
+            },
+            CacheRow {
+                run_ms: Some(12),
+                p95_ms: None,
+                slow: false,
+                warn: None,
+                shadowed: false,
+                provider: "git".into(),
+                path: Some("/home/user/ws/beachcomber".into()),
+                source: "source(head)".into(),
+                field: "branch".into(),
+                value: serde_json::json!("main"),
+                age_ms: Some(2_000),
+                kind: Some(RowKind::Static),
+                poll_interval_secs: None,
+                poll_count: None,
+                polls_elapsed: None,
+                next_poll_in_secs: None,
+                failure: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn status_table_fits_at_80_100_120_160_even_with_long_columns_and_run() {
+        let rows = crowded_rows();
+        for cap in [80usize, 100, 120, 160] {
+            for ascii in [false, true] {
+                let plain = render_table(&rows, &[], false, Some(cap), ascii);
+                let colored = render_table(&rows, &[], true, Some(cap), ascii);
+                let plain_lines: Vec<&str> = plain.lines().collect();
+                let colored_lines: Vec<&str> = colored.lines().collect();
+                assert_eq!(plain_lines.len(), 1 + rows.len());
+                assert_eq!(colored_lines.len(), plain_lines.len());
+                for (p, c) in plain_lines.iter().zip(colored_lines.iter()) {
+                    assert!(
+                        p.cols() <= cap - MARGIN,
+                        "plain cap={cap} ascii={ascii}: {} cols > {}: {p:?}",
+                        p.cols(),
+                        cap - MARGIN
+                    );
+                    assert!(
+                        c.cols() <= cap - MARGIN,
+                        "colored cap={cap} ascii={ascii}: {} cols > {}: {c:?}",
+                        c.cols(),
+                        cap - MARGIN
+                    );
+                    // Stripping ANSI from colored output must match plain line
+                    // width (except striped rows pad the final column to TTL width).
+                    assert!(
+                        term::strip_escapes(c).trim_end().cols() == p.trim_end().cols(),
+                        "ANSI alignment mismatch at cap={cap} ascii={ascii}:\nplain:   {p:?}\ncolored: {:?}",
+                        term::strip_escapes(c)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tree_table_fits_at_80_100_120() {
+        use crate::cache::LayerRecord;
+        let rows = crowded_rows();
+        let layers = vec![
+            vec![
+                LayerRecord {
+                    label: "config(/home/user/.config/beachcomber/conf.d/custom-provider.toml)"
+                        .into(),
+                    facet: Some("template".into()),
+                    path: Some("/home/user/ws/very/deep/project/directory".into()),
+                    value: serde_json::json!("{{ 'very long template expression ' ~ 'x' * 80 }}"),
+                    age_ms: 5_000,
+                    answered: true,
+                    tier: None,
+                    cache: None,
+                },
+                LayerRecord {
+                    label: "source(fallback)".into(),
+                    facet: None,
+                    path: None,
+                    value: serde_json::json!("fallback value ".repeat(10)),
+                    age_ms: 30_000,
+                    answered: false,
+                    tier: None,
+                    cache: None,
+                },
+            ],
+            vec![],
+        ];
+        let (display, marks) = tree_display_rows(&rows, &layers);
+        for cap in [80usize, 100, 120] {
+            for color in [false, true] {
+                let out = render_table(&display, &marks, color, Some(cap), false);
+                assert_eq!(out.lines().count(), 1 + display.len());
+                for line in out.lines() {
+                    assert!(
+                        line.cols() <= cap - MARGIN,
+                        "tree cap={cap} color={color}: {} cols > {}: {line:?}",
+                        line.cols(),
+                        cap - MARGIN
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_unicode_ansi_and_embedded_newlines_fit_and_align() {
+        let rows = vec![
+            CacheRow {
+                provider: "app".into(),
+                field: "plain".into(),
+                source: "put".into(),
+                value: serde_json::json!("ascii_value"),
+                path: Some("/repo".into()),
+                age_ms: Some(5_000),
+                failure: None,
+                ..failing_row("")
+            },
+            CacheRow {
+                provider: "app".into(),
+                field: "wide".into(),
+                source: "put".into(),
+                value: serde_json::json!("日本語🚀ステータス確認中日本語🚀ステータス確認中"),
+                path: Some("/repo/日本語".into()),
+                age_ms: Some(5_000),
+                failure: None,
+                ..failing_row("")
+            },
+            CacheRow {
+                provider: "app".into(),
+                field: "multiline".into(),
+                source: "put".into(),
+                value: serde_json::json!("first line\nsecond line\r\n\t\x1b[31mred\x1b[0m"),
+                path: Some("/repo".into()),
+                age_ms: Some(5_000),
+                failure: None,
+                ..failing_row("")
+            },
+        ];
+
+        for cap in [80usize, 100, 120] {
+            for ascii in [false, true] {
+                for color in [false, true] {
+                    let out = render_table(&rows, &[], color, Some(cap), ascii);
+                    let lines: Vec<&str> = out.lines().collect();
+                    assert_eq!(
+                        lines.len(),
+                        1 + rows.len(),
+                        "embedded newlines must not split rows (cap={cap}, ascii={ascii}, color={color}):\n{out}"
+                    );
+                    for line in &lines {
+                        assert!(
+                            line.cols() <= cap - MARGIN,
+                            "cap={cap} ascii={ascii} color={color}: {} cols > {}: {line:?}",
+                            line.cols(),
+                            cap - MARGIN
+                        );
+                    }
+                    // Verify TTL column ("---") starts at the exact same
+                    // visible column across all data rows (proving CJK, emoji,
+                    // sanitized newlines/ANSI, and SGR wraps stay aligned).
+                    let ttl_offsets: Vec<usize> = lines[1..]
+                        .iter()
+                        .map(|l| {
+                            let stripped = term::strip_escapes(l);
+                            let idx = stripped.rfind("---").expect("TTL dashes present");
+                            stripped[..idx].cols()
+                        })
+                        .collect();
+                    assert!(
+                        ttl_offsets.windows(2).all(|w| w[0] == w[1]),
+                        "misaligned TTL column at cap={cap} ascii={ascii} color={color}: offsets={ttl_offsets:?}\n{out}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -134,6 +134,7 @@ fn apply_static_write(
     leaves: Vec<(String, Value)>,
     interval_secs: Option<u64>,
     now: Instant,
+    ditty: Option<Arc<str>>,
 ) {
     let is_overlay = matches!(*origin, Origin::Put | Origin::Persist);
     if is_overlay {
@@ -196,7 +197,11 @@ fn apply_static_write(
         // The `put`/`persist` map's freshness is its address stamps' to own.
         expected_interval_secs: (!is_overlay).then_some(interval_secs).flatten(),
         validity: None,
+        ditty: None,
     });
+    if matches!(origin, Origin::Config(_)) {
+        src.ditty = ditty;
+    }
     for (tail, v) in leaves {
         crate::provider::insert_path(&mut src.fields, &tail, v);
     }
@@ -230,6 +235,25 @@ fn in_the_way(value: &Value, segment: &str) -> bool {
         }
         _ => true,
     }
+}
+
+/// The root address whose value changes when writing at `node`: `node` itself
+/// unless a non-object ancestor sits in the way and gets replaced.
+fn diff_root_for(fields: &HashMap<String, Value>, node: &str) -> String {
+    if node.is_empty() {
+        return String::new();
+    }
+    let segs = libbeachcomber::key::segments(node);
+    let mut prefix = String::new();
+    for i in 0..segs.len().saturating_sub(1) {
+        prefix = libbeachcomber::key::push(&prefix, segs[i].as_ref());
+        if let Some(v) = crate::provider::lookup_path(fields, &prefix)
+            && in_the_way(v, segs[i + 1].as_ref())
+        {
+            return prefix;
+        }
+    }
+    node.to_string()
 }
 
 /// Record the freshness of every leaf of a put value at `tail`, from the put
@@ -314,6 +338,22 @@ impl Cache {
         value: Value,
         interval_secs: Option<u64>,
     ) -> Result<(), PutError> {
+        self.write_static_in(namespace, path, origin, node, value, interval_secs, None)
+    }
+
+    /// [`Self::write_static`], tagging a config seed with its owning ditty id
+    /// so colliding top-level keys across different ditties do not half-merge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_static_in(
+        &self,
+        namespace: &str,
+        path: Option<&str>,
+        origin: &Origin,
+        node: &str,
+        value: Value,
+        interval_secs: Option<u64>,
+        ditty: Option<Arc<str>>,
+    ) -> Result<(), PutError> {
         if node.is_empty() && !matches!(value, Value::Object(_)) {
             return Err(PutError::RootNotObject);
         }
@@ -322,18 +362,64 @@ impl Cache {
         {
             return Ok(());
         }
-        if matches!(*origin, Origin::Put | Origin::Persist) && !namespace.contains(':') {
+        if matches!(*origin, Origin::Put | Origin::Persist) && Self::stores_overlay_cache(namespace)
+        {
             self.write_overlay_schedule(namespace, path, origin, node, &value, interval_secs);
         }
         let mut leaves = Vec::new();
         walk_leaves(node, value, &mut leaves);
         let key = make_cache_key(namespace, path);
         let now = Instant::now();
+        let mut budget = self.diff_budget();
+        let facet_label = diff::stored_facet(namespace, origin);
+        let source_label = origin.presented_label();
 
         match self.entries.entry(key) {
             dashmap::Entry::Occupied(mut occupied) => {
-                apply_static_write(occupied.get_mut(), origin, node, leaves, interval_secs, now);
-                if occupied.get().holds_no_map() {
+                let entry = occupied.get_mut();
+                let prev = budget.as_ref().map(|_| {
+                    let existing = entry.map_of(origin).map(|s| &s.fields);
+                    let diff_root = existing
+                        .map(|fields| diff_root_for(fields, node))
+                        .unwrap_or_else(|| node.to_string());
+                    let old_val = existing.and_then(|fields| {
+                        if diff_root.is_empty() {
+                            Some(Value::Object(fields.clone()))
+                        } else {
+                            crate::provider::lookup_path(fields, &diff_root).cloned()
+                        }
+                    });
+                    (diff_root, old_val)
+                });
+                apply_static_write(entry, origin, node, leaves, interval_secs, now, ditty);
+                if let (Some(b), Some((diff_root, old_val))) = (&mut budget, prev) {
+                    let new_fields = entry.map_of(origin).map(|s| &s.fields);
+                    if diff_root.is_empty() {
+                        let empty = HashMap::new();
+                        let old_map = match old_val.as_ref() {
+                            Some(Value::Object(m)) => m,
+                            _ => &empty,
+                        };
+                        let new_map = new_fields.unwrap_or(&empty);
+                        diff::diff_maps_into(old_map, new_map, facet_label, Some(&source_label), b);
+                    } else {
+                        let new_val = new_fields
+                            .and_then(|fields| crate::provider::lookup_path(fields, &diff_root));
+                        diff::diff_at_into(
+                            &diff_root,
+                            old_val.as_ref(),
+                            new_val,
+                            facet_label,
+                            Some(&source_label),
+                            b,
+                        );
+                    }
+                }
+                if let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(namespace, path, changes);
+                }
+                if entry.holds_no_map() {
                     occupied.remove();
                 }
             }
@@ -345,13 +431,39 @@ impl Cache {
                     return Ok(());
                 }
                 let mut fresh = CacheEntry::empty(now);
-                apply_static_write(&mut fresh, origin, node, leaves, interval_secs, now);
+                apply_static_write(&mut fresh, origin, node, leaves, interval_secs, now, ditty);
+                if let (Some(b), Some(src)) = (&mut budget, fresh.map_of(origin)) {
+                    if node.is_empty() {
+                        let empty = HashMap::new();
+                        diff::diff_maps_into(
+                            &empty,
+                            &src.fields,
+                            facet_label,
+                            Some(&source_label),
+                            b,
+                        );
+                    } else {
+                        let new_val = crate::provider::lookup_path(&src.fields, node);
+                        diff::diff_at_into(
+                            node,
+                            None,
+                            new_val,
+                            facet_label,
+                            Some(&source_label),
+                            b,
+                        );
+                    }
+                }
+                if let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(namespace, path, changes);
+                }
                 vacant.insert(fresh);
             }
         }
 
         if let Some(ref watchers) = self.watchers {
-            watchers.notify(namespace, path);
+            watchers.wake_write(namespace, path);
         }
         if matches!(*origin, Origin::Put | Origin::Persist) {
             if !namespace.contains(':') {
@@ -400,6 +512,14 @@ impl Cache {
         }
     }
 
+    /// Whether puts/persists in `namespace` store overlay cache metadata
+    /// (`poll`, `decay`, `persist`) in `<namespace>:cache`.
+    fn stores_overlay_cache(namespace: &str) -> bool {
+        !namespace.contains(':')
+            || namespace.ends_with(":template")
+            || namespace.ends_with(":final")
+    }
+
     /// Remove the `put` subtree at `node` — the dotted tail below `namespace`,
     /// `""` for the namespace root. The layers below (`persist`, Sources,
     /// `config:` seeds) are untouched and show through at once.
@@ -431,28 +551,7 @@ impl Cache {
         node: &str,
         drop: fn(&mut CacheEntry, &str) -> bool,
     ) -> bool {
-        let key = make_cache_key(namespace, path);
-        if !namespace.contains(':') {
-            self.drop_overlay_schedule(namespace, path, &Origin::Persist, node, drop);
-        }
-        let mut removed = false;
-        if let dashmap::Entry::Occupied(mut occupied) = self.entries.entry(key) {
-            removed = drop(occupied.get_mut(), node);
-            if occupied.get().holds_no_map() {
-                occupied.remove();
-            }
-        }
-        if removed && let Some(ref watchers) = self.watchers {
-            watchers.notify(namespace, path);
-        }
-        if removed {
-            if !namespace.contains(':') {
-                self.note_comb_overlay_change(namespace);
-            }
-            self.sync_overlay_marker(namespace);
-            self.memos_follow_write(namespace, node);
-        }
-        removed
+        self.remove_overlay_with(namespace, path, &Origin::Persist, node, drop)
     }
 
     /// Write the schedule of a put into `<namespace>:cache` in its `put`
@@ -492,7 +591,7 @@ impl Cache {
     /// Mark the persisted put just written at `node` (`value`, as written)
     /// persisted: `persist: true` beside its schedule in `<namespace>:cache`.
     pub fn mark_persisted(&self, namespace: &str, path: Option<&str>, node: &str, value: &Value) {
-        if namespace.contains(':') {
+        if !Self::stores_overlay_cache(namespace) {
             return;
         }
         let facet = facet_of(namespace, Facet::Cache);
@@ -524,7 +623,7 @@ impl Cache {
     /// `--persist` no longer is kept, and an equal one leaves the mark of the
     /// put it renews.
     pub fn unmark_persisted(&self, namespace: &str, path: Option<&str>, node: &str, value: &Value) {
-        if namespace.contains(':') {
+        if !Self::stores_overlay_cache(namespace) {
             return;
         }
         let facet = facet_of(namespace, Facet::Cache);
@@ -607,21 +706,70 @@ impl Cache {
         node: &str,
         drop: fn(&mut CacheEntry, &str) -> bool,
     ) -> bool {
-        if !namespace.contains(':') {
-            self.drop_put_schedule(namespace, path, node, drop);
+        self.remove_overlay_with(namespace, path, &Origin::Put, node, drop)
+    }
+
+    fn remove_overlay_with(
+        &self,
+        namespace: &str,
+        path: Option<&str>,
+        origin: &Origin,
+        node: &str,
+        drop: fn(&mut CacheEntry, &str) -> bool,
+    ) -> bool {
+        if Self::stores_overlay_cache(namespace) {
+            self.drop_overlay_schedule(namespace, path, origin, node, drop);
         }
         let key = make_cache_key(namespace, path);
-
+        let mut budget = self.diff_budget();
         let mut removed = false;
         if let dashmap::Entry::Occupied(mut occupied) = self.entries.entry(key) {
-            removed = drop(occupied.get_mut(), node);
-            if occupied.get().holds_no_map() {
+            let entry = occupied.get_mut();
+            let old_val = budget.as_ref().and_then(|_| {
+                let fields = &entry.map_of(origin)?.fields;
+                if node.is_empty() {
+                    Some(Value::Object(fields.clone()))
+                } else {
+                    crate::provider::lookup_path(fields, node).cloned()
+                }
+            });
+            removed = drop(entry, node);
+            if removed && let Some(ref mut b) = budget {
+                let facet_label = diff::stored_facet(namespace, origin);
+                let source_label = origin.presented_label();
+                let new_fields = entry.map_of(origin).map(|s| &s.fields);
+                if node.is_empty() {
+                    let empty = HashMap::new();
+                    let old_map = match old_val.as_ref() {
+                        Some(Value::Object(m)) => m,
+                        _ => &empty,
+                    };
+                    let new_map = new_fields.unwrap_or(&empty);
+                    diff::diff_maps_into(old_map, new_map, facet_label, Some(&source_label), b);
+                } else {
+                    let new_val =
+                        new_fields.and_then(|fields| crate::provider::lookup_path(fields, node));
+                    diff::diff_at_into(
+                        node,
+                        old_val.as_ref(),
+                        new_val,
+                        facet_label,
+                        Some(&source_label),
+                        b,
+                    );
+                }
+            }
+            if removed && let Some(ref watchers) = self.watchers {
+                let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                watchers.record_write(namespace, path, changes);
+            }
+            if entry.holds_no_map() {
                 occupied.remove();
             }
         }
 
         if removed && let Some(ref watchers) = self.watchers {
-            watchers.notify(namespace, path);
+            watchers.wake_write(namespace, path);
         }
         if removed {
             if !namespace.contains(':') {
@@ -677,20 +825,37 @@ impl Cache {
         path: Option<&str>,
         writes: Vec<(Origin, Value)>,
     ) -> Result<(), PutError> {
+        let writes = writes
+            .into_iter()
+            .map(|(origin, value)| (origin, None, value))
+            .collect();
+        self.reseed_static_in(namespace, path, writes)
+    }
+
+    /// [`Self::reseed_static`], tagging each config seed with its owning ditty
+    /// id when loaded from `ditties/<repo>/<name>/*.toml`.
+    pub fn reseed_static_in(
+        &self,
+        namespace: &str,
+        path: Option<&str>,
+        writes: Vec<(Origin, Option<Arc<str>>, Value)>,
+    ) -> Result<(), PutError> {
         // Every write is validated and flattened before the guard is taken, so
         // a malformed one refuses without having held a lock.
-        let mut planned: Vec<(Origin, Vec<(String, Value)>)> = Vec::with_capacity(writes.len());
-        for (origin, value) in writes {
+        type PlannedSeed = (Origin, Option<Arc<str>>, Vec<(String, Value)>);
+        let mut planned: Vec<PlannedSeed> = Vec::with_capacity(writes.len());
+        for (origin, ditty, value) in writes {
             debug_assert!(matches!(origin, Origin::Config(_)), "a reseed writes seeds");
             if !matches!(value, Value::Object(_)) {
                 return Err(PutError::RootNotObject);
             }
             let mut leaves = Vec::new();
             walk_leaves("", value, &mut leaves);
-            planned.push((origin, leaves));
+            planned.push((origin, ditty, leaves));
         }
         let key = make_cache_key(namespace, path);
         let now = Instant::now();
+        let mut budget = self.diff_budget();
         let mut changed = false;
         // The top-level keys whose records the reseed moved: the memos under
         // them are of what they were.
@@ -700,9 +865,9 @@ impl Cache {
                 let entry = occupied.get_mut();
                 let before = std::mem::take(&mut entry.configs);
                 changed |= !before.is_empty();
-                for (origin, leaves) in planned {
+                for (origin, ditty, leaves) in planned {
                     changed |= !leaves.is_empty();
-                    apply_static_write(entry, &origin, "", leaves, None, now);
+                    apply_static_write(entry, &origin, "", leaves, None, now, ditty);
                 }
                 let was_of = |file: &Arc<str>| before.iter().find(|(f, _)| f == file);
                 for (file, src) in entry.configs.iter_mut() {
@@ -729,11 +894,26 @@ impl Cache {
                 for file in files {
                     let was = fields_of(&before, file).unwrap_or(&empty);
                     let is = fields_of(&entry.configs, file).unwrap_or(&empty);
+                    if let Some(ref mut b) = budget {
+                        let origin = Origin::Config(file.clone());
+                        let source_label = origin.presented_label();
+                        diff::diff_maps_into(
+                            was,
+                            is,
+                            diff::stored_facet(namespace, &origin),
+                            Some(&source_label),
+                            b,
+                        );
+                    }
                     for k in was.keys().chain(is.keys()) {
                         if was.get(k) != is.get(k) {
                             moved.push(libbeachcomber::key::quote(k).into_owned());
                         }
                     }
+                }
+                if changed && let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(namespace, path, changes);
                 }
                 if occupied.get().holds_no_map() {
                     occupied.remove();
@@ -741,9 +921,23 @@ impl Cache {
             }
             dashmap::Entry::Vacant(vacant) => {
                 let mut fresh = CacheEntry::empty(now);
-                for (origin, leaves) in planned {
+                for (origin, ditty, leaves) in planned {
                     changed |= !leaves.is_empty();
-                    apply_static_write(&mut fresh, &origin, "", leaves, None, now);
+                    apply_static_write(&mut fresh, &origin, "", leaves, None, now, ditty);
+                }
+                let empty = HashMap::new();
+                if let Some(ref mut b) = budget {
+                    for (file, src) in &fresh.configs {
+                        let origin = Origin::Config(file.clone());
+                        let source_label = origin.presented_label();
+                        diff::diff_maps_into(
+                            &empty,
+                            &src.fields,
+                            diff::stored_facet(namespace, &origin),
+                            Some(&source_label),
+                            b,
+                        );
+                    }
                 }
                 moved.extend(
                     fresh
@@ -752,16 +946,20 @@ impl Cache {
                         .flat_map(|(_, src)| src.fields.keys())
                         .map(|k| libbeachcomber::key::quote(k).into_owned()),
                 );
+                if changed && let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(namespace, path, changes);
+                }
                 if !fresh.holds_no_map() {
                     vacant.insert(fresh);
                 }
             }
         }
 
-        // Notified after the guard is released: waking a watcher while holding
+        // Woken after the guard is released: waking a watcher while holding
         // a shard guard invites a reader on the same shard to deadlock behind it.
         if changed && let Some(ref watchers) = self.watchers {
-            watchers.notify(namespace, path);
+            watchers.wake_write(namespace, path);
         }
         moved.sort();
         moved.dedup();
@@ -776,6 +974,18 @@ impl Cache {
     pub fn put_value(&self, namespace: &str, at: Option<&str>, node: &str) -> Option<Value> {
         let entry = self.entries.get(&make_cache_key(namespace, at))?;
         let fields = &entry.put.as_ref()?.fields;
+        if node.is_empty() {
+            Some(Value::Object(fields.clone()))
+        } else {
+            crate::provider::lookup_path(fields, node).cloned()
+        }
+    }
+
+    /// What the `persist` layer of `namespace`'s entry `at` holds at `node`
+    /// (the whole layer for the root), or `None`.
+    pub fn persist_value(&self, namespace: &str, at: Option<&str>, node: &str) -> Option<Value> {
+        let entry = self.entries.get(&make_cache_key(namespace, at))?;
+        let fields = &entry.persist.as_ref()?.fields;
         if node.is_empty() {
             Some(Value::Object(fields.clone()))
         } else {

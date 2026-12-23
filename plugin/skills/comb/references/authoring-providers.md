@@ -23,10 +23,21 @@ return = "{{ result | watch('package.json') | nearest }}"
 |---|---|---|
 | `root` | no | Directory the values belong to (e.g. `_.lup(...) \| dirname`). Omit for global (`~`). Avoid slow calls in `root` — it runs per new directory. |
 | `data` | yes | Runs once per refresh; holds `_.exec()`, `_.url()`, `_.sql()`, or file reads. |
-| `result` / `result.<field>` | yes | Extracts fields from `data`. `result = "{{ data }}"` exposes all keys of a JSON object; `result.<k>` picks individual fields. |
+| `result` / `result.<field>` | yes | Extracts fields from `data` (can also read daemon state via `comb.<p>`). `result = "{{ data }}"` exposes all keys of a JSON object; `result.<k>` picks individual fields. |
 | `return` | no | Freshness, decay, resilience, and cascade policy. Defaults to `poll('60s')` while read. |
 
 Sources can read other daemon values via `comb.<p>.<k>` (or `<p>.<k>`). They cannot read client-only templates (such as `aws.profile`); `comb check config` warns if a Source references a template-only key.
+
+### Provider-Level Composition (`data` & `result.<field>`)
+
+To combine multiple Sources on a provider (replacing the removed provider-level `| super`), set provider-level `data` and per-field `result.<field>` lines on `[daemon.providers.<p>]` — `result.<field>` merges automatically onto `data`:
+
+```toml
+[daemon.providers.myprov]
+data = "{{ _.merge(sources) }}"
+result.summary = "{{ data.a }}/{{ data.b }}"
+```
+*(Source-level `return` still supports `| super`.)*
 
 ## Freshness, Decay & Resilience Filters (`return`)
 
@@ -44,7 +55,7 @@ Combine filters in any order on `return`:
 
 ## Daemon-Only Functions (`_.exec`, `_.url`, `_.sql`, `_.secret`)
 
-### Commands: `_.exec(...)`
+### Commands: `_.exec(...)` & `_.execa(...)`
 
 ```toml
 [daemon.providers.docker_ctx.sources.main]
@@ -52,17 +63,20 @@ data = "{{ _.exec('~/.config/beachcomber/providers/docker-context.sh') | fromjso
 result = "{{ data }}"
 return = "{{ result | poll('30s') }}"
 ```
-Parse stdout with `| fromjson`, `| fromini`, or `| trim`.
+Parse stdout with `| fromjson` (use `fromjson(strict=false)` to treat bad JSON as absent with a warning), `| fromini`, `| fromtoml`, `| fromyaml`, or `| trim`. Use `_.execa(...)` when you need `{stdout, stderr, exit_code, signal}` without failing on non-zero exit.
 
-### HTTP APIs: `_.url(address, method='GET', headers={}, body=none, timeout='10s')`
+### HTTP APIs: `_.url(address, method='GET', headers={}, body=none, timeout='10s', rate=, jitter=, strict=true)`
 
 ```toml
 [daemon.providers.github.sources.notifications]
 data = '''{{ _.url('https://api.github.com/notifications',
-  headers={'Authorization': 'Bearer ' ~ _.secret('token')}) | fromjson }}'''
+  headers={'Authorization': 'Bearer ' ~ _.secret('token')},
+  rate='1/s', jitter='200ms', strict=false) | fromjson }}'''
 result.count = "{{ data | length }}"
 return = "{{ result | poll('60s') | failback('1m', 3) }}"
 ```
+- `[daemon.http]` sets process-wide `rate` and `jitter` defaults; per-call `rate=` (`N/s`, `N/m`, `N/h`, or duration) and `jitter=` pace requests per host.
+- `strict=false` returns `undefined` on network errors or non-2xx responses instead of aborting the Source render.
 
 ### Read-Only SQL: `_.sql(dsn, query, params=[], opts={})`
 
@@ -85,11 +99,12 @@ For local SQLite databases, pair `_.sql('sqlite:///path/to/db.sqlite', ...)` wit
   ```
 - **Querying & aggregating history:** `_.history(key, limit=50, since=none, until=none, store=none, layer=none)` returns newest-first `[{at, value}, ...]`. Pipe into series filters `values` (feeds `_.spark()`), `avg`, `delta`, or `rate(per='1h')`.
 
-### Randomness and rounding (`_.rand()`, `choice`, `floor`, `ceil`)
+### Formatting, Randomness & Rounding Helpers
 
-- `_.rand()` is a float in `[0, 1)`; `_.rand(lo, hi)` with two ints is an int in `[lo, hi]` inclusive (`_.rand(1, 6)` is a die), with a float bound a float in `[lo, hi)`. `seq | choice` picks one member of a list or one character of a string. Not cryptographic.
-- `rand` and `choice` are clock-tier: client templates, Source lines and `enabled` checks, never a provider's lines. For a draw that holds, memoise it: `['yes', 'no', 'maybe'] | ttl('1h') | cache() | choice` keeps one answer for the hour, shared across terminals; `comb refresh <p>` draws again.
-- `n | floor` / `n | ceil` round a float to an int (an int passes through); NaN, infinity or a value beyond 64 bits is an error.
+- **`fmt` filter:** `v | fmt(template)` formats `v` only when truthy (replacing `{}` with `v`, or returning `template` as-is if it has no `{}` — e.g. `git.dirty | fmt('*')`); absent/falsy gives undefined.
+- **`truncate(width, middle=true)`:** truncates from the middle when `middle=true` (keeping both ends of long paths/branches visible).
+- **`_.rand()`, `choice`, `floor`, `ceil`:** `_.rand()` is a float in `[0, 1)`; `_.rand(lo, hi)` with two ints is inclusive (`_.rand(1, 6)`), with floats `[lo, hi)`. `seq | choice` picks one item. Both are clock-tier (client templates, Source lines, `enabled` checks; never provider lines) — memoise with `| ttl('1h') | cache()` to hold a draw. `n | floor` and `n | ceil` round floats to 64-bit ints.
+- **`_.exit(code)` / `<cond> | exit(code=0)`:** valid **only** inside `comb watch --until` templates; fails with a clear error everywhere else.
 
 ### Scoped Secrets: `_.secret('<name>')`
 
@@ -107,7 +122,7 @@ Never hardcode credentials in TOML or rely on `[daemon] env_file` for secrets. `
 
 ```toml
 [client.providers.prompt]
-template.git = "{{ git.branch }}{% if git.dirty %}*{% endif %}"
+template.git = "{{ git.branch }}{{ git.dirty | fmt('*') }}"
 ```
 - Single-tag templates (`{{ git.ahead + git.behind }}`) preserve their JSON type.
 - Multi-tag templates render to strings; if the rendered output is blank, the key is treated as absent and falls through to `:comb`.
@@ -117,5 +132,5 @@ template.git = "{{ git.branch }}{% if git.dirty %}*{% endif %}"
 
 A `.comb.toml` in any directory configures `[client.providers.*]` and `[daemon.providers.<p>.sources.<s>]` for that directory and below (nearest file wins; watched automatically).
 - **Safe reads work untrusted:** providers, `env`, `_.read`, `_.lup`, `_.glob`, `which`, `pgrep`, local `'port' | listening`.
-- **Acting calls require explicit user trust:** `_.exec()`, `_.execa()`, `_.url()`, `_.plugin()`, `_.secret()`, `_.sql()`, writing to persist stores, and remote `'host:port' | listening` fail until the user runs `comb trust <path>`.
+- **Acting calls require explicit user trust:** `_.exec()`, `_.execa()`, `_.url()`, `_.plugin()`, `_.secret()`, `_.sql()`, writing to persist stores, and remote `'host:port' | listening` fail until the user runs `comb trust <path>` (or `comb trust --all`).
 - Always validate edits with `comb check config` (the daemon watches config files and reloads automatically).

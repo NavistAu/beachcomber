@@ -101,10 +101,12 @@ pub enum ChangeKind {
 type Snapshot = (
     std::collections::BTreeMap<PathBuf, (Option<SystemTime>, u64)>,
     Option<String>,
+    Option<String>,
 );
 
 /// Read the composed set's current [`Snapshot`], together with the trust
-/// registry's digest so running `comb trust <config>` triggers a reload.
+/// registry's digest and `ditties.toml` content digest so running
+/// `comb trust <config>` or editing `ditties.toml` in place triggers a reload.
 fn composed_snapshot(config_path: &Path, defaults_dir: &Path, conf_d_dir: &Path) -> Snapshot {
     let mut out = std::collections::BTreeMap::new();
     let mut note = |p: PathBuf| {
@@ -115,12 +117,24 @@ fn composed_snapshot(config_path: &Path, defaults_dir: &Path, conf_d_dir: &Path)
     for f in Config::conf_d_files(defaults_dir) {
         note(f);
     }
+    let ditties_toml = crate::ditties::ditties_config_path_for(config_path);
+    note(ditties_toml.clone());
+    for f in crate::ditties::all_ditty_toml_files(config_path) {
+        note(f);
+    }
     note(config_path.to_path_buf());
     for f in Config::conf_d_files(conf_d_dir) {
         note(f);
     }
     let trust_digest = crate::trust::load().ok().map(|r| r.digest());
-    (out, trust_digest)
+    let ditties_digest = std::fs::read(&ditties_toml).ok().map(|bytes| {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    });
+    (out, trust_digest, ditties_digest)
 }
 
 /// Spawn a thread watching the files `running` was loaded from: its
@@ -159,6 +173,8 @@ pub fn spawn_config_self_watch_with<F: FnMut(ChangeKind, ConfigLoad) + Send + 's
     let config_path = running.config_file()?.to_path_buf();
     let defaults_dir = Config::defaults_dir_for(&config_path);
     let conf_d_dir = Config::conf_d_dir_for(&config_path);
+    let ditties_toml = crate::ditties::ditties_config_path_for(&config_path);
+    let ditties_dir = crate::ditties::ditties_dir_for(&config_path);
     let mut snapshot = composed_snapshot(&config_path, &defaults_dir, &conf_d_dir);
     let mut running = running.clone();
 
@@ -171,16 +187,17 @@ pub fn spawn_config_self_watch_with<F: FnMut(ChangeKind, ConfigLoad) + Send + 's
                         tracing::debug!(
                             "config-watch: watching {parent:?} for changes to {config_path:?}"
                         );
-                        // defaults/ and conf.d are subdirectories, not siblings —
-                        // the parent-dir watch above is NonRecursive and can't
-                        // see inside them, so each needs its own registration.
-                        // Best-effort: only possible if the directory already
-                        // exists, and its absence doesn't invalidate the rest
-                        // of the watch (the poll backstop covers both either
-                        // way).
+                        // defaults/, conf.d/, and ditties/ are subdirectories,
+                        // not siblings — the parent-dir watch above is
+                        // NonRecursive and can't see inside them, so each needs
+                        // its own registration. Best-effort: only possible if
+                        // the directory already exists, and its absence doesn't
+                        // invalidate the rest of the watch (the poll backstop
+                        // covers all of them either way).
                         for dir in [&defaults_dir, &conf_d_dir] {
                             watch_dir(&mut w, dir);
                         }
+                        watch_dir_recursive(&mut w, &ditties_dir);
                         Some(w)
                     }
                     Err(e) => {
@@ -243,12 +260,19 @@ pub fn spawn_config_self_watch_with<F: FnMut(ChangeKind, ConfigLoad) + Send + 's
                     );
                     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
                     let target = canonical(&config_path);
+                    let ditty_toml_target = canonical(&ditties_toml);
+                    let ditty_dir_target = canonical(&ditties_dir);
                     let dirs = [defaults_dir.as_path(), conf_d_dir.as_path()];
                     let dir_targets = dirs.map(canonical);
                     let dir_targets = [dir_targets[0].as_path(), dir_targets[1].as_path()];
                     let path_match = event.paths.iter().any(|p| {
+                        let cp = canonical(p);
                         touches_composed_set(p, &config_path, &dirs)
-                            || touches_composed_set(&canonical(p), &target, &dir_targets)
+                            || touches_composed_set(&cp, &target, &dir_targets)
+                            || p == &ditties_toml
+                            || cp == ditty_toml_target
+                            || p.starts_with(&ditties_dir)
+                            || cp.starts_with(&ditty_dir_target)
                     });
                     // A directory of the set that has just appeared (or come
                     // back) needs its own registration to see inside it.
@@ -261,6 +285,13 @@ pub fn spawn_config_self_watch_with<F: FnMut(ChangeKind, ConfigLoad) + Send + 's
                             {
                                 watch_dir(w, dir);
                             }
+                        }
+                        if event
+                            .paths
+                            .iter()
+                            .any(|p| p == &ditties_dir || canonical(p) == ditty_dir_target)
+                        {
+                            watch_dir_recursive(w, &ditties_dir);
                         }
                     }
                     if path_match {
@@ -324,6 +355,19 @@ fn watch_dir(w: &mut impl notify::Watcher, dir: &Path) {
     }
     match w.watch(dir, notify::RecursiveMode::NonRecursive) {
         Ok(()) => tracing::debug!("config-watch: watching dir {dir:?}"),
+        Err(e) => tracing::warn!(
+            "config-watch: failed to watch dir {dir:?}: {e}; its changes rely on the poll backstop"
+        ),
+    }
+}
+
+/// Register a recursive watch on `dir` (for `ditties/<repo>/<name>/*.toml`).
+fn watch_dir_recursive(w: &mut impl notify::Watcher, dir: &Path) {
+    if !dir.is_dir() {
+        return;
+    }
+    match w.watch(dir, notify::RecursiveMode::Recursive) {
+        Ok(()) => tracing::debug!("config-watch: watching dir {dir:?} (recursive)"),
         Err(e) => tracing::warn!(
             "config-watch: failed to watch dir {dir:?}: {e}; its changes rely on the poll backstop"
         ),
@@ -578,7 +622,7 @@ mod tests {
         try_fire(&dir.config, &mut dir.running, &mut |kind, loaded| {
             let labels: Vec<String> = loaded.seed.writes["x:template"]
                 .iter()
-                .map(|(label, _)| label.to_string())
+                .map(|(label, _, _)| label.to_string())
                 .collect();
             seen.push((kind, loaded.errors.len(), labels));
         });

@@ -1,8 +1,8 @@
 # Beachcomber SDKs (`libbeachcomber`)
 
 All official SDKs bind to the shared `libbeachcomber` C ABI (`libbeachcomber.{so,dylib}`) and implement the same operations, value shapes, and error kinds:
-- `get(key, opts)` — returns the resolved value (same as `comb get`), `null`/`None`/`nil` on miss, or a map/dict for a whole provider. Supports facets like `aws:template.profile`, `git:comb.branch`, `tools:eval:live.prompt`.
-- `put` / `refresh` / `eval` / `watch` / `status`
+- `get(key, opts)` — returns the resolved value (same as `comb get`), `null`/`None`/`nil` on miss, or a map/dict for a whole provider. Supports facets like `aws:template.profile`, `git:comb.branch`, `tools:eval:live.prompt`, `git:stats.branch`.
+- `put` / `io` / `refresh` / `eval` / `watch` / `status`
 - `session()` — persistent socket connection with `set_context(cwd)` for multiple queries without per-call connect overhead.
 - Common client options: `socket_path` (default `$BEACHCOMBER_SOCKET` or `/tmp/beachcomber-<uid>/sock`), `timeout_ms` (`250`), `connect_timeout_ms` (`1500`), `autostart` (`true`), `exec` (`false` — opt-in to allow client templates to call `_.exec()`).
 
@@ -154,4 +154,28 @@ s:set_context('/path/to/repo')
 local branch2 = s:get('git.branch')
 s:close()
 client:close()
+```
+
+## PHP (`navistau/libbeachcomber`)
+
+Pure-PHP tiered client using `ext-ffi` against `libbeachcomber` with automatic `comb` subprocess fallback for stock PHP-FPM. PHP 8.1+.
+
+```sh
+composer require navistau/libbeachcomber
+```
+
+```php
+<?php
+use Beachcomber\Client;
+
+$client = new Client(); // or new Client(socketPath: '/tmp/comb.sock')
+
+$branch = $client->get('git.branch', cwd: '/path/to/repo'); // string|null
+$git = $client->get('git', cwd: '/path/to/repo');           // array|null
+$client->refresh('git', path: '/path/to/repo');
+
+$session = $client->session();
+$session->setContext('/path/to/repo');
+$dirty = $session->get('git.dirty');
+$session->close();
 ```

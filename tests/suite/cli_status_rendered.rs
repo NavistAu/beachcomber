@@ -93,12 +93,12 @@ fn rendered_leaves_sit_beside_the_raw_templates_and_the_cached_data() {
         &["--all", "--color", "never", "--ascii", "--no-trunc"],
     );
 
-    // The rendered leaves: SOURCE `template`, VALUE marked with the glyph
+    // The product leaves: SOURCE `product`, VALUE marked with the glyph
     // that stands in for the cyan the colour build uses.
-    assert_row(&out, "scanline widgets.foo rendered > hi ");
-    assert_row(&out, "scanline theme rendered > dark ");
+    assert_row(&out, "scanline widgets.foo product > hi ");
+    assert_row(&out, "scanline theme product > dark ");
     // A depth-2 leaf renders too, not just the top-level ones.
-    assert_row(&out, "scanline widgets.clock.format rendered > %H:%M ");
+    assert_row(&out, "scanline widgets.clock.format product > %H:%M ");
     // The template itself is still data the daemon holds, put by the user.
     assert_row(
         &out,
@@ -181,7 +181,7 @@ fn an_absent_leaf_is_a_null_row_shown_only_when_asked() {
             "--no-trunc",
         ],
     );
-    assert_row(&out, "t nothing rendered > null ");
+    assert_row(&out, "t nothing product > null ");
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn colour_off_with_no_ascii_marks_the_rendered_value_with_the_unicode_glyph() {
     // Default glyph set (no --ascii), colour off: the Unicode marker prefixes
     // the rendered VALUE.
     let out = status(&d, &cwd, &["--color", "never", "--no-trunc"]);
-    assert_row(&out, "scanline widgets.foo rendered \u{25b8} hi ");
+    assert_row(&out, "scanline widgets.foo product \u{25b8} hi ");
 }
 
 /// Rendering `widgets.bar` reads `comb.hostname.name`, which runs the
@@ -256,8 +256,8 @@ fn rendered_rows_carry_kind_and_source_rendered_in_json() {
         .iter()
         .filter(|r| r["provider"] == "scanline" && r["field"] == "widgets.foo")
         .collect();
-    assert_eq!(rendered.len(), 1, "one rendered widgets.foo row: {rows:#?}");
-    assert_eq!(rendered[0]["source"], "rendered");
+    assert_eq!(rendered.len(), 1, "one product widgets.foo row: {rows:#?}");
+    assert_eq!(rendered[0]["source"], "product");
     assert_eq!(rendered[0]["kind"]["kind"], "rendered");
     assert_eq!(rendered[0]["value"], "hi");
 }
@@ -268,15 +268,38 @@ fn the_lifecycle_filter_selects_only_the_rendered_rows() {
     let cwd = project(&d);
     seed_scanline(&d, &cwd);
 
-    let rows = json_rows(&d, &cwd, &["--filter", "lifecycle=rendered"]);
-    assert!(!rows.is_empty(), "the fixture has rendered rows");
+    let rows = json_rows(&d, &cwd, &["--filter", "lifecycle=product"]);
+    assert!(!rows.is_empty(), "the fixture has product rows");
     for row in &rows {
-        assert_eq!(row["source"], "rendered", "in {row}");
+        assert_eq!(row["source"], "product", "in {row}");
         assert_eq!(row["kind"]["kind"], "rendered", "in {row}");
     }
     let fields: Vec<&str> = rows.iter().filter_map(|r| r["field"].as_str()).collect();
     assert!(fields.contains(&"theme"), "got {fields:?}");
     assert!(fields.contains(&"widgets.foo"), "got {fields:?}");
+
+    // `lifecycle=rendered` remains accepted as an alias.
+    let alias_rows = json_rows(&d, &cwd, &["--filter", "lifecycle=rendered"]);
+    fn key_of(
+        r: &serde_json::Value,
+    ) -> (
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        &serde_json::Value,
+    ) {
+        (
+            r["provider"].as_str(),
+            r["field"].as_str(),
+            r["source"].as_str(),
+            r["kind"]["kind"].as_str(),
+            &r["value"],
+        )
+    }
+    let want: Vec<_> = rows.iter().map(key_of).collect();
+    let got: Vec<_> = alias_rows.iter().map(key_of).collect();
+    assert_eq!(got, want);
 }
 
 fn serve_with_config(toml: &str) -> TestDaemon {
@@ -297,7 +320,7 @@ fn a_leaf_that_fails_shows_its_error_text_as_the_value() {
 
     let rows = json_rows(&d, &cwd, &["--filter", "provider=boom"]);
     let rendered: Vec<&serde_json::Value> =
-        rows.iter().filter(|r| r["source"] == "rendered").collect();
+        rows.iter().filter(|r| r["source"] == "product").collect();
     assert_eq!(rendered.len(), 1, "one rendered leaf: {rows:#?}");
     let value = rendered[0]["value"]
         .as_str()
@@ -316,7 +339,7 @@ fn a_string_form_leaf_that_fails_names_the_script() {
 
     let rows = json_rows(&d, &cwd, &["--filter", "provider=boom"]);
     let rendered: Vec<&serde_json::Value> =
-        rows.iter().filter(|r| r["source"] == "rendered").collect();
+        rows.iter().filter(|r| r["source"] == "product").collect();
     assert_eq!(rendered.len(), 1, "one rendered leaf: {rows:#?}");
     let value = rendered[0]["value"]
         .as_str()
@@ -355,7 +378,7 @@ fn providers_render_side_by_side() {
     let d = TestDaemon::serve_in(socket, home, xdg);
     let cwd = project(&d);
 
-    let rows = json_rows(&d, &cwd, &["--filter", "source=rendered"]);
+    let rows = json_rows(&d, &cwd, &["--filter", "source=product"]);
     for provider in ["ping", "pong"] {
         assert!(
             rows.iter()
@@ -389,7 +412,7 @@ fn a_template_put_at_another_path_is_not_rendered_here() {
     assert!(
         !rows
             .iter()
-            .any(|r| r["provider"] == "offstage" && r["source"] == "rendered"),
+            .any(|r| r["provider"] == "offstage" && r["source"] == "product"),
         "a template at another path must not be rendered here: {rows:#?}"
     );
 }
@@ -416,7 +439,7 @@ fn a_cached_field_with_a_template_over_it_is_shadowed_by_it() {
         || json_rows(&d, &cwd, &["--filter", "provider=git"]),
         |rows| {
             rows.iter()
-                .any(|r| r["field"] == "branch" && r["source"] != "rendered")
+                .any(|r| r["field"] == "branch" && r["source"] != "product")
         },
     );
 
@@ -431,8 +454,8 @@ fn a_cached_field_with_a_template_over_it_is_shadowed_by_it() {
         &cwd,
         &["--filter", "provider=git", "--filter", "field=branch"],
     );
-    assert_eq!(rows.len(), 1, "the rendered row alone: {rows:#?}");
-    assert_eq!(rows[0]["source"], "rendered");
+    assert_eq!(rows.len(), 1, "the product row alone: {rows:#?}");
+    assert_eq!(rows[0]["source"], "product");
     assert_eq!(rows[0]["value"], "overridden");
     assert_eq!(rows[0]["kind"]["kind"], "rendered");
 
@@ -450,9 +473,12 @@ fn a_cached_field_with_a_template_over_it_is_shadowed_by_it() {
         ],
     );
     let cached: Vec<&serde_json::Value> =
-        rows.iter().filter(|r| r["source"] != "rendered").collect();
-    assert_eq!(cached.len(), 1, "the cached row under -a: {rows:#?}");
-    assert_eq!(cached[0]["shadowed"], true, "{rows:#?}");
+        rows.iter().filter(|r| r["source"] != "product").collect();
+    assert_eq!(
+        cached.len(),
+        0,
+        "shadowed cached row is omitted even under -a: {rows:#?}"
+    );
 }
 
 #[test]
@@ -467,7 +493,7 @@ fn a_template_put_at_the_global_entry_renders_at_a_cwd_below_home() {
 
     let rows = json_rows(&d, &cwd, &["--filter", "provider=globalscan"]);
     let rendered: Vec<&serde_json::Value> =
-        rows.iter().filter(|r| r["source"] == "rendered").collect();
+        rows.iter().filter(|r| r["source"] == "product").collect();
     assert_eq!(
         rendered.len(),
         1,
@@ -512,7 +538,7 @@ fn tree_lists_the_layers_under_each_value_and_marks_the_shadowed_ones() {
             .position(|l| l.starts_with(prefix))
             .unwrap_or_else(|| panic!("no line starting {prefix:?} in:\n{out}"))
     };
-    let greet = at("t greet rendered > tpl ");
+    let greet = at("t greet product > tpl ");
     assert!(
         lines[greet + 1].starts_with("|- :template put {{ 'tpl' }} "),
         "{out}"
@@ -583,7 +609,7 @@ fn tree_lists_every_config_file_that_sets_a_template() {
     let lines = squashed(&out);
     let at = lines
         .iter()
-        .position(|l| l.starts_with("aws profile rendered > mine "))
+        .position(|l| l.starts_with("aws profile product > mine "))
         .unwrap_or_else(|| panic!("the rendered row in:\n{out}"));
     let file = |rel: &str| format!("config({})", dir.join(rel).display());
     assert!(
@@ -682,7 +708,7 @@ fn a_rendered_row_is_as_old_as_its_oldest_input() {
     let rows = json_rows(&d, &cwd, &["--filter", "provider=t"]);
     let row = |field: &str| {
         rows.iter()
-            .find(|r| r["field"] == field && r["source"] == "rendered")
+            .find(|r| r["field"] == field && r["source"] == "product")
             .unwrap_or_else(|| panic!("a rendered {field} row: {rows:#?}"))
             .clone()
     };
@@ -700,7 +726,7 @@ fn a_rendered_row_is_as_old_as_its_oldest_input() {
     );
     let line = squashed(&human)
         .into_iter()
-        .find(|l| l.starts_with("t shell rendered > hi "))
+        .find(|l| l.starts_with("t shell product > hi "))
         .unwrap_or_else(|| panic!("a shell row in:\n{human}"));
     assert!(line.ends_with(" - - ---"), "AGE is -: {line:?}");
 }
@@ -716,7 +742,7 @@ fn tree_json_rows_carry_their_layers() {
     let rows = json_rows(&d, &cwd, &["--tree", "--filter", "provider=t"]);
     let rendered = rows
         .iter()
-        .find(|r| r["source"] == "rendered")
+        .find(|r| r["source"] == "product")
         .unwrap_or_else(|| panic!("a rendered row: {rows:#?}"));
     let layers = rendered["layers"].as_array().expect("layers");
     assert_eq!(layers.len(), 2, "{layers:#?}");
@@ -734,11 +760,11 @@ fn a_rendered_row_is_rendered_in_every_column_that_names_it() {
     let d = TestDaemon::serve();
     let cwd = project(&d);
     let out = comb(&d, &cwd)
-        .args(["status", "-f", "sh", "--filter", "lifecycle=rendered"])
+        .args(["status", "-f", "sh", "--filter", "lifecycle=product"])
         .assert()
         .success();
     let sh = String::from_utf8(out.get_output().stdout.clone()).unwrap();
-    assert!(sh.contains("_SOURCE='rendered'\n"), "{sh}");
+    assert!(sh.contains("_SOURCE='product'\n"), "{sh}");
     assert!(sh.contains("_KIND='rendered'\n"), "{sh}");
     assert!(!sh.contains("'template'"), "{sh}");
 
@@ -747,7 +773,7 @@ fn a_rendered_row_is_rendered_in_every_column_that_names_it() {
         .assert()
         .code(2)
         .stderr(predicates::str::contains(
-            "error: --filter: lifecycle= must be active|decay<N>|once|static|rendered, got template",
+            "error: --filter: lifecycle= must be active|decay<N>|once|static|product, got template",
         ));
 }
 
@@ -785,10 +811,10 @@ fn rows_of(d: &TestDaemon, cwd: &Path, p: &str, extra: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// By default `status` lists, for the caller's directory, the record each
-/// leaf's read takes — a nearer put over a global one, a template over the
-/// data beneath it — and none of the records they shadow, as `comb get`
-/// answers. `-a` lists them too, and `--filter shadowed=true` lists only them.
+/// `status` lists, for the caller's directory, the record each leaf's read
+/// takes — a nearer put over a global one, a template over the data beneath it
+/// — and never duplicates shadowed layers as top-level rows (even under `-a`);
+/// losing layers live in the `--tree` view under the winning row.
 #[test]
 fn the_default_status_lists_what_a_read_answers() {
     let d = TestDaemon::serve();
@@ -805,33 +831,34 @@ fn the_default_status_lists_what_a_read_answers() {
     );
     assert!(!rows.iter().any(|l| l.contains(" far ")), "{rows:?}");
     assert!(
-        rows.iter().any(|l| l.starts_with("t g rendered > tpl ")),
+        rows.iter().any(|l| l.starts_with("t g product > tpl ")),
         "{rows:?}"
     );
     assert!(!rows.iter().any(|l| l.contains(" data ")), "{rows:?}");
 
-    let all = rows_of(&d, &cwd, "t", &["-a"]);
-    assert!(all.iter().any(|l| l.starts_with("t v put far ")), "{all:?}");
+    // `-a` unhides facet rows (`t:template g`), without duplicating shadowed layers.
+    let all_json = json_rows(&d, &cwd, &["-a", "--filter", "provider=t"]);
     assert!(
-        all.iter().any(|l| l.starts_with("t g put data ")),
+        all_json
+            .iter()
+            .any(|r| r["provider"] == "t:template" && r["field"] == "g"),
+        "{all_json:#?}"
+    );
+    let all = rows_of(&d, &cwd, "t", &["-a"]);
+    assert!(
+        !all.iter().any(|l| l.starts_with("t v put far ")),
+        "{all:?}"
+    );
+    assert!(
+        !all.iter().any(|l| l.starts_with("t g put data ")),
         "{all:?}"
     );
 
-    let shadowed = rows_of(&d, &cwd, "t", &["--filter", "shadowed=true"]);
-    assert_eq!(shadowed.len(), 2, "{shadowed:?}");
-    assert!(
-        shadowed
-            .iter()
-            .all(|l| l.contains(" far ") || l.contains(" data "))
-    );
-
-    // Under `-a --tree` a shadowed row's children say what shadows it, and
-    // never repeat the row itself.
+    // Under `--tree`, the winning row's children show the shadowed layer beneath it.
     let out = status(
         &d,
         &cwd,
         &[
-            "-a",
             "--tree",
             "--filter",
             "provider=t",
@@ -844,16 +871,18 @@ fn the_default_status_lists_what_a_read_answers() {
         ],
     );
     let lines = squashed(&out);
-    let far = lines
+    let near = lines
         .iter()
-        .position(|l| l.starts_with("t v put far "))
-        .unwrap_or_else(|| panic!("a far row in:\n{out}"));
-    assert!(lines[far + 1].starts_with("`- put near "), "{out}");
+        .position(|l| l.starts_with("t v put near "))
+        .unwrap_or_else(|| panic!("a near row in:\n{out}"));
+    assert!(
+        lines[near + 1].contains("put far "),
+        "shadowed layer should appear under the winning row in --tree:\n{out}"
+    );
 }
 
 /// A put at a Source's provider root replaces the whole node, so a read of
-/// the Source's other leaves is a miss — and the default status does not list
-/// them either.
+/// the Source's other leaves is a miss — and status does not list them.
 #[test]
 fn a_leaf_a_put_replaced_is_not_listed_by_default() {
     let socket = crate::common::socket::IsolatedSocket::new();
@@ -890,5 +919,128 @@ result.b = "{{ 'src-b' }}"
     );
     assert!(!rows.iter().any(|l| l.contains("src-b")), "{rows:?}");
     let all = rows_of(&d, &cwd, "s", &["-a"]);
-    assert!(all.iter().any(|l| l.contains("src-b")), "{all:?}");
+    assert!(!all.iter().any(|l| l.contains("src-b")), "{all:?}");
+}
+
+/// `comb status`, `comb status --tree`, and `comb inspect` must honour
+/// `COLUMNS` at narrow (80), medium (100), and wide (120) widths — never
+/// exceeding the target width, keeping columns aligned even with ANSI colour,
+/// wide Unicode, and embedded newlines — while leaving `--no-trunc` and
+/// `-f json` untouched.
+#[test]
+fn status_and_inspect_respect_columns_env_at_80_100_120() {
+    let d = TestDaemon::serve();
+    let cwd = project(&d);
+
+    // Seed global + project layers with long provider/field/value, wide
+    // Unicode, and embedded newlines so both flat status and --tree/inspect
+    // exercise truncation, sanitization, and layer rendering.
+    put(
+        &d,
+        &cwd,
+        &[
+            "--global",
+            "long_provider_name",
+            &serde_json::json!({
+                "deep": {
+                    "nested_status_field": "global fallback value ".repeat(6),
+                },
+                "unicode": "日本語🚀ステータス確認中".repeat(4),
+                "multiline": "line one\nline two\r\n\t\x1b[31mred\x1b[0m"
+            })
+            .to_string(),
+        ],
+    );
+    put(
+        &d,
+        &cwd,
+        &[
+            "long_provider_name",
+            &serde_json::json!({
+                "deep": {
+                    "nested_status_field": "project override value ".repeat(8),
+                }
+            })
+            .to_string(),
+        ],
+    );
+
+    for width in [80usize, 100, 120] {
+        for color in ["never", "always"] {
+            for args in [
+                vec!["status", "--color", color],
+                vec!["status", "--tree", "--color", color],
+                vec!["inspect", "--color", color],
+            ] {
+                let output = comb(&d, &cwd)
+                    .env("COLUMNS", width.to_string())
+                    .args(&args)
+                    .assert()
+                    .success()
+                    .get_output()
+                    .stdout
+                    .clone();
+                let out = String::from_utf8(output).unwrap();
+                assert!(
+                    out.lines().count() >= 4,
+                    "expected header + rows for {args:?} at COLUMNS={width}:\n{out}"
+                );
+                for line in out.lines() {
+                    let vis = libbeachcomber::term::width(line);
+                    assert!(
+                        vis <= width,
+                        "{args:?} at COLUMNS={width} exceeded width ({vis} > {width}):\n{line:?}\nfull:\n{out}"
+                    );
+                }
+                // Embedded newline in multiline value must be sanitized, never
+                // breaking into a stray "line two" line.
+                assert!(
+                    !out.lines().any(|l| libbeachcomber::term::strip_escapes(l)
+                        .trim_start()
+                        .starts_with("line two")),
+                    "embedded newline broke table layout for {args:?} at COLUMNS={width}:\n{out}"
+                );
+            }
+        }
+    }
+
+    // `--no-trunc` works on both `status` and `inspect` and preserves the full value.
+    let full_val = "project override value ".repeat(8);
+    for args in [
+        vec!["status", "--no-trunc", "--color", "never"],
+        vec!["inspect", "--no-trunc", "--color", "never"],
+    ] {
+        let output = comb(&d, &cwd)
+            .env("COLUMNS", "80")
+            .args(&args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let out = String::from_utf8(output).unwrap();
+        assert!(
+            out.contains(&full_val),
+            "{args:?} with --no-trunc must not truncate:\n{out}"
+        );
+    }
+
+    // `-f json` stays valid NDJSON unaffected by narrow COLUMNS.
+    for args in [vec!["status", "-f", "json"], vec!["inspect", "-f", "json"]] {
+        let output = comb(&d, &cwd)
+            .env("COLUMNS", "80")
+            .args(&args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let out = String::from_utf8(output).unwrap();
+        let rows: Vec<serde_json::Value> = out
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_str(l).expect("valid NDJSON"))
+            .collect();
+        assert!(!rows.is_empty(), "{args:?} returned no JSON rows");
+    }
 }

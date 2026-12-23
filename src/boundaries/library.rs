@@ -124,6 +124,20 @@ impl Default for TrustedLoader {
     }
 }
 
+static REFUSED_PLUGINS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, (String, u64)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+
+/// Plugins refused by [`TrustedLoader`] since daemon start (path, sha256, byte size).
+pub fn refused_plugins() -> Vec<(std::path::PathBuf, String, u64)> {
+    REFUSED_PLUGINS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .map(|(p, (sha, size))| (p.clone(), sha.clone(), *size))
+        .collect()
+}
+
 impl LibraryLoader for TrustedLoader {
     fn load(&self, path: String) -> Result<Box<dyn LoadedLibrary>, String> {
         let registry = crate::trust::Registry::load(&self.registry)
@@ -137,10 +151,19 @@ impl LibraryLoader for TrustedLoader {
             crate::trust::Standing::Changed(_) => Some("changed since it was trusted"),
         };
         if let Some(why) = why {
+            if let Ok(mut refused) = REFUSED_PLUGINS.lock() {
+                refused.insert(
+                    read.path.clone(),
+                    (read.sha256.clone(), read.bytes.len() as u64),
+                );
+            }
             let shown = libbeachcomber::path::Home::from_env().compact(&path);
             let msg = format!("{why}: comb trust {shown}");
             tracing::warn!("{msg}");
             return Err(msg);
+        }
+        if let Ok(mut refused) = REFUSED_PLUGINS.lock() {
+            refused.remove(&read.path);
         }
         let ext = std::path::Path::new(&path)
             .extension()

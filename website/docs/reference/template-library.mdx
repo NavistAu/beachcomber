@@ -489,6 +489,11 @@ Runs `cmd` and returns `{stdout, stderr, exit_code, signal}` without failing on 
 ### Functions and values
 
 <ItemTable>
+  <Item sig="_.self()" client source provider>
+
+Returns `{key, provider, facet, field, path}` describing the current template evaluation target (`facet` is `none` on bare keys, `field` is `none` at the provider root, and `path` is the canonical target path). Also available in [`:acl` policy conditions](./acl.mdx), where `_.self()` carries the full incoming write/refresh request context.
+
+  </Item>
   <Item sig="_.os" client source provider>
 
 Static OS info read once per process: `{name, arch, distro, version}` using `uname` spellings (`name`: `'Darwin'`/`'Linux'`; `arch`: `'arm64'`/`'aarch64'`/`'x86_64'`; `distro`: `/etc/os-release` `ID` on Linux; `version`: macOS `ProductVersion` or Linux `VERSION_ID`).

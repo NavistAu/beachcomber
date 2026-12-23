@@ -19,6 +19,24 @@ use dashmap::DashMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
+/// One installed, enabled ditty built in isolation so colliding Sources across
+/// two ditties never half-merge, `layers()` can display every ditty defining a
+/// field, and `<p>:ditty:<name>.<field>` can address and execute each directly.
+pub struct DittyLayer {
+    /// Canonical ditty id `"<repo>/<name>"`.
+    pub id: String,
+    /// `(provider, source)` pairs declared by this ditty's own config files
+    /// (excluding the abstract `00-comb.toml` prototype layer).
+    pub declared_sources: HashSet<(String, String)>,
+    /// This ditty's own (toggle-applied, trust-gated) config layers.
+    pub layers: Vec<(std::path::PathBuf, toml::Value)>,
+    /// Isolated registry built from `00-comb.toml` + this ditty's layers.
+    pub registry: Arc<ProviderRegistry>,
+    /// Isolated cache so direct `:ditty:<name>` reads never pollute the main
+    /// daemon cache or appear in `comb status`.
+    pub cache: Arc<Cache>,
+}
+
 /// What [`ProviderRegistry::load`] made of a configuration.
 pub struct ConfigLoad {
     /// The providers that loaded, every unit an error names excised.
@@ -463,6 +481,14 @@ pub struct ProviderRegistry {
     /// As a base: what each project file in force built over it, by file
     /// ([`Self::overlay_built`]).
     overlays_built: std::sync::Mutex<HashMap<std::path::PathBuf, (Overlay, Arc<OverlayBuilt>)>>,
+    /// Enabled ditties in `ditties.toml` install order (lowest precedence
+    /// first). Empty when no ditties are installed.
+    ditty_layers: Arc<Vec<DittyLayer>>,
+    /// Lazily built isolated `:config:default` tier registry + cache.
+    default_tier: Arc<std::sync::OnceLock<Option<Arc<DittyLayer>>>>,
+    /// Lazily built isolated `:config:user` tier registry + cache (composed
+    /// over lower tiers so partial user Source overrides resolve cleanly).
+    user_tier: Arc<std::sync::OnceLock<Option<Arc<DittyLayer>>>>,
 }
 
 /// What an overlay builds: each provider's Sources, and what did not build, said.
@@ -532,7 +558,218 @@ impl ProviderRegistry {
             config: None,
             base: None,
             overlays_built: Default::default(),
+            ditty_layers: Arc::default(),
+            default_tier: Arc::default(),
+            user_tier: Arc::default(),
         }
+    }
+
+    /// Enabled installed ditties in install order (empty when none installed).
+    pub fn ditty_layers(&self) -> &[DittyLayer] {
+        &self.ditty_layers
+    }
+
+    /// Lazily built `:config:default` tier layer (cached for this registry's lifetime).
+    pub fn default_tier(&self) -> Option<&DittyLayer> {
+        self.default_tier
+            .get_or_init(|| self.build_named_tier(crate::config::ConfigTier::Default))
+            .as_deref()
+    }
+
+    /// Lazily built `:config:user` tier layer (cached for this registry's lifetime).
+    /// Its registry composes `defaults/ < ditties/ < user` so partial user Source
+    /// overrides resolve cleanly, while `layers` and `declared_sources` remain
+    /// scoped to the `User` tier.
+    pub fn user_tier(&self) -> Option<&DittyLayer> {
+        self.user_tier
+            .get_or_init(|| self.build_named_tier(crate::config::ConfigTier::User))
+            .as_deref()
+    }
+
+    /// The `Config` this registry was loaded from, if any.
+    pub fn config(&self) -> Option<&Config> {
+        self.config.as_deref()
+    }
+
+    /// Layers from `self.config` belonging to `tier` (in composition order).
+    pub fn tier_layers(
+        &self,
+        tier: crate::config::ConfigTier,
+    ) -> Vec<(std::path::PathBuf, toml::Value)> {
+        let Some(cfg) = self.config.as_deref() else {
+            return Vec::new();
+        };
+        let config_path = cfg.config_file();
+        cfg.composed_layers()
+            .iter()
+            .filter(|(file, _)| Config::tier_of(config_path, file) == tier)
+            .cloned()
+            .collect()
+    }
+
+    fn declared_sources_in(
+        layers: &[(std::path::PathBuf, toml::Value)],
+    ) -> HashSet<(String, String)> {
+        let mut declared = HashSet::new();
+        for (_, val) in layers {
+            let Some(provs) = val
+                .get("daemon")
+                .and_then(|d| d.get("providers"))
+                .and_then(toml::Value::as_table)
+            else {
+                continue;
+            };
+            for (p, pval) in provs {
+                if p == "_" {
+                    continue;
+                }
+                let Some(srcs) = pval.get("sources").and_then(toml::Value::as_table) else {
+                    continue;
+                };
+                for s in srcs.keys() {
+                    if s != "_" {
+                        declared.insert((p.clone(), s.clone()));
+                    }
+                }
+            }
+        }
+        declared
+    }
+
+    fn build_named_tier(&self, tier: crate::config::ConfigTier) -> Option<Arc<DittyLayer>> {
+        let cfg = self.config.as_deref()?;
+        let tier_layers = self.tier_layers(tier.clone());
+        if tier_layers.is_empty() {
+            return None;
+        }
+        let declared_sources = Self::declared_sources_in(&tier_layers);
+        let (registry, cache) = match tier {
+            crate::config::ConfigTier::User => {
+                // Pre-compose respecting ditty isolation so `Config::from_layers`
+                // preserves partial user overrides over `defaults/` and `:ditty`.
+                let composed =
+                    crate::config::compose_toml(cfg.composed_layers(), cfg.config_file());
+                self.build_tier_registry(vec![(std::path::PathBuf::from("<composed>"), composed)])
+            }
+            _ => self.build_tier_registry(tier_layers.clone()),
+        };
+        let id = match tier {
+            crate::config::ConfigTier::Default => "default",
+            crate::config::ConfigTier::User => "user",
+            crate::config::ConfigTier::Project => "project",
+            crate::config::ConfigTier::Ditty(_) => "ditty",
+        };
+        Some(Arc::new(DittyLayer {
+            id: id.to_string(),
+            declared_sources,
+            layers: tier_layers,
+            registry,
+            cache,
+        }))
+    }
+
+    /// Build an isolated registry+cache over `tier_layers` (with `00-comb.toml`
+    /// as the abstract prototype base), reusing this registry's plugins,
+    /// secrets, vars, and home.
+    pub fn build_tier_registry(
+        &self,
+        tier_layers: Vec<(std::path::PathBuf, toml::Value)>,
+    ) -> (Arc<ProviderRegistry>, Arc<Cache>) {
+        let mut full = vec![crate::daemon::defaults::comb_layer()];
+        full.extend(tier_layers);
+        let tier_cfg = Config::from_layers(full);
+        let plugins = self.plugins.clone();
+        let secrets = Some(Arc::clone(&self.secrets));
+        let mut reg = Self::load_tier_once(&tier_cfg, &self.vars, plugins, secrets);
+        reg.home = self.home.clone();
+        let cache = Arc::new(Cache::new());
+        let reg = reg.share(&cache);
+        (reg, cache)
+    }
+
+    fn load_tier_once(
+        config: &Config,
+        vars: &HashMap<String, String>,
+        plugins: Option<Arc<PluginSet>>,
+        secrets: Option<Arc<SecretManager>>,
+    ) -> Self {
+        let mut reg = Self::new();
+        if let Some(home) = vars.get("HOME") {
+            reg.home = crate::query::Home::of(Some(home));
+        }
+        let no_providers = toml::Table::new();
+        let providers = config
+            .daemon()
+            .providers
+            .as_table()
+            .unwrap_or(&no_providers);
+        if let Ok(lines) = ProviderLines::new(providers) {
+            reg.lines = Arc::new(lines);
+        }
+        reg.vars = Arc::new(vars.clone());
+        reg.config = Some(Arc::new(config.clone()));
+        reg.daemon_stats = Arc::new(config.daemon().stats_settings());
+        let mut ignored = Vec::new();
+        reg.load_gates(providers, &mut ignored);
+        let plugins = plugins.unwrap_or_else(|| {
+            Arc::new(PluginSet::new(Vec::new(), Arc::new(TrustedLoader::new())))
+        });
+        let secrets = secrets
+            .unwrap_or_else(|| SecretManager::from_daemon_load(&config.daemon().secrets, vars));
+        let secret_prefix = config.daemon().secrets.env_prefix();
+        let scrubbed_env: HashMap<String, String> = vars
+            .iter()
+            .filter(|(k, _)| !k.starts_with(secret_prefix))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let env = Arc::new(scrubbed_env);
+        let (built, _) = reg.build_sources(config, providers, &plugins, &secrets, &env, None);
+        reg.plugins = Some(plugins);
+        reg.secrets = secrets;
+        for (name, sources) in built {
+            let _ = reg.register_config_sources(&name, sources);
+        }
+        for name in config.named_providers() {
+            reg.register_config_named(&name);
+        }
+        reg
+    }
+
+    fn build_ditty_layers(&self, config: &Config) -> Arc<Vec<DittyLayer>> {
+        let Some(config_path) = config.config_file() else {
+            return Arc::default();
+        };
+        if config.ditties().ditties.is_empty() {
+            return Arc::default();
+        }
+        let mut out = Vec::new();
+        for entry in &config.ditties().ditties {
+            if !entry.enabled {
+                continue;
+            }
+            let layers: Vec<(std::path::PathBuf, toml::Value)> = config
+                .composed_layers()
+                .iter()
+                .filter(|(file, _)| {
+                    crate::ditties::ditty_id_of_path(config_path, file).as_deref()
+                        == Some(entry.id.as_str())
+                })
+                .cloned()
+                .collect();
+            if layers.is_empty() {
+                continue;
+            }
+            let declared_sources = Self::declared_sources_in(&layers);
+            let (registry, cache) = self.build_tier_registry(layers.clone());
+            out.push(DittyLayer {
+                id: entry.id.clone(),
+                declared_sources,
+                layers,
+                registry,
+                cache,
+            });
+        }
+        Arc::new(out)
     }
 
     /// `[daemon.stats]` over the defaults: what a memo, which has no Source,
@@ -1433,6 +1670,9 @@ impl ProviderRegistry {
             excised: Arc::clone(&base.excised),
             daemon_stats: base.daemon_stats.clone(),
             config: base.config.clone(),
+            ditty_layers: Arc::clone(&self.ditty_layers),
+            default_tier: Arc::clone(&self.default_tier),
+            user_tier: Arc::clone(&self.user_tier),
             ..Self::new()
         };
         next.base = Some(base);
@@ -1584,6 +1824,7 @@ impl ProviderRegistry {
             }
         }
         load.registry.excised = Arc::new(config.excised().to_vec());
+        load.registry.ditty_layers = load.registry.build_ditty_layers(&config);
         ConfigLoad {
             errors,
             config,
@@ -1874,6 +2115,9 @@ impl ProviderRegistry {
             config: self.config.clone(),
             base: self.base.clone(),
             overlays_built: Default::default(),
+            ditty_layers: Arc::clone(&self.ditty_layers),
+            default_tier: Arc::clone(&self.default_tier),
+            user_tier: Arc::clone(&self.user_tier),
         };
         Some(next.share(cache))
     }
@@ -3357,6 +3601,51 @@ result.y = "{{ data }}"
         assert!(
             !cache.has_provider_records_for("p", None, "t"),
             "the call did not run the instance that had just failed"
+        );
+    }
+
+    #[test]
+    fn named_tier_registries_are_cached_lazily() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("beachcomber");
+        std::fs::create_dir_all(cfg_dir.join("defaults")).unwrap();
+        std::fs::create_dir_all(cfg_dir.join("ditties/cove/demo")).unwrap();
+        std::fs::write(
+            cfg_dir.join("defaults/d.toml"),
+            "[client.providers.demo.template]\nval = \"{{ 'default' }}\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("ditties.toml"),
+            "[[ditty]]\nid = \"cove/demo\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("ditties/cove/demo/demo.toml"),
+            "[daemon.providers.demo.sources.s]\n\
+             data = \"{{ 'ditty-data' }}\"\n\
+             result.a = \"{{ data }}\"\n\
+             result.b = \"{{ 'ditty-b' }}\"\n",
+        )
+        .unwrap();
+        let config_path = cfg_dir.join("config.toml");
+        std::fs::write(
+            &config_path,
+            "[daemon.providers.demo.sources.s]\n\
+             result.b = \"{{ 'user-b' }}\"\n",
+        )
+        .unwrap();
+        let config = Config::load_from(&config_path);
+        let vars = HashMap::from([("HOME".to_string(), tmp.path().display().to_string())]);
+        let loaded = ProviderRegistry::load(&config, &vars);
+        let u1 = loaded.registry.user_tier().expect("user tier");
+        let u2 = loaded.registry.user_tier().expect("user tier cached");
+        assert!(std::ptr::eq(u1, u2), "user_tier must reuse cached registry");
+        let d1 = loaded.registry.default_tier().expect("default tier");
+        let d2 = loaded.registry.default_tier().expect("default tier cached");
+        assert!(
+            std::ptr::eq(d1, d2),
+            "default_tier must reuse cached registry"
         );
     }
 }

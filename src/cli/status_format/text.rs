@@ -40,8 +40,10 @@ pub(super) fn take_tail(s: &str, cols: usize) -> String {
 pub(super) fn truncate_tail(s: &str, max: usize, ell: &str) -> String {
     if s.cols() <= max {
         s.to_string()
+    } else if ell.cols() > max {
+        take_tail(s, max)
     } else {
-        let keep = max.saturating_sub(ell.cols());
+        let keep = max - ell.cols();
         format!("{ell}{}", take_tail(s, keep))
     }
 }
@@ -83,8 +85,10 @@ pub(super) fn truncate_path(s: &str, max: usize, ell: &str) -> String {
 pub(super) fn truncate_middle(s: &str, max: usize, ell: &str) -> String {
     if s.cols() <= max {
         s.to_string()
+    } else if ell.cols() > max {
+        take_head(s, max)
     } else {
-        let keep = max.saturating_sub(ell.cols());
+        let keep = max - ell.cols();
         format!(
             "{}{ell}{}",
             take_head(s, keep - keep / 2),
@@ -95,9 +99,39 @@ pub(super) fn truncate_middle(s: &str, max: usize, ell: &str) -> String {
 
 /// Truncate a string to at most `max` columns, appending `ell` if trimmed.
 pub(super) fn truncate(s: &str, max: usize, ell: &str) -> String {
-    if s.cols() <= max {
-        s.to_string()
-    } else {
-        format!("{}{ell}", take_head(s, max.saturating_sub(ell.cols())))
+    term::cut(s, max, ell)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncators_never_exceed_max_even_when_ellipsis_is_wider() {
+        for max in 0..=6 {
+            for ell in ["…", "..."] {
+                let head = truncate("abcdefghij", max, ell);
+                let tail = truncate_tail("abcdefghij", max, ell);
+                let mid = truncate_middle("abcdefghij", max, ell);
+                assert!(head.cols() <= max, "head max={max} ell={ell:?}: {head:?}");
+                assert!(tail.cols() <= max, "tail max={max} ell={ell:?}: {tail:?}");
+                assert!(mid.cols() <= max, "mid max={max} ell={ell:?}: {mid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn truncators_respect_wide_unicode_display_width() {
+        let wide = "日本語🚀テスト文字列";
+        for max in 0..=10 {
+            for ell in ["…", "..."] {
+                let head = truncate(wide, max, ell);
+                let tail = truncate_tail(wide, max, ell);
+                let mid = truncate_middle(wide, max, ell);
+                assert!(head.cols() <= max, "head max={max}: {head:?}");
+                assert!(tail.cols() <= max, "tail max={max}: {tail:?}");
+                assert!(mid.cols() <= max, "mid max={max}: {mid:?}");
+            }
+        }
     }
 }

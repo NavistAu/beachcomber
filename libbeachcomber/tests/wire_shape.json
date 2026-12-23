@@ -1,7 +1,37 @@
 {
-  "protocol_version": "2.2",
+  "protocol_version": "2.4",
   "shape": {
+    "daemon_event": {
+      "at_ms": "number",
+      "changes": [
+        {
+          "facet": "string",
+          "field": "string",
+          "new": "string",
+          "old": "string",
+          "source": "string",
+          "truncated": "bool"
+        }
+      ],
+      "daemon_id": "string",
+      "generation": "number",
+      "kind": "write",
+      "oldest_retained_gen": "number",
+      "path": "string",
+      "provider": "string",
+      "summary": "string",
+      "watermark": "number"
+    },
     "enums": {
+      "event_kind": [
+        "connected",
+        "write",
+        "stats",
+        "lifecycle",
+        "reload",
+        "resync",
+        "replay_done"
+      ],
       "introspect_subject": [
         "daemon",
         "providers",
@@ -81,12 +111,19 @@
       "watch_backend": "string"
     },
     "request": {
+      "events": {
+        "detail": "bool",
+        "op": "events",
+        "recent": "number",
+        "since_generation": "number"
+      },
       "get": {
         "force": "bool",
         "fresh": "bool",
         "key": "string",
         "log": "string",
         "op": "get",
+        "passive": "bool",
         "path": "string",
         "physical": "bool",
         "wait": "string"

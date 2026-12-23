@@ -168,6 +168,7 @@ fn inputs<'a>(home: &'a str, env: &'a HashMap<String, String>) -> Inputs<'a> {
         wait: libbeachcomber::Wait::Budget,
         allow_exec: false,
         now: std::time::SystemTime::now(),
+        passive: false,
     }
 }
 

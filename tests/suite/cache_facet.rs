@@ -665,3 +665,245 @@ async fn layers_list_the_memo_first() {
     );
     handle.abort();
 }
+
+/// Per-facet `:cache` queries (`:memo:cache`, `:source:cache`, `:put:cache`,
+/// `:persist:cache`, `:template:cache`, plus canonical forms) return each
+/// owning layer's distinct cache metadata, while root `<p>:cache` remains
+/// backward-compatible and returns the winning layer's metadata.
+#[tokio::test]
+async fn per_facet_cache_resolves_distinct_layers_and_root_keeps_winner() {
+    let (_tmp, mut s, _cache, handle, _sock) = serve().await;
+    let repo = GitRepoFixture::new();
+    let p = repo.path_str();
+
+    // 1. Warm the underlying git Source (`source(head)`).
+    assert_eq!(
+        get(&mut s, "git.branch", Some(p)).await.data.unwrap(),
+        "main"
+    );
+    // 2. Add an ephemeral `:put` with a 60s TTL.
+    assert!(
+        put(
+            &mut s,
+            "git.branch",
+            json!("put-branch"),
+            Some("60s"),
+            Some(p)
+        )
+        .await
+        .ok
+    );
+    // 3. Add a `:template:put` with a 120s TTL.
+    assert!(
+        put(
+            &mut s,
+            "git:template.branch",
+            json!("{{ comb.git.branch }}"),
+            Some("120s"),
+            Some(p),
+        )
+        .await
+        .ok
+    );
+    // 4. Write a `:memo` with a distinct hash and 30s TTL.
+    let memo_resp = send(
+        &mut s,
+        json!({
+            "op": "memo",
+            "key": "git.branch",
+            "path": p,
+            "hash": "deadbeef12345678",
+            "data": "memo-branch",
+            "ttl": "30s"
+        }),
+    )
+    .await;
+    assert!(memo_resp.ok, "{:?}", memo_resp.error);
+
+    // Root `git:cache.branch` keeps backward-compatible winning-layer semantics (memo).
+    let root = get(&mut s, "git:cache.branch", Some(p)).await.data.unwrap();
+    assert_eq!(root["source"], json!("memo"), "{root}");
+    assert_eq!(root["hash"], json!("deadbeef12345678"), "{root}");
+
+    // `:memo:cache` and `:eval:memo:cache` both return the memo's cache metadata.
+    for key in ["git:memo:cache.branch", "git:eval:memo:cache.branch"] {
+        let m = get(&mut s, key, Some(p)).await.data.unwrap();
+        assert_eq!(m["source"], json!("memo"), "{key}: {m}");
+        assert_eq!(m["hash"], json!("deadbeef12345678"), "{key}: {m}");
+        assert_eq!(
+            m["poll"],
+            json!({"interval": "30s", "count": 0}),
+            "{key}: {m}"
+        );
+        assert_eq!(m["decay"], json!(1), "{key}: {m}");
+    }
+    // Sub-key walk into `:memo:cache` works too.
+    assert_eq!(
+        get(&mut s, "git:memo:cache.branch.hash", Some(p))
+            .await
+            .data
+            .unwrap(),
+        json!("deadbeef12345678")
+    );
+
+    // `:source:cache` and `:comb:source:cache` return the underlying Source's cache metadata.
+    for key in ["git:source:cache.branch", "git:comb:source:cache.branch"] {
+        let src = get(&mut s, key, Some(p)).await.data.unwrap();
+        assert_eq!(src["source"], json!("source(head)"), "{key}: {src}");
+        assert_eq!(src["watch"], json!([".git/HEAD"]), "{key}: {src}");
+        assert_eq!(src["executing"], json!(false), "{key}: {src}");
+        assert_eq!(src["decay"], json!(4), "{key}: {src}");
+        assert_ne!(src["hash"], json!("deadbeef12345678"), "{key}: {src}");
+    }
+
+    // `:put:cache` and `:comb:put:cache` return the `:put` layer's cache metadata.
+    for key in ["git:put:cache.branch", "git:comb:put:cache.branch"] {
+        let pcache = get(&mut s, key, Some(p)).await.data.unwrap();
+        assert_eq!(pcache["source"], json!("put"), "{key}: {pcache}");
+        assert_eq!(
+            pcache["poll"],
+            json!({"interval": "60s", "count": 0}),
+            "{key}: {pcache}"
+        );
+        assert_eq!(pcache["decay"], json!(1), "{key}: {pcache}");
+    }
+
+    // `:template:cache` and `:template:put:cache` return the template record's cache metadata.
+    for key in ["git:template:cache.branch", "git:template:put:cache.branch"] {
+        let tcache = get(&mut s, key, Some(p)).await.data.unwrap();
+        assert_eq!(tcache["source"], json!("put"), "{key}: {tcache}");
+        assert_eq!(
+            tcache["poll"],
+            json!({"interval": "120s", "count": 0}),
+            "{key}: {tcache}"
+        );
+        assert_eq!(tcache["decay"], json!(1), "{key}: {tcache}");
+    }
+
+    // `:persist:cache` misses when no persist layer exists.
+    let persist = get(&mut s, "git:persist:cache.branch", Some(p)).await;
+    assert!(persist.ok && persist.data.is_none(), "{persist:?}");
+
+    handle.abort();
+}
+
+/// The `layers` op attaches per-layer `cache` metadata onto each `LayerRecord`
+/// that carries cache state (`:memo`, `:template:put`, `:put`, `:source`),
+/// keeping each layer's metadata distinct, while omitting `cache` on static
+/// config layers.
+#[tokio::test]
+async fn layers_op_attaches_distinct_per_layer_cache_metadata() {
+    let (_tmp, mut s, cache, handle, _sock) = serve().await;
+    let repo = GitRepoFixture::new();
+    let p = repo.path_str();
+
+    // Warm git.branch source.
+    assert_eq!(
+        get(&mut s, "git.branch", Some(p)).await.data.unwrap(),
+        "main"
+    );
+    // Seed a static config layer on git.branch.
+    cache
+        .write_static(
+            "git",
+            None,
+            &beachcomber::cache::Origin::Config("user.toml".into()),
+            "branch",
+            Value::String("cfg-branch".into()),
+            None,
+        )
+        .unwrap();
+    // Add an ephemeral `:put` with a 60s TTL.
+    assert!(
+        put(
+            &mut s,
+            "git.branch",
+            json!("put-branch"),
+            Some("60s"),
+            Some(p)
+        )
+        .await
+        .ok
+    );
+    // Add a `:template:put` and a `:memo`.
+    assert!(
+        put(
+            &mut s,
+            "git:template.branch",
+            json!("{{ comb.git.branch }}"),
+            Some("120s"),
+            Some(p),
+        )
+        .await
+        .ok
+    );
+    assert!(
+        send(
+            &mut s,
+            json!({
+                "op": "memo",
+                "key": "git.branch",
+                "path": p,
+                "hash": "cafebabe87654321",
+                "data": "memo-branch",
+                "ttl": "30s"
+            }),
+        )
+        .await
+        .ok
+    );
+
+    let r = send(
+        &mut s,
+        json!({"op": "layers", "key": "git.branch", "path": p}),
+    )
+    .await;
+    assert!(r.ok, "{:?}", r.error);
+    let layers: Vec<beachcomber::cache::LayerRecord> =
+        serde_json::from_value(r.data.unwrap()).unwrap();
+
+    let memo = layers
+        .iter()
+        .find(|l| l.facet.as_deref() == Some("memo"))
+        .expect("memo layer");
+    let memo_cache = memo.cache.as_ref().expect("memo layer carries cache");
+    assert_eq!(memo_cache["source"], json!("memo"));
+    assert_eq!(memo_cache["hash"], json!("cafebabe87654321"));
+    assert_eq!(memo_cache["poll"], json!({"interval": "30s", "count": 0}));
+
+    let tpl_put = layers
+        .iter()
+        .find(|l| l.facet.as_deref() == Some("template") && l.label == "put")
+        .expect("template put layer");
+    let tpl_cache = tpl_put.cache.as_ref().expect("template put carries cache");
+    assert_eq!(tpl_cache["source"], json!("put"));
+    assert_eq!(tpl_cache["poll"], json!({"interval": "120s", "count": 0}));
+
+    let data_put = layers
+        .iter()
+        .find(|l| l.facet.is_none() && l.label == "put")
+        .expect("data put layer");
+    let put_cache = data_put.cache.as_ref().expect("data put carries cache");
+    assert_eq!(put_cache["source"], json!("put"));
+    assert_eq!(put_cache["poll"], json!({"interval": "60s", "count": 0}));
+
+    let source = layers
+        .iter()
+        .find(|l| l.facet.is_none() && l.label == "source(head)")
+        .expect("source layer");
+    let src_cache = source.cache.as_ref().expect("source carries cache");
+    assert_eq!(src_cache["source"], json!("source(head)"));
+    assert_eq!(src_cache["watch"], json!([".git/HEAD"]));
+    assert_eq!(src_cache["executing"], json!(false));
+
+    let cfg = layers
+        .iter()
+        .find(|l| l.label == "config(user.toml)")
+        .expect("config layer");
+    assert!(
+        cfg.cache.is_none(),
+        "static config seed omits cache: {cfg:?}"
+    );
+
+    handle.abort();
+}

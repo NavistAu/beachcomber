@@ -238,6 +238,28 @@ impl Chains {
     pub fn reads_by_default(&self) -> bool {
         self.result_default && self.return_kind != ReturnKind::Line
     }
+
+    /// Isolated chains for the built-in `_` self-data provider: never inherits
+    /// user `[daemon.providers._]` prototype `result`/`return`/`template` lines,
+    /// while still attaching `_:template` natively on read.
+    fn builtin_self() -> Self {
+        Self {
+            levels: Default::default(),
+            lines: Default::default(),
+            result_fields: Vec::new(),
+            result_fields_path: String::new(),
+            return_kind: ReturnKind::IdentityWithTemplate,
+            data_default: true,
+            result_default: true,
+            disabled: false,
+            return_reads_result: true,
+            return_reads_template: true,
+            calls: Vec::new(),
+            has_calls: false,
+            result_calls: Vec::new(),
+            return_calls: Vec::new(),
+        }
+    }
 }
 
 fn links<'t>(providers: &'t toml::Table, name: &str) -> Vec<Link<'t>> {
@@ -493,6 +515,8 @@ pub struct ProviderLines {
     /// switched off (`p.s`: by `enabled = false`, or a check).
     off: std::collections::HashSet<String>,
     shared: Arc<Chains>,
+    /// Isolated chains for the built-in `_` self-data provider.
+    builtin_self: Arc<Chains>,
     /// Whether any provider's lines call a Source: when none does, a read looks
     /// no further.
     any_calls: bool,
@@ -534,6 +558,7 @@ impl ProviderLines {
             })
             .collect();
         let shared = Arc::new(chains(&probe, providers, "_", false));
+        let builtin_self = Arc::new(Chains::builtin_self());
         let any_calls = shared.has_calls || own.values().any(|c| c.has_calls);
         let any_disabled = own.values().any(|c| c.disabled);
         let lines = Self {
@@ -542,6 +567,7 @@ impl ProviderLines {
             gated_off,
             off: Default::default(),
             shared,
+            builtin_self,
             any_calls,
             any_disabled,
             logged: DashSet::new(),
@@ -718,6 +744,7 @@ impl ProviderLines {
             gated_off: self.gated_off.clone(),
             off: set,
             shared: Arc::clone(&self.shared),
+            builtin_self: Arc::clone(&self.builtin_self),
             any_calls: self.any_calls,
             any_disabled: self.any_disabled,
             logged: self.logged.clone(),
@@ -725,9 +752,12 @@ impl ProviderLines {
         }
     }
 
-    /// The chains `provider` reads now: switched off, its own, or the
-    /// abstract provider's.
+    /// The chains `provider` reads now: isolated built-in for `_`, switched
+    /// off, its own, or the abstract provider's.
     fn pick(&self, provider: &str) -> &Arc<Chains> {
+        if provider == "_" {
+            return &self.builtin_self;
+        }
         if self.is_switched_off(provider)
             && let Some(off) = self.gated_off.get(provider)
         {

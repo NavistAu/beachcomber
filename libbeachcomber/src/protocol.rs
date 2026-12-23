@@ -13,7 +13,7 @@ use std::time::Duration;
 
 /// Wire protocol version. Semver: minor = additive, major = breaking.
 /// See `website/docs/reference/protocol-reference.md` for what counts as additive vs breaking.
-pub const PROTOCOL_VERSION: &str = "2.2";
+pub const PROTOCOL_VERSION: &str = "2.4";
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -133,6 +133,10 @@ pub enum Request {
         /// relies on background file watchers and poll timers for invalidation.
         #[serde(default, skip_serializing_if = "is_false")]
         fresh: bool,
+        /// When true, read only what is already in the cache without executing
+        /// cold Sources or signalling scheduler demand (`QueryActivity`).
+        #[serde(default, skip_serializing_if = "is_false")]
+        passive: bool,
     },
     Refresh {
         key: String,
@@ -224,6 +228,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// Subscribe to the daemon's passive event stream: emits [`DaemonEvent`]
+    /// frames as cache writes, stats updates, lifecycle transitions, and
+    /// config reloads occur, without signalling scheduler demand.
+    Events {
+        #[serde(default, skip_serializing_if = "is_false")]
+        detail: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recent: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since_generation: Option<u64>,
+    },
     /// Query persisted historical samples for `key` (newest-first).
     History {
         key: String,
@@ -272,6 +287,7 @@ pub enum IntrospectSubject {
     Timers,
     Demand,
     Procs,
+    Trust,
 }
 
 impl IntrospectSubject {
@@ -300,6 +316,7 @@ impl IntrospectSubject {
             IntrospectSubject::Timers => "timers",
             IntrospectSubject::Demand => "demand",
             IntrospectSubject::Procs => "procs",
+            IntrospectSubject::Trust => "trust",
         }
     }
 }
@@ -309,11 +326,44 @@ impl std::str::FromStr for IntrospectSubject {
     type Err = String;
 
     fn from_str(name: &str) -> Result<Self, String> {
+        if name == "trust" {
+            return Ok(IntrospectSubject::Trust);
+        }
         IntrospectSubject::ALL
             .into_iter()
             .find(|s| s.name() == name)
             .ok_or_else(|| format!("unknown introspect subject: {name}"))
     }
+}
+
+/// One pending untrusted item reported by `introspect trust`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingTrustItem {
+    /// `"file" | "ditty" | "plugin" | "bin" | "put" | "persist"`
+    pub kind: String,
+    /// Canonical scope in `trust.json` (file/binary path, or `"put:<ns>@<path>"` / `"persist:<ns>@<path>"`).
+    pub scope: String,
+    /// Provider name (empty for plugin/bin).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    /// Leaf key (e.g. `"prompt"`, `"sources.main.data"`, `"*"` for plugin/bin).
+    pub leaf: String,
+    /// Target directory or `"~"` for global.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Full current template/expression text (or binary summary).
+    pub text: String,
+    /// Prior approved text if changed since last approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    /// SHA-256 hex digest of `text` (or of the binary file for plugin/bin).
+    pub sha256: String,
+    /// Acting call labels (`["exec", "url", ...]` or `["plugin"]` / `["bin"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+    /// Optional origin detail (e.g. `"ditty cove/foo v0.1.0"`, `"ttl 5m"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// One response line, for every op and every watch frame. Fields with no
@@ -509,6 +559,59 @@ pub struct HelloInfo {
     pub daemon_version: String,
 }
 
+/// What kind of daemon event an `events` stream frame represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    Connected,
+    Write,
+    Stats,
+    Lifecycle,
+    Reload,
+    Resync,
+    ReplayDone,
+}
+
+/// One field-level cache diff emitted on a detailed `events` stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldChange {
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+/// One event emitted by the daemon on an `events` stream (`{"op":"events"}`),
+/// carried in [`Response::data`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonEvent {
+    pub generation: u64,
+    pub kind: EventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_retained_gen: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Vec<FieldChange>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
 /// One historical sample returned by the `history` op (newest-first):
 /// its Unix timestamp in milliseconds (`at`) and JSON `value`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -687,6 +790,7 @@ mod tests {
             log: None,
             physical: false,
             fresh: false,
+            passive: false,
         };
         assert_eq!(
             serde_json::to_value(&get).unwrap(),
@@ -725,6 +829,7 @@ mod tests {
             log: None,
             physical: false,
             fresh: false,
+            passive: false,
         };
         for request in [
             get,
@@ -740,8 +845,14 @@ mod tests {
                 log: Some(Level::Debug),
                 physical: true,
                 fresh: false,
+                passive: true,
             },
             Request::Hello {},
+            Request::Events {
+                detail: false,
+                recent: None,
+                since_generation: None,
+            },
             Request::Introspect {
                 subject: IntrospectSubject::Procs,
                 duration_secs: Some(1),
@@ -829,6 +940,7 @@ mod tests {
                 log: None,
                 physical: false,
                 fresh: false,
+                passive: false,
             })
             .unwrap()["wait"],
             serde_json::json!("1s500ms")
@@ -847,6 +959,7 @@ mod tests {
             log: None,
             physical: false,
             fresh: false,
+            passive: false,
         };
         assert_eq!(get(Wait::Budget).beyond_timeout(), Some(Duration::ZERO));
         assert_eq!(
@@ -877,10 +990,10 @@ mod tests {
         );
     }
 
-    /// The protocol a client checks `render_ms` against.
+    /// The current protocol version.
     #[test]
-    fn protocol_version_is_2_2() {
-        assert_eq!(PROTOCOL_VERSION, "2.2");
+    fn protocol_version_is_2_4() {
+        assert_eq!(PROTOCOL_VERSION, "2.4");
     }
 
     /// A memo's render time goes on the wire when the client took it, and
@@ -914,5 +1027,125 @@ mod tests {
             serde_json::from_value::<Request>(untimed).unwrap(),
             memo(None)
         );
+    }
+
+    #[test]
+    fn events_request_and_daemon_event_roundtrip() {
+        let req: Request = serde_json::from_str(r#"{"op":"events"}"#).unwrap();
+        assert_eq!(
+            req,
+            Request::Events {
+                detail: false,
+                recent: None,
+                since_generation: None,
+            }
+        );
+        let ev = DaemonEvent {
+            generation: 7,
+            kind: EventKind::Write,
+            provider: Some("git".into()),
+            path: Some("/repo".into()),
+            at_ms: None,
+            daemon_id: None,
+            watermark: None,
+            oldest_retained_gen: None,
+            changes: None,
+            summary: None,
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert_eq!(serde_json::from_str::<DaemonEvent>(&json).unwrap(), ev);
+    }
+
+    #[test]
+    fn plain_events_request_serializes_without_optional_fields() {
+        let req = Request::Events {
+            detail: false,
+            recent: None,
+            since_generation: None,
+        };
+        assert_eq!(serde_json::to_string(&req).unwrap(), r#"{"op":"events"}"#);
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"op":"events"}"#).unwrap(),
+            req
+        );
+    }
+
+    #[test]
+    fn detailed_events_request_and_replay_done_round_trip() {
+        let req = Request::Events {
+            detail: true,
+            recent: Some(100),
+            since_generation: Some(42),
+        };
+        let req_json = serde_json::to_value(&req).unwrap();
+        assert_eq!(
+            req_json,
+            serde_json::json!({
+                "op": "events",
+                "detail": true,
+                "recent": 100,
+                "since_generation": 42
+            })
+        );
+        assert_eq!(serde_json::from_value::<Request>(req_json).unwrap(), req);
+
+        let change = FieldChange {
+            field: "branch".into(),
+            facet: Some("cache".into()),
+            source: Some("source(head)".into()),
+            old: Some(serde_json::json!("main")),
+            new: Some(serde_json::json!("feat/comb-tail")),
+            truncated: true,
+        };
+        let write_ev = DaemonEvent {
+            generation: 43,
+            kind: EventKind::Write,
+            provider: Some("git".into()),
+            path: Some("/repo".into()),
+            at_ms: Some(1_700_000_000_123),
+            daemon_id: None,
+            watermark: None,
+            oldest_retained_gen: None,
+            changes: Some(vec![change]),
+            summary: Some("updated branch".into()),
+        };
+        let write_json = serde_json::to_string(&write_ev).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DaemonEvent>(&write_json).unwrap(),
+            write_ev
+        );
+
+        let replay_done = DaemonEvent {
+            generation: 43,
+            kind: EventKind::ReplayDone,
+            provider: None,
+            path: None,
+            at_ms: Some(1_700_000_000_200),
+            daemon_id: Some("daemon-abc".into()),
+            watermark: Some(43),
+            oldest_retained_gen: Some(10),
+            changes: None,
+            summary: None,
+        };
+        let replay_val = serde_json::to_value(&replay_done).unwrap();
+        assert_eq!(replay_val["kind"], serde_json::json!("replay_done"));
+        assert_eq!(replay_val["watermark"], serde_json::json!(43));
+        assert_eq!(replay_val["oldest_retained_gen"], serde_json::json!(10));
+        assert_eq!(replay_val["daemon_id"], serde_json::json!("daemon-abc"));
+        assert_eq!(
+            serde_json::from_value::<DaemonEvent>(replay_val).unwrap(),
+            replay_done
+        );
+    }
+
+    #[test]
+    fn get_request_passive_defaults_false_and_omits_when_false() {
+        let req: Request = serde_json::from_str(r#"{"op":"get","key":"git.branch"}"#).unwrap();
+        assert!(matches!(req, Request::Get { passive: false, .. }));
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(!wire.contains("passive"));
+        let passive: Request =
+            serde_json::from_str(r#"{"op":"get","key":"git.branch","passive":true}"#).unwrap();
+        assert!(matches!(passive, Request::Get { passive: true, .. }));
     }
 }

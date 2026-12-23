@@ -75,6 +75,7 @@ fn close_inherited_pipes() {
 }
 
 mod absent_fields;
+mod acl;
 mod arrays;
 mod auto_shutdown;
 mod binary_self_watch;
@@ -122,11 +123,14 @@ mod daemon_lifecycle;
 mod daemon_singleton;
 mod defaults;
 mod demand;
+mod ditty_facet;
 mod docs_examples;
 mod e2e;
 mod e2e_providers;
+mod events;
 mod excise;
 mod exec_cache;
+mod external_dispatch;
 mod facets;
 mod get_force;
 mod get_template;
@@ -155,6 +159,7 @@ mod scheduler_dedup;
 mod scheduler_failure;
 mod scheduler_timeout;
 mod seed;
+mod self_provider;
 mod server;
 mod shipped;
 mod shutdown;

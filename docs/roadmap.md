@@ -11,7 +11,26 @@ git history.
 
 ---
 
-### Target: 0.15?.?
+### Target: 0.15.0
+
+- [x] **`comb ui` / `combtop` — live TUI sister binary.** Essentially `comb status` with a live feed plus filter, sort,
+      and explore controls (drill into nested objects, inspect lifecycle state and run stats, force refresh, 3-view `v`
+      cycle, adaptive theme surfaces, and native trust review modal). Keep TUI dependencies out of `comb` itself:
+      separate `comb-ui` binary (`comb-ui/` crate, backed by protocol `2.3` passive `events` stream and `passive: true`
+      `get`).
+- [x] **`comb ditty` & git-style external command dispatch.** Separate `comb-ditty` sister binary shipped alongside
+      `comb` for pulling community and custom ditties (configs, declarative themes, native plugins, and `comb-<name>`
+      binaries) with SHA-256 verification, unified trust review, `--allow-bin`, canonical HTTPS author URLs with scoped
+      author trust, `ditties.toml` ordering/toggles, and the `:config( :project > :user > :ditty > :default )` /
+      `:ditty` facet cascade. Git-style external command dispatch (`comb <name>` → `comb-<name>`) with managed-bin trust
+      verification and interactive first-run handoff for official ditties like `comb ui` and `comb tail`.
+- [x] **`comb tail` — chronological log & state-change tailer.** Separate `comb-tail` sister binary (CLI + TUI) with
+      `@<path>` subject filtering and persisted `_.ditty.*` defaults.
+- [x] **Built-in `_` self-data provider & unified theme system (`libbeachcomber::theme`).** Isolated in-process `_`
+      provider (`_.version`, `_.pid`, `_.uptime_secs`, `_.ditties`, `_.cache`, `_.stats`, `_.theme`, `_.themes.<name>`,
+      `_.theme_overrides`) driving unified CLI and `comb-ui` theming with native TOML and `.tmTheme` importers.
+- [x] **`:acl` policy engine (`v1`), `_.self()`, and per-facet `:cache`.** Fail-closed `version = 1` `:acl` facet with
+      sandboxed template conditions, generic `_.self()` template helper, and per-layer `:cache` suffixes.
 
 ---
 
@@ -21,10 +40,6 @@ git history.
       (oh-my-tmux, p10k, starship, etc.) with both stock and beachcomber-integrated configs. Enables reproducible
       Hyperfine before/after benchmarks (published to the website), perf tuning, and side-by-side demos for upstream
       adoption PRs.
-- [ ] **`comb ui` / `combtop` — live TUI sister binary.** Essentially `comb status` with a live feed plus filter, sort,
-      and explore controls (drill into nested objects, inspect lifecycle state and run stats, force refresh). Keep TUI
-      dependencies out of `comb` itself: separate `comb-ui` binary, dispatched git-style (`comb ui` execs `comb-ui` from
-      `PATH`). Related to `comb inspect` — that's the one-shot form, this is the live form.
 - [ ] **CAAS — API binary & Docker image for infra stacks.** Ship `comb` as a network-facing service (e.g. a dedicated
       API binary + Docker image on `:2662`?) acting as a lightweight KV store with TTL options and automated data
       fetching — a middleware cache between apps and databases/services so apps don't have to manage polling,

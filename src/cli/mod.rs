@@ -3,6 +3,7 @@ pub mod commands;
 pub mod config_origins;
 pub mod connect;
 pub mod exit;
+pub mod external;
 pub mod local_fast;
 pub mod output_format;
 pub mod report;
@@ -203,5 +204,6 @@ pub fn inputs<'a>(
         wait,
         allow_exec: !NO_EXEC.load(Ordering::Relaxed),
         now: libbeachcomber::engine::clock_now(),
+        passive: false,
     }
 }

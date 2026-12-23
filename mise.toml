@@ -3,6 +3,20 @@ rust = "1.95"
 "cargo:cargo-nextest" = "0.9.154"
 "cargo:cargo-llvm-cov" = "0.9.4"
 
-# Copies the release binary into ~/.local/bin; cargo clean / cargo-sweep can't break it
+# Copies release binaries into ~/.local/bin and syncs the agent plugin into ~/.gemini/config/plugins/comb
 [tasks.install]
-run = "cargo install --path . --root ~/.local --locked"
+depends = ["install-plugin"]
+run = """
+cargo install --path . --root ~/.local --locked
+cargo install --force --path comb-ditty --root ~/.local --locked
+cargo install --force --path comb-ui --root ~/.local --locked
+cargo install --force --path comb-tail --root ~/.local --locked
+"""
+
+# Copies plugin/ as a real directory (not a symlink) so agents in any workspace can read it
+[tasks.install-plugin]
+run = """
+if [ -L "$HOME/.gemini/config/plugins/comb" ]; then rm "$HOME/.gemini/config/plugins/comb"; fi
+mkdir -p "$HOME/.gemini/config/plugins/comb"
+rsync -a --delete plugin/ "$HOME/.gemini/config/plugins/comb/"
+"""
