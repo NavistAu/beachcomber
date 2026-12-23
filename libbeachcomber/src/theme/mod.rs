@@ -380,7 +380,11 @@ impl ThemeSpec {
     pub fn apply_overrides(&self, overrides: &ThemeSpec) -> ThemeSpec {
         ThemeSpec {
             meta: ThemeMeta {
-                name: overrides.meta.name.clone().or_else(|| self.meta.name.clone()),
+                name: overrides
+                    .meta
+                    .name
+                    .clone()
+                    .or_else(|| self.meta.name.clone()),
                 author: overrides
                     .meta
                     .author
@@ -690,59 +694,49 @@ impl ResolvedTheme {
         let auto = Self::auto_theme(depth, light, osc_rgb);
 
         // Foreground tokens with intra-spec derivations.
-        let text = s
-            .fg
-            .text
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.text);
-        let muted = s
-            .fg
-            .muted
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.muted);
-        let accent = s
-            .fg
-            .accent
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.accent);
-        let product = s
-            .fg
-            .product
-            .or(s.fg.accent)
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.product);
-        let facet = s
-            .fg
-            .facet
-            .or(s.fg.accent)
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.facet);
-        let template = s
-            .fg
-            .template
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.template);
-        let active = s
-            .fg
-            .active
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.active);
-        let warn = s
-            .fg
-            .warn
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.warn);
-        let error = s
-            .fg
-            .error
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.error);
-        let tainted = s
-            .fg
-            .tainted
-            .or(s.fg.warn)
-            .map(|t| downsample_fg(t, depth))
-            .unwrap_or(auto.fg.tainted);
+        let text =
+            s.fg.text
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.text);
+        let muted =
+            s.fg.muted
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.muted);
+        let accent =
+            s.fg.accent
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.accent);
+        let product =
+            s.fg.product
+                .or(s.fg.accent)
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.product);
+        let facet =
+            s.fg.facet
+                .or(s.fg.accent)
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.facet);
+        let template =
+            s.fg.template
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.template);
+        let active =
+            s.fg.active
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.active);
+        let warn =
+            s.fg.warn
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.warn);
+        let error =
+            s.fg.error
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.error);
+        let tainted =
+            s.fg.tainted
+                .or(s.fg.warn)
+                .map(|t| downsample_fg(t, depth))
+                .unwrap_or(auto.fg.tainted);
 
         let fg = ResolvedFg {
             text,
@@ -891,15 +885,7 @@ impl ResolvedTheme {
             warn: resolve_pill(s.pill.warn, fg.warn, base_rgb, light, depth, true, false),
             error: resolve_pill(s.pill.error, fg.error, base_rgb, light, depth, true, false),
             scope: resolve_pill(s.pill.scope, fg.accent, base_rgb, light, depth, true, false),
-            filter: resolve_pill(
-                s.pill.filter,
-                fg.text,
-                base_rgb,
-                light,
-                depth,
-                false,
-                true,
-            ),
+            filter: resolve_pill(s.pill.filter, fg.text, base_rgb, light, depth, false, true),
         };
 
         ResolvedTheme {
@@ -1553,7 +1539,11 @@ mod tests {
             theme.pill.filter.fg,
         ];
         for c in colors {
-            assert_ne!(c, ResolvedColor::Ansi(8), "must never emit Ansi(8)/DarkGray");
+            assert_ne!(
+                c,
+                ResolvedColor::Ansi(8),
+                "must never emit Ansi(8)/DarkGray"
+            );
         }
         let bgs = [
             theme.surface.header,
@@ -1569,7 +1559,11 @@ mod tests {
             theme.pill.filter.bg,
         ];
         for bg in bgs.into_iter().flatten() {
-            assert_ne!(bg, ResolvedColor::Ansi(8), "bg must never emit Ansi(8)/DarkGray");
+            assert_ne!(
+                bg,
+                ResolvedColor::Ansi(8),
+                "bg must never emit Ansi(8)/DarkGray"
+            );
             assert_ne!(bg, ResolvedColor::Dim, "bg must never emit Dim");
         }
     }
@@ -1628,7 +1622,10 @@ mod tests {
             assert!(is_reserved_theme_name(name), "expected reserved: {name}");
         }
         for name in ["monokai", "catppuccin-mocha", "auto-dark", "dark2"] {
-            assert!(!is_reserved_theme_name(name), "expected non-reserved: {name}");
+            assert!(
+                !is_reserved_theme_name(name),
+                "expected non-reserved: {name}"
+            );
         }
     }
 
@@ -1690,7 +1687,10 @@ mod tests {
             "DIM",
             "rgb(1,2,3)",
         ] {
-            assert!(ColorToken::parse(bad).is_err(), "expected error for {bad:?}");
+            assert!(
+                ColorToken::parse(bad).is_err(),
+                "expected error for {bad:?}"
+            );
         }
     }
 
@@ -1771,16 +1771,21 @@ mod tests {
     #[test]
     fn resolved_auto_across_all_four_tiers() {
         // TrueColor dark with OSC 11
-        let tc_dark = ResolvedTheme::resolve(None, Depth::TrueColor, false, false, Some((26, 27, 38)));
+        let tc_dark =
+            ResolvedTheme::resolve(None, Depth::TrueColor, false, false, Some((26, 27, 38)));
         assert_eq!(tc_dark.appearance, Appearance::Dark);
         assert_eq!(tc_dark.fg.accent, ResolvedColor::Ansi(6));
         assert_eq!(tc_dark.fg.active, ResolvedColor::Ansi(10));
         assert_eq!(tc_dark.log.warn, ResolvedColor::Index(228));
-        assert!(matches!(tc_dark.surface.header, Some(ResolvedColor::Rgb(_, _, _))));
+        assert!(matches!(
+            tc_dark.surface.header,
+            Some(ResolvedColor::Rgb(_, _, _))
+        ));
         assert_no_darkgray(&tc_dark);
 
         // TrueColor light via OSC 11 overrides light_bg=false
-        let tc_light = ResolvedTheme::resolve(None, Depth::TrueColor, false, false, Some((253, 246, 227)));
+        let tc_light =
+            ResolvedTheme::resolve(None, Depth::TrueColor, false, false, Some((253, 246, 227)));
         assert_eq!(tc_light.appearance, Appearance::Light);
         assert_eq!(tc_light.fg.active, ResolvedColor::Ansi(2));
         assert_eq!(tc_light.log.warn, ResolvedColor::Index(90));

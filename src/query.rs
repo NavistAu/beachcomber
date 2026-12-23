@@ -81,8 +81,7 @@ impl Key {
         };
         let ditty_target = libbeachcomber::key::split_ditty_facet(head)
             .and_then(|(_, target)| target.map(str::to_string));
-        let cache_layer =
-            libbeachcomber::key::split_cache_layer(head).and_then(|(_, layer)| layer);
+        let cache_layer = libbeachcomber::key::split_cache_layer(head).and_then(|(_, layer)| layer);
         let key = Key {
             provider,
             address: libbeachcomber::key::format_address(&path),

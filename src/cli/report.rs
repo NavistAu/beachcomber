@@ -101,8 +101,7 @@ static REPORT_STYLE: RwLock<Option<ReportStyle>> = RwLock::new(None);
 /// Zero-IPC: never spawns or connects to the daemon on diagnostic paths.
 pub fn init(choice: ColorChoice, cli_theme: Option<&str>) {
     let no_color = crate::cli::style::no_color(std::env::var_os("NO_COLOR").as_deref());
-    let stderr_color =
-        Style::new(choice, no_color, crate::cli::stderr_is_terminal(), false).color;
+    let stderr_color = Style::new(choice, no_color, crate::cli::stderr_is_terminal(), false).color;
     let theme = crate::cli::style::resolve_cli_theme(cli_theme, stderr_color, None, None);
     set_style(ReportStyle::new(stderr_color, theme));
 }
@@ -325,10 +324,7 @@ mod tests {
                 style.format_error("daemon", "connection refused"),
                 "error: daemon: connection refused"
             );
-            assert_eq!(
-                style.format_error_named("bad flag"),
-                "error: bad flag"
-            );
+            assert_eq!(style.format_error_named("bad flag"), "error: bad flag");
         }
     }
 
@@ -382,10 +378,7 @@ mod tests {
             style.warning_prefix(),
             "\x1b[1;38;2;230;219;116mwarning:\x1b[0m"
         );
-        assert_eq!(
-            style.error_prefix(),
-            "\x1b[1;38;2;249;38;114merror:\x1b[0m"
-        );
+        assert_eq!(style.error_prefix(), "\x1b[1;38;2;249;38;114merror:\x1b[0m");
         assert_eq!(
             style.format_warning("deprecated key"),
             "\x1b[1;38;2;230;219;116mwarning:\x1b[0m deprecated key"

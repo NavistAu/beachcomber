@@ -1126,10 +1126,11 @@ impl AppState {
     /// Rebuild `self.display_entries` from `self.visible` and `self.visible_trust`
     /// according to `self.view_mode` and restore selection cleanly.
     pub fn rebuild_display_entries(&mut self) {
-        let prev_entry = self
-            .selected_entry
-            .clone()
-            .or_else(|| self.display_entries.get(self.selected).map(DisplayEntry::id));
+        let prev_entry = self.selected_entry.clone().or_else(|| {
+            self.display_entries
+                .get(self.selected)
+                .map(DisplayEntry::id)
+        });
         let prev_key = self
             .selected_key
             .clone()
@@ -1435,14 +1436,7 @@ impl AppState {
                         .collect();
                     root.insert_untrusted(&segs, trust_idx);
                 }
-                self.emit_trie_children(
-                    &root,
-                    &id,
-                    &provider,
-                    &raw_provider,
-                    1,
-                    &[],
-                );
+                self.emit_trie_children(&root, &id, &provider, &raw_provider, 1, &[]);
             }
         }
     }
@@ -1578,7 +1572,10 @@ impl AppState {
     }
 
     fn update_selected_ids(&mut self) {
-        self.selected_entry = self.display_entries.get(self.selected).map(DisplayEntry::id);
+        self.selected_entry = self
+            .display_entries
+            .get(self.selected)
+            .map(DisplayEntry::id);
         self.selected_key = self.selected_row().map(row_key);
     }
 
@@ -2271,10 +2268,9 @@ impl AppState {
                     self.pending_reveal_expanded = false;
                     self.rebuild_display_entries();
                 } else if let Some(pid) = parent_id
-                    && let Some(pos) = self
-                        .display_entries
-                        .iter()
-                        .position(|e| matches!(e, DisplayEntry::TreeGroup { id: gid, .. } if gid == &pid))
+                    && let Some(pos) = self.display_entries.iter().position(
+                        |e| matches!(e, DisplayEntry::TreeGroup { id: gid, .. } if gid == &pid),
+                    )
                 {
                     self.selected = pos;
                     self.selected_sub = None;
@@ -2289,7 +2285,11 @@ impl AppState {
                 parent_group_id,
                 ..
             } => {
-                if let Some(row) = self.visible.get(vis_idx).and_then(|&i| self.rows.get(i)).cloned()
+                if let Some(row) = self
+                    .visible
+                    .get(vis_idx)
+                    .and_then(|&i| self.rows.get(i))
+                    .cloned()
                     && let Some(sub) = self.selected_sub.clone()
                 {
                     if self.is_meta_expanded(&key, &sub) {
@@ -2317,10 +2317,9 @@ impl AppState {
                     self.pending_scroll_to_selected = true;
                     self.pending_reveal_expanded = false;
                 } else if let Some(pid) = parent_group_id
-                    && let Some(pos) = self
-                        .display_entries
-                        .iter()
-                        .position(|e| matches!(e, DisplayEntry::TreeGroup { id: gid, .. } if gid == &pid))
+                    && let Some(pos) = self.display_entries.iter().position(
+                        |e| matches!(e, DisplayEntry::TreeGroup { id: gid, .. } if gid == &pid),
+                    )
                 {
                     self.selected = pos;
                     self.selected_sub = None;
@@ -2333,9 +2332,7 @@ impl AppState {
                     self.pending_reveal_expanded = false;
                 }
             }
-            DisplayEntry::FlatLayer {
-                key, layer_idx, ..
-            } => {
+            DisplayEntry::FlatLayer { key, layer_idx, .. } => {
                 if let Some(sub) = self.selected_sub.clone()
                     && self.is_meta_expanded(&key, &sub)
                 {
@@ -2362,10 +2359,9 @@ impl AppState {
                     self.pending_scroll_to_selected = true;
                     self.pending_reveal_expanded = false;
                 } else if let Some(pid) = parent_group_id
-                    && let Some(pos) = self
-                        .display_entries
-                        .iter()
-                        .position(|e| matches!(e, DisplayEntry::TreeGroup { id: gid, .. } if gid == &pid))
+                    && let Some(pos) = self.display_entries.iter().position(
+                        |e| matches!(e, DisplayEntry::TreeGroup { id: gid, .. } if gid == &pid),
+                    )
                 {
                     self.selected = pos;
                     self.selected_sub = None;
@@ -2764,10 +2760,7 @@ fn filter_pending_trust(
     expr: &str,
     scope_chain: Option<&[Option<String>]>,
 ) -> Vec<usize> {
-    let tokens: Vec<String> = expr
-        .split_whitespace()
-        .map(|t| t.to_lowercase())
-        .collect();
+    let tokens: Vec<String> = expr.split_whitespace().map(|t| t.to_lowercase()).collect();
     items
         .iter()
         .enumerate()
@@ -2787,11 +2780,7 @@ fn filter_pending_trust(
             let kind = item.kind.to_lowercase();
             let scope = item.scope.to_lowercase();
             let text = item.text.to_lowercase();
-            let path_s = item
-                .path
-                .as_deref()
-                .unwrap_or("~")
-                .to_lowercase();
+            let path_s = item.path.as_deref().unwrap_or("~").to_lowercase();
             let calls_joined = item.calls.join(",").to_lowercase();
             tokens.iter().all(|tok| {
                 if let Some((k, v)) = tok.split_once("!=") {
@@ -3767,7 +3756,9 @@ mod tests {
         let cluster_idx = app
             .display_entries
             .iter()
-            .position(|e| matches!(e, DisplayEntry::TreeGroup { id, .. } if id == "showcase.cluster"))
+            .position(
+                |e| matches!(e, DisplayEntry::TreeGroup { id, .. } if id == "showcase.cluster"),
+            )
             .expect("cluster group visible");
         app.selected = cluster_idx;
         app.update_selected_ids();

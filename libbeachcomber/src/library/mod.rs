@@ -838,14 +838,20 @@ mod tests {
 
         let ctx = ctx_with(&[], Some(Path::new("/tmp/ws")));
         ctx.set_origin(Some("git:template.branch".to_string()));
-        assert_eq!(eval_in(ctx.clone(), "_.self().key").unwrap(), "git:template.branch");
+        assert_eq!(
+            eval_in(ctx.clone(), "_.self().key").unwrap(),
+            "git:template.branch"
+        );
         assert_eq!(eval_in(ctx.clone(), "_.self().provider").unwrap(), "git");
         assert_eq!(eval_in(ctx.clone(), "_.self().facet").unwrap(), "template");
         assert_eq!(eval_in(ctx.clone(), "_.self().field").unwrap(), "branch");
         assert_eq!(eval_in(ctx, "_.self().path").unwrap(), "/tmp/ws");
 
         let empty = ctx_with(&[], None);
-        assert_eq!(eval_in(empty.clone(), "_.self().provider is none").unwrap(), "True");
+        assert_eq!(
+            eval_in(empty.clone(), "_.self().provider is none").unwrap(),
+            "True"
+        );
         assert_eq!(eval_in(empty, "_.self().path is none").unwrap(), "True");
     }
 }

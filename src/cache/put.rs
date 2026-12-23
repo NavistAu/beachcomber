@@ -343,7 +343,8 @@ impl Cache {
         {
             return Ok(());
         }
-        if matches!(*origin, Origin::Put | Origin::Persist) && Self::stores_overlay_cache(namespace) {
+        if matches!(*origin, Origin::Put | Origin::Persist) && Self::stores_overlay_cache(namespace)
+        {
             self.write_overlay_schedule(namespace, path, origin, node, &value, interval_secs);
         }
         let mut leaves = Vec::new();
@@ -430,12 +431,14 @@ impl Cache {
     }
 
     /// Whether puts/persists in `namespace` store overlay cache metadata
-/// (`poll`, `decay`, `persist`) in `<namespace>:cache`.
-fn stores_overlay_cache(namespace: &str) -> bool {
-    !namespace.contains(':') || namespace.ends_with(":template") || namespace.ends_with(":final")
-}
+    /// (`poll`, `decay`, `persist`) in `<namespace>:cache`.
+    fn stores_overlay_cache(namespace: &str) -> bool {
+        !namespace.contains(':')
+            || namespace.ends_with(":template")
+            || namespace.ends_with(":final")
+    }
 
-/// Remove the `put` subtree at `node` — the dotted tail below `namespace`,
+    /// Remove the `put` subtree at `node` — the dotted tail below `namespace`,
     /// `""` for the namespace root. The layers below (`persist`, Sources,
     /// `config:` seeds) are untouched and show through at once.
     pub fn remove_put(&self, namespace: &str, path: Option<&str>, node: &str) -> bool {

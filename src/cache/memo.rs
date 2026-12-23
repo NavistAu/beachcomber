@@ -304,7 +304,12 @@ impl Cache {
     /// read from `chain_from` finds: up its directory chain, nearest first,
     /// The memo record stored at the exact directory `at` (or global when `None`)
     /// for `provider`'s template leaf `tail`, if any.
-    pub fn memo_record_at(&self, provider: &str, at: Option<&str>, tail: &str) -> Option<MemoRecord> {
+    pub fn memo_record_at(
+        &self,
+        provider: &str,
+        at: Option<&str>,
+        tail: &str,
+    ) -> Option<MemoRecord> {
         if !self.has_memos(provider) {
             return None;
         }

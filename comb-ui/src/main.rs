@@ -1124,11 +1124,15 @@ mod tests {
         let screen = draw_text(&mut terminal, &mut app);
         assert!(screen.contains("└▼   :cache"), "{screen}");
         assert!(
-            screen.lines().any(|l| l.contains("├─ k4") && l.contains("\"c4\"")),
+            screen
+                .lines()
+                .any(|l| l.contains("├─ k4") && l.contains("\"c4\"")),
             "{screen}"
         );
         assert!(
-            !screen.lines().any(|l| l.contains("└─ k6") && l.contains("\"c6\"")),
+            !screen
+                .lines()
+                .any(|l| l.contains("└─ k6") && l.contains("\"c6\"")),
             "{screen}"
         );
 
@@ -1142,7 +1146,9 @@ mod tests {
         );
         let screen = draw_text(&mut terminal, &mut app);
         assert!(
-            screen.lines().any(|l| l.contains("├─ k5") && l.contains("\"c5\"")),
+            screen
+                .lines()
+                .any(|l| l.contains("├─ k5") && l.contains("\"c5\"")),
             "{screen}"
         );
 
@@ -1155,7 +1161,9 @@ mod tests {
         );
         let screen = draw_text(&mut terminal, &mut app);
         assert!(
-            screen.lines().any(|l| l.contains("└─ k6") && l.contains("\"c6\"")),
+            screen
+                .lines()
+                .any(|l| l.contains("└─ k6") && l.contains("\"c6\"")),
             "{screen}"
         );
         assert_eq!(app.selected_sub, Some(SubRowId::Cache));

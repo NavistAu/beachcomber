@@ -428,7 +428,9 @@ fn measure(rows: &[CacheRow], mark_of: &dyn Fn(usize) -> Option<ChildMark>, env:
             continue;
         }
         let marker_width = taint_width + answer_marker(row, env).cols();
-        w.provider = w.provider.max(sanitize_cell(&row.provider, env.ascii).cols());
+        w.provider = w
+            .provider
+            .max(sanitize_cell(&row.provider, env.ascii).cols());
         w.field = w.field.max(sanitize_cell(&row.field, env.ascii).cols());
         w.value = w.value.max(value_w + marker_width);
         w.age = w.age.max(age_text(row, None, env).cols());
@@ -1268,9 +1270,7 @@ mod tests {
                 warn: None,
                 shadowed: false,
                 provider: "claude_statusline:template".into(),
-                path: Some(
-                    "/home/user/ws/very/deep/project/directory#session-abcdef123456".into(),
-                ),
+                path: Some("/home/user/ws/very/deep/project/directory#session-abcdef123456".into()),
                 source: "config(/home/user/.config/beachcomber/conf.d/custom-provider.toml)".into(),
                 field: "incident.updates.0.current_status_message".into(),
                 value: serde_json::json!({

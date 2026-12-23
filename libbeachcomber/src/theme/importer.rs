@@ -80,10 +80,12 @@ pub fn parse_theme_file_with(
     content: &str,
     importers: &[Box<dyn ThemeImporter>],
 ) -> Result<(String, ThemeSpec), String> {
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| format!("theme file {} has no valid UTF-8 filename stem", path.display()))?;
+    let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
+        format!(
+            "theme file {} has no valid UTF-8 filename stem",
+            path.display()
+        )
+    })?;
     let name = normalize_theme_name(stem);
     if name.is_empty() {
         return Err(format!(
@@ -106,7 +108,11 @@ pub fn parse_theme_file_with(
 
     let importer = importers
         .iter()
-        .find(|imp| imp.extensions().iter().any(|e| e.eq_ignore_ascii_case(&ext)))
+        .find(|imp| {
+            imp.extensions()
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(&ext))
+        })
         .ok_or_else(|| {
             format!(
                 "unsupported theme extension \".{ext}\" for {}",
@@ -219,7 +225,13 @@ filter = { fg = "#f8f8f2", bg = "#383830" }
         assert_eq!(name2, "my-theme");
 
         // Reserved names must be rejected.
-        for reserved in ["auto.toml", "dark.toml", "LIGHT.toml", "ansi.tmTheme", "mono.toml"] {
+        for reserved in [
+            "auto.toml",
+            "dark.toml",
+            "LIGHT.toml",
+            "ansi.tmTheme",
+            "mono.toml",
+        ] {
             let err = parse_theme_file(Path::new(reserved), minimal_toml).unwrap_err();
             assert!(
                 err.contains("reserved"),
@@ -254,7 +266,11 @@ filter = { fg = "#f8f8f2", bg = "#383830" }
 </dict>
 </plist>"#;
 
-        for filename in ["Solarized Dark.tmTheme", "solarized-dark.tmtheme", "SOLARIZED_DARK.TMTHEME"] {
+        for filename in [
+            "Solarized Dark.tmTheme",
+            "solarized-dark.tmtheme",
+            "SOLARIZED_DARK.TMTHEME",
+        ] {
             let (name, spec) = parse_theme_file(Path::new(filename), xml).unwrap();
             assert_eq!(name, "solarized-dark");
             assert_eq!(spec.meta.appearance, Some(Appearance::Dark));

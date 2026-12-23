@@ -147,7 +147,13 @@ fn memo_cache_answer(
     memo: &crate::cache::MemoRecord,
 ) -> serde_json::Value {
     let mut answer = memo.cache_answer();
-    inherit_decay(cache, registry, provider, &mut answer, memo.entry.as_deref());
+    inherit_decay(
+        cache,
+        registry,
+        provider,
+        &mut answer,
+        memo.entry.as_deref(),
+    );
     answer.into()
 }
 
@@ -244,7 +250,8 @@ pub(super) fn cache_facet_tree(
         return match layer {
             Facet::Memo => {
                 if !rest.is_empty()
-                    && let Some(memo) = cache.memo_record(provider, requested, registry.home(), rest)
+                    && let Some(memo) =
+                        cache.memo_record(provider, requested, registry.home(), rest)
                 {
                     return Some(memo_cache_answer(cache, registry, provider, &memo));
                 }

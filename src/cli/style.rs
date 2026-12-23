@@ -376,7 +376,8 @@ mod tests {
         let mut ov = ThemeSpec::default();
         ov.fg.error = Some(ColorToken::Color(Colour::Rgb(0xff, 0x00, 0x55)));
 
-        let resolved = resolve_from_parts("monokai", Some(&base), Some(&ov), Depth::TrueColor, false);
+        let resolved =
+            resolve_from_parts("monokai", Some(&base), Some(&ov), Depth::TrueColor, false);
         assert!(!resolved.mono);
         assert_eq!(resolved.fg.active, ResolvedColor::Rgb(0xa6, 0xe2, 0x2e));
         assert_eq!(resolved.fg.error, ResolvedColor::Rgb(0xff, 0x00, 0x55));

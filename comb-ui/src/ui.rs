@@ -663,9 +663,7 @@ fn finalize_body_line(
                     .style
                     .patch(Style::default().bg(bg).add_modifier(Modifier::BOLD));
             } else if theme.has_color() {
-                span.style = span
-                    .style
-                    .add_modifier(Modifier::REVERSED | Modifier::BOLD);
+                span.style = span.style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
             } else {
                 span.style = span.style.add_modifier(Modifier::REVERSED);
             }
@@ -1072,9 +1070,9 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                             selected_visual_idx = visual_lines.len();
                         }
                         let is_facet_error_child = is_child
-                            && error_owner
-                                .as_deref()
-                                .is_some_and(|owner| matches!(&id, SubRowId::Facet(f) if f == owner))
+                            && error_owner.as_deref().is_some_and(
+                                |owner| matches!(&id, SubRowId::Facet(f) if f == owner),
+                            )
                             && sub_spans.last().is_some_and(|s| s.style == theme.error());
                         let sub_row_bg =
                             if !muted && (id == SubRowId::Error || is_facet_error_child) {
@@ -1112,8 +1110,11 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                 let flashing = layer.answered && app.is_flashing(key);
                 let muted = disconnected || row.shadowed || !layer.answered;
 
-                let facet_prov =
-                    format!("{}:{}", row_base(&row.provider), layer_facet_path(layer).join(":"));
+                let facet_prov = format!(
+                    "{}:{}",
+                    row_base(&row.provider),
+                    layer_facet_path(layer).join(":")
+                );
                 let key_segs = key_cell_segments(&facet_prov, &row.field, muted, theme);
                 let path_raw = shown_path(layer.path.as_deref(), home);
                 let src_raw = sanitize_plain(&layer.label);
@@ -1342,7 +1343,8 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                     )
                 };
 
-                let val_segs = untrusted_value_preview_segments(&review, layout.value_w, muted, ascii, theme);
+                let val_segs =
+                    untrusted_value_preview_segments(&review, layout.value_w, muted, ascii, theme);
                 let path_raw = shown_path(item.path.as_deref(), home);
                 let cycle_text = if ascii { "! trust" } else { "⚠ trust" };
 
@@ -1887,8 +1889,7 @@ impl<'a> SubRowWriter<'a> {
                 }
             }
             val => {
-                let pretty =
-                    serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string());
+                let pretty = serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string());
                 for raw_line in pretty.lines() {
                     entries.push((None, raw_line.to_string(), text_style));
                 }
@@ -1943,19 +1944,13 @@ impl<'a> SubRowWriter<'a> {
         let style = if self.muted { dim } else { self.theme.error() };
         let first_key = vec![
             (
-                format!(
-                    "{lead_prefix}{}",
-                    self.glyphs.conn(!has_following_siblings)
-                ),
+                format!("{lead_prefix}{}", self.glyphs.conn(!has_following_siblings)),
                 dim,
             ),
             ("error".into(), style),
         ];
         let cont_key = vec![(
-            format!(
-                "{lead_prefix}{}",
-                self.glyphs.cont(!has_following_siblings)
-            ),
+            format!("{lead_prefix}{}", self.glyphs.cont(!has_following_siblings)),
             dim,
         )];
         self.push_aligned_wrapped_entry(id, true, first_key, cont_key, "", dim, err_text, style);
@@ -1975,10 +1970,16 @@ impl<'a> SubRowWriter<'a> {
         let dim = self.theme.dim();
         // `lead_prefix` + 3-col connector (`├▶ ` / `├▼ `) + 2-col status slot (`  `)
         // matches facet rows (`<lead>├▶ ● :facet`) so every label aligns vertically.
-        let lead = format!("{lead_prefix}{}  ", self.glyphs.conn_expandable(is_last, open));
+        let lead = format!(
+            "{lead_prefix}{}  ",
+            self.glyphs.conn_expandable(is_last, open)
+        );
         let key_segs = vec![
             (lead, dim),
-            (label.to_string(), if self.muted { dim } else { label_style }),
+            (
+                label.to_string(),
+                if self.muted { dim } else { label_style },
+            ),
         ];
         self.push_aligned_segments(id.clone(), false, key_segs, "", dim, "", dim, summary_segs);
     }
@@ -2203,7 +2204,10 @@ fn build_full_width_subrows(
         } else {
             Style::default()
         };
-        let lead = format!("{lead_prefix}{}  ", writer.glyphs.conn_expandable(is_last, open));
+        let lead = format!(
+            "{lead_prefix}{}  ",
+            writer.glyphs.conn_expandable(is_last, open)
+        );
         let key_segs = vec![(lead, dim), (label.into(), dim)];
         writer.push_aligned_row(
             id.clone(),
@@ -2321,7 +2325,10 @@ fn build_flat_layer_subrows(
         let val_raw = render::csv_cell(Some(&layer.value));
         let preview = sanitize_plain(&val_raw);
         let preview_style = if muted { dim } else { Style::default() };
-        let lead = format!("{lead_prefix}{}  ", writer.glyphs.conn_expandable(is_last, open));
+        let lead = format!(
+            "{lead_prefix}{}  ",
+            writer.glyphs.conn_expandable(is_last, open)
+        );
         let key_segs = vec![(lead, dim), ("value".into(), dim)];
         writer.push_aligned_row(
             id.clone(),
@@ -2456,18 +2463,12 @@ fn render_meta_subrows(
                     let spark_opt = (!nums.is_empty()).then(|| render_sparkline(&nums, ascii));
                     let mut summary: Vec<(String, Style)> = Vec::new();
                     if let Some(ref spark) = spark_opt {
-                        summary.push((
-                            spark.clone(),
-                            if muted { dim } else { theme.accent() },
-                        ));
+                        summary.push((spark.clone(), if muted { dim } else { theme.accent() }));
                         summary.push((format!("  ({count_str})"), dim));
                     } else {
                         let latest_val =
                             sanitize_plain(&render::csv_cell(Some(&detail.history[0].value)));
-                        summary.push((
-                            latest_val,
-                            if muted { dim } else { Style::default() },
-                        ));
+                        summary.push((latest_val, if muted { dim } else { Style::default() }));
                         summary.push((format!("  ({count_str})"), dim));
                     }
                     writer.push_meta_header(
@@ -2571,7 +2572,10 @@ fn render_meta_subrows(
                 }
                 let combined = msg_parts.join("\n");
                 let first_key = vec![
-                    (format!("{lead_prefix}{}  ", writer.glyphs.conn(is_last)), dim),
+                    (
+                        format!("{lead_prefix}{}  ", writer.glyphs.conn(is_last)),
+                        dim,
+                    ),
                     ("warn".into(), style),
                 ];
                 let cont_key = vec![(format!("{lead_prefix}{}", writer.glyphs.cont(is_last)), dim)];
@@ -2595,10 +2599,14 @@ fn render_meta_subrows(
                         ("", format!("{badge}: {err}"))
                     };
                     let first_key = vec![
-                        (format!("{lead_prefix}{}  ", writer.glyphs.conn(is_last)), dim),
+                        (
+                            format!("{lead_prefix}{}  ", writer.glyphs.conn(is_last)),
+                            dim,
+                        ),
                         ("error".into(), style),
                     ];
-                    let cont_key = vec![(format!("{lead_prefix}{}", writer.glyphs.cont(is_last)), dim)];
+                    let cont_key =
+                        vec![(format!("{lead_prefix}{}", writer.glyphs.cont(is_last)), dim)];
                     writer.push_aligned_wrapped_entry(
                         &id, false, first_key, cont_key, src, style, &msg, style,
                     );
@@ -3085,7 +3093,11 @@ fn render_trust_modal(
 
     frame.render_widget(Clear, modal_area);
     let block = bordered_block(app.ascii)
-        .title(sanitize_cell(&title, width.saturating_sub(2) as usize, app.ascii))
+        .title(sanitize_cell(
+            &title,
+            width.saturating_sub(2) as usize,
+            app.ascii,
+        ))
         .border_style(theme.warn());
     let inner = block.inner(modal_area);
     frame.render_widget(block, modal_area);
@@ -3228,8 +3240,7 @@ fn render_trust_modal(
         .wrap(Wrap { trim: false });
     frame.render_widget(body, chunks[1]);
 
-    let footer_text =
-        " [a] approve  [d] deny  [u] clear  [A/D] all  [e] expand  [Tab] next  [Enter] apply  [Esc] cancel";
+    let footer_text = " [a] approve  [d] deny  [u] clear  [A/D] all  [e] expand  [Tab] next  [Enter] apply  [Esc] cancel";
     let footer = Paragraph::new(sanitize_cell(
         footer_text,
         chunks[2].width as usize,
@@ -4453,7 +4464,8 @@ mod tests {
             .lines()
             .find(|l| l.contains("└─ source"))
             .expect("expanded :config source child");
-        let src_pos = UnicodeWidthStr::width(&src_line[..src_line.find("config(~/.config").unwrap()]);
+        let src_pos =
+            UnicodeWidthStr::width(&src_line[..src_line.find("config(~/.config").unwrap()]);
         assert_eq!(
             src_pos, l3_val_col,
             "expanded :config source must align at VALUE:\n{l3_header}\n{src_line}"
@@ -4917,12 +4929,7 @@ mod tests {
         }
         let rendered_lines: Vec<String> = rows
             .iter()
-            .map(|(spans, _, _)| {
-                spans
-                    .iter()
-                    .map(|s| s.content.as_ref())
-                    .collect::<String>()
-            })
+            .map(|(spans, _, _)| spans.iter().map(|s| s.content.as_ref()).collect::<String>())
             .collect();
         let cycle_start = 22 + 1 + 14 + 1 + 15 + 1;
         let stats_row = rendered_lines
@@ -5157,7 +5164,10 @@ mod tests {
                 .any(|l| l.contains("▶ showcase") && l.contains("3 fields · 1 err")),
             "{top}"
         );
-        assert!(!top.contains("cluster"), "branch should start collapsed:\n{top}");
+        assert!(
+            !top.contains("cluster"),
+            "branch should start collapsed:\n{top}"
+        );
 
         // Expand provider -> branch -> leaf -> inline facet/meta!
         app.expanded_tree_nodes.insert("showcase".into());

@@ -398,8 +398,15 @@ async fn run_daemon_with_cancel(
     let acl = Arc::new(libbeachcomber::acl::AclStore::system());
 
     let persist = if let Some(file) = config.puts_file() {
-        let mgr =
-            init_persistence(&cache, &registry, &handle, &acl, &config, file.to_path_buf()).await;
+        let mgr = init_persistence(
+            &cache,
+            &registry,
+            &handle,
+            &acl,
+            &config,
+            file.to_path_buf(),
+        )
+        .await;
         mgr.start_stats_writer();
         Some((Arc::clone(&mgr), spawn_persist_prune(mgr, cancel.clone())))
     } else {

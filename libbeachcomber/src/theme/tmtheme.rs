@@ -66,8 +66,8 @@ impl ThemeImporter for TmThemeImporter {
             }
             if let Some(PlistValue::Dict(global)) = dict_get(rule, "settings") {
                 if background.is_none() {
-                    background = dict_get_str(global, "background")
-                        .and_then(|h| parse_tm_hex(h, None));
+                    background =
+                        dict_get_str(global, "background").and_then(|h| parse_tm_hex(h, None));
                 }
                 if foreground.is_none() {
                     foreground = dict_get_str(global, "foreground")
@@ -101,13 +101,17 @@ impl ThemeImporter for TmThemeImporter {
             let Some(PlistValue::Dict(rule_settings)) = dict_get(rule, "settings") else {
                 continue;
             };
-            let Some(fg_rgb) = dict_get_str(rule_settings, "foreground")
-                .and_then(|h| parse_tm_hex(h, background))
+            let Some(fg_rgb) =
+                dict_get_str(rule_settings, "foreground").and_then(|h| parse_tm_hex(h, background))
             else {
                 continue;
             };
 
-            for selector in scope_str.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            for selector in scope_str
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 scopes.consider(selector, fg_rgb);
             }
         }
@@ -140,15 +144,13 @@ impl ThemeImporter for TmThemeImporter {
         let comment = scopes.comment.val();
 
         let lift_tint = if light { (40, 60, 90) } else { (140, 160, 200) };
-        let header_surf = background.map(|bg| {
-            blend_rgb(bg, lift_tint, if light { 0.08 } else { 0.12 })
-        });
-        let subtree_surf = background.map(|bg| {
-            blend_rgb(bg, lift_tint, if light { 0.04 } else { 0.06 })
-        });
-        let error_surf = background.zip(error).map(|(bg, err)| {
-            blend_rgb(bg, err, if light { 0.12 } else { 0.16 })
-        });
+        let header_surf =
+            background.map(|bg| blend_rgb(bg, lift_tint, if light { 0.08 } else { 0.12 }));
+        let subtree_surf =
+            background.map(|bg| blend_rgb(bg, lift_tint, if light { 0.04 } else { 0.06 }));
+        let error_surf = background
+            .zip(error)
+            .map(|(bg, err)| blend_rgb(bg, err, if light { 0.12 } else { 0.16 }));
         let stripe_surf = line_highlight.or_else(|| {
             background.map(|bg| blend_rgb(bg, lift_tint, if light { 0.04 } else { 0.05 }))
         });
@@ -446,9 +448,7 @@ impl<'a> XmlCursor<'a> {
             {
                 return Ok(unescape_xml(&out));
             }
-            return Err(format!(
-                "expected </{tag_name}>, found <{inner}>"
-            ));
+            return Err(format!("expected </{tag_name}>, found <{inner}>"));
         }
     }
 }

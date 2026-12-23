@@ -399,8 +399,7 @@ fn worker_main(
                                     && !item.provider.is_empty()
                                     && refreshed.insert((item.provider.clone(), item.path.clone()))
                                 {
-                                    let _ =
-                                        session.refresh(&item.provider, item.path.as_deref());
+                                    let _ = session.refresh(&item.provider, item.path.as_deref());
                                 }
                             }
                             match fetch_snapshot(

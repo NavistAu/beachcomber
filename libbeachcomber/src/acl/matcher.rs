@@ -219,7 +219,9 @@ fn expand_braces_into(input: &str, cap: usize, results: &mut Vec<String>) -> Res
 
     while i < bytes.len() {
         // Preserve quoted bracket segments verbatim.
-        if bytes[i] == b'[' && i + 1 < bytes.len() && (bytes[i + 1] == b'\'' || bytes[i + 1] == b'"')
+        if bytes[i] == b'['
+            && i + 1 < bytes.len()
+            && (bytes[i + 1] == b'\'' || bytes[i + 1] == b'"')
         {
             let quote = bytes[i + 1];
             let start = i;
@@ -359,7 +361,9 @@ fn parse_key_pattern(pattern: &str) -> Result<(String, Option<String>, Vec<Strin
     let (provider, facet) = match head.split_once(':') {
         Some((p, f)) => {
             if p.is_empty() || f.is_empty() {
-                return Err(format!("invalid head '{head}' in resource pattern '{pattern}'"));
+                return Err(format!(
+                    "invalid head '{head}' in resource pattern '{pattern}'"
+                ));
             }
             let norm = if f.contains(['*', '?']) {
                 f.to_string()

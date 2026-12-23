@@ -7,10 +7,10 @@
 //! - Lazy helpers on `_`: `_.self()`, `_.peer()`, `_.user()`, `_.now()`, `_.acl(rule_id)` with
 //!   visited-set cycle detection.
 
-use super::matcher::{
-    CompiledResourcePattern, glob_match, matches_resource_list, normalize_facet,
+use super::matcher::{CompiledResourcePattern, glob_match, matches_resource_list, normalize_facet};
+use super::{
+    AclRequest, AclStoreInner, Action, Effect, PeerInfo, SUPPORTED_VERSION, StoredRule, UserInfo,
 };
-use super::{AclRequest, AclStoreInner, Action, Effect, PeerInfo, SUPPORTED_VERSION, StoredRule, UserInfo};
 use minijinja::value::{Enumerator, Object, ObjectRepr, Value as MjValue, ValueKind};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, UndefinedBehavior};
 use std::collections::HashSet;
@@ -187,11 +187,7 @@ impl Object for AclUnderscore {
 
                 // Cycle check.
                 {
-                    let mut visited = self
-                        .state
-                        .visited
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
+                    let mut visited = self.state.visited.lock().unwrap_or_else(|p| p.into_inner());
                     if !visited.insert(target_id.to_string()) {
                         return Err(acl_err(format!(
                             "_.acl('{rule_id}'): cycle detected in ACL evaluation"
@@ -338,8 +334,9 @@ pub(crate) fn evaluate_rule(
                 } else {
                     raw.clone()
                 };
-                let parsed = Action::parse(rendered.trim())
-                    .ok_or_else(|| format!("acl.{short_id}: invalid action '{}'", rendered.trim()))?;
+                let parsed = Action::parse(rendered.trim()).ok_or_else(|| {
+                    format!("acl.{short_id}: invalid action '{}'", rendered.trim())
+                })?;
                 if parsed.matches(req.action) {
                     hit = true;
                     break;

@@ -10,7 +10,9 @@ use std::time::Duration;
 
 fn run_comb(d: &TestDaemon, cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> (i32, String) {
     let mut cmd = d.comb(cwd);
-    cmd.env_remove("NO_COLOR").env_remove("COMB_THEME").args(args);
+    cmd.env_remove("NO_COLOR")
+        .env_remove("COMB_THEME")
+        .args(args);
     for (k, v) in envs {
         cmd.env(k, v);
     }
@@ -131,7 +133,10 @@ stripe = "#272822"
         let (_, raw) = run_comb(&d, &d.home, &["get", "_.themes.monokai.fg.active"], &[]);
         raw.trim() == "#a6e22e"
     });
-    assert!(appeared, "monokai theme should hot-reload into _.themes.monokai");
+    assert!(
+        appeared,
+        "monokai theme should hot-reload into _.themes.monokai"
+    );
 
     // `comb status` hides `_` by default, shows it with `-a` and `-i provider=_`.
     let (_, default_status) = run_comb(&d, &d.home, &["status", "-f", "json"], &[]);
@@ -144,8 +149,12 @@ stripe = "#272822"
         all_status.contains("\"provider\":\"_\""),
         "comb status -a must show _: {all_status}"
     );
-    let (_, filter_status) =
-        run_comb(&d, &d.home, &["status", "-i", "provider=_", "-f", "json"], &[]);
+    let (_, filter_status) = run_comb(
+        &d,
+        &d.home,
+        &["status", "-i", "provider=_", "-f", "json"],
+        &[],
+    );
     assert!(
         filter_status.contains("\"provider\":\"_\""),
         "comb status -i provider=_ must show _: {filter_status}"
@@ -190,7 +199,10 @@ stripe = "#272822"
         let (_, raw) = run_comb(&d, &d.home, &["get", "_.themes.monokai"], &[]);
         raw.trim().is_empty()
     });
-    assert!(removed, "deleting monokai.toml must remove _.themes.monokai");
+    assert!(
+        removed,
+        "deleting monokai.toml must remove _.themes.monokai"
+    );
 }
 
 #[test]

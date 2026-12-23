@@ -828,12 +828,7 @@ pub(crate) fn theme_basename(rel: &str) -> Result<String, FetchError> {
             reason: "theme path has no valid UTF-8 filename".to_string(),
         })?;
     let lower = name.to_ascii_lowercase();
-    if name.is_empty()
-        || lower == ".toml"
-        || lower == ".tmtheme"
-        || name == "."
-        || name == ".."
-    {
+    if name.is_empty() || lower == ".toml" || lower == ".tmtheme" || name == "." || name == ".." {
         return Err(FetchError::InvalidAssetName {
             url: rel.to_string(),
             reason: format!("invalid theme filename '{name}'"),

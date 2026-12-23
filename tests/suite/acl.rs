@@ -83,10 +83,7 @@ fn self_telemetry_writes_and_removals_are_denied_while_theme_keys_remain_writabl
         &d.home,
         &["put", "_.theme_overrides.fg.accent", "\"#ff0000\""],
     );
-    assert_eq!(
-        code, 0,
-        "put _.theme_overrides.fg.accent failed: {stderr}"
-    );
+    assert_eq!(code, 0, "put _.theme_overrides.fg.accent failed: {stderr}");
     let (code, accent, _) = run_comb(&d, &d.home, &["get", "_.theme_overrides.fg.accent"]);
     assert_eq!(code, 0);
     assert_eq!(accent.trim(), "#ff0000");
@@ -119,10 +116,7 @@ fn acl_facet_is_read_only_and_inspectable() {
     assert_eq!(code, 0, "get _:acl failed: {stderr}");
     let self_acl: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(self_acl["_"]["rules"]["self"]["readonly"]["version"], 1);
-    assert_eq!(
-        self_acl["_"]["rules"]["self"]["readonly"]["effect"],
-        "deny"
-    );
+    assert_eq!(self_acl["_"]["rules"]["self"]["readonly"]["effect"], "deny");
 
     // Sub-path inspection: `comb get _:acl._.rules.self.readonly`
     let (code, stdout, stderr) = run_comb(

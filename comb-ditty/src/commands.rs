@@ -1238,13 +1238,13 @@ fn validate_single_ditty_dir(dir: &Path, official: bool) -> Result<DittyManifest
             .trim()
             .eq_ignore_ascii_case(crate::manifest::OFFICIAL_AUTHOR)
     {
-        return Err(FetchError::from(
-            crate::manifest::ManifestError::SpoofedOfficialAuthor {
+        return Err(
+            FetchError::from(crate::manifest::ManifestError::SpoofedOfficialAuthor {
                 author: manifest.author.clone(),
                 origin: origin.repo_key(),
-            },
-        )
-        .into());
+            })
+            .into(),
+        );
     }
     validate_manifest_for_origin(&manifest, &origin).map_err(FetchError::from)?;
 

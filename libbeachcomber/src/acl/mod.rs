@@ -196,9 +196,8 @@ impl StoredRule {
             match Effect::parse(rule.effect.trim()) {
                 Some(e) => Some(e),
                 None => {
-                    compile_error.get_or_insert_with(|| {
-                        format!("invalid effect '{}'", rule.effect)
-                    });
+                    compile_error
+                        .get_or_insert_with(|| format!("invalid effect '{}'", rule.effect));
                     None
                 }
             }
@@ -285,9 +284,9 @@ pub fn parse_acl_table(value: &toml::Value) -> Result<Vec<PolicyRule>, String> {
             if rule_name == "_" {
                 continue;
             }
-            let rule_tbl = rule_val
-                .as_table()
-                .ok_or_else(|| format!("acl.{group_name}.{rule_name}: rule must be a TOML table"))?;
+            let rule_tbl = rule_val.as_table().ok_or_else(|| {
+                format!("acl.{group_name}.{rule_name}: rule must be a TOML table")
+            })?;
             let ctx = format!("acl.{group_name}.{rule_name}");
             validate_rule_keys(rule_tbl, &ctx)?;
 
@@ -296,8 +295,8 @@ pub fn parse_acl_table(value: &toml::Value) -> Result<Vec<PolicyRule>, String> {
             };
 
             // Mandatory static version check.
-            let version_val = get("version")
-                .ok_or_else(|| format!("{ctx}: missing required 'version' field"))?;
+            let version_val =
+                get("version").ok_or_else(|| format!("{ctx}: missing required 'version' field"))?;
             let version_i64 = version_val
                 .as_integer()
                 .ok_or_else(|| format!("{ctx}: 'version' must be a static integer"))?;
@@ -333,8 +332,7 @@ pub fn parse_acl_table(value: &toml::Value) -> Result<Vec<PolicyRule>, String> {
             let resource = parse_string_or_list(get("resource"), &ctx, "resource", true)?;
             for r in &resource {
                 if !is_template(r) {
-                    CompiledResourcePattern::compile(r)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                    CompiledResourcePattern::compile(r).map_err(|e| format!("{ctx}: {e}"))?;
                 }
             }
 
@@ -668,21 +666,30 @@ mod tests {
         }
 
         // Nested telemetry like `_.themes.dark.bg` denied
-        assert!(store
-            .evaluate(&req(Action::Write, "_", Some("comb:put"), "themes.dark.bg"))
-            .is_deny());
+        assert!(
+            store
+                .evaluate(&req(Action::Write, "_", Some("comb:put"), "themes.dark.bg"))
+                .is_deny()
+        );
 
         // `_.theme` allowed on put, persist, template:put, template:persist — still denied on final:put
-        for facet in ["comb:put", "comb:put:persist", "template:put", "template:put:persist"] {
+        for facet in [
+            "comb:put",
+            "comb:put:persist",
+            "template:put",
+            "template:put:persist",
+        ] {
             assert_eq!(
                 store.evaluate(&req(Action::Write, "_", Some(facet), "theme")),
                 Decision::Allow,
                 "expected allow for _:{facet}.theme"
             );
         }
-        assert!(store
-            .evaluate(&req(Action::Write, "_", Some("final:put"), "theme"))
-            .is_deny());
+        assert!(
+            store
+                .evaluate(&req(Action::Write, "_", Some("final:put"), "theme"))
+                .is_deny()
+        );
 
         // `_.theme_overrides` and nested `_.theme_overrides.fg.accent` allowed on put/persist
         for field in ["theme_overrides", "theme_overrides.fg.accent"] {
@@ -849,9 +856,11 @@ mod tests {
                 },
             ],
         );
-        assert!(store
-            .evaluate(&req(Action::Write, "git", None, "branch"))
-            .is_deny());
+        assert!(
+            store
+                .evaluate(&req(Action::Write, "git", None, "branch"))
+                .is_deny()
+        );
         assert_eq!(
             store.evaluate(&req(Action::Write, "git", None, "status")),
             Decision::Allow
@@ -908,9 +917,7 @@ mod tests {
                 conditions: vec![],
             }],
         );
-        assert!(store
-            .evaluate(&req(Action::Read, "a", None, ""))
-            .is_deny());
+        assert!(store.evaluate(&req(Action::Read, "a", None, "")).is_deny());
     }
 
     #[test]
@@ -931,9 +938,11 @@ mod tests {
                 conditions: vec!["nonexistent_var == 1".into()],
             }],
         );
-        assert!(store
-            .evaluate(&req(Action::Read, "git", None, "branch"))
-            .is_deny());
+        assert!(
+            store
+                .evaluate(&req(Action::Read, "git", None, "branch"))
+                .is_deny()
+        );
 
         // Non-boolean condition result ("yes", 1)
         let mut store2 = AclStore::new();
@@ -952,7 +961,9 @@ mod tests {
             }],
         );
         let d = store2.evaluate(&req(Action::Read, "git", None, "branch"));
-        assert!(matches!(d, Decision::Deny { ref reason, .. } if reason.contains("must evaluate to bool")));
+        assert!(
+            matches!(d, Decision::Deny { ref reason, .. } if reason.contains("must evaluate to bool"))
+        );
     }
 
     #[test]
@@ -1073,6 +1084,10 @@ mod tests {
         let store = AclStore::new();
         let r = req(Action::Read, "git", None, "branch");
         assert_eq!(store.evaluate(&r), Decision::Allow);
-        assert!(store.evaluate_with_default(&r, DefaultPolicy::Deny).is_deny());
+        assert!(
+            store
+                .evaluate_with_default(&r, DefaultPolicy::Deny)
+                .is_deny()
+        );
     }
 }

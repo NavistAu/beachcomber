@@ -1059,10 +1059,7 @@ impl Cache {
 
     /// Snapshot of `(runs, last_slow, recent_ms_samples)` for every active
     /// source instance whose provider is not `exclude_provider`.
-    pub fn all_source_stats_excluding(
-        &self,
-        exclude_provider: &str,
-    ) -> Vec<(u64, bool, Vec<u32>)> {
+    pub fn all_source_stats_excluding(&self, exclude_provider: &str) -> Vec<(u64, bool, Vec<u32>)> {
         self.run_stats
             .iter()
             .filter(|entry| &*entry.key().provider != exclude_provider)

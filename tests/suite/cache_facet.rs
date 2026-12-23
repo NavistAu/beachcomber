@@ -683,9 +683,15 @@ async fn per_facet_cache_resolves_distinct_layers_and_root_keeps_winner() {
     );
     // 2. Add an ephemeral `:put` with a 60s TTL.
     assert!(
-        put(&mut s, "git.branch", json!("put-branch"), Some("60s"), Some(p))
-            .await
-            .ok
+        put(
+            &mut s,
+            "git.branch",
+            json!("put-branch"),
+            Some("60s"),
+            Some(p)
+        )
+        .await
+        .ok
     );
     // 3. Add a `:template:put` with a 120s TTL.
     assert!(
@@ -724,7 +730,11 @@ async fn per_facet_cache_resolves_distinct_layers_and_root_keeps_winner() {
         let m = get(&mut s, key, Some(p)).await.data.unwrap();
         assert_eq!(m["source"], json!("memo"), "{key}: {m}");
         assert_eq!(m["hash"], json!("deadbeef12345678"), "{key}: {m}");
-        assert_eq!(m["poll"], json!({"interval": "30s", "count": 0}), "{key}: {m}");
+        assert_eq!(
+            m["poll"],
+            json!({"interval": "30s", "count": 0}),
+            "{key}: {m}"
+        );
         assert_eq!(m["decay"], json!(1), "{key}: {m}");
     }
     // Sub-key walk into `:memo:cache` works too.
@@ -805,9 +815,15 @@ async fn layers_op_attaches_distinct_per_layer_cache_metadata() {
         .unwrap();
     // Add an ephemeral `:put` with a 60s TTL.
     assert!(
-        put(&mut s, "git.branch", json!("put-branch"), Some("60s"), Some(p))
-            .await
-            .ok
+        put(
+            &mut s,
+            "git.branch",
+            json!("put-branch"),
+            Some("60s"),
+            Some(p)
+        )
+        .await
+        .ok
     );
     // Add a `:template:put` and a `:memo`.
     assert!(
@@ -837,7 +853,11 @@ async fn layers_op_attaches_distinct_per_layer_cache_metadata() {
         .ok
     );
 
-    let r = send(&mut s, json!({"op": "layers", "key": "git.branch", "path": p})).await;
+    let r = send(
+        &mut s,
+        json!({"op": "layers", "key": "git.branch", "path": p}),
+    )
+    .await;
     assert!(r.ok, "{:?}", r.error);
     let layers: Vec<beachcomber::cache::LayerRecord> =
         serde_json::from_value(r.data.unwrap()).unwrap();
@@ -880,7 +900,10 @@ async fn layers_op_attaches_distinct_per_layer_cache_metadata() {
         .iter()
         .find(|l| l.label == "config(user.toml)")
         .expect("config layer");
-    assert!(cfg.cache.is_none(), "static config seed omits cache: {cfg:?}");
+    assert!(
+        cfg.cache.is_none(),
+        "static config seed omits cache: {cfg:?}"
+    );
 
     handle.abort();
 }

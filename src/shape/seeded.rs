@@ -535,7 +535,9 @@ impl Reader {
             match toml::Value::Table(spec_table).try_into::<libbeachcomber::theme::ThemeSpec>() {
                 Ok(spec) => match serde_json::to_value(&spec) {
                     Ok(serde_json::Value::Object(mut obj)) => {
-                        obj.retain(|_, v| !matches!(v, serde_json::Value::Object(m) if m.is_empty()));
+                        obj.retain(
+                            |_, v| !matches!(v, serde_json::Value::Object(m) if m.is_empty()),
+                        );
                         (!obj.is_empty()).then_some(serde_json::Value::Object(obj))
                     }
                     Ok(_) => None,

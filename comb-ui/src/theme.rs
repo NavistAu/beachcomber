@@ -421,7 +421,11 @@ pub fn blend_rgb(base: (u8, u8, u8), tint: (u8, u8, u8), alpha: f32) -> Color {
             .round()
             .clamp(0.0, 255.0) as u8
     };
-    Color::Rgb(mix(base.0, tint.0), mix(base.1, tint.1), mix(base.2, tint.2))
+    Color::Rgb(
+        mix(base.0, tint.0),
+        mix(base.1, tint.1),
+        mix(base.2, tint.2),
+    )
 }
 
 fn ansi_to_color(n: u8) -> Color {
@@ -938,7 +942,10 @@ fn extract_spec_from_field(
     // Rows outside cwd's chain are ignored so unrelated directories never leak overrides.
     let mut by_rank: std::collections::BTreeMap<
         usize,
-        (Option<ThemeSpec>, serde_json::Map<String, serde_json::Value>),
+        (
+            Option<ThemeSpec>,
+            serde_json::Map<String, serde_json::Value>,
+        ),
     > = std::collections::BTreeMap::new();
 
     for row in rows {
@@ -1030,12 +1037,18 @@ mod tests {
     #[test]
     fn color_depth_detects_no_color_truecolor_256_and_ansi16() {
         assert_eq!(
-            ColorDepth::detect_with(env_map(&[("NO_COLOR", "1"), ("COLORTERM", "truecolor")]), false),
+            ColorDepth::detect_with(
+                env_map(&[("NO_COLOR", "1"), ("COLORTERM", "truecolor")]),
+                false
+            ),
             ColorDepth::Mono
         );
         // Empty NO_COLOR is ignored per no-color.org spec.
         assert_eq!(
-            ColorDepth::detect_with(env_map(&[("NO_COLOR", ""), ("COLORTERM", "truecolor")]), false),
+            ColorDepth::detect_with(
+                env_map(&[("NO_COLOR", ""), ("COLORTERM", "truecolor")]),
+                false
+            ),
             ColorDepth::TrueColor
         );
         // ignore_no_color (--color always) skips NO_COLOR.
@@ -1119,7 +1132,10 @@ mod tests {
         // Invalid / truncated payloads
         assert_eq!(parse_osc11_response(b""), None);
         assert_eq!(parse_osc11_response(b"\x1b]11;rgb:1a1a/1b1b\x07"), None);
-        assert_eq!(parse_osc11_response(b"\x1b]11;rgb:zzzz/0000/0000\x07"), None);
+        assert_eq!(
+            parse_osc11_response(b"\x1b]11;rgb:zzzz/0000/0000\x07"),
+            None
+        );
     }
 
     #[test]
@@ -1656,7 +1672,8 @@ mod tests {
         };
 
         // 1. NO_COLOR (mono_caps) always wins even over explicit --theme monokai.
-        let cli_monokai = resolve_theme_override(Some(ThemeMode::Named("monokai".into())), Some("dracula"));
+        let cli_monokai =
+            resolve_theme_override(Some(ThemeMode::Named("monokai".into())), Some("dracula"));
         assert_eq!(cli_monokai, Some(ThemeMode::Named("monokai".into())));
         let p = Palette::resolve_from_rows(mono_caps, cli_monokai.as_ref(), &rows, None);
         assert_eq!(p.depth, ColorDepth::Mono);

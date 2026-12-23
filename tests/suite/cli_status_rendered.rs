@@ -995,8 +995,9 @@ fn status_and_inspect_respect_columns_env_at_80_100_120() {
                 // Embedded newline in multiline value must be sanitized, never
                 // breaking into a stray "line two" line.
                 assert!(
-                    !out.lines()
-                        .any(|l| libbeachcomber::term::strip_escapes(l).trim_start().starts_with("line two")),
+                    !out.lines().any(|l| libbeachcomber::term::strip_escapes(l)
+                        .trim_start()
+                        .starts_with("line two")),
                     "embedded newline broke table layout for {args:?} at COLUMNS={width}:\n{out}"
                 );
             }

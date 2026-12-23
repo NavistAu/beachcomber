@@ -1076,7 +1076,8 @@ pub fn format_cycle_segments(
                 out.push(("  ".to_string(), false));
                 if let Some(total) = row.poll_count {
                     let tot = u64::from(total.min(99));
-                    let rem = u64::from(total.saturating_sub(row.polls_elapsed.unwrap_or(0)).min(99));
+                    let rem =
+                        u64::from(total.saturating_sub(row.polls_elapsed.unwrap_or(0)).min(99));
                     let rrw = widths.rounds_rem_digits.max(2).max(rem.to_string().len());
                     let rtw = widths.rounds_tot_digits.max(2).max(tot.to_string().len());
                     push_zero_padded_segment(&mut out, rem, rrw);

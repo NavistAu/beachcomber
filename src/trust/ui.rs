@@ -989,10 +989,8 @@ pub fn apply_review_decisions(
     }
 
     if !binary_approvals.is_empty() {
-        let pairs: Vec<(&super::Closure, super::How)> = binary_approvals
-            .iter()
-            .map(|c| (c, how.clone()))
-            .collect();
+        let pairs: Vec<(&super::Closure, super::How)> =
+            binary_approvals.iter().map(|c| (c, how.clone())).collect();
         registry.approve_all(pairs, true)?;
     }
     if !leaf_updates.is_empty() {
