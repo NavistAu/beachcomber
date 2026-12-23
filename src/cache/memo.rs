@@ -302,6 +302,56 @@ impl Cache {
 
     /// The memo of `provider`'s template leaf `tail` (a canonical address) a
     /// read from `chain_from` finds: up its directory chain, nearest first,
+    /// The memo record stored at the exact directory `at` (or global when `None`)
+    /// for `provider`'s template leaf `tail`, if any.
+    pub fn memo_record_at(&self, provider: &str, at: Option<&str>, tail: &str) -> Option<MemoRecord> {
+        if !self.has_memos(provider) {
+            return None;
+        }
+        let memo_facet = facet_of(provider, Facet::Memo);
+        let (stamp, data, raw_alts) = {
+            let entry = self.entries.get(&make_cache_key(&memo_facet, at))?;
+            let stamp = entry.memos.get(tail)?;
+            let data = entry
+                .memo
+                .as_ref()
+                .and_then(|src| crate::provider::lookup_path(&src.fields, tail))
+                .cloned();
+            let raw_alts = entry.alt_memos.get(tail).cloned().unwrap_or_default();
+            (stamp.clone(), data, raw_alts)
+        };
+        let keys = self
+            .entries
+            .get(&make_cache_key(&facet_of(provider, Facet::Cache), at))
+            .and_then(|entry| {
+                match crate::provider::lookup_path(&entry.memo.as_ref()?.fields, tail)? {
+                    Value::Object(keys) => Some(keys.clone()),
+                    _ => None,
+                }
+            })
+            .unwrap_or_default();
+        let entry_addr = at.map(str::to_string);
+        let alts = raw_alts
+            .into_iter()
+            .map(|alt| MemoRecord {
+                data: alt.data,
+                keys: alt.keys,
+                age_ms: alt.stamp.age_ms(),
+                stale: alt.stamp.is_stale(),
+                entry: entry_addr.clone(),
+                alts: Vec::new(),
+            })
+            .collect();
+        Some(MemoRecord {
+            data,
+            keys,
+            age_ms: stamp.age_ms(),
+            stale: stamp.is_stale(),
+            entry: entry_addr,
+            alts,
+        })
+    }
+
     /// the first directory holding a memo record at `tail` deciding. `None`
     /// when there is none — and at once for a provider never given a memo.
     pub fn memo_record(
@@ -314,59 +364,10 @@ impl Cache {
         if !self.has_memos(provider) {
             return None;
         }
-        let memo_facet = facet_of(provider, Facet::Memo);
         for link in chain_from.chain(home) {
-            let (stamp, data, raw_alts) = {
-                let Some(entry) = self
-                    .entries
-                    .get(&make_cache_key(&memo_facet, link.address()))
-                else {
-                    continue;
-                };
-                let Some(stamp) = entry.memos.get(tail) else {
-                    continue;
-                };
-                let data = entry
-                    .memo
-                    .as_ref()
-                    .and_then(|src| crate::provider::lookup_path(&src.fields, tail))
-                    .cloned();
-                let raw_alts = entry.alt_memos.get(tail).cloned().unwrap_or_default();
-                (stamp.clone(), data, raw_alts)
-            };
-            let keys = self
-                .entries
-                .get(&make_cache_key(
-                    &facet_of(provider, Facet::Cache),
-                    link.address(),
-                ))
-                .and_then(|entry| {
-                    match crate::provider::lookup_path(&entry.memo.as_ref()?.fields, tail)? {
-                        Value::Object(keys) => Some(keys.clone()),
-                        _ => None,
-                    }
-                })
-                .unwrap_or_default();
-            let entry_addr = link.into_address();
-            let alts = raw_alts
-                .into_iter()
-                .map(|alt| MemoRecord {
-                    data: alt.data,
-                    keys: alt.keys,
-                    age_ms: alt.stamp.age_ms(),
-                    stale: alt.stamp.is_stale(),
-                    entry: entry_addr.clone(),
-                    alts: Vec::new(),
-                })
-                .collect();
-            return Some(MemoRecord {
-                data,
-                keys,
-                age_ms: stamp.age_ms(),
-                stale: stamp.is_stale(),
-                entry: entry_addr,
-                alts,
-            });
+            if let Some(record) = self.memo_record_at(provider, link.address(), tail) {
+                return Some(record);
+            }
         }
         None
     }

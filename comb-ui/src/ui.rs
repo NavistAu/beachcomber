@@ -1301,11 +1301,13 @@ impl<'a> SubRowWriter<'a> {
         &mut self,
         id: &SubRowId,
         lead_prefix: &str,
+        has_following_siblings: bool,
         children: Vec<Vec<(String, Style)>>,
     ) {
         let count = children.len();
         for (ci, segs) in children.into_iter().enumerate() {
-            let lead = format!("{lead_prefix}{}", self.glyphs.conn(ci + 1 == count));
+            let is_last = !has_following_siblings && ci + 1 == count;
+            let lead = format!("{lead_prefix}{}", self.glyphs.conn(is_last));
             let avail = self
                 .full_w
                 .saturating_sub(UnicodeWidthStr::width(lead.as_str()));
@@ -1316,11 +1318,47 @@ impl<'a> SubRowWriter<'a> {
         }
     }
 
+    fn push_cache_detail_children(
+        &mut self,
+        id: &SubRowId,
+        lead_prefix: &str,
+        cache_val: &serde_json::Value,
+        text_style: Style,
+    ) {
+        let lead_w = UnicodeWidthStr::width(lead_prefix) + 3;
+        let l_avail = self.full_w.saturating_sub(lead_w).max(8);
+        let mut children: Vec<Vec<(String, Style)>> = Vec::new();
+        match cache_val {
+            serde_json::Value::Object(map) if !map.is_empty() => {
+                for (k, v) in map {
+                    let formatted = format_json_leaf(v);
+                    let line = format!("{k}: {formatted}");
+                    for wrapped in wrap_single_line(&line, l_avail) {
+                        children.push(vec![(wrapped, text_style)]);
+                    }
+                }
+            }
+            val => {
+                let pretty =
+                    serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string());
+                for raw_line in pretty.lines() {
+                    for wrapped in wrap_single_line(raw_line, l_avail) {
+                        children.push(vec![(wrapped, text_style)]);
+                    }
+                }
+            }
+        }
+        if !children.is_empty() {
+            self.push_children_with_lead(id, lead_prefix, false, children);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn push_layer_detail_children(
         &mut self,
         id: &SubRowId,
         lead_prefix: &str,
+        has_following_siblings: bool,
         layer: &LayerRecord,
         source_w: usize,
         value_w: usize,
@@ -1356,7 +1394,7 @@ impl<'a> SubRowWriter<'a> {
         }
 
         if !children.is_empty() {
-            self.push_children_with_lead(id, lead_prefix, children);
+            self.push_children_with_lead(id, lead_prefix, has_following_siblings, children);
         }
     }
 
@@ -1539,16 +1577,48 @@ fn render_facet_nodes(
         let sub = SubRowId::Facet(node.id.clone());
         let expandable = node.is_expandable(source_w, value_w);
         let open = expandable && expanded_meta.contains(&(key.clone(), sub.clone()));
+        let conn = if expandable {
+            writer.glyphs.conn_expandable(is_last, open)
+        } else {
+            writer.glyphs.conn(is_last)
+        };
+        let child_lead = format!("{lead_prefix}{}", writer.glyphs.cont(is_last));
+
+        if let Some(cache_val) = node.cache_meta {
+            let (summary_text, is_dim) = summarize_cache(Some(cache_val), false, writer.ascii);
+            let summary_style = if muted || is_dim {
+                dim
+            } else {
+                Style::default()
+            };
+            let prefix_str = format!("{lead_prefix}{conn}  ");
+            let label_str = format!("{}  ", node.label);
+            let used = UnicodeWidthStr::width(prefix_str.as_str())
+                + UnicodeWidthStr::width(label_str.as_str());
+            let mut spans = vec![
+                Span::styled(prefix_str, dim),
+                Span::styled(label_str, dim),
+            ];
+            let avail = writer.full_w.saturating_sub(used);
+            let clipped = clip_styled_segments(&[(summary_text, summary_style)], avail, writer.ascii);
+            spans.extend(clipped.spans);
+            writer.out.push((spans, sub.clone(), false));
+            if open {
+                writer.push_cache_detail_children(
+                    &sub,
+                    &child_lead,
+                    cache_val,
+                    if muted { dim } else { Style::default() },
+                );
+            }
+            continue;
+        }
+
         let active = node.answered && !muted;
         let glyph = if node.answered {
             writer.glyphs.answered
         } else {
             writer.glyphs.shadowed
-        };
-        let conn = if expandable {
-            writer.glyphs.conn_expandable(is_last, open)
-        } else {
-            writer.glyphs.conn(is_last)
         };
         let accent = if active {
             if node.root_facet == "template" {
@@ -1583,7 +1653,6 @@ fn render_facet_nodes(
             text_style,
         );
 
-        let child_lead = format!("{lead_prefix}{}", writer.glyphs.cont(is_last));
         let owns_error = error_owner == Some(node.id.as_str());
         let has_open_body = open
             && (!node.children.is_empty()
@@ -1600,6 +1669,18 @@ fn render_facet_nodes(
         }
 
         if open {
+            let has_non_cache_children = node.children.iter().any(|c| c.cache_meta.is_none());
+            if !has_non_cache_children {
+                writer.push_layer_detail_children(
+                    &sub,
+                    &child_lead,
+                    !node.children.is_empty(),
+                    node.winner,
+                    source_w,
+                    value_w,
+                    text_style,
+                );
+            }
             if !node.children.is_empty() {
                 render_facet_nodes(
                     writer,
@@ -1617,15 +1698,6 @@ fn render_facet_nodes(
                     muted,
                     theme,
                     home,
-                );
-            } else {
-                writer.push_layer_detail_children(
-                    &sub,
-                    &child_lead,
-                    node.winner,
-                    source_w,
-                    value_w,
-                    text_style,
                 );
             }
         }
@@ -1666,12 +1738,16 @@ fn build_full_width_subrows(
     let is_rendered = matches!(row.kind, Some(RowKind::Rendered));
     let is_open = |sub: &SubRowId| expanded_meta.contains(&(key.clone(), sub.clone()));
 
+    let has_layer_cache = facet_tree.iter().any(facet_node_has_cache);
+
     let mut meta_nodes: Vec<SubRowId> = Vec::new();
     meta_nodes.push(SubRowId::Stats);
     if detail.is_some_and(|d| !d.history.is_empty()) {
         meta_nodes.push(SubRowId::History);
     }
-    meta_nodes.push(SubRowId::Cache);
+    if !has_layer_cache {
+        meta_nodes.push(SubRowId::Cache);
+    }
     if row.warn.is_some() || detail.is_some_and(|d| d.error.is_some()) {
         meta_nodes.push(SubRowId::Warn);
     }
@@ -1941,6 +2017,10 @@ fn build_full_width_subrows(
         }
     }
     writer.out
+}
+
+fn facet_node_has_cache(node: &FacetNode<'_>) -> bool {
+    node.cache_meta.is_some() || node.children.iter().any(facet_node_has_cache)
 }
 
 fn format_expanded_value_lines(value: &serde_json::Value, val_raw: &str) -> Vec<String> {
@@ -2603,6 +2683,7 @@ mod tests {
                         age_ms: 4_000,
                         answered: true,
                         tier: None,
+                        cache: None,
                     },
                     LayerRecord {
                         label: "config(~/c.toml)".into(),
@@ -2612,6 +2693,7 @@ mod tests {
                         age_ms: 60_000,
                         answered: false,
                         tier: Some("user".into()),
+                        cache: None,
                     },
                 ],
                 stats: Some(json!({
@@ -3038,6 +3120,7 @@ mod tests {
                     age_ms: 4_000,
                     answered: true,
                     tier: Some("user".into()),
+                    cache: None,
                 }],
                 cache: Some(json!({ "decay": 0, "executing": false, "hash": "1234567890abcdef" })),
                 history: vec![
@@ -3229,6 +3312,7 @@ mod tests {
                         age_ms: 1_000,
                         answered: true,
                         tier: None,
+                        cache: None,
                     },
                     LayerRecord {
                         label: "config(~/.config/beachcomber/conf.d/99-showcase.toml)".into(),
@@ -3238,6 +3322,7 @@ mod tests {
                         age_ms: 60_000,
                         answered: false,
                         tier: Some("user".into()),
+                        cache: None,
                     },
                 ],
                 loading: false,
@@ -3344,6 +3429,7 @@ mod tests {
                         age_ms: 1000,
                         answered: true,
                         tier: Some("user".into()),
+                        cache: None,
                     },
                     LayerRecord {
                         label: "config(ditty.toml)".into(),
@@ -3353,6 +3439,7 @@ mod tests {
                         age_ms: 2000,
                         answered: false,
                         tier: Some("ditty(cove/aws)".into()),
+                        cache: None,
                     },
                 ],
                 loading: false,
@@ -3372,6 +3459,7 @@ mod tests {
                         age_ms: 1000,
                         answered: true,
                         tier: None,
+                        cache: None,
                     },
                     LayerRecord {
                         label: "config(~/s.toml)".into(),
@@ -3381,6 +3469,7 @@ mod tests {
                         age_ms: 2000,
                         answered: false,
                         tier: Some("user".into()),
+                        cache: None,
                     },
                 ],
                 loading: false,
@@ -3524,5 +3613,101 @@ mod tests {
             UnicodeWidthStr::width(&line[..idx]) + 2
         };
         assert_eq!(run_end(l1), run_end(l2), "RUN right-alignment:\n{l1}\n{l2}");
+    }
+
+    #[test]
+    fn per_facet_cache_renders_under_owning_facets_in_nested_and_flat_modes() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        let row = CacheRow {
+            provider: "git".into(),
+            path: Some("/ws/app".into()),
+            source: "memo".into(),
+            field: "branch".into(),
+            value: json!("main"),
+            age_ms: Some(1_000),
+            kind: Some(RowKind::Rendered),
+            ..CacheRow::default()
+        };
+        let key = crate::app::row_key(&row);
+        app.apply_snapshot(Snapshot {
+            rows: vec![row],
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+        app.expanded.insert(key.clone());
+        app.details.insert(
+            key.clone(),
+            DetailData {
+                key: key.clone(),
+                layers: vec![
+                    LayerRecord {
+                        label: "memo".into(),
+                        facet: Some("memo".into()),
+                        path: Some("/ws/app".into()),
+                        value: json!("main"),
+                        age_ms: 100,
+                        answered: true,
+                        tier: None,
+                        cache: Some(json!({
+                            "source": "memo",
+                            "hash": "deadbeef1234",
+                            "decay": 1
+                        })),
+                    },
+                    LayerRecord {
+                        label: "source(head)".into(),
+                        facet: None,
+                        path: Some("/ws/app".into()),
+                        value: json!("main"),
+                        age_ms: 500,
+                        answered: false,
+                        tier: None,
+                        cache: Some(json!({
+                            "source": "source(head)",
+                            "executing": false,
+                            "decay": 4
+                        })),
+                    },
+                ],
+                cache: Some(json!({"source": "memo", "hash": "deadbeef1234"})),
+                loading: false,
+                ..DetailData::default()
+            },
+        );
+
+        // Nested mode: `:memo` and `:source` are expandable; no duplicate root `:cache` row.
+        let collapsed = render_to_string(&mut app, 110, 20);
+        assert!(collapsed.contains("├▶ ● :memo"), "{collapsed}");
+        assert!(collapsed.contains("├▶ ○ :source"), "{collapsed}");
+        assert!(
+            !collapsed.contains("├▶   :cache") && !collapsed.contains("└▶   :cache"),
+            "no redundant root :cache when per-layer cache is present:\n{collapsed}"
+        );
+
+        // Expand `:memo`, `:memo/cache`, and `:source` to verify distinct per-facet cache trees.
+        app.expanded_meta
+            .insert((key.clone(), SubRowId::Facet("memo".into())));
+        app.expanded_meta
+            .insert((key.clone(), SubRowId::Facet("memo/cache".into())));
+        app.expanded_meta
+            .insert((key.clone(), SubRowId::Facet("source".into())));
+        let nested_open = render_to_string(&mut app, 110, 24);
+        assert!(nested_open.contains("└▼   :cache  source=memo"), "{nested_open}");
+        assert!(nested_open.contains("hash: \"deadbeef1234\""), "{nested_open}");
+        assert!(
+            nested_open.contains("└▶   :cache  source=source(head)"),
+            "{nested_open}"
+        );
+
+        // Flat mode: `:memo:cache` and `:source:cache` render flat at Level 1.
+        app.toggle_facet_mode();
+        let flat = render_to_string(&mut app, 110, 24);
+        assert!(flat.contains(":memo:cache  source=memo"), "{flat}");
+        assert!(flat.contains(":source:cache  source=source(head)"), "{flat}");
+        assert!(
+            !flat.contains("├▶   :cache") && !flat.contains("└▶   :cache"),
+            "no redundant root :cache in Flat mode:\n{flat}"
+        );
     }
 }
