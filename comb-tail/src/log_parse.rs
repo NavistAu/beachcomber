@@ -111,36 +111,53 @@ fn strip_ansi(input: &str) -> String {
 /// Tries JSONL first, then legacy `tracing_subscriber::fmt` plain text, and
 /// finally emits a raw log entry inheriting `prev_ts` (or `recv_ts`).
 pub fn parse_log_line(line: &str, prev_ts: Option<u64>, recv_ts: u64) -> TailEntry {
-    let trimmed = line.trim_end_matches(['\r', '\n']);
-
-    if let Some(entry) = try_parse_jsonl(trimmed, prev_ts, recv_ts) {
-        return entry;
-    }
-
-    if let Some(entry) = try_parse_legacy(trimmed) {
-        return entry;
-    }
-
-    TailEntry {
-        at_ms: prev_ts.unwrap_or(recv_ts),
-        generation: None,
-        kind: EntryKind::Log,
-        level: None,
-        provider: None,
-        facet: None,
-        source: None,
-        field: None,
-        path: None,
-        target: None,
-        old: None,
-        new: None,
-        truncated: false,
-        message: Some(trimmed.to_string()),
-        raw_json: None,
-    }
+    parse_log_line_with_ts(line, prev_ts, recv_ts).0
 }
 
-fn try_parse_jsonl(line: &str, prev_ts: Option<u64>, recv_ts: u64) -> Option<TailEntry> {
+/// Like [`parse_log_line`], also returning `Some(ts)` when the line carried an
+/// explicit parseable timestamp (vs falling back to `prev_ts` or `recv_ts`).
+pub fn parse_log_line_with_ts(
+    line: &str,
+    prev_ts: Option<u64>,
+    recv_ts: u64,
+) -> (TailEntry, Option<u64>) {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+
+    if let Some(parsed) = try_parse_jsonl(trimmed, prev_ts, recv_ts) {
+        return parsed;
+    }
+
+    if let Some(parsed) = try_parse_legacy(trimmed) {
+        return parsed;
+    }
+
+    (
+        TailEntry {
+            at_ms: prev_ts.unwrap_or(recv_ts),
+            generation: None,
+            kind: EntryKind::Log,
+            level: None,
+            provider: None,
+            facet: None,
+            source: None,
+            field: None,
+            path: None,
+            target: None,
+            old: None,
+            new: None,
+            truncated: false,
+            message: Some(trimmed.to_string()),
+            raw_json: None,
+        },
+        None,
+    )
+}
+
+fn try_parse_jsonl(
+    line: &str,
+    prev_ts: Option<u64>,
+    recv_ts: u64,
+) -> Option<(TailEntry, Option<u64>)> {
     if !line.starts_with('{') {
         return None;
     }
@@ -150,12 +167,11 @@ fn try_parse_jsonl(line: &str, prev_ts: Option<u64>, recv_ts: u64) -> Option<Tai
         return None;
     }
 
-    let at_ms = obj
+    let explicit_ts = obj
         .get("timestamp")
         .and_then(serde_json::Value::as_str)
-        .and_then(parse_rfc3339_ms)
-        .or(prev_ts)
-        .unwrap_or(recv_ts);
+        .and_then(parse_rfc3339_ms);
+    let at_ms = explicit_ts.or(prev_ts).unwrap_or(recv_ts);
 
     let level = obj
         .get("level")
@@ -193,26 +209,29 @@ fn try_parse_jsonl(line: &str, prev_ts: Option<u64>, recv_ts: u64) -> Option<Tai
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    Some(TailEntry {
-        at_ms,
-        generation: None,
-        kind: EntryKind::Log,
-        level,
-        provider,
-        facet: None,
-        source: None,
-        field: None,
-        path,
-        target,
-        old: None,
-        new: None,
-        truncated: false,
-        message,
-        raw_json: Some(val),
-    })
+    Some((
+        TailEntry {
+            at_ms,
+            generation: None,
+            kind: EntryKind::Log,
+            level,
+            provider,
+            facet: None,
+            source: None,
+            field: None,
+            path,
+            target,
+            old: None,
+            new: None,
+            truncated: false,
+            message,
+            raw_json: Some(val),
+        },
+        explicit_ts,
+    ))
 }
 
-fn try_parse_legacy(line: &str) -> Option<TailEntry> {
+fn try_parse_legacy(line: &str) -> Option<(TailEntry, Option<u64>)> {
     let clean = if line.contains('\x1b') {
         strip_ansi(line)
     } else {
@@ -237,23 +256,26 @@ fn try_parse_legacy(line: &str) -> Option<TailEntry> {
         (None, Some(rest.to_string()))
     };
 
-    Some(TailEntry {
-        at_ms,
-        generation: None,
-        kind: EntryKind::Log,
-        level: Some(level),
-        provider: None,
-        facet: None,
-        source: None,
-        field: None,
-        path: None,
-        target,
-        old: None,
-        new: None,
-        truncated: false,
-        message,
-        raw_json: None,
-    })
+    Some((
+        TailEntry {
+            at_ms,
+            generation: None,
+            kind: EntryKind::Log,
+            level: Some(level),
+            provider: None,
+            facet: None,
+            source: None,
+            field: None,
+            path: None,
+            target,
+            old: None,
+            new: None,
+            truncated: false,
+            message,
+            raw_json: None,
+        },
+        Some(at_ms),
+    ))
 }
 
 fn split_ws_once(s: &str) -> Option<(&str, &str)> {

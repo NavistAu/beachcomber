@@ -6,3 +6,7 @@ pub mod entry;
 pub mod filter;
 pub mod log_parse;
 pub mod scope;
+pub mod stream;
+pub mod tailer;
+pub mod theme;
+pub mod worker;
