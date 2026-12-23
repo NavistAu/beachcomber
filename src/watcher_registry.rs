@@ -101,10 +101,12 @@ impl EventHub {
     }
 
     fn oldest_retained_gen(&self) -> Option<u64> {
-        self.state_ring
-            .front()
-            .map(|e| e.generation)
-            .or_else(|| self.stats_ring.front().map(|e| e.generation))
+        match (self.state_ring.front(), self.stats_ring.front()) {
+            (Some(a), Some(b)) => Some(a.generation.min(b.generation)),
+            (Some(a), None) => Some(a.generation),
+            (None, Some(b)) => Some(b.generation),
+            (None, None) => None,
+        }
     }
 
     fn merged_replay(
@@ -266,11 +268,10 @@ impl WatcherRegistry {
         let hub = self.hub.lock().unwrap_or_else(|e| e.into_inner());
         let watermark = hub.next_gen;
         let oldest_retained_gen = hub.oldest_retained_gen();
-        let gap = opts.since_generation.is_some_and(|since| {
-            since > watermark
-                || since < hub.state_evicted_gen
-                || (hub.state_ring.is_empty() && since < hub.stats_evicted_gen)
-        });
+        let evicted_gen = hub.state_evicted_gen.max(hub.stats_evicted_gen);
+        let gap = opts
+            .since_generation
+            .is_some_and(|since| since > watermark || since < evicted_gen);
         let replay = hub.merged_replay(opts.since_generation, opts.recent);
         let rx = if opts.detail {
             EventReceiver::Detail(hub.detail_tx.subscribe())
@@ -325,28 +326,73 @@ impl WatcherRegistry {
     /// Record a write event (with optional bounded leaf diffs) and wake any
     /// matching namespace watchers.
     pub fn notify_write(&self, provider: &str, path: Option<&str>, changes: Vec<FieldChange>) {
+        self.record_write(provider, path, changes);
+        self.wake_write(provider, path);
+    }
+
+    /// Assign the next generation, append the write event to `state_ring`, and
+    /// publish to `compact_tx`/`detail_tx`. Safe to call while holding a cache
+    /// entry or `memo_paths` guard: never touches `self.channels`, `Cache`, or
+    /// `.await`, keeping `Cache -> EventHub` strictly acyclic.
+    pub fn record_write(
+        &self,
+        provider: &str,
+        path: Option<&str>,
+        changes: Vec<FieldChange>,
+    ) -> u64 {
         let changes = (!changes.is_empty()).then_some(changes);
-        let _gen = self.push_event(EventKind::Write, Some(provider), path, changes, None, true);
+        self.push_event(EventKind::Write, Some(provider), path, changes, None, true)
+    }
+
+    /// Wake any watchers subscribed to `(provider, path)`. Call only after
+    /// releasing cache entry guards.
+    pub fn wake_write(&self, provider: &str, path: Option<&str>) {
         self.wake_key(make_watch_key(provider, path));
     }
 
     /// A run of `provider`'s Source at `path` finished: what its `:stats`
     /// watches follow. One map lookup when nothing watches.
     pub fn notify_stats(&self, provider: &str, path: Option<&str>) {
-        self.notify_stats_detail(provider, path, String::new());
+        self.notify_stats_with(provider, path, String::new);
     }
 
     /// Emit a [`EventKind::Stats`] event with an optional summary string.
     /// Zero generation movement when no `:stats` watch and no `events` client
     /// is subscribed.
     pub fn notify_stats_detail(&self, provider: &str, path: Option<&str>, summary: String) {
+        self.notify_stats_with(provider, path, move || summary);
+    }
+
+    /// Emit a [`EventKind::Stats`] event, evaluating `summary` only when a
+    /// `:stats` watch or `events` subscriber needs the detail payload.
+    pub fn notify_stats_with(
+        &self,
+        provider: &str,
+        path: Option<&str>,
+        summary: impl FnOnce() -> String,
+    ) {
         let stats_key = if !self.channels.is_empty() {
             let key = stats_watch_key(provider, path);
             self.channels.contains_key(&key).then_some(key)
         } else {
             None
         };
-        let summary = (!summary.is_empty()).then_some(summary);
+        let (has_compact, has_detail) = {
+            let hub = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                hub.compact_tx.receiver_count() > 0,
+                hub.detail_tx.receiver_count() > 0,
+            )
+        };
+        if stats_key.is_none() && !has_compact && !has_detail {
+            return;
+        }
+        let summary = if has_detail || (has_compact && self.events_config.stats_ring_capacity > 0) {
+            let text = summary();
+            (!text.is_empty()).then_some(text)
+        } else {
+            None
+        };
         let _gen = self.push_event(
             EventKind::Stats,
             Some(provider),
@@ -360,14 +406,14 @@ impl WatcherRegistry {
         }
     }
 
-    /// Emit a lifecycle transition event on the global `events` stream.
-    /// Zero overhead when no `events` client is subscribed.
+    /// Emit a lifecycle transition event into `state_ring` and any connected
+    /// `events` streams.
     pub fn notify_lifecycle(&self, provider: &str, path: Option<&str>) {
         self.notify_lifecycle_detail(provider, path, String::new());
     }
 
-    /// Emit a lifecycle transition event with an optional summary string.
-    /// Zero overhead when no `events` client is subscribed.
+    /// Emit a lifecycle transition event with an optional summary string into
+    /// `state_ring` and any connected `events` streams.
     pub fn notify_lifecycle_detail(&self, provider: &str, path: Option<&str>, summary: String) {
         let summary = (!summary.is_empty()).then_some(summary);
         self.push_event(
@@ -376,14 +422,14 @@ impl WatcherRegistry {
             path,
             None,
             summary,
-            false,
+            true,
         );
     }
 
-    /// Emit a config/registry reload event on the global `events` stream.
-    /// Zero overhead when no `events` client is subscribed.
+    /// Emit a config/registry reload event into `state_ring` and any connected
+    /// `events` streams.
     pub fn notify_reload(&self) {
-        self.push_event(EventKind::Reload, None, None, None, None, false);
+        self.push_event(EventKind::Reload, None, None, None, None, true);
     }
 
     /// Assign the next generation, insert into the appropriate ring buffer, and
@@ -595,12 +641,23 @@ mod tests {
     fn global_events_fast_path_and_emissions() {
         let registry = WatcherRegistry::new();
 
-        // With no events subscribers, stats/lifecycle/reload are no-ops and do not bump generation.
+        // With no events subscribers, stats is a no-op and does not bump generation.
         let gen0 = registry.generation();
         registry.notify_stats("demo", None);
-        registry.notify_lifecycle("demo", Some("/repo"));
-        registry.notify_reload();
         assert_eq!(registry.generation(), gen0);
+
+        // Lifecycle and reload always record into state_ring even with no subscribers.
+        registry.notify_lifecycle_detail("demo", Some("/repo"), "source(s) -> active".into());
+        registry.notify_reload();
+        let snap = registry.subscribe_and_snapshot(EventsOptions {
+            detail: true,
+            recent: Some(10),
+            since_generation: None,
+        });
+        assert_eq!(snap.replay.len(), 2);
+        assert_eq!(snap.replay[0].kind, EventKind::Lifecycle);
+        assert_eq!(snap.replay[1].kind, EventKind::Reload);
+        drop(snap);
 
         // Once subscribed, all four event kinds emit with strictly increasing generations.
         let mut rx = registry.subscribe_events();
@@ -633,6 +690,70 @@ mod tests {
         assert!(e1.generation < e2.generation);
         assert!(e2.generation < e3.generation);
         assert!(e3.generation < e4.generation);
+    }
+
+    #[test]
+    fn stats_with_skips_closure_when_unsubscribed() {
+        let registry = WatcherRegistry::new();
+        let mut called = false;
+        registry.notify_stats_with("demo", None, || {
+            called = true;
+            "should not run".into()
+        });
+        assert!(!called);
+
+        let _rx = registry.subscribe_events();
+        registry.notify_stats_with("demo", None, || {
+            called = true;
+            "ran".into()
+        });
+        assert!(called);
+    }
+
+    #[test]
+    fn dual_ring_oldest_retained_gen_and_gap_stay_consistent() {
+        let registry = WatcherRegistry::with_config(EventsConfig {
+            state_ring_capacity: 3,
+            stats_ring_capacity: 2,
+            ..EventsConfig::default()
+        });
+        let _sub = registry.subscribe_events();
+
+        // Case 1: retained Stats event (gen 1) predates state_ring.front() (gen 3).
+        registry.notify_stats_detail("s", None, "first".into()); // gen 1
+        for i in 0..4 {
+            registry.notify(&format!("w{i}"), None); // gens 2,3,4,5 (state evicted 2, retains 3,4,5)
+        }
+        let snap = registry.subscribe_and_snapshot(EventsOptions {
+            detail: true,
+            recent: Some(10),
+            since_generation: Some(1),
+        });
+        assert_eq!(
+            snap.oldest_retained_gen,
+            Some(1),
+            "oldest_retained_gen must cover both rings"
+        );
+        assert!(snap.gap, "state_evicted_gen=2 means since=1 has a gap");
+
+        // Case 2: evicted Stats event triggers gap even when state_ring is non-empty.
+        for i in 0..4 {
+            registry.notify_stats_detail("s", None, format!("flood {i}")); // gens 6,7,8,9 (stats evicted 1,6,7)
+        }
+        let snap = registry.subscribe_and_snapshot(EventsOptions {
+            detail: true,
+            recent: Some(10),
+            since_generation: Some(6),
+        });
+        assert!(snap.gap, "stats_evicted_gen=7 means since=6 has a gap");
+        assert_eq!(snap.oldest_retained_gen, Some(3));
+
+        let exact = registry.subscribe_and_snapshot(EventsOptions {
+            detail: true,
+            recent: Some(10),
+            since_generation: Some(7),
+        });
+        assert!(!exact.gap, "since=7 equals stats_evicted_gen=7 (no gap)");
     }
 
     #[test]

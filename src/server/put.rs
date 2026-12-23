@@ -640,11 +640,9 @@ pub(super) async fn handle_memo(
             ctx.cache
                 .write_memo(&provider, path.as_deref(), &field, write);
             if let Some(ms) = render_ms.filter(|_| data.is_some()) {
-                ctx.cache.stats_ran_detail(
-                    &provider,
-                    path.as_deref(),
-                    format!("memo({field}) {ms}ms"),
-                );
+                ctx.cache.stats_ran_with(&provider, path.as_deref(), || {
+                    format!("memo({field}) {ms}ms")
+                });
             }
             ctx.scheduler.send(written).await;
 

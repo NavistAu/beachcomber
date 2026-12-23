@@ -267,10 +267,13 @@ impl Cache {
             crate::provider::insert_path(&mut src.fields, field, new_keys);
             src.last_refreshed = now;
         }
-        drop(listed);
         if let Some(ref watchers) = self.watchers {
             let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
-            watchers.notify_write(provider, path, changes);
+            watchers.record_write(provider, path, changes);
+        }
+        drop(listed);
+        if let Some(ref watchers) = self.watchers {
+            watchers.wake_write(provider, path);
         }
     }
 
@@ -281,7 +284,7 @@ impl Cache {
     /// listed for it. Whether there was one.
     pub fn evict_memo(&self, provider: &str, path: Option<&str>, field: &str) -> bool {
         let mut budget = self.diff_budget();
-        let (evicted, dropped) = {
+        let evicted = {
             // Under the provider's listing, as `write_memo` stores under it.
             let listed = self.memo_paths.entry(provider.to_string());
             let dropped = self.drop_memos_capturing(
@@ -303,40 +306,43 @@ impl Cache {
                     listed.remove();
                 }
             }
-            (evicted, dropped)
+            if evicted && let Some(ref mut b) = budget {
+                let memo_facet = Facet::Memo.canonical_name();
+                let cache_facet = Facet::Cache.canonical_name();
+                let memo_source = Origin::Memo.presented_label();
+                for (addr, old_v) in &dropped.old_memos {
+                    if old_v.is_some() {
+                        diff::diff_at_into(
+                            addr,
+                            old_v.as_ref(),
+                            None,
+                            memo_facet,
+                            Some(&memo_source),
+                            b,
+                        );
+                    }
+                }
+                for (addr, old_k) in &dropped.old_caches {
+                    if old_k.is_some() {
+                        diff::diff_at_into(
+                            addr,
+                            old_k.as_ref(),
+                            None,
+                            cache_facet,
+                            Some(&memo_source),
+                            b,
+                        );
+                    }
+                }
+            }
+            if evicted && let Some(ref watchers) = self.watchers {
+                let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                watchers.record_write(provider, path, changes);
+            }
+            evicted
         };
-        if evicted && let Some(ref mut b) = budget {
-            let memo_facet = Facet::Memo.canonical_name();
-            let cache_facet = Facet::Cache.canonical_name();
-            let memo_source = Origin::Memo.presented_label();
-            for (addr, old_v) in &dropped.old_memos {
-                if old_v.is_some() {
-                    diff::diff_at_into(
-                        addr,
-                        old_v.as_ref(),
-                        None,
-                        memo_facet,
-                        Some(&memo_source),
-                        b,
-                    );
-                }
-            }
-            for (addr, old_k) in &dropped.old_caches {
-                if old_k.is_some() {
-                    diff::diff_at_into(
-                        addr,
-                        old_k.as_ref(),
-                        None,
-                        cache_facet,
-                        Some(&memo_source),
-                        b,
-                    );
-                }
-            }
-        }
         if evicted && let Some(ref watchers) = self.watchers {
-            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
-            watchers.notify_write(provider, path, changes);
+            watchers.wake_write(provider, path);
         }
         evicted
     }
@@ -592,38 +598,51 @@ impl Cache {
     /// hash went. Whether one did.
     pub fn drop_memo_hash(&self, provider: &str, path: Option<&str>, field: &str) -> bool {
         let mut budget = self.diff_budget();
-        let removed_hash = self
+        // Serialize with `write_memo` / `evict_memo` via `memo_paths -> entries -> EventHub`.
+        let listed = self.memo_paths.get(provider);
+        let dropped = if let Some(mut entry) = self
             .entries
             .get_mut(&make_cache_key(&facet_of(provider, Facet::Cache), path))
-            .and_then(|mut entry| {
-                let src = entry.memo.as_mut()?;
+        {
+            let removed_hash = entry.memo.as_mut().and_then(|src| {
                 match crate::provider::lookup_path_mut(&mut src.fields, field) {
                     Some(Value::Object(keys)) => keys.remove("hash"),
                     _ => None,
                 }
             });
-        let dropped = removed_hash.is_some();
+            if let Some(old_hash) = removed_hash {
+                if let Some(b) = &mut budget {
+                    let hash_path = libbeachcomber::key::push(field, "hash");
+                    let memo_source = Origin::Memo.presented_label();
+                    diff::diff_at_into(
+                        &hash_path,
+                        Some(&old_hash),
+                        None,
+                        Facet::Cache.canonical_name(),
+                        Some(&memo_source),
+                        b,
+                    );
+                }
+                if let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(provider, path, changes);
+                }
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         if let Some(mut entry) = self
             .entries
             .get_mut(&make_cache_key(&facet_of(provider, Facet::Memo), path))
         {
             entry.alt_memos.remove(field);
         }
-        if let (Some(b), Some(old_hash)) = (&mut budget, removed_hash) {
-            let hash_path = libbeachcomber::key::push(field, "hash");
-            let memo_source = Origin::Memo.presented_label();
-            diff::diff_at_into(
-                &hash_path,
-                Some(&old_hash),
-                None,
-                Facet::Cache.canonical_name(),
-                Some(&memo_source),
-                b,
-            );
-        }
+        drop(listed);
         if dropped && let Some(ref watchers) = self.watchers {
-            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
-            watchers.notify_write(provider, path, changes);
+            watchers.wake_write(provider, path);
         }
         dropped
     }

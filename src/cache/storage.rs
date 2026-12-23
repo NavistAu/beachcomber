@@ -704,14 +704,32 @@ impl Cache {
                 if let Some(held) = entry.sources.get_mut(source_name) {
                     let same = held.fields == fields;
                     let renewal = same && schedule_same;
-                    if !renewal && let Some(ref mut b) = budget {
-                        diff::diff_maps_into(
-                            &held.fields,
-                            &fields,
-                            facet_label,
-                            Some(&source_label),
-                            b,
-                        );
+                    if !renewal {
+                        if let Some(ref mut b) = budget {
+                            diff::diff_maps_into(
+                                &held.fields,
+                                &fields,
+                                facet_label,
+                                Some(&source_label),
+                                b,
+                            );
+                            if let Some((old_cache, new_cache)) = cache_diff.take() {
+                                diff::diff_maps_into(
+                                    &old_cache,
+                                    &new_cache,
+                                    Facet::Cache.canonical_name(),
+                                    Some(&source_label),
+                                    b,
+                                );
+                            }
+                        }
+                        if let Some(ref watchers) = self.watchers {
+                            let changes = budget
+                                .take()
+                                .map(diff::DiffBudget::finish)
+                                .unwrap_or_default();
+                            watchers.record_write(provider, path, changes);
+                        }
                     }
                     held.fields = fields;
                     held.last_refreshed = now;
@@ -723,6 +741,22 @@ impl Cache {
                     if let Some(ref mut b) = budget {
                         let empty = HashMap::new();
                         diff::diff_maps_into(&empty, &fields, facet_label, Some(&source_label), b);
+                        if let Some((old_cache, new_cache)) = cache_diff.take() {
+                            diff::diff_maps_into(
+                                &old_cache,
+                                &new_cache,
+                                Facet::Cache.canonical_name(),
+                                Some(&source_label),
+                                b,
+                            );
+                        }
+                    }
+                    if let Some(ref watchers) = self.watchers {
+                        let changes = budget
+                            .take()
+                            .map(diff::DiffBudget::finish)
+                            .unwrap_or_default();
+                        watchers.record_write(provider, path, changes);
                     }
                     entry.sources.insert(
                         Arc::from(source_name),
@@ -741,6 +775,22 @@ impl Cache {
                 if let Some(ref mut b) = budget {
                     let empty = HashMap::new();
                     diff::diff_maps_into(&empty, &fields, facet_label, Some(&source_label), b);
+                    if let Some((old_cache, new_cache)) = cache_diff.take() {
+                        diff::diff_maps_into(
+                            &old_cache,
+                            &new_cache,
+                            Facet::Cache.canonical_name(),
+                            Some(&source_label),
+                            b,
+                        );
+                    }
+                }
+                if let Some(ref watchers) = self.watchers {
+                    let changes = budget
+                        .take()
+                        .map(diff::DiffBudget::finish)
+                        .unwrap_or_default();
+                    watchers.record_write(provider, path, changes);
                 }
                 let mut entry = CacheEntry::empty(now);
                 entry.sources.insert(
@@ -765,18 +815,8 @@ impl Cache {
         if renewal {
             return;
         }
-        if let (Some(b), Some((old_cache, new_cache))) = (&mut budget, cache_diff) {
-            diff::diff_maps_into(
-                &old_cache,
-                &new_cache,
-                Facet::Cache.canonical_name(),
-                Some(&source_label),
-                b,
-            );
-        }
         if let Some(ref watchers) = self.watchers {
-            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
-            watchers.notify_write(provider, path, changes);
+            watchers.wake_write(provider, path);
         }
         for field in written {
             self.drop_memo_hashes_under(provider, &field);
@@ -1071,20 +1111,13 @@ impl Cache {
         self.run_stats
             .remove(&(provider, path, source) as &dyn RunKeyParts);
         // Drop the source under the shard lock, recording whether anything
-        // actually changed. The `get_mut` guard must be released before the
-        // `remove_if` below or DashMap deadlocks on the same shard.
-        let removed_data = if let Some(mut entry) = self.entries.get_mut(&key) {
-            entry.sources.remove(source).map(|e| e.fields)
-        } else {
-            None
-        };
-        if let Some(old_data) = removed_data {
-            // Drop the entry only if it is *still* empty when re-checked under
-            // the shard lock — `remove_if` guards against a concurrent
-            // `put_source` repopulating it in the window after the guard above
-            // was released (it won't remove a non-empty entry).
-            self.entries
-                .remove_if(&key, |_, entry| entry.holds_no_map());
+        // actually changed and publishing into EventHub before releasing the
+        // guard so concurrent same-key writes cannot invert diff order.
+        let mut removed = false;
+        if let Some(mut entry) = self.entries.get_mut(&key)
+            && let Some(old_data) = entry.sources.remove(source).map(|e| e.fields)
+        {
+            removed = true;
             if let Some(ref mut b) = budget {
                 let origin = Origin::source(source);
                 let source_label = origin.presented_label();
@@ -1108,7 +1141,18 @@ impl Cache {
             }
             if let Some(ref watchers) = self.watchers {
                 let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
-                watchers.notify_write(provider, path, changes);
+                watchers.record_write(provider, path, changes);
+            }
+        }
+        if removed {
+            // Drop the entry only if it is *still* empty when re-checked under
+            // the shard lock — `remove_if` guards against a concurrent
+            // `put_source` repopulating it in the window after the guard above
+            // was released (it won't remove a non-empty entry).
+            self.entries
+                .remove_if(&key, |_, entry| entry.holds_no_map());
+            if let Some(ref watchers) = self.watchers {
+                watchers.wake_write(provider, path);
             }
         }
     }
@@ -1270,14 +1314,25 @@ impl Cache {
     /// A run of a Source at `(provider, root)` was counted: wake the `:stats`
     /// watches there, whether or not its value changed.
     pub fn stats_ran(&self, provider: &str, root: Option<&str>) {
-        self.stats_ran_detail(provider, root, String::new());
+        self.stats_ran_with(provider, root, String::new);
     }
 
     /// [`Self::stats_ran`], carrying a human-readable summary for detailed
     /// `events` streams.
     pub fn stats_ran_detail(&self, provider: &str, root: Option<&str>, summary: String) {
+        self.stats_ran_with(provider, root, move || summary);
+    }
+
+    /// [`Self::stats_ran`], evaluating `summary` only when a `:stats` watch or
+    /// `events` subscriber needs the detail payload.
+    pub fn stats_ran_with(
+        &self,
+        provider: &str,
+        root: Option<&str>,
+        summary: impl FnOnce() -> String,
+    ) {
         if let Some(watchers) = &self.watchers {
-            watchers.notify_stats_detail(provider, root, summary);
+            watchers.notify_stats_with(provider, root, summary);
         }
     }
 

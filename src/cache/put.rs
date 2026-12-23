@@ -415,6 +415,10 @@ impl Cache {
                         );
                     }
                 }
+                if let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(namespace, path, changes);
+                }
                 if entry.holds_no_map() {
                     occupied.remove();
                 }
@@ -450,13 +454,16 @@ impl Cache {
                         );
                     }
                 }
+                if let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(namespace, path, changes);
+                }
                 vacant.insert(fresh);
             }
         }
 
         if let Some(ref watchers) = self.watchers {
-            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
-            watchers.notify_write(namespace, path, changes);
+            watchers.wake_write(namespace, path);
         }
         if matches!(*origin, Origin::Put | Origin::Persist) {
             if !namespace.contains(':') {
@@ -752,14 +759,17 @@ impl Cache {
                     );
                 }
             }
+            if removed && let Some(ref watchers) = self.watchers {
+                let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                watchers.record_write(namespace, path, changes);
+            }
             if entry.holds_no_map() {
                 occupied.remove();
             }
         }
 
         if removed && let Some(ref watchers) = self.watchers {
-            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
-            watchers.notify_write(namespace, path, changes);
+            watchers.wake_write(namespace, path);
         }
         if removed {
             if !namespace.contains(':') {
@@ -901,6 +911,10 @@ impl Cache {
                         }
                     }
                 }
+                if changed && let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(namespace, path, changes);
+                }
                 if occupied.get().holds_no_map() {
                     occupied.remove();
                 }
@@ -932,17 +946,20 @@ impl Cache {
                         .flat_map(|(_, src)| src.fields.keys())
                         .map(|k| libbeachcomber::key::quote(k).into_owned()),
                 );
+                if changed && let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(namespace, path, changes);
+                }
                 if !fresh.holds_no_map() {
                     vacant.insert(fresh);
                 }
             }
         }
 
-        // Notified after the guard is released: waking a watcher while holding
+        // Woken after the guard is released: waking a watcher while holding
         // a shard guard invites a reader on the same shard to deadlock behind it.
         if changed && let Some(ref watchers) = self.watchers {
-            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
-            watchers.notify_write(namespace, path, changes);
+            watchers.wake_write(namespace, path);
         }
         moved.sort();
         moved.dedup();

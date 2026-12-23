@@ -90,60 +90,99 @@ impl Cache {
         let mut budget = self.diff_budget();
         let origin = Origin::source(source_name);
         let source_label = origin.presented_label();
-        if stored.is_empty() {
-            let removed = if let Some(mut entry) = self.entries.get_mut(&facet_key) {
-                entry.sources.remove(source_name).map(|e| e.fields)
-            } else {
-                None
-            };
-            self.entries
-                .remove_if(&facet_key, |_, entry| entry.holds_no_map());
-            if let (Some(b), Some(old_fields)) = (&mut budget, removed) {
-                let empty = HashMap::new();
-                diff::diff_maps_into(
-                    &old_fields,
-                    &empty,
-                    Facet::Cache.canonical_name(),
-                    Some(&source_label),
-                    b,
-                );
+        match self.entries.entry(facet_key) {
+            dashmap::Entry::Occupied(mut occupied) => {
+                let entry = occupied.get_mut();
+                if stored.is_empty() {
+                    if let Some(old_fields) = entry.sources.remove(source_name).map(|e| e.fields)
+                        && let Some(b) = &mut budget
+                    {
+                        let empty = HashMap::new();
+                        diff::diff_maps_into(
+                            &old_fields,
+                            &empty,
+                            Facet::Cache.canonical_name(),
+                            Some(&source_label),
+                            b,
+                        );
+                    }
+                } else {
+                    let per_field: HashMap<String, Value> = fields
+                        .into_iter()
+                        .map(|f| (f, Value::Object(stored.clone())))
+                        .collect();
+                    let next_cache = budget.is_some().then(|| per_field.clone());
+                    let prev = entry
+                        .sources
+                        .insert(
+                            Arc::from(source_name),
+                            CacheSourceEntry {
+                                fields: per_field,
+                                last_refreshed: Instant::now(),
+                                expected_interval_secs: None,
+                                validity: None,
+                                ditty: None,
+                            },
+                        )
+                        .map(|e| e.fields);
+                    if let (Some(b), Some(next_fields)) = (&mut budget, next_cache) {
+                        let old_fields = prev.unwrap_or_default();
+                        diff::diff_maps_into(
+                            &old_fields,
+                            &next_fields,
+                            Facet::Cache.canonical_name(),
+                            Some(&source_label),
+                            b,
+                        );
+                    }
+                }
+                if let Some(ref watchers) = self.watchers {
+                    let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                    watchers.record_write(provider, path, changes);
+                }
+                if entry.holds_no_map() {
+                    occupied.remove();
+                }
             }
-        } else {
-            let per_field: HashMap<String, Value> = fields
-                .into_iter()
-                .map(|f| (f, Value::Object(stored.clone())))
-                .collect();
-            let next_cache = budget.is_some().then(|| per_field.clone());
-            let prev = self
-                .entries
-                .entry(facet_key)
-                .or_insert_with(|| CacheEntry::empty(Instant::now()))
-                .sources
-                .insert(
-                    Arc::from(source_name),
-                    CacheSourceEntry {
-                        fields: per_field,
-                        last_refreshed: Instant::now(),
-                        expected_interval_secs: None,
-                        validity: None,
-                        ditty: None,
-                    },
-                )
-                .map(|e| e.fields);
-            if let (Some(b), Some(next_fields)) = (&mut budget, next_cache) {
-                let old_fields = prev.unwrap_or_default();
-                diff::diff_maps_into(
-                    &old_fields,
-                    &next_fields,
-                    Facet::Cache.canonical_name(),
-                    Some(&source_label),
-                    b,
-                );
+            dashmap::Entry::Vacant(vacant) => {
+                if !stored.is_empty() {
+                    let per_field: HashMap<String, Value> = fields
+                        .into_iter()
+                        .map(|f| (f, Value::Object(stored.clone())))
+                        .collect();
+                    if let Some(b) = &mut budget {
+                        let empty = HashMap::new();
+                        diff::diff_maps_into(
+                            &empty,
+                            &per_field,
+                            Facet::Cache.canonical_name(),
+                            Some(&source_label),
+                            b,
+                        );
+                    }
+                    if let Some(ref watchers) = self.watchers {
+                        let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                        watchers.record_write(provider, path, changes);
+                    }
+                    let mut entry = CacheEntry::empty(Instant::now());
+                    entry.sources.insert(
+                        Arc::from(source_name),
+                        CacheSourceEntry {
+                            fields: per_field,
+                            last_refreshed: Instant::now(),
+                            expected_interval_secs: None,
+                            validity: None,
+                            ditty: None,
+                        },
+                    );
+                    vacant.insert(entry);
+                } else if let Some(ref watchers) = self.watchers {
+                    watchers.record_write(provider, path, Vec::new());
+                }
             }
         }
         if let Some(ref watchers) = self.watchers {
-            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
-            watchers.notify_write(provider, path, changes);
+            watchers.wake_write(provider, path);
         }
     }
 }

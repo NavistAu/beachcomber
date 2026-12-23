@@ -638,11 +638,13 @@ async fn concurrent_a_b_a_writes_never_drop_or_reorder_across_watermark() {
             .unwrap();
     }
 
-    // Spawn concurrent writers hammering A -> B -> A while client connects with detail + recent: 512.
+    // Spawn concurrent OS threads hammering A -> B -> A on a shared key while
+    // a client connects with detail + recent: 512. Distinct per-write values
+    // ensure no equal-value renewal collapses a transition.
     let writer_tasks: Vec<_> = (0..4)
         .map(|worker| {
             let cache = cache.clone();
-            tokio::spawn(async move {
+            tokio::task::spawn_blocking(move || {
                 for step in 0..40u64 {
                     let phase = match step % 3 {
                         0 => "A",
@@ -654,14 +656,11 @@ async fn concurrent_a_b_a_writes_never_drop_or_reorder_across_watermark() {
                             "aba",
                             None,
                             &beachcomber::cache::Origin::Put,
-                            &format!("w{worker}"),
-                            Value::String(format!("{phase}-{step}")),
+                            "shared",
+                            Value::String(format!("w{worker}-{phase}-{step}")),
                             None,
                         )
                         .unwrap();
-                    if step % 5 == 0 {
-                        tokio::task::yield_now().await;
-                    }
                 }
             })
         })
@@ -720,6 +719,21 @@ async fn concurrent_a_b_a_writes_never_drop_or_reorder_across_watermark() {
             pair[0].generation,
             pair[1].generation
         );
+    }
+
+    // Verify per-key `old == prev.new` continuity across all replay + live events.
+    let mut prev_by_field: HashMap<String, Option<serde_json::Value>> = HashMap::new();
+    for ev in &all_events {
+        let changes = ev.changes.as_ref().expect("detail event changes");
+        for change in changes {
+            let expected_old = prev_by_field.get(&change.field).cloned().flatten();
+            assert_eq!(
+                change.old, expected_old,
+                "inverted or dropped transition at gen {} for field {}: expected old {expected_old:?}, got {:?}",
+                ev.generation, change.field, change.old
+            );
+            prev_by_field.insert(change.field.clone(), change.new.clone());
+        }
     }
 
     drop(writer);

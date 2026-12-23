@@ -6,8 +6,8 @@ use libbeachcomber::key::Facet;
 use libbeachcomber::protocol::FieldChange;
 use std::collections::{BTreeSet, HashMap};
 
-/// Overhead reserved for a trailing truncated summary [`FieldChange`].
-const SUMMARY_RESERVE_BYTES: usize = 192;
+/// Overhead for a minimal truncated summary entry `[{"field":"...","truncated":true}]`.
+const MIN_SUMMARY_BYTES: usize = 34;
 
 /// Budgets enforced *during* diff traversal so large writes stay bounded in
 /// CPU and memory.
@@ -79,16 +79,40 @@ impl DiffBudget {
             return;
         }
         self.stopped = true;
-        self.changes.push(FieldChange {
-            field: "...".to_string(),
-            facet: non_empty_owned(facet).or_else(|| self.last_facet.clone()),
-            source: source
-                .map(str::to_string)
-                .or_else(|| self.last_source.clone()),
-            old: None,
-            new: Some(serde_json::Value::String("truncated".to_string())),
-            truncated: true,
-        });
+        let vec_overhead = if self.changes.is_empty() { 2 } else { 1 };
+        let facet_opt = non_empty_owned(facet).or_else(|| self.last_facet.clone());
+        let source_opt = source
+            .map(str::to_string)
+            .or_else(|| self.last_source.clone());
+
+        // Try progressively more compact summary forms so serialized output
+        // strictly respects `max_event_bytes`.
+        let candidates = [
+            (
+                facet_opt.clone(),
+                source_opt.clone(),
+                Some(serde_json::Value::String("truncated".to_string())),
+            ),
+            (facet_opt.clone(), source_opt, None),
+            (facet_opt, None, None),
+            (None, None, None),
+        ];
+        for (f, s, n) in candidates {
+            let change = FieldChange {
+                field: "...".to_string(),
+                facet: f,
+                source: s,
+                old: None,
+                new: n,
+                truncated: true,
+            };
+            let len = vec_overhead + serialized_change_len(&change);
+            if self.used_bytes + len <= self.limits.max_event_bytes {
+                self.used_bytes += len;
+                self.changes.push(change);
+                return;
+            }
+        }
     }
 
     /// Record one changed leaf, enforcing count and byte budgets before
@@ -114,37 +138,58 @@ impl DiffBudget {
             return false;
         }
 
-        let overhead = 48
+        let vec_overhead = if self.changes.is_empty() { 2 } else { 1 };
+        let facet_bytes = if facet.is_empty() {
+            0
+        } else {
+            9 + json_string_len(facet) // `,"facet":` + quoted value
+        };
+        let source_bytes = source.map_or(0, |s| 10 + json_string_len(s)); // `,"source":` + quoted value
+        let side_key_bytes = usize::from(old.is_some()) * 7 + usize::from(new.is_some()) * 7; // `,"old":` / `,"new":`
+        // Reserve room for `,"truncated":true` conservatively before value conversion.
+        let base_overhead = vec_overhead
+            + 10
             + json_string_len(&field)
-            + if facet.is_empty() {
-                0
-            } else {
-                facet.len() + 12
-            }
-            + source.map_or(0, |s| s.len() + 12);
+            + facet_bytes
+            + source_bytes
+            + side_key_bytes
+            + 17;
 
-        let event_cap = self
-            .limits
-            .max_event_bytes
-            .saturating_sub(SUMMARY_RESERVE_BYTES);
-        if !self.changes.is_empty() && self.used_bytes + overhead > event_cap {
+        let reserve = if self.limits.max_changes_per_event > 1
+            && self.limits.max_event_bytes > MIN_SUMMARY_BYTES * 2
+        {
+            (MIN_SUMMARY_BYTES + facet_bytes + source_bytes + 16)
+                .min(self.limits.max_event_bytes / 4)
+        } else {
+            0
+        };
+        let event_cap = if self.changes.is_empty()
+            && self.used_bytes + base_overhead > self.limits.max_event_bytes.saturating_sub(reserve)
+        {
+            self.limits.max_event_bytes
+        } else {
+            self.limits.max_event_bytes.saturating_sub(reserve)
+        };
+
+        if self.used_bytes + base_overhead > event_cap {
             self.stop_with_summary(facet, source);
             return false;
         }
 
-        let remaining = event_cap.saturating_sub(self.used_bytes + overhead);
-        let value_budget = self.limits.max_value_bytes.min(if self.changes.is_empty() {
-            (remaining / 2).max(2)
-        } else {
-            remaining
-        });
+        let remaining = event_cap - (self.used_bytes + base_overhead);
+        let side_count = usize::from(old.is_some()) + usize::from(new.is_some());
+        if side_count > 0 && remaining < side_count * 2 {
+            self.stop_with_summary(facet, source);
+            return false;
+        }
+        let value_budget = self.limits.max_value_bytes.min(remaining);
 
         let mut truncated = false;
         let mut total_val_bytes = 0usize;
 
         let old_json = if let Some(v) = old {
             let per_side = if new.is_some() {
-                value_budget.min(remaining / 2).max(2)
+                value_budget.min((remaining / 2).max(2))
             } else {
                 value_budget
             };
@@ -159,11 +204,11 @@ impl DiffBudget {
         let new_json = if let Some(v) = new {
             let per_side = if old.is_some() {
                 let left = remaining.saturating_sub(total_val_bytes);
-                if !self.changes.is_empty() && left < 2 {
+                if left < 2 {
                     self.stop_with_summary(facet, source);
                     return false;
                 }
-                self.limits.max_value_bytes.min(left.max(2))
+                self.limits.max_value_bytes.min(left)
             } else {
                 value_budget
             };
@@ -175,8 +220,8 @@ impl DiffBudget {
             None
         };
 
-        let entry_bytes = overhead + total_val_bytes;
-        if !self.changes.is_empty() && self.used_bytes + entry_bytes > event_cap {
+        let entry_bytes = base_overhead + total_val_bytes - if truncated { 0 } else { 17 };
+        if self.used_bytes + entry_bytes > event_cap {
             self.stop_with_summary(facet, source);
             return false;
         }
@@ -329,6 +374,10 @@ fn json_char_len(c: char) -> usize {
 
 fn json_string_len(s: &str) -> usize {
     2 + s.chars().map(json_char_len).sum::<usize>()
+}
+
+fn serialized_change_len(change: &FieldChange) -> usize {
+    serde_json::to_vec(change).map_or(usize::MAX, |v| v.len())
 }
 
 /// Convert `value` into `serde_json::Value` while enforcing `max_bytes` during
@@ -568,5 +617,52 @@ mod tests {
         let encoded = serde_json::to_vec(&val).unwrap().len();
         assert_eq!(encoded, bytes);
         assert!(encoded <= 20);
+    }
+
+    #[test]
+    fn first_entry_respects_small_max_event_bytes_and_escaped_source() {
+        let old = HashMap::new();
+        let new = HashMap::from([("k".repeat(300), Value::String("v".repeat(200)))]);
+        let limits = DiffLimits {
+            max_changes_per_event: 32,
+            max_value_bytes: 4096,
+            max_event_bytes: 80,
+        };
+        let changes = diff_maps(
+            &old,
+            &new,
+            "comb:put",
+            Some("config(\"/tmp/a\\\"b\\\\c\")"),
+            &limits,
+        );
+        assert_eq!(changes.len(), 1, "got {changes:?}");
+        assert!(changes[0].truncated);
+        let encoded = serde_json::to_vec(&changes).unwrap().len();
+        assert!(
+            encoded <= limits.max_event_bytes,
+            "encoded {encoded} exceeded {}",
+            limits.max_event_bytes
+        );
+
+        // Escaped source alone pushing past max_event_bytes still stays bounded.
+        let small = HashMap::from([("a".to_string(), Value::Int(1))]);
+        let escaped_limits = DiffLimits {
+            max_changes_per_event: 32,
+            max_value_bytes: 4096,
+            max_event_bytes: 60,
+        };
+        let changes = diff_maps(
+            &old,
+            &small,
+            "config",
+            Some("config(\"/a\\\"b\\\"c\\\"d\\\"e\")"),
+            &escaped_limits,
+        );
+        let encoded = serde_json::to_vec(&changes).unwrap().len();
+        assert!(
+            encoded <= escaped_limits.max_event_bytes,
+            "encoded {encoded} exceeded {}",
+            escaped_limits.max_event_bytes
+        );
     }
 }
