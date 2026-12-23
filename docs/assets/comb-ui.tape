@@ -10,7 +10,7 @@ Output docs/assets/comb-ui.gif
 Set Shell zsh
 Set FontSize 16
 Set Width 1420
-Set Height 680
+Set Height 700
 Set Padding 20
 Set TypingSpeed 45ms
 Set CursorBlink false
@@ -24,19 +24,20 @@ Type "comb g git battery hostname . >/dev/null && clear" Enter
 Sleep 1.5s
 Show
 
-Type "comb-ui" Sleep 400ms Enter
+Type "comb ui" Sleep 400ms Enter
 Sleep 2s
 
-# Navigate rows and expand rows inline
-Type "j" Sleep 400ms
+# Expand provider in default tree view and inspect a leaf inline
 Enter
-Sleep 1.5s
+Sleep 1.2s
+Type "j" Sleep 350ms
+Enter
+Sleep 1.6s
 
-# Expand a second row alongside it, then collapse all
-Type "j" Sleep 400ms
-Type "l" Sleep 1.5s
-Escape
-Sleep 800ms
+# Cycle through views: tree -> sourced -> flat -> tree
+Type "v" Sleep 1.3s
+Type "v" Sleep 1.3s
+Type "v" Sleep 1s
 
 # Filter live to git rows
 Type "/" Sleep 300ms

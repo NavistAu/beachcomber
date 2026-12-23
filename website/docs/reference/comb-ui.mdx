@@ -5,23 +5,24 @@ title: comb-ui (combtop)
 
 # `comb-ui` (`combtop`)
 
-`comb-ui` (titled `combtop` in the terminal) is a live interactive terminal UI for inspecting and filtering the Beachcomber daemon cache. It ships as a separate workspace binary so TUI dependencies (`ratatui` and `crossterm`) stay out of `comb` itself.
+`comb-ui` (titled `combtop` in the terminal) is a live interactive terminal UI for inspecting, filtering, and reviewing the Beachcomber daemon cache. It ships as a separate ditty binary (`comb ditty add comb/ui`, invoked via `comb ui`) so TUI dependencies (`ratatui` and `crossterm`) stay out of `comb` itself.
 
 ```sh
-comb-ui                       # live view of the warm daemon cache
-comb-ui --inspect             # scoped to current directory's ancestor chain
-comb-ui -a -i provider=git    # include facets/shadowed/null rows for git
+comb ui                       # live tree view of the warm daemon cache
+comb ui --inspect             # scoped to current directory's ancestor chain
+comb ui -a -i provider=git    # include facets and null rows for git
+comb ui --theme monokai       # override active theme
 ```
 
 ## Passive and live behaviour
 
-`comb-ui` is strictly a passive observer unless you trigger an explicit refresh:
+`comb-ui` is strictly a passive observer unless you trigger an explicit refresh or commit decisions in the Trust Review modal:
 
 - **Never auto-starts a daemon:** Connects with `auto_start = false`. If no daemon is listening on the target socket, the UI opens immediately in `[disconnected]` mode and retries every `1s`, preserving your filter, sort, `--all` toggle, `cwd` scope, and selected row across disconnects and reconnects.
-- **`[live]` mode (Protocol `2.3+`):** Subscribes to the daemon's [`events`](./protocol-reference.mdx#events) stream (`{"op":"events"}`), refreshes `status`, daemon health, and active-chain `layers` on debounced events (`100ms`), and automatically renders visible `:template` rows using passive `get` (`passive: true`) with memo write-back disabled. Rows whose value, failure, warning, or age reset on an update flash yellow for `1.5s`.
+- **`[live]` mode (Protocol `2.3+`):** Subscribes to the daemon's [`events`](./protocol-reference.mdx#events) stream (`{"op":"events"}`), refreshes `status`, daemon health, pending trust items, and active-chain `layers` on debounced events (`100ms`), and automatically renders visible `:template` rows using passive `get` (`passive: true`) with memo write-back disabled.
 - **`[polling]` mode (Protocol `2.2` fallback):** Against older daemons without `events`, falls back to polling `status` every `--interval` (`1s` by default). Automatic `:template` rendering is disabled in polling mode to avoid warming cold Sources; press `R` to render templates manually.
-- **Local 1s countdown tick:** While unpaused, `AGE`, `POLL` countdowns, and daemon uptime advance locally without socket I/O. Pausing (`Space`) freezes both incoming snapshots and local ticks, buffering updates until unpaused.
-- **Zero mutation on inspection:** Expanding a row fetches `:stats` passively (`passive: true` on `2.3+`), so browsing rows never runs cold Sources, resets decay timers, or triggers `.comb.toml` loads.
+- **Local 1s countdown tick:** While unpaused, `AGE`, `CYCLE` countdowns, and daemon uptime advance locally without socket I/O. Pausing (`Space`) freezes both incoming snapshots and local ticks, buffering updates until unpaused.
+- **Zero mutation on inspection:** Expanding a row fetches `:stats`, `:history`, and `:cache` passively (`passive: true` on `2.3+`), so browsing rows never runs cold Sources, resets decay timers, or triggers `.comb.toml` loads.
 
 ## CLI flags
 
@@ -30,12 +31,13 @@ comb-ui -a -i provider=git    # include facets/shadowed/null rows for git
 | `--socket <PATH>` | `BEACHCOMBER_SOCKET` | — | Override daemon Unix socket path. |
 | `-p, --path <DIR>` | — | — | Start scoped to a directory's ancestor chain. |
 | `--inspect [<DIR>]` | — | `.` (when flag given) | Start in directory-scoped inspect mode (defaults to current directory). |
-| `-a, --all` | — | `false` | Show all rows on startup (facets, shadowed, and null values). |
+| `-a, --all` | — | `false` | Show all rows on startup (facets, `_` self-provider, and null values). |
 | `-i, --include <KEY=VALUE>` | — | — | Include filter predicate (repeatable, e.g. `provider=git`). |
 | `-e, --exclude <KEY=VALUE>` | — | — | Exclude filter predicate (repeatable, e.g. `lifecycle=static`). |
 | `-s, --sort <SORT>` | — | `default` | Initial sort column: `default`, `provider`, `path`, `field`, `source`, `value`, `age`, `lifecycle`, `poll_interval`, or `run`. |
 | `--interval <INTERVAL>` | — | `1s` | Local tick and polling-fallback cadence (e.g. `1s`, `500ms`; must be greater than `0`). |
 | `--template-interval <TEMPLATE_INTERVAL>` | — | `10s` | Auto-render cadence for visible `:template` rows (`0` disables auto re-render). |
+| `--theme <THEME>` | `COMB_THEME` | `auto` | Theme override: `auto`, `dark`, `light`, `ansi`, `mono`, or any loaded theme name (e.g. `monokai`). |
 | `--no-exec` | `BEACHCOMBER_NO_EXEC` | `false` | Disable `_.exec()` when rendering `:template` rows. |
 | `--ascii` | `BEACHCOMBER_ASCII` | `false` | Use ASCII fallback glyphs only. |
 | `-c, --color <COLOR>` | — | `auto` | Color output mode: `auto` (respects `NO_COLOR` / `CLICOLOR_FORCE`), `always`, or `never`. |
@@ -46,51 +48,64 @@ comb-ui -a -i provider=git    # include facets/shadowed/null rows for git
 
 ### Header bar
 
-The top bar summarizes daemon health and connection state:
+The top bar summarizes daemon health, trust status, and connection state:
 
 - **Title & daemon identity:** `combtop`, daemon version (`v...`), `pid`, and uptime (`up ...`).
-- **Watch backend & diagnostics:** `watch:<backend>` (highlighted as a warning when not `native`), `!N warn` when `introspect` reports non-`PASS` verdicts, and `cfg:N err` when the daemon has active configuration errors.
+- **Watch backend & diagnostics:** `watch:<backend>` (highlighted as a warning when not `native`), `!N warn` when `introspect` reports non-`PASS` verdicts, `!N untrusted` when pending trust items exist, and `cfg:N err` when the daemon has active configuration errors.
 - **Row count & scope:** Visible rows (`N rows` or `M/N rows` when filtered), plus `[global]` or `[cwd: <dir>]`.
 - **State badges:** `[paused]` when frozen, and one of `[live]`, `[polling]`, or `[disconnected]`.
 
-### Filter bar and main table
+### Three view modes (`v`)
 
-The filter bar displays `/ filter: ...` on the left and `sort: <col> ↑/↓  [a]ll:on/off  [t]ime:smart/sec` on the right.
+Press `v` to cycle through three views (shown in the filter bar as `[v]iew:tree|sourced|flat`):
 
-- **Responsive columns (`KEY` first, `CYCLE` right):** On wide terminals (`>= 100` columns), the default columns are `KEY` (`provider.field`, with `:template` and facet portions distinctly styled), `PATH`, `SOURCE`, `VALUE`, and `CYCLE` (`RUN` is hidden by default). On narrower terminals (`< 100` columns), it compacts to `KEY`, `VALUE`, and `CYCLE`. Press `C` to open the column picker and toggle any optional column in natural left-to-right order (`KEY  [PATH]  [SOURCE]  VALUE  [CYCLE]  [AGE]  [POLL]  [TTL]  [RUN]`) or press `r` inside the picker to reset to auto defaults.
-- **Smart seconds-first durations & tabular space alignment:** By default (`smart` mode), durations under `600s` (10 minutes) render in exact seconds (`0s`, `2s`, `90s`, `599s`) and durations `>= 600s` render as single-unit compact values (`10m`, `45m`, `2h`, `3d` — never compound `12m34s`). Press `t` to toggle raw `sec` mode (`0s`, `90s`, `720s`, `3600s`). All sub-fields in `CYCLE` (`★   2s/  3s 12/12`, `★  14s/ 15s  6/ 8 ∙`, `2  37s/ 60s  7/ 8 ∙`) and numeric columns (`AGE`, `POLL`, `RUN`) are right-aligned with spaces (no noisy leading `0`s) so `/` dividers and units line up vertically down the table.
-- **Default filters:** Unless `-a` / `a` is enabled or overridden by a matching filter key, `comb-ui` applies `facet=-`, `value!=-` (still showing failing Sources with `last_error`), and `shadowed=false`.
-- **Filter syntax:** Type `/` to enter space-separated tokens: `key=value`, `key!=value` (with `*` glob wildcards), or case-insensitive substring matches across key (`provider.field`), source, value, and path. Supported filter keys match [`comb status`](./cli-commands.mdx#filters): `provider`, `facet`, `path`, `field`, `source`, `value`, `shadowed`, and `lifecycle` (`active`, `decay<N>`, `once`, `static`, `product` / `rendered`, `transient`).
+1. **`tree` (default):** Displays top-level providers with field, error, and untrusted counts (`16 fields · 2 err · 1 untrusted`). Expanding a provider opens nested field branches → leaves → inline facet/meta trees seamlessly. When a live filter is active, matching branches auto-expand (and can still be collapsed/re-expanded manually).
+2. **`sourced`:** Displays resolved leaf keys (`provider.field`) at the top level with inline facet/meta expansion underneath.
+3. **`flat`:** Flattens value-bearing facets into top-level rows (`provider:facet:facet.field`, e.g. `showcase:template:put.badge`, `showcase:put.layered`, `showcase:source.layered`) while metadata facets (`:stats`, `:history`, `:cache`) expand inline under their parent.
 
-### All-inline multi-level row expansion
+### Filter bar, columns, and `CYCLE`
 
-Press `Enter` (or `l` / `Right`) on any row to expand it inline directly underneath the row using tree connectors (`├─` / `└─`, or `|-` / `\-` under `--ascii`). Expanded rows break out of table column widths and span the full terminal width all the way to the right edge. Multiple rows can be expanded simultaneously with no modal popups:
+The filter bar displays `/ filter: ...` on the left and `sort: <col> ↑/↓  [v]iew:tree  [a]ll:on/off  [t]ime:smart/sec` on the right.
 
-- **Level 1 (parent row expanded):**
-  - **`:template`** (for `product` / `memo` rows): Looks up the underlying `<provider>:template` expression and shows `├─ ▸ :template  {{ ... }}` without needing `-a`.
-  - **Layer cascade:** Shows every layer (`●`/`○`, or `*`/`o` under `--ascii`) with its label, value, path, and age full-width.
-  - **Expandable meta nodes (`▸`/`▾`, or `>`/`v` under `--ascii`):** Shows compact one-line summaries for `:stats` (`last`, `p50`, `p95`, `max`, `runs`, `slow`, `failed`, `slow>...ms`), `:history` (sparkline and sample count, when present), `:cache`, and `value` (when a JSON object/array, multiline string, or truncated value), plus full-width wrapped `warn` and `error` lines when present.
-- **Level 2 (meta node expanded inline):** Press `Enter` / `l` / `Right` (or click an already-selected meta node) to expand its children directly underneath (`│  ├─` / `│  └─`): per-metric `:stats` rows, `:history` sparkline plus timestamped samples, per-key `:cache` entries, full un-truncated wrapped or pretty-printed JSON `value`, or full wrapped `:template` text.
+- **Responsive columns (`KEY` first, `CYCLE` right):** On wide terminals (`>= 100` columns), the default columns are `KEY`, `PATH`, `SOURCE`, `VALUE`, and `CYCLE` (`RUN` is hidden by default). On narrower terminals (`< 100` columns), it compacts to `KEY`, `VALUE`, and `CYCLE`. Press `C` to open the column picker and toggle any optional column (`KEY  [PATH]  [SOURCE]  VALUE  [CYCLE]  [AGE]  [POLL]  [TTL]  [RUN]`) or press `r` inside the picker to reset to auto defaults.
+- **Tabular `CYCLE` with dimmed leading `0`s & shared units:** Active/decaying rows render `<next>/<poll>  <curr>/<total>/<decay>` (e.g. `11/15s  07/08/★`, `02/08s  01/02/3`). Leading zero-padding digits render dimmed (`Modifier::DIM`) so groups stay tight without visual weight. When all visible rows share the same unit on left and right, the left unit is omitted (`02/08s`); if any visible row has mixed units (`45s/10m`), the left unit renders on all rows (`11s/15s`, `45s/10m`) so `/` and digits align vertically. Press `t` to toggle `smart` (`< 600s` seconds-first, `>= 600s` single-unit `m`/`h`/`d`) vs raw `sec`.
+- **Default filters:** Unless `-a` / `a` is enabled or overridden by a matching filter key, `comb-ui` hides facet rows, null values (still showing failing Sources with `last_error`), and the built-in `_` self-data provider (`provider!=_`).
+- **Filter syntax:** Type `/` to enter space-separated tokens: `key=value`, `key!=value` (with `*` glob wildcards), or case-insensitive substring matches across key, source, value, and path. Supported filter keys match [`comb status`](./cli-commands.mdx#filters): `provider`, `facet`, `path`, `field`, `source`, `value`, and `lifecycle` (`active`, `decay<N>`, `once`, `static`, `product` / `rendered`, `transient`).
+
+### All-inline column-aligned expansion
+
+Press `Enter` (or `l` / `Right`) on any row to expand it inline directly underneath using fixed-width tree connectors (`├▶`/`├▼`/`└▶`/`└▼`). Every expanded row — facet layers (`:template`, `:put`, `:persist`, `:source`, `:memo`), per-facet `:cache`, `:stats`, `:history` (sparkline + timestamped samples), `warn`, and `error` — aligns its values cleanly to the `VALUE` column.
+
+### Adaptive themes & live re-skinning
+
+`comb-ui` detects terminal colour depth (`TrueColor` → `Ansi256` → `Ansi16` → `Mono`/`NO_COLOR`) and terminal background via OSC 11 (with tmux DCS passthrough) + `COLORFGBG` fallback. Subtle background tints distinguish the header bar, cursor selection, expanded subtrees, status/fault pills, and error rows. Running `comb put _.theme <name>` or editing a theme file re-skins `comb-ui` live with zero restart.
+
+### Untrusted item visibility & Trust Review modal (`U` / `T`)
+
+Pending untrusted items from `.comb.toml`, `put`/`persist`, or ditties appear inline in all three views with an amber `untrusted` badge, coloured capability badges (`exec`, `http`), and extracted acting payloads. Press `U` to filter/jump to untrusted items, or press `T` to open the interactive Trust Review modal (mirroring `comb trust`): stage decisions with `a`/`d`/`u`/`A`/`D`, cycle disclosure levels with `e`/`Space` (`compact` → `full` diff → `cascade`), step with `Tab`/`Shift-Tab`, and press `Enter` to commit hash-pinned approvals via `trust.json` and refresh the daemon live.
 
 ## Keybindings and mouse
 
 | Input | Action |
 |---|---|
-| `j` / `k`, `Down` / `Up` | Move selection across rows and Level-1 sub-rows. |
+| `j` / `k`, `Down` / `Up` | Move selection across rows and inline sub-rows. |
 | `PageDown` / `PageUp` | Move selection by one page. |
 | `g` / `Home`, `G` / `End` | Jump to first / last visible row. |
-| `Enter` | Toggle inline expansion on a parent row or Level-2 meta node. |
-| `l` / `Right`, `h` / `Left` | Expand row / meta node inline; collapse expanded meta node or parent row. |
-| `Esc` | Collapse all expanded rows and meta nodes -> clear active filter. |
+| `Enter` | Toggle inline expansion on a provider, branch, leaf, or meta node. |
+| `l` / `Right`, `h` / `Left` | Expand inline; collapse expanded node or jump to parent group. |
+| `Esc` | Collapse all expanded nodes → clear active filter. |
+| `v` | Cycle view mode (`tree` → `sourced` → `flat`). |
 | `/` | Edit live filter (`Enter` confirm, `Esc` revert, `Ctrl-U` clear, `Backspace` delete). |
-| `p` / `P` | Toggle filter to include (`provider=<p>`) or exclude (`provider!=<p>`) the selected row's provider. |
-| `d` / `D` | Toggle filter to include (`path=<dir>`) or exclude (`path!=<dir>`) the selected row's path. |
+| `p` / `P` | Toggle filter to include (`provider=<p>`) or exclude (`provider!=<p>`) the selected provider. |
+| `d` / `D` | Toggle filter to include (`path=<dir>`) or exclude (`path!=<dir>`) the selected path. |
 | `c` | Clear active filter. |
 | `C` | Open the column hide/show picker (`1`–`7` / `Space` / `Enter` toggle, `r` reset auto, `Esc`/`C`/`q` close). |
-| `t` | Toggle duration formatting between `smart` (`< 600s` in seconds, `>= 600s` single-unit `m`/`h`/`d`) and raw `sec`. |
+| `t` | Toggle duration formatting between `smart` and raw `sec`. |
 | `s` / `S` | Cycle sort column / reverse sort direction. |
-| `a` | Toggle showing all rows (facets, shadowed, and null values). |
+| `a` | Toggle showing all rows (facets, `_`, and null values). |
 | `i` | Toggle directory ancestor-chain scoping (`[global]` vs `[cwd: ...]`). |
+| `U` | Toggle filtering / jumping to pending untrusted items. |
+| `T` | Open interactive Trust Review modal for pending untrusted items. |
 | `Space` | Pause / unpause updates and local countdown ticks. |
 | `r` | Force-refresh the selected row (`refresh` op on the daemon). |
 | `R` | Render visible `:template` rows immediately (never writes memos back). |
