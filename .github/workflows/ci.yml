@@ -51,7 +51,7 @@ jobs:
     name: Check
     needs: rust-version
     if: needs.rust-version.outputs.code == 'true'
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,7 +122,7 @@ jobs:
     name: Test
     needs: rust-version
     if: needs.rust-version.outputs.code == 'true'
-    runs-on: macos-15
+    runs-on: macos-latest
     # Cold builds (cargo + llvm-cov instrumented compile) take 3-4 min alone;
     # 15 min gives enough headroom without masking genuine hangs.
     timeout-minutes: 15
@@ -221,7 +221,7 @@ jobs:
   bench:
     name: Benchmark
     needs: rust-version
-    runs-on: macos-15
+    runs-on: macos-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
