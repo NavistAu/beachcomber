@@ -47,27 +47,6 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
 
-  check:
-    name: Check
-    needs: rust-version
-    if: needs.rust-version.outputs.code == 'true'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: ${{ needs.rust-version.outputs.version }}
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-all-crates: true
-      - name: Fetch locked dependencies
-        run: cargo fetch --locked
-      - name: Clippy
-        run: cargo clippy --frozen --workspace --all-targets -- -D warnings
-
   header-freshness:
     name: FFI header freshness
     needs: rust-version
@@ -123,8 +102,9 @@ jobs:
     needs: rust-version
     if: needs.rust-version.outputs.code == 'true'
     runs-on: macos-latest
-    # Cold builds (cargo + llvm-cov instrumented compile) take 3-4 min alone;
-    # 15 min gives enough headroom without masking genuine hangs.
+    # Cold builds take 3-4 min alone; 15 min gives enough headroom without
+    # masking genuine hangs. Runs clippy + nextest on one macOS runner to avoid
+    # queueing two separate macOS runners per PR.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,6 +113,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-all-crates: true
@@ -148,6 +129,8 @@ jobs:
         run: brew install bash fish
       - name: Fetch locked dependencies
         run: cargo fetch --locked
+      - name: Clippy
+        run: cargo clippy --frozen --workspace --all-targets -- -D warnings
       - name: Run tests
         run: cargo nextest run --frozen --workspace --profile ci -E 'not (test(watcher_) + test(uptime_provider_executes))'
       - name: Upload test results
@@ -156,6 +139,31 @@ jobs:
         with:
           name: junit-macos
           path: target/nextest/junit.xml
+
+  test-macos-15:
+    name: Test (macOS 15)
+    needs: rust-version
+    if: needs.rust-version.outputs.code == 'true'
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ needs.rust-version.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-all-crates: true
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest@0.9.154
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Run tests
+        run: cargo nextest run --frozen --workspace --profile ci -E 'not (test(watcher_) + test(uptime_provider_executes))'
 
   coverage:
     name: Coverage gate
