@@ -61,6 +61,14 @@ pub enum FetchError {
         first: String,
         second: String,
     },
+    #[error(
+        "theme basename collision on '{basename}': both '{first}' and '{second}' map to the same filename"
+    )]
+    ThemeCollision {
+        basename: String,
+        first: String,
+        second: String,
+    },
     #[error("invalid asset filename derived from '{url}': {reason}")]
     InvalidAssetName { url: String, reason: String },
     #[error("invalid index.toml: {0}")]
@@ -194,6 +202,9 @@ pub struct StagedAsset {
     pub sha256: String,
 }
 
+/// Staged theme file ready for installation into `<ditty-dir>/themes/`.
+pub type StagedTheme = StagedConfig;
+
 /// All files of a ditty downloaded and SHA-256 verified inside a temporary staging dir.
 /// Dropping this value cleans up the staging dir automatically.
 #[derive(Debug)]
@@ -203,6 +214,7 @@ pub struct StagedDitty {
     pub manifest_bytes: Vec<u8>,
     pub origin: ManifestOrigin,
     pub configs: Vec<StagedConfig>,
+    pub themes: Vec<StagedTheme>,
     pub plugins: Vec<StagedAsset>,
     pub bins: Vec<StagedAsset>,
 }
@@ -506,6 +518,21 @@ pub(crate) fn fetch_config_digests(
     Ok(digests)
 }
 
+/// Fetch and SHA-256-hash only the theme files declared in `manifest`.
+pub(crate) fn fetch_theme_digests(
+    manifest: &DittyManifest,
+    base: &SourceBase,
+    transport: &dyn Transport,
+) -> Result<Vec<(String, String)>, FetchError> {
+    let mut digests = Vec::with_capacity(manifest.themes.len());
+    for rel in &manifest.themes {
+        let file_name = theme_basename(rel)?;
+        let bytes = read_relative(base, rel, transport)?;
+        digests.push((file_name, sha256_hex(&bytes)));
+    }
+    Ok(digests)
+}
+
 /// Fetch, parse, and validate `ditty.toml` for `origin`.
 pub fn fetch_manifest(
     base: &SourceBase,
@@ -543,6 +570,19 @@ pub fn stage_from_manifest(
         }
     }
 
+    // Reject theme basename collisions before downloading anything.
+    let mut seen_theme_basenames: BTreeMap<String, String> = BTreeMap::new();
+    for rel in &manifest.themes {
+        let file_name = theme_basename(rel)?;
+        if let Some(first) = seen_theme_basenames.insert(file_name.clone(), rel.clone()) {
+            return Err(FetchError::ThemeCollision {
+                basename: file_name,
+                first,
+                second: rel.clone(),
+            });
+        }
+    }
+
     fs::create_dir_all(staging_parent).map_err(|source| FetchError::Io {
         path: staging_parent.to_path_buf(),
         source,
@@ -553,6 +593,7 @@ pub fn stage_from_manifest(
             source,
         })?;
     let configs_dir = staging_dir.path().join("configs");
+    let themes_dir = staging_dir.path().join("themes");
     let plugins_dir = staging_dir.path().join("plugins");
     let bins_dir = staging_dir.path().join("bins");
 
@@ -570,6 +611,28 @@ pub fn stage_from_manifest(
         let staged_path = configs_dir.join(&file_name);
         write_staged(&staged_path, &bytes, false)?;
         configs.push(StagedConfig {
+            rel_path: rel.clone(),
+            file_name,
+            staged_path,
+            bytes,
+            sha256,
+        });
+    }
+
+    let mut themes = Vec::with_capacity(manifest.themes.len());
+    if !manifest.themes.is_empty() {
+        fs::create_dir_all(&themes_dir).map_err(|source| FetchError::Io {
+            path: themes_dir.clone(),
+            source,
+        })?;
+    }
+    for rel in &manifest.themes {
+        let file_name = theme_basename(rel)?;
+        let bytes = read_relative(base, rel, transport)?;
+        let sha256 = sha256_hex(&bytes);
+        let staged_path = themes_dir.join(&file_name);
+        write_staged(&staged_path, &bytes, false)?;
+        themes.push(StagedTheme {
             rel_path: rel.clone(),
             file_name,
             staged_path,
@@ -654,6 +717,7 @@ pub fn stage_from_manifest(
         manifest_bytes,
         origin,
         configs,
+        themes,
         plugins,
         bins,
     })
@@ -750,6 +814,29 @@ pub(crate) fn config_basename(rel: &str) -> Result<String, FetchError> {
         return Err(FetchError::InvalidAssetName {
             url: rel.to_string(),
             reason: format!("invalid config filename '{name}'"),
+        });
+    }
+    Ok(name.to_string())
+}
+
+pub(crate) fn theme_basename(rel: &str) -> Result<String, FetchError> {
+    let name = Path::new(rel)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| FetchError::InvalidAssetName {
+            url: rel.to_string(),
+            reason: "theme path has no valid UTF-8 filename".to_string(),
+        })?;
+    let lower = name.to_ascii_lowercase();
+    if name.is_empty()
+        || lower == ".toml"
+        || lower == ".tmtheme"
+        || name == "."
+        || name == ".."
+    {
+        return Err(FetchError::InvalidAssetName {
+            url: rel.to_string(),
+            reason: format!("invalid theme filename '{name}'"),
         });
     }
     Ok(name.to_string())

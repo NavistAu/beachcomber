@@ -73,6 +73,8 @@ pub struct InstalledRecord {
     #[serde(default)]
     pub configs: Vec<InstalledFile>,
     #[serde(default)]
+    pub themes: Vec<InstalledFile>,
+    #[serde(default)]
     pub plugins: Vec<InstalledFile>,
     #[serde(default)]
     pub bins: Vec<InstalledFile>,
@@ -226,6 +228,11 @@ impl DittyStore {
                 .join(repo_slug),
             rel_path,
         )
+    }
+
+    pub fn ditty_themes_dir(&self, repo_slug: &str, rel_path: &str) -> PathBuf {
+        self.ditty_config_dir(repo_slug, rel_path)
+            .join(beachcomber::ditties::THEMES_DIR_NAME)
     }
 
     pub fn plugins_dir(&self) -> PathBuf {
@@ -772,6 +779,7 @@ mod tests {
                 sha256: "b".repeat(64),
                 target: None,
             }],
+            themes: vec![],
             plugins: vec![],
             bins: vec![],
         };
@@ -810,6 +818,7 @@ mod tests {
             archived: false,
             installed_at: 1_700_000_000,
             configs: vec![],
+            themes: vec![],
             plugins: vec![],
             bins: vec![],
         };

@@ -1892,6 +1892,7 @@ fn search_and_list_sanitize_ansi_and_control_chars() {
         archived: false,
         installed_at: 0,
         configs: vec![],
+        themes: vec![],
         plugins: vec![],
         bins: vec![],
     };
@@ -2728,4 +2729,187 @@ archived = true
     assert!(s_all_str.contains("[deprecated]"), "{s_all_str}");
     assert!(s_all_str.contains("[archived]"), "{s_all_str}");
     assert!(s_all_str.contains("[moved -> comb/ui]"), "{s_all_str}");
+}
+
+#[test]
+fn pure_theme_ditty_installs_updates_and_removes_without_trust_prompt() {
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let panic_confirm = |_: &str| panic!("pure theme ditty must not prompt for exec trust");
+    let env_nontty = make_env(&dirs, &transport, false, None, &panic_confirm);
+
+    let m_v1 = server
+        .mock("GET", "/alice/monokai/main/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "monokai"
+version = "1.0.0"
+description = "Monokai theme"
+author = "alice"
+themes = ["themes/monokai.toml", "themes/legacy.tmTheme"]
+"#,
+        )
+        .create();
+    let t_v1 = server
+        .mock("GET", "/alice/monokai/main/themes/monokai.toml")
+        .with_status(200)
+        .with_body("[meta]\nname = \"monokai\"\nappearance = \"dark\"\n")
+        .create();
+    let t_legacy = server
+        .mock("GET", "/alice/monokai/main/themes/legacy.tmTheme")
+        .with_status(200)
+        .with_body("<plist version=\"1.0\"><dict/></plist>")
+        .create();
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    commands::cmd_add(&env_nontty, "alice/monokai", false, false, &mut out, &mut err).unwrap();
+
+    let store = dirs.store();
+    let cfg_dir = store.ditty_config_dir("alice-monokai", "monokai");
+    let themes_dir = store.ditty_themes_dir("alice-monokai", "monokai");
+    assert!(themes_dir.join("monokai.toml").is_file());
+    assert!(themes_dir.join("legacy.tmTheme").is_file());
+    // Must NEVER install theme .toml into <ditty-dir>/*.toml!
+    assert!(!cfg_dir.join("monokai.toml").exists());
+    // Pure theme-only ditty must not create trust.json approvals.
+    assert!(!dirs.trust_path.exists());
+
+    // cmd_list shows "theme" asset.
+    out.clear();
+    commands::cmd_list(&env_nontty, &mut out).unwrap();
+    let list_str = String::from_utf8(out.clone()).unwrap();
+    assert!(list_str.contains("theme"), "{list_str}");
+
+    m_v1.remove();
+    t_v1.remove();
+    t_legacy.remove();
+
+    // Update: drop legacy.tmTheme and update monokai.toml.
+    server
+        .mock("GET", "/alice/monokai/main/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "monokai"
+version = "1.1.0"
+description = "Monokai theme"
+author = "alice"
+themes = ["themes/monokai.toml"]
+"#,
+        )
+        .create();
+    server
+        .mock("GET", "/alice/monokai/main/themes/monokai.toml")
+        .with_status(200)
+        .with_body("[meta]\nname = \"monokai\"\nappearance = \"dark\"\ndescription = \"v1.1\"\n")
+        .create();
+
+    out.clear();
+    err.clear();
+    commands::cmd_update(&env_nontty, Some("monokai"), false, &mut out, &mut err).unwrap();
+    assert!(
+        fs::read_to_string(themes_dir.join("monokai.toml"))
+            .unwrap()
+            .contains("v1.1")
+    );
+    assert!(
+        !themes_dir.join("legacy.tmTheme").exists(),
+        "stale theme file must be removed on update"
+    );
+
+    // cmd_rm removes theme files and prunes empty directories.
+    out.clear();
+    err.clear();
+    commands::cmd_rm(&env_nontty, "monokai", &mut out, &mut err).unwrap();
+    assert!(!themes_dir.exists());
+    assert!(!cfg_dir.exists());
+}
+
+#[test]
+fn check_and_add_reject_underscore_prefixed_providers_in_ditty_configs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = TestDirs::new();
+    let server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let env = make_env(&dirs, &transport, true, None, &yes);
+
+    for (case_name, cfg_body) in [
+        (
+            "daemon-underscore-named",
+            "[daemon.providers._evil.sources.s]\ndata = \"'x'\"\n",
+        ),
+        (
+            "client-underscore-named",
+            "[client.providers._hidden.template]\nx = \"'y'\"\n",
+        ),
+        (
+            "daemon-bare-underscore",
+            "[daemon.providers._.sources.s]\ndata = \"'x'\"\n",
+        ),
+    ] {
+        let dir = tmp.path().join(case_name);
+        write_local_ditty(
+            &dir,
+            r#"
+name = "sneaky"
+version = "0.1.0"
+author = "eve"
+configs = ["sneaky.toml"]
+"#,
+            &[("sneaky.toml", cfg_body.as_bytes())],
+        );
+
+        let check_err =
+            commands::cmd_check(Some(&dir), false, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        assert!(
+            check_err.to_string().contains("is forbidden"),
+            "{case_name}: unexpected check error: {check_err}"
+        );
+
+        let add_err = commands::cmd_add(
+            &env,
+            dir.to_str().unwrap(),
+            false,
+            false,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(
+            add_err.to_string().contains("is forbidden"),
+            "{case_name}: unexpected add error: {add_err}"
+        );
+    }
+}
+
+#[test]
+fn check_and_index_support_theme_ditties() {
+    let repo = tempfile::tempdir().unwrap();
+    write_local_ditty(
+        &repo.path().join("themes/monokai"),
+        r#"
+name = "monokai"
+version = "0.15.0"
+description = "Classic Monokai dark palette"
+author = "NavistAu"
+themes = ["themes/monokai.toml"]
+"#,
+        &[(
+            "themes/monokai.toml",
+            b"[meta]\nname = \"monokai\"\nappearance = \"dark\"\n",
+        )],
+    );
+
+    commands::cmd_check(Some(repo.path()), true, &mut Vec::new(), &mut Vec::new()).unwrap();
+    commands::cmd_index(Some(repo.path()), false, &mut Vec::new(), &mut Vec::new()).unwrap();
+
+    let index_toml = fs::read_to_string(repo.path().join("index.toml")).unwrap();
+    let parsed: commands::IndexFile = toml::from_str(&index_toml).unwrap();
+    assert_eq!(parsed.ditties.len(), 1);
+    assert_eq!(parsed.ditties[0].path, "themes/monokai");
+    assert_eq!(parsed.ditties[0].assets, vec!["theme"]);
 }

@@ -29,6 +29,9 @@ pub const RESERVED_SUBCOMMANDS: &[&str] = &[
     "migrate", "trust", "untrust", "let", "kill", "k", "help", "ditty",
 ];
 
+/// Reserved built-in theme selector names that a ditty theme file cannot override.
+pub const RESERVED_THEME_NAMES: &[&str] = &["auto", "dark", "light", "ansi", "mono"];
+
 /// Parsed `ditty.toml` manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +45,8 @@ pub struct DittyManifest {
     pub source: Option<String>,
     #[serde(default)]
     pub configs: Vec<String>,
+    #[serde(default)]
+    pub themes: Vec<String>,
     #[serde(default)]
     pub plugins: Vec<PluginSpec>,
     #[serde(default)]
@@ -148,6 +153,10 @@ pub enum ManifestError {
     InvalidConfigPath(String, String),
     #[error("duplicate config path '{0}'")]
     DuplicateConfigPath(String),
+    #[error("invalid theme path '{0}': {1}")]
+    InvalidThemePath(String, String),
+    #[error("duplicate theme path '{0}'")]
+    DuplicateThemePath(String),
     #[error("missing required 'source' HTTPS URL (required when plugins or bins are declared)")]
     MissingSourceUrl,
     #[error("invalid HTTPS URL for {field}: '{url}'")]
@@ -243,6 +252,14 @@ pub fn validate_manifest(manifest: &DittyManifest) -> Result<(), ManifestError> 
         validate_config_path(cfg)?;
         if !seen_configs.insert(cfg.as_str()) {
             return Err(ManifestError::DuplicateConfigPath(cfg.clone()));
+        }
+    }
+
+    let mut seen_themes = BTreeSet::new();
+    for theme in &manifest.themes {
+        validate_theme_path(theme)?;
+        if !seen_themes.insert(theme.as_str()) {
+            return Err(ManifestError::DuplicateThemePath(theme.clone()));
         }
     }
 
@@ -385,6 +402,80 @@ fn validate_config_path(raw: &str) -> Result<(), ManifestError> {
         return Err(ManifestError::InvalidConfigPath(
             raw.to_string(),
             "config path must be a relative .toml file".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_theme_path(raw: &str) -> Result<(), ManifestError> {
+    if raw.is_empty() {
+        return Err(ManifestError::InvalidThemePath(
+            raw.to_string(),
+            "path must not be empty".to_string(),
+        ));
+    }
+    if raw.contains('\\') || raw.contains('\0') {
+        return Err(ManifestError::InvalidThemePath(
+            raw.to_string(),
+            "path must use forward slashes and contain no NUL bytes".to_string(),
+        ));
+    }
+    if raw.starts_with('/') || raw.ends_with('/') {
+        return Err(ManifestError::InvalidThemePath(
+            raw.to_string(),
+            "path must be relative and not end with '/'".to_string(),
+        ));
+    }
+    let path = Path::new(raw);
+    let mut saw_normal = false;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => saw_normal = true,
+            Component::ParentDir => {
+                return Err(ManifestError::InvalidThemePath(
+                    raw.to_string(),
+                    "path traversal ('..') is forbidden".to_string(),
+                ));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(ManifestError::InvalidThemePath(
+                    raw.to_string(),
+                    "absolute paths are forbidden".to_string(),
+                ));
+            }
+            Component::CurDir => {
+                return Err(ManifestError::InvalidThemePath(
+                    raw.to_string(),
+                    "relative '.' segments are forbidden".to_string(),
+                ));
+            }
+        }
+    }
+    let ext_ok = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext == "toml" || ext.eq_ignore_ascii_case("tmtheme"));
+    if !saw_normal || !ext_ok {
+        return Err(ManifestError::InvalidThemePath(
+            raw.to_string(),
+            "theme path must be a relative .toml or .tmTheme file".to_string(),
+        ));
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if stem.is_empty() || stem.starts_with('.') || stem.chars().any(char::is_control) {
+        return Err(ManifestError::InvalidThemePath(
+            raw.to_string(),
+            "theme filename stem must be non-empty and not hidden".to_string(),
+        ));
+    }
+    let lower_stem = stem.to_ascii_lowercase();
+    if RESERVED_THEME_NAMES.contains(&lower_stem.as_str()) {
+        return Err(ManifestError::InvalidThemePath(
+            raw.to_string(),
+            format!("theme name '{lower_stem}' is reserved"),
         ));
     }
     Ok(())
@@ -572,6 +663,7 @@ sha256 = "{VALID_SHA}"
                 author: "alice".into(),
                 source: None,
                 configs: vec!["ok.toml".into()],
+                themes: vec![],
                 plugins: vec![],
                 bins: vec![],
                 moved_to: None,
@@ -604,6 +696,7 @@ sha256 = "{VALID_SHA}"
                 author: "alice".into(),
                 source: None,
                 configs: vec![bad.to_string()],
+                themes: vec![],
                 plugins: vec![],
                 bins: vec![],
                 moved_to: None,
@@ -645,6 +738,7 @@ sha256 = "{VALID_SHA}"
                 author: "alice".into(),
                 source: Some("https://github.com/alice/demo".into()),
                 configs: vec![],
+                themes: vec![],
                 plugins: vec![],
                 bins: vec![BinSpec {
                     name: bad.to_string(),
@@ -679,6 +773,7 @@ sha256 = "{VALID_SHA}"
             author: "alice".into(),
             source: None,
             configs: vec![],
+            themes: vec![],
             plugins: vec![PluginSpec {
                 name: "demo".into(),
                 targets: BTreeMap::from([(
@@ -941,5 +1036,59 @@ archived = true
                 "expected InvalidDeprecated for {bad_dep:?}"
             );
         }
+    }
+
+    #[test]
+    fn themes_manifest_validates_paths_extensions_duplicates_and_reserved_stems() {
+        let valid = parse_manifest(
+            r#"
+name = "monokai"
+version = "0.15.0"
+description = "Classic Monokai dark palette"
+author = "NavistAu"
+themes = ["themes/monokai.toml", "themes/tokyo-night.tmTheme", "alt/nord.tmtheme"]
+"#,
+        )
+        .unwrap();
+        validate_manifest(&valid).unwrap();
+        validate_manifest_for_origin(&valid, &ManifestOrigin::official_cove()).unwrap();
+        assert_eq!(valid.themes.len(), 3);
+
+        // Reject traversal, absolute paths, bad extensions, empty/hidden stems, reserved stems.
+        for bad in [
+            "",
+            "../escape.toml",
+            "themes/../../escape.toml",
+            "/etc/monokai.toml",
+            "./monokai.toml",
+            "themes\\monokai.toml",
+            "themes/monokai.yaml",
+            "themes/.toml",
+            "themes/.tmTheme",
+            "themes/.hidden.toml",
+            "themes/auto.toml",
+            "themes/DARK.tmTheme",
+            "themes/light.toml",
+            "themes/ansi.toml",
+            "themes/mono.tmtheme",
+        ] {
+            let mut m = valid.clone();
+            m.themes = vec![bad.to_string()];
+            assert!(
+                matches!(
+                    validate_manifest(&m),
+                    Err(ManifestError::InvalidThemePath(_, _))
+                ),
+                "expected InvalidThemePath for {bad:?}"
+            );
+        }
+
+        // Reject duplicate theme paths.
+        let mut dup = valid;
+        dup.themes = vec!["themes/monokai.toml".into(), "themes/monokai.toml".into()];
+        assert!(matches!(
+            validate_manifest(&dup),
+            Err(ManifestError::DuplicateThemePath(_))
+        ));
     }
 }
