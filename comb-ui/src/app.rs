@@ -491,6 +491,8 @@ pub struct AppState {
     pub expanded: HashSet<RowKey>,
     pub expanded_meta: HashSet<(RowKey, SubRowId)>,
     pub expanded_tree_nodes: HashSet<String>,
+    pub collapsed_tree_nodes: HashSet<String>,
+    last_auto_expand_filter: (String, bool),
     pub expanded_flat: HashSet<(RowKey, usize)>,
     pub expanded_untrusted: HashSet<UntrustedKey>,
     pub display_entries: Vec<DisplayEntry>,
@@ -636,12 +638,21 @@ impl AppState {
         }
     }
 
+    /// Returns `true` when [`ViewMode::Tree`] auto-expands matching branches
+    /// because a live filter or untrusted filter is active.
+    pub fn is_tree_auto_expand(&self) -> bool {
+        !self.filter_expr.is_empty() || self.filter_untrusted_only
+    }
+
     /// Returns `true` if a [`ViewMode::Tree`] group node `node_id` is expanded
-    /// (either manually or automatically because a live filter or untrusted filter is active).
+    /// (either manually, or automatically under an active filter unless the user
+    /// explicitly collapsed it).
     pub fn is_tree_node_expanded(&self, node_id: &str) -> bool {
-        !self.filter_expr.is_empty()
-            || self.filter_untrusted_only
-            || self.expanded_tree_nodes.contains(node_id)
+        if self.is_tree_auto_expand() {
+            !self.collapsed_tree_nodes.contains(node_id)
+        } else {
+            self.expanded_tree_nodes.contains(node_id)
+        }
     }
 
     /// Returns `true` if any tree group, leaf row, flat layer, untrusted item,
@@ -1075,6 +1086,13 @@ impl AppState {
     /// Re-merge `daemon_rows` and `rendered_rows`, sort, filter, and restore
     /// selection across the active [`ViewMode`].
     pub fn rebuild_view(&mut self) {
+        if self.last_auto_expand_filter.0 != self.filter_expr
+            || self.last_auto_expand_filter.1 != self.filter_untrusted_only
+        {
+            self.collapsed_tree_nodes.clear();
+            self.last_auto_expand_filter = (self.filter_expr.clone(), self.filter_untrusted_only);
+        }
+
         self.rows = Vec::with_capacity(self.daemon_rows.len() + self.rendered_rows.len());
         self.rows.extend(self.daemon_rows.iter().cloned());
         self.rows.extend(self.rendered_rows.iter().cloned());
@@ -2116,12 +2134,19 @@ impl AppState {
         let entry = self.display_entries.get(self.selected)?.clone();
         match entry {
             DisplayEntry::TreeGroup { id, .. } => {
-                if !self.expanded_tree_nodes.remove(&id) {
-                    self.expanded_tree_nodes.insert(id);
-                    self.pending_reveal_expanded = true;
+                let was_open = self.is_tree_node_expanded(&id);
+                if self.is_tree_auto_expand() {
+                    if was_open {
+                        self.collapsed_tree_nodes.insert(id);
+                    } else {
+                        self.collapsed_tree_nodes.remove(&id);
+                    }
+                } else if was_open {
+                    self.expanded_tree_nodes.remove(&id);
                 } else {
-                    self.pending_reveal_expanded = false;
+                    self.expanded_tree_nodes.insert(id);
                 }
+                self.pending_reveal_expanded = !was_open;
                 self.pending_scroll_to_selected = true;
                 self.rebuild_display_entries();
                 None
@@ -2179,7 +2204,12 @@ impl AppState {
         let entry = self.display_entries.get(self.selected)?.clone();
         match entry {
             DisplayEntry::TreeGroup { id, .. } => {
-                if self.expanded_tree_nodes.insert(id) {
+                let changed = if self.is_tree_auto_expand() {
+                    self.collapsed_tree_nodes.remove(&id)
+                } else {
+                    self.expanded_tree_nodes.insert(id)
+                };
+                if changed {
                     self.pending_scroll_to_selected = true;
                     self.pending_reveal_expanded = true;
                     self.rebuild_display_entries();
@@ -2227,7 +2257,16 @@ impl AppState {
         };
         match entry {
             DisplayEntry::TreeGroup { id, parent_id, .. } => {
-                if self.expanded_tree_nodes.remove(&id) {
+                let collapsed_now = if self.is_tree_node_expanded(&id) {
+                    if self.is_tree_auto_expand() {
+                        self.collapsed_tree_nodes.insert(id)
+                    } else {
+                        self.expanded_tree_nodes.remove(&id)
+                    }
+                } else {
+                    false
+                };
+                if collapsed_now {
                     self.pending_scroll_to_selected = true;
                     self.pending_reveal_expanded = false;
                     self.rebuild_display_entries();
@@ -2343,7 +2382,16 @@ impl AppState {
     /// Collapse all expanded tree groups, leaf rows, flat layers, untrusted items,
     /// and Level-2 meta nodes (`Esc`).
     pub fn collapse_all(&mut self) {
-        let had_tree = !self.expanded_tree_nodes.is_empty();
+        let mut had_tree = !self.expanded_tree_nodes.is_empty();
+        if self.is_tree_auto_expand() && self.view_mode == ViewMode::Tree {
+            for entry in &self.display_entries {
+                if let DisplayEntry::TreeGroup { id, .. } = entry
+                    && self.collapsed_tree_nodes.insert(id.clone())
+                {
+                    had_tree = true;
+                }
+            }
+        }
         self.expanded.clear();
         self.expanded_meta.clear();
         self.expanded_tree_nodes.clear();
@@ -3696,5 +3744,50 @@ mod tests {
         app.cycle_view_mode();
         assert_eq!(app.view_mode, ViewMode::Tree);
         assert_eq!(app.facet_mode, FacetMode::Nested);
+    }
+
+    #[test]
+    fn filtered_tree_branches_can_be_collapsed_and_reexpanded() {
+        let mut app = AppState::new();
+        app.apply_snapshot(Snapshot {
+            rows: vec![
+                sample_row("showcase", None, "cluster.healthy", 1_000, 10),
+                sample_row("showcase", None, "cluster.load", 1_000, 10),
+                sample_row("showcase", None, "badge", 1_000, 10),
+            ],
+            ..Snapshot::default()
+        });
+
+        app.filter_expr = "provider=showcase".into();
+        app.rebuild_view();
+        // Auto-expanded under active filter: provider + badge + cluster + 2 cluster leaves.
+        assert!(app.is_tree_node_expanded("showcase"));
+        assert!(app.is_tree_node_expanded("showcase.cluster"));
+
+        let cluster_idx = app
+            .display_entries
+            .iter()
+            .position(|e| matches!(e, DisplayEntry::TreeGroup { id, .. } if id == "showcase.cluster"))
+            .expect("cluster group visible");
+        app.selected = cluster_idx;
+        app.update_selected_ids();
+
+        // Collapsing via Enter or Left must actually collapse `showcase.cluster`.
+        app.collapse_selected();
+        assert!(!app.is_tree_node_expanded("showcase.cluster"));
+        assert!(
+            !app.display_entries
+                .iter()
+                .any(|e| matches!(e, DisplayEntry::Leaf { key, .. } if key.2 == "cluster.healthy"))
+        );
+
+        // Re-expanding via Enter restores children.
+        app.toggle_expand_selected();
+        assert!(app.is_tree_node_expanded("showcase.cluster"));
+        assert!(
+            app.display_entries
+                .iter()
+                .any(|e| matches!(e, DisplayEntry::Leaf { key, .. } if key.2 == "cluster.healthy"))
+        );
     }
 }
