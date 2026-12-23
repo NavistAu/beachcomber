@@ -760,7 +760,7 @@ impl Palette {
         if !self.has_color() {
             return self.bold();
         }
-        if facet == "template" {
+        if facet == "template" || facet.starts_with("template:") {
             self.fg_template
         } else {
             self.fg_facet

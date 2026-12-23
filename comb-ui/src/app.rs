@@ -4,13 +4,137 @@
 pub use crate::rows::{FacetMode, TimeMode};
 use crate::rows::{
     FacetNode, LayerRecord, SortCol, address_chain, build_facet_tree, filter_rows,
-    needs_expanded_value, row_base, shown_value, sort_rows,
+    layer_is_expandable, needs_expanded_value, row_base, shown_value, sort_rows,
 };
 use crate::theme::{Palette, TerminalCaps, ThemeMode};
 use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
 use ratatui::layout::Rect;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+
+/// Primary table presentation mode, cycled with `v`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    /// Unified state tree: providers -> branches -> leaves -> inline nested facets/meta.
+    #[default]
+    Tree,
+    /// Resolved leaf-key table with inline nested facet/meta expansion underneath.
+    Sourced,
+    /// Flattens value-bearing facets into top-level rows while metadata facets expand inline.
+    Flat,
+}
+
+impl ViewMode {
+    pub fn next(self) -> Self {
+        match self {
+            ViewMode::Tree => ViewMode::Sourced,
+            ViewMode::Sourced => ViewMode::Flat,
+            ViewMode::Flat => ViewMode::Tree,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewMode::Tree => "tree",
+            ViewMode::Sourced => "sourced",
+            ViewMode::Flat => "flat",
+        }
+    }
+
+    pub fn facet_mode(self) -> FacetMode {
+        match self {
+            ViewMode::Flat => FacetMode::Flat,
+            ViewMode::Tree | ViewMode::Sourced => FacetMode::Nested,
+        }
+    }
+}
+
+/// Stable identity of a top-level or tree-hierarchy display entry across all views.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EntryId {
+    /// A provider or branch group node in [`ViewMode::Tree`].
+    TreeGroup(String),
+    /// A resolved leaf [`CacheRow`].
+    Leaf(RowKey),
+    /// A flattened value-bearing facet layer row in [`ViewMode::Flat`].
+    FlatLayer(RowKey, usize),
+}
+
+/// One display row in the main table (before inline sub-rows of expanded leaves/layers).
+#[derive(Debug, Clone)]
+pub enum DisplayEntry {
+    TreeGroup {
+        /// Stable node identifier (e.g. `"showcase"`, `"showcase.cluster"`).
+        id: String,
+        /// Parent group identifier (e.g. `Some("showcase")` for `"showcase.cluster"`).
+        parent_id: Option<String>,
+        /// Base provider name (for `p`/`P` quick filtering).
+        provider: String,
+        /// Raw provider string (may include `:facet` when `--all` is active).
+        raw_provider: String,
+        /// Segment display label in the `KEY` column.
+        label: String,
+        /// Nesting depth (`0` = provider, `1+` = branch).
+        depth: usize,
+        /// For each ancestor level (`1..depth`), `true` if that ancestor was the last sibling.
+        ancestors_is_last: Vec<bool>,
+        /// Whether this node is the last sibling under its parent.
+        is_last: bool,
+        /// Whether this group is currently expanded (manually or via active filter).
+        expanded: bool,
+        /// Total descendant leaf rows under this group.
+        leaf_count: usize,
+        /// Number of descendant leaf rows with `failure.is_some()`.
+        error_count: usize,
+        /// `Some(path)` when all descendants share the exact same `row.path`.
+        uniform_path: Option<Option<String>>,
+        /// Number of distinct `row.path` values among descendants.
+        distinct_paths: usize,
+    },
+    Leaf {
+        /// Index into `AppState::visible`.
+        vis_idx: usize,
+        /// Stable key of the leaf row.
+        key: RowKey,
+        /// Parent group ID when rendered inside [`ViewMode::Tree`].
+        parent_group_id: Option<String>,
+        /// Leaf segment label in [`ViewMode::Tree`], or `None` for full `provider.field`.
+        tree_label: Option<String>,
+        /// For each ancestor level (`1..depth`), `true` if that ancestor was the last sibling.
+        ancestors_is_last: Vec<bool>,
+        /// Whether this leaf is the last sibling under its parent in [`ViewMode::Tree`].
+        is_last: bool,
+    },
+    FlatLayer {
+        /// Index into `AppState::visible`.
+        vis_idx: usize,
+        /// Stable key of the owning [`CacheRow`].
+        key: RowKey,
+        /// Index into `AppState::effective_layers_for(row)`.
+        layer_idx: usize,
+    },
+}
+
+impl DisplayEntry {
+    pub fn id(&self) -> EntryId {
+        match self {
+            DisplayEntry::TreeGroup { id, .. } => EntryId::TreeGroup(id.clone()),
+            DisplayEntry::Leaf { key, .. } => EntryId::Leaf(key.clone()),
+            DisplayEntry::FlatLayer { key, layer_idx, .. } => {
+                EntryId::FlatLayer(key.clone(), *layer_idx)
+            }
+        }
+    }
+
+    pub fn vis_idx(&self) -> Option<usize> {
+        match self {
+            DisplayEntry::TreeGroup { .. } => None,
+            DisplayEntry::Leaf { vis_idx, .. } | DisplayEntry::FlatLayer { vis_idx, .. } => {
+                Some(*vis_idx)
+            }
+        }
+    }
+}
 
 /// Duration (in milliseconds) that a value-changed cell highlights in the table.
 pub const ROW_FLASH_TTL_MS: u64 = 800;
@@ -237,11 +361,15 @@ pub struct AppState {
 
     pub selected: usize,
     pub selected_key: Option<RowKey>,
+    pub selected_entry: Option<EntryId>,
     pub selected_sub: Option<SubRowId>,
     pub scroll_offset: usize,
     pub viewport_height: usize,
     pub expanded: HashSet<RowKey>,
     pub expanded_meta: HashSet<(RowKey, SubRowId)>,
+    pub expanded_tree_nodes: HashSet<String>,
+    pub expanded_flat: HashSet<(RowKey, usize)>,
+    pub display_entries: Vec<DisplayEntry>,
     pub details: HashMap<RowKey, DetailData>,
 
     // Last rendered screen geometry for exact mouse hit-testing.
@@ -259,6 +387,7 @@ pub struct AppState {
     pub columns_open: bool,
     pub columns_cursor: usize,
     pub time_mode: TimeMode,
+    pub view_mode: ViewMode,
     pub facet_mode: FacetMode,
 
     pub flash_until_ms: HashMap<RowKey, u64>,
@@ -344,7 +473,34 @@ impl AppState {
         self.time_mode = self.time_mode.toggle();
     }
 
-    /// Toggle facet tree display between [`FacetMode::Nested`] and [`FacetMode::Flat`] (`f`).
+    /// Cycle the primary table view between [`ViewMode::Tree`], [`ViewMode::Sourced`],
+    /// and [`ViewMode::Flat`] (`v`).
+    pub fn cycle_view_mode(&mut self) {
+        self.set_view_mode(self.view_mode.next());
+    }
+
+    /// Switch the primary table view mode, keeping `facet_mode` synchronized
+    /// (`Flat` inside `ViewMode::Flat`, `Nested` inside `Tree`/`Sourced`).
+    pub fn set_view_mode(&mut self, mode: ViewMode) {
+        if self.view_mode == mode && self.facet_mode == mode.facet_mode() {
+            return;
+        }
+        self.view_mode = mode;
+        let next_facet = mode.facet_mode();
+        if self.facet_mode != next_facet {
+            self.facet_mode = next_facet;
+            self.expanded_meta
+                .retain(|(_, sub)| !matches!(sub, SubRowId::Facet(_)));
+            if matches!(self.selected_sub, Some(SubRowId::Facet(_))) {
+                self.selected_sub = None;
+            }
+        }
+        self.rebuild_display_entries();
+        self.pending_scroll_to_selected = true;
+        self.pending_reveal_expanded = false;
+    }
+
+    /// Toggle facet tree display between [`FacetMode::Nested`] and [`FacetMode::Flat`].
     pub fn toggle_facet_mode(&mut self) {
         self.facet_mode = self.facet_mode.toggle();
         self.expanded_meta
@@ -352,6 +508,21 @@ impl AppState {
         if matches!(self.selected_sub, Some(SubRowId::Facet(_))) {
             self.selected_sub = None;
         }
+    }
+
+    /// Returns `true` if a [`ViewMode::Tree`] group node `node_id` is expanded
+    /// (either manually or automatically because a live filter is active).
+    pub fn is_tree_node_expanded(&self, node_id: &str) -> bool {
+        !self.filter_expr.is_empty() || self.expanded_tree_nodes.contains(node_id)
+    }
+
+    /// Returns `true` if any tree group, leaf row, flat layer, or inline meta
+    /// node is currently expanded.
+    pub fn has_any_expanded(&self) -> bool {
+        !self.expanded.is_empty()
+            || !self.expanded_meta.is_empty()
+            || !self.expanded_tree_nodes.is_empty()
+            || !self.expanded_flat.is_empty()
     }
 
     /// Move the column-picker cursor down (wrapping around).
@@ -432,17 +603,18 @@ impl AppState {
         }
         self.poll_tick_accum_ms = 0;
 
-        let prev_expanded: HashMap<RowKey, CacheRow> = if self.expanded.is_empty() {
-            HashMap::new()
-        } else {
-            self.rows
-                .iter()
-                .filter_map(|r| {
-                    let k = row_key(r);
-                    self.expanded.contains(&k).then(|| (k, r.clone()))
-                })
-                .collect()
-        };
+        let prev_expanded: HashMap<RowKey, CacheRow> =
+            if self.expanded.is_empty() && self.expanded_flat.is_empty() {
+                HashMap::new()
+            } else {
+                self.rows
+                    .iter()
+                    .filter_map(|r| {
+                        let k = row_key(r);
+                        self.row_has_expanded_detail(&k).then(|| (k, r.clone()))
+                    })
+                    .collect()
+            };
 
         let now = if snapshot.now_unix_ms > 0 {
             snapshot.now_unix_ms
@@ -494,28 +666,33 @@ impl AppState {
             self.pending_rendered = Some(rendered);
             return Vec::new();
         }
-        let prev_expanded: HashMap<RowKey, CacheRow> = if self.expanded.is_empty() {
-            HashMap::new()
-        } else {
-            self.rows
-                .iter()
-                .filter_map(|r| {
-                    let k = row_key(r);
-                    self.expanded.contains(&k).then(|| (k, r.clone()))
-                })
-                .collect()
-        };
+        let prev_expanded: HashMap<RowKey, CacheRow> =
+            if self.expanded.is_empty() && self.expanded_flat.is_empty() {
+                HashMap::new()
+            } else {
+                self.rows
+                    .iter()
+                    .filter_map(|r| {
+                        let k = row_key(r);
+                        self.row_has_expanded_detail(&k).then(|| (k, r.clone()))
+                    })
+                    .collect()
+            };
         self.rendered_rows = rendered;
         self.rebuild_view();
         self.refresh_palette();
         self.collect_expanded_refetches(&prev_expanded)
     }
 
+    fn row_has_expanded_detail(&self, key: &RowKey) -> bool {
+        self.expanded.contains(key) || self.expanded_flat.iter().any(|(k, _)| k == key)
+    }
+
     fn collect_expanded_refetches(
         &mut self,
         prev_expanded: &HashMap<RowKey, CacheRow>,
     ) -> Vec<WorkerCmd> {
-        if self.expanded.is_empty() {
+        if self.expanded.is_empty() && self.expanded_flat.is_empty() {
             return Vec::new();
         }
         let to_fetch: Vec<CacheRow> = self
@@ -524,7 +701,7 @@ impl AppState {
             .filter_map(|&idx| {
                 let row = self.rows.get(idx)?;
                 let key = row_key(row);
-                if !self.expanded.contains(&key) {
+                if !self.row_has_expanded_detail(&key) {
                     return None;
                 }
                 let needs_fetch = match prev_expanded.get(&key) {
@@ -582,8 +759,23 @@ impl AppState {
             WorkerMsg::Snapshot(snapshot) => self.apply_snapshot(snapshot),
             WorkerMsg::RenderedTemplates(rendered) => self.apply_rendered_templates(rendered),
             WorkerMsg::Detail(detail) => {
-                if self.expanded.contains(&detail.key) {
-                    self.details.insert(detail.key.clone(), detail);
+                if self.row_has_expanded_detail(&detail.key) {
+                    let had_layers = !detail.layers.is_empty();
+                    let key = detail.key.clone();
+                    self.details.insert(key.clone(), detail);
+                    if self.view_mode == ViewMode::Flat && had_layers {
+                        // If a previously unlayered Leaf was expanded and just got layers,
+                        // migrate its expansion to the answering layer (or layer 0).
+                        if self.expanded.remove(&key) {
+                            let target_idx = self
+                                .details
+                                .get(&key)
+                                .and_then(|d| d.layers.iter().position(|l| l.answered))
+                                .unwrap_or(0);
+                            self.expanded_flat.insert((key, target_idx));
+                        }
+                        self.rebuild_display_entries();
+                    }
                 }
                 Vec::new()
             }
@@ -595,14 +787,8 @@ impl AppState {
     }
 
     /// Re-merge `daemon_rows` and `rendered_rows`, sort, filter, and restore
-    /// selection by [`RowKey`].
+    /// selection across the active [`ViewMode`].
     pub fn rebuild_view(&mut self) {
-        let prev_key = self
-            .selected_key
-            .clone()
-            .or_else(|| self.selected_row().map(row_key));
-        let prev_sub = self.selected_sub.clone();
-
         self.rows = Vec::with_capacity(self.daemon_rows.len() + self.rendered_rows.len());
         self.rows.extend(self.daemon_rows.iter().cloned());
         self.rows.extend(self.rendered_rows.iter().cloned());
@@ -624,37 +810,281 @@ impl AppState {
             scope_chain.as_deref(),
         );
 
+        self.rebuild_display_entries();
+    }
+
+    /// Rebuild `self.display_entries` from `self.visible` according to `self.view_mode`
+    /// and restore selection cleanly.
+    pub fn rebuild_display_entries(&mut self) {
+        let prev_entry = self
+            .selected_entry
+            .clone()
+            .or_else(|| self.display_entries.get(self.selected).map(DisplayEntry::id));
+        let prev_key = self
+            .selected_key
+            .clone()
+            .or_else(|| self.selected_row().map(row_key));
+        let prev_sub = self.selected_sub.clone();
+
+        self.display_entries.clear();
+
         if self.visible.is_empty() {
             self.selected = 0;
+            self.selected_entry = None;
+            self.selected_key = None;
             self.selected_sub = None;
             self.scroll_offset = 0;
             return;
         }
 
-        if let Some(key) = prev_key
-            && let Some(pos) = self
-                .visible
-                .iter()
-                .position(|&idx| row_key(&self.rows[idx]) == key)
-        {
-            self.selected = pos;
-            self.selected_key = Some(key.clone());
-            self.selected_sub = prev_sub.filter(|sub| {
-                self.expanded.contains(&key)
-                    && self
-                        .rows
-                        .get(self.visible[pos])
-                        .is_some_and(|r| self.subrows_for(r).contains(sub))
-            });
+        match self.view_mode {
+            ViewMode::Sourced => {
+                self.display_entries.reserve(self.visible.len());
+                for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
+                    let key = row_key(&self.rows[row_idx]);
+                    self.display_entries.push(DisplayEntry::Leaf {
+                        vis_idx,
+                        key,
+                        parent_group_id: None,
+                        tree_label: None,
+                        ancestors_is_last: Vec::new(),
+                        is_last: false,
+                    });
+                }
+            }
+            ViewMode::Flat => {
+                for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
+                    let row = &self.rows[row_idx];
+                    let key = row_key(row);
+                    let layer_count = self.effective_layers_for(row).len();
+                    if layer_count == 0 {
+                        self.display_entries.push(DisplayEntry::Leaf {
+                            vis_idx,
+                            key,
+                            parent_group_id: None,
+                            tree_label: None,
+                            ancestors_is_last: Vec::new(),
+                            is_last: false,
+                        });
+                    } else {
+                        for layer_idx in 0..layer_count {
+                            self.display_entries.push(DisplayEntry::FlatLayer {
+                                vis_idx,
+                                key: key.clone(),
+                                layer_idx,
+                            });
+                        }
+                    }
+                }
+            }
+            ViewMode::Tree => {
+                self.build_tree_display_entries();
+            }
+        }
+
+        if self.display_entries.is_empty() {
+            self.selected = 0;
+            self.selected_entry = None;
+            self.selected_key = None;
+            self.selected_sub = None;
+            self.scroll_offset = 0;
             return;
         }
 
-        self.selected = self.selected.min(self.visible.len() - 1);
+        // Restore selection: exact EntryId -> matching RowKey -> owning provider group -> clamp.
+        let restored_pos = prev_entry
+            .as_ref()
+            .and_then(|eid| self.display_entries.iter().position(|e| &e.id() == eid))
+            .or_else(|| {
+                prev_key.as_ref().and_then(|k| {
+                    self.display_entries.iter().position(|e| match e {
+                        DisplayEntry::Leaf { key, .. } => key == k,
+                        DisplayEntry::FlatLayer { key, .. } => key == k,
+                        DisplayEntry::TreeGroup { .. } => false,
+                    })
+                })
+            })
+            .or_else(|| {
+                prev_key.as_ref().and_then(|k| {
+                    self.display_entries.iter().position(|e| match e {
+                        DisplayEntry::TreeGroup { id, .. } => id == &k.0,
+                        _ => false,
+                    })
+                })
+            });
+
+        if let Some(pos) = restored_pos {
+            self.selected = pos;
+            self.update_selected_ids();
+            self.selected_sub = prev_sub.filter(|sub| self.entry_subrows(pos).contains(sub));
+            return;
+        }
+
+        self.selected = self.selected.min(self.display_entries.len() - 1);
         self.selected_sub = None;
-        self.update_selected_key();
+        self.update_selected_ids();
     }
 
-    fn update_selected_key(&mut self) {
+    fn build_tree_display_entries(&mut self) {
+        // Group visible rows by raw provider preserving first-seen (sorted) order.
+        let mut provider_order: Vec<String> = Vec::new();
+        let mut provider_rows: Vec<(String, Vec<usize>)> = Vec::new();
+
+        for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
+            let prov = &self.rows[row_idx].provider;
+            if let Some(pos) = provider_order.iter().position(|p| p == prov) {
+                provider_rows[pos].1.push(vis_idx);
+            } else {
+                provider_order.push(prov.clone());
+                provider_rows.push((prov.clone(), vec![vis_idx]));
+            }
+        }
+
+        let prov_count = provider_rows.len();
+        for (p_idx, (raw_provider, vis_indices)) in provider_rows.into_iter().enumerate() {
+            let provider = row_base(&raw_provider).to_string();
+            let id = raw_provider.clone();
+            let expanded = self.is_tree_node_expanded(&id);
+            let stats = compute_group_stats(&vis_indices, &self.visible, &self.rows);
+            let is_last = p_idx + 1 == prov_count;
+
+            self.display_entries.push(DisplayEntry::TreeGroup {
+                id: id.clone(),
+                parent_id: None,
+                provider: provider.clone(),
+                raw_provider: raw_provider.clone(),
+                label: raw_provider.clone(),
+                depth: 0,
+                ancestors_is_last: Vec::new(),
+                is_last,
+                expanded,
+                leaf_count: stats.leaf_count,
+                error_count: stats.error_count,
+                uniform_path: stats.uniform_path,
+                distinct_paths: stats.distinct_paths,
+            });
+
+            if expanded {
+                let mut root = TreeTrieNode::default();
+                for vis_idx in vis_indices {
+                    let row = &self.rows[self.visible[vis_idx]];
+                    let segs: Vec<String> = libbeachcomber::key::segments(&row.field)
+                        .into_iter()
+                        .map(|s| s.into_owned())
+                        .collect();
+                    root.insert(&segs, vis_idx);
+                }
+                self.emit_trie_children(
+                    &root,
+                    &id,
+                    &provider,
+                    &raw_provider,
+                    1,
+                    &[],
+                );
+            }
+        }
+    }
+
+    fn emit_trie_children(
+        &mut self,
+        node: &TreeTrieNode,
+        parent_id: &str,
+        provider: &str,
+        raw_provider: &str,
+        depth: usize,
+        ancestors_is_last: &[bool],
+    ) {
+        enum Item<'a> {
+            Leaf {
+                vis_idx: usize,
+                label: String,
+            },
+            Branch {
+                seg: &'a str,
+                child: &'a TreeTrieNode,
+            },
+        }
+
+        let mut items: Vec<Item<'_>> = Vec::new();
+        for &vis_idx in &node.leaves {
+            let label = if depth == 1 {
+                raw_provider.to_string()
+            } else {
+                "(value)".to_string()
+            };
+            items.push(Item::Leaf { vis_idx, label });
+        }
+        for (seg, child) in &node.children {
+            if child.children.is_empty() {
+                for &vis_idx in &child.leaves {
+                    items.push(Item::Leaf {
+                        vis_idx,
+                        label: seg.clone(),
+                    });
+                }
+            } else {
+                items.push(Item::Branch { seg, child });
+            }
+        }
+
+        let total = items.len();
+        for (idx, item) in items.into_iter().enumerate() {
+            let is_last = idx + 1 == total;
+            match item {
+                Item::Leaf { vis_idx, label } => {
+                    let key = row_key(&self.rows[self.visible[vis_idx]]);
+                    self.display_entries.push(DisplayEntry::Leaf {
+                        vis_idx,
+                        key,
+                        parent_group_id: Some(parent_id.to_string()),
+                        tree_label: Some(label),
+                        ancestors_is_last: ancestors_is_last.to_vec(),
+                        is_last,
+                    });
+                }
+                Item::Branch { seg, child } => {
+                    let branch_id = format!("{parent_id}.{seg}");
+                    let expanded = self.is_tree_node_expanded(&branch_id);
+                    let mut all_leaves = Vec::new();
+                    child.collect_leaves(&mut all_leaves);
+                    let stats = compute_group_stats(&all_leaves, &self.visible, &self.rows);
+
+                    self.display_entries.push(DisplayEntry::TreeGroup {
+                        id: branch_id.clone(),
+                        parent_id: Some(parent_id.to_string()),
+                        provider: provider.to_string(),
+                        raw_provider: raw_provider.to_string(),
+                        label: seg.to_string(),
+                        depth,
+                        ancestors_is_last: ancestors_is_last.to_vec(),
+                        is_last,
+                        expanded,
+                        leaf_count: stats.leaf_count,
+                        error_count: stats.error_count,
+                        uniform_path: stats.uniform_path,
+                        distinct_paths: stats.distinct_paths,
+                    });
+
+                    if expanded {
+                        let mut next_ancestors = ancestors_is_last.to_vec();
+                        next_ancestors.push(is_last);
+                        self.emit_trie_children(
+                            child,
+                            &branch_id,
+                            provider,
+                            raw_provider,
+                            depth + 1,
+                            &next_ancestors,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn update_selected_ids(&mut self) {
+        self.selected_entry = self.display_entries.get(self.selected).map(DisplayEntry::id);
         self.selected_key = self.selected_row().map(row_key);
     }
 
@@ -842,16 +1272,79 @@ impl AppState {
         out
     }
 
-    /// All navigable visual positions `(vis_idx, sub_row)` in display order.
-    pub fn nav_items(&self) -> Vec<(usize, Option<SubRowId>)> {
-        let mut items = Vec::with_capacity(self.visible.len());
-        for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
-            items.push((vis_idx, None));
-            let row = &self.rows[row_idx];
-            if self.expanded.contains(&row_key(row)) {
-                for sub in self.subrows_for(row) {
-                    items.push((vis_idx, Some(sub)));
+    /// Ordered navigable sub-rows for an expanded flat layer row in [`ViewMode::Flat`].
+    pub fn subrows_for_flat_layer(&self, row: &CacheRow, layer_idx: usize) -> Vec<SubRowId> {
+        let mut out = Vec::new();
+        let key = row_key(row);
+        let detail = self.details.get(&key);
+        let layers = self.effective_layers_for(row);
+        let layer = layers.get(layer_idx);
+
+        if let Some(layer) = layer
+            && layer_is_expandable(layer, self.last_source_width, self.last_value_width)
+        {
+            out.push(SubRowId::Value);
+        }
+
+        out.push(SubRowId::Stats);
+        if detail.is_some_and(|d| !d.history.is_empty()) {
+            out.push(SubRowId::History);
+        }
+        out.push(SubRowId::Cache);
+        if row.warn.is_some() || detail.is_some_and(|d| d.error.is_some()) {
+            out.push(SubRowId::Warn);
+        }
+        if layer.is_some_and(|l| l.answered) && row.failure.is_some() {
+            out.push(SubRowId::Error);
+        }
+        out
+    }
+
+    /// Sub-rows currently visible under `display_entries[entry_idx]` if expanded.
+    pub fn entry_subrows(&self, entry_idx: usize) -> Vec<SubRowId> {
+        let Some(entry) = self.display_entries.get(entry_idx) else {
+            return Vec::new();
+        };
+        match entry {
+            DisplayEntry::TreeGroup { .. } => Vec::new(),
+            DisplayEntry::Leaf { vis_idx, key, .. } => {
+                if !self.expanded.contains(key) {
+                    return Vec::new();
                 }
+                let Some(&row_idx) = self.visible.get(*vis_idx) else {
+                    return Vec::new();
+                };
+                self.rows
+                    .get(row_idx)
+                    .map(|r| self.subrows_for(r))
+                    .unwrap_or_default()
+            }
+            DisplayEntry::FlatLayer {
+                vis_idx,
+                key,
+                layer_idx,
+            } => {
+                if !self.expanded_flat.contains(&(key.clone(), *layer_idx)) {
+                    return Vec::new();
+                }
+                let Some(&row_idx) = self.visible.get(*vis_idx) else {
+                    return Vec::new();
+                };
+                self.rows
+                    .get(row_idx)
+                    .map(|r| self.subrows_for_flat_layer(r, *layer_idx))
+                    .unwrap_or_default()
+            }
+        }
+    }
+
+    /// All navigable visual positions `(entry_idx, sub_row)` in display order.
+    pub fn nav_items(&self) -> Vec<(usize, Option<SubRowId>)> {
+        let mut items = Vec::with_capacity(self.display_entries.len());
+        for entry_idx in 0..self.display_entries.len() {
+            items.push((entry_idx, None));
+            for sub in self.entry_subrows(entry_idx) {
+                items.push((entry_idx, Some(sub)));
             }
         }
         items
@@ -860,30 +1353,28 @@ impl AppState {
     fn current_nav_pos(&self, items: &[(usize, Option<SubRowId>)]) -> usize {
         if let Some(pos) = items
             .iter()
-            .position(|(vis, sub)| *vis == self.selected && *sub == self.selected_sub)
+            .position(|(entry, sub)| *entry == self.selected && *sub == self.selected_sub)
         {
             return pos;
         }
         items
             .iter()
-            .position(|(vis, sub)| *vis == self.selected && sub.is_none())
+            .position(|(entry, sub)| *entry == self.selected && sub.is_none())
             .unwrap_or(0)
     }
 
-    /// Select a specific visual position `(vis_idx, sub)`.
-    pub fn select_visual(&mut self, vis_idx: usize, sub: Option<SubRowId>) {
-        if self.visible.is_empty() {
+    /// Select a specific visual position `(entry_idx, sub)`.
+    pub fn select_visual(&mut self, entry_idx: usize, sub: Option<SubRowId>) {
+        if self.display_entries.is_empty() {
             self.selected = 0;
+            self.selected_entry = None;
+            self.selected_key = None;
             self.selected_sub = None;
             return;
         }
-        self.selected = vis_idx.min(self.visible.len() - 1);
-        self.selected_sub = sub.filter(|s| {
-            self.selected_row().is_some_and(|row| {
-                self.expanded.contains(&row_key(row)) && self.subrows_for(row).contains(s)
-            })
-        });
-        self.update_selected_key();
+        self.selected = entry_idx.min(self.display_entries.len() - 1);
+        self.selected_sub = sub.filter(|s| self.entry_subrows(self.selected).contains(s));
+        self.update_selected_ids();
     }
 
     /// Move selection down by one navigable visual row (`j` / `Down`). Safe on empty tables.
@@ -892,7 +1383,7 @@ impl AppState {
     /// Level-2 child lines extend below the viewport (`scroll_offset < max_scroll`),
     /// scrolls the viewport down by one line so trailing children remain reachable.
     pub fn select_next(&mut self) {
-        if self.visible.is_empty() {
+        if self.display_entries.is_empty() {
             self.selected = 0;
             self.selected_sub = None;
             return;
@@ -912,12 +1403,12 @@ impl AppState {
         self.selected = items[next].0;
         self.selected_sub = items[next].1.clone();
         self.pending_scroll_to_selected = true;
-        self.update_selected_key();
+        self.update_selected_ids();
     }
 
     /// Move selection up by one navigable visual row (`k` / `Up`). Safe on empty tables.
     pub fn select_prev(&mut self) {
-        if self.visible.is_empty() {
+        if self.display_entries.is_empty() {
             self.selected = 0;
             self.selected_sub = None;
             return;
@@ -929,7 +1420,7 @@ impl AppState {
         self.selected = items[prev].0;
         self.selected_sub = items[prev].1.clone();
         self.pending_scroll_to_selected = true;
-        self.update_selected_key();
+        self.update_selected_ids();
     }
 
     /// Jump selection to the first visible row (`g` / `Home`).
@@ -938,29 +1429,29 @@ impl AppState {
         self.selected_sub = None;
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = false;
-        self.update_selected_key();
+        self.update_selected_ids();
     }
 
     /// Jump selection to the last visible navigable row (`G` / `End`).
     pub fn select_last(&mut self) {
-        if self.visible.is_empty() {
+        if self.display_entries.is_empty() {
             self.selected = 0;
             self.selected_sub = None;
             return;
         }
         let items = self.nav_items();
-        if let Some((vis, sub)) = items.last() {
-            self.selected = *vis;
+        if let Some((entry_idx, sub)) = items.last() {
+            self.selected = *entry_idx;
             self.selected_sub = sub.clone();
         }
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = false;
-        self.update_selected_key();
+        self.update_selected_ids();
     }
 
     /// Move selection down by `page_size` navigable visual rows. Safe on empty tables.
     pub fn page_down(&mut self, page_size: usize) {
-        if self.visible.is_empty() {
+        if self.display_entries.is_empty() {
             self.selected = 0;
             self.selected_sub = None;
             return;
@@ -972,12 +1463,12 @@ impl AppState {
         self.selected_sub = items[next].1.clone();
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = false;
-        self.update_selected_key();
+        self.update_selected_ids();
     }
 
     /// Move selection up by `page_size` navigable visual rows. Safe on empty tables.
     pub fn page_up(&mut self, page_size: usize) {
-        if self.visible.is_empty() {
+        if self.display_entries.is_empty() {
             self.selected = 0;
             self.selected_sub = None;
             return;
@@ -989,7 +1480,7 @@ impl AppState {
         self.selected_sub = items[prev].1.clone();
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = false;
-        self.update_selected_key();
+        self.update_selected_ids();
     }
 
     /// Maximum valid `scroll_offset` based on last rendered visual rows and viewport height.
@@ -1070,15 +1561,26 @@ impl AppState {
         false
     }
 
-    /// Currently selected visible row, if any.
+    /// Currently selected [`DisplayEntry`], if any.
+    pub fn selected_display_entry(&self) -> Option<&DisplayEntry> {
+        self.display_entries.get(self.selected)
+    }
+
+    /// Currently selected visible [`CacheRow`], if a leaf or flat-layer row is selected.
     pub fn selected_row(&self) -> Option<&CacheRow> {
-        let idx = *self.visible.get(self.selected)?;
-        self.rows.get(idx)
+        let vis_idx = self.display_entries.get(self.selected)?.vis_idx()?;
+        let row_idx = *self.visible.get(vis_idx)?;
+        self.rows.get(row_idx)
     }
 
     /// Returns `true` if the row identified by `key` is currently expanded inline.
     pub fn is_expanded(&self, key: &RowKey) -> bool {
         self.expanded.contains(key)
+    }
+
+    /// Returns `true` if the flat layer `(key, layer_idx)` is currently expanded inline.
+    pub fn is_flat_expanded(&self, key: &RowKey, layer_idx: usize) -> bool {
+        self.expanded_flat.contains(&(key.clone(), layer_idx))
     }
 
     /// Cached [`DetailData`] for `key`, if any.
@@ -1129,81 +1631,211 @@ impl AppState {
         }
     }
 
-    /// Toggle inline expansion for the currently selected row (`Enter`).
+    /// Toggle inline expansion for the currently selected entry (`Enter`).
     ///
-    /// When expanding, inserts a loading placeholder if not cached and returns
-    /// `Some(WorkerCmd::FetchDetail { .. })`. Returns `None` when collapsing or
-    /// when the table is empty.
+    /// - For a [`DisplayEntry::TreeGroup`]: toggles its expansion in `expanded_tree_nodes`.
+    /// - For a [`DisplayEntry::Leaf`] or [`DisplayEntry::FlatLayer`]: toggles inline
+    ///   expansion and returns `Some(WorkerCmd::FetchDetail { .. })` when expanding.
     pub fn toggle_expand_selected(&mut self) -> Option<WorkerCmd> {
-        let row = self.selected_row()?.clone();
-        let key = row_key(&row);
-        if self.expanded.remove(&key) {
-            self.expanded_meta.retain(|(k, _)| k != &key);
-            self.pending_scroll_to_selected = true;
-            self.pending_reveal_expanded = false;
-            return None;
+        let entry = self.display_entries.get(self.selected)?.clone();
+        match entry {
+            DisplayEntry::TreeGroup { id, .. } => {
+                if !self.expanded_tree_nodes.remove(&id) {
+                    self.expanded_tree_nodes.insert(id);
+                    self.pending_reveal_expanded = true;
+                } else {
+                    self.pending_reveal_expanded = false;
+                }
+                self.pending_scroll_to_selected = true;
+                self.rebuild_display_entries();
+                None
+            }
+            DisplayEntry::Leaf { vis_idx, key, .. } => {
+                let row = self.rows.get(*self.visible.get(vis_idx)?)?.clone();
+                if self.expanded.remove(&key) {
+                    self.expanded_meta.retain(|(k, _)| k != &key);
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                    return None;
+                }
+                self.expanded.insert(key);
+                self.pending_scroll_to_selected = true;
+                self.pending_reveal_expanded = true;
+                Some(self.prepare_fetch_detail(&row))
+            }
+            DisplayEntry::FlatLayer {
+                vis_idx,
+                key,
+                layer_idx,
+            } => {
+                let row = self.rows.get(*self.visible.get(vis_idx)?)?.clone();
+                if self.expanded_flat.remove(&(key.clone(), layer_idx)) {
+                    if !self.row_has_expanded_detail(&key) {
+                        self.expanded_meta.retain(|(k, _)| k != &key);
+                    }
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                    return None;
+                }
+                self.expanded_flat.insert((key, layer_idx));
+                self.pending_scroll_to_selected = true;
+                self.pending_reveal_expanded = true;
+                Some(self.prepare_fetch_detail(&row))
+            }
         }
-        self.expanded.insert(key);
-        self.pending_scroll_to_selected = true;
-        self.pending_reveal_expanded = true;
-        Some(self.prepare_fetch_detail(&row))
     }
 
-    /// Expand the currently selected row (`l` / `Right`).
+    /// Expand the currently selected entry (`l` / `Right`).
     ///
-    /// Returns `Some(WorkerCmd::FetchDetail { .. })` if newly expanded, or
-    /// `None` if already expanded or the table is empty.
+    /// Returns `Some(WorkerCmd::FetchDetail { .. })` if a leaf or flat-layer row
+    /// was newly expanded, or `None` for tree groups / already-expanded / empty.
     pub fn expand_selected(&mut self) -> Option<WorkerCmd> {
-        let row = self.selected_row()?.clone();
-        let key = row_key(&row);
-        if !self.expanded.insert(key) {
-            return None;
+        let entry = self.display_entries.get(self.selected)?.clone();
+        match entry {
+            DisplayEntry::TreeGroup { id, .. } => {
+                if self.expanded_tree_nodes.insert(id) {
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = true;
+                    self.rebuild_display_entries();
+                }
+                None
+            }
+            DisplayEntry::Leaf { vis_idx, key, .. } => {
+                let row = self.rows.get(*self.visible.get(vis_idx)?)?.clone();
+                if !self.expanded.insert(key) {
+                    return None;
+                }
+                self.pending_scroll_to_selected = true;
+                self.pending_reveal_expanded = true;
+                Some(self.prepare_fetch_detail(&row))
+            }
+            DisplayEntry::FlatLayer {
+                vis_idx,
+                key,
+                layer_idx,
+            } => {
+                let row = self.rows.get(*self.visible.get(vis_idx)?)?.clone();
+                if !self.expanded_flat.insert((key, layer_idx)) {
+                    return None;
+                }
+                self.pending_scroll_to_selected = true;
+                self.pending_reveal_expanded = true;
+                Some(self.prepare_fetch_detail(&row))
+            }
         }
-        self.pending_scroll_to_selected = true;
-        self.pending_reveal_expanded = true;
-        Some(self.prepare_fetch_detail(&row))
     }
 
-    /// Collapse an expanded sub-row when selected, otherwise collapse its
-    /// parent facet node (if nested) or the parent cache row (`h` / `Left`).
+    /// Collapse an expanded sub-row, expanded leaf/flat-layer, or tree group;
+    /// if already collapsed in [`ViewMode::Tree`], jumps selection to its parent group (`h` / `Left`).
     pub fn collapse_selected(&mut self) {
-        if let Some(row) = self.selected_row().cloned() {
-            let key = row_key(&row);
-            if let Some(sub) = self.selected_sub.clone() {
-                if self.is_meta_expanded(&key, &sub) {
+        let Some(entry) = self.display_entries.get(self.selected).cloned() else {
+            self.selected_sub = None;
+            return;
+        };
+        match entry {
+            DisplayEntry::TreeGroup { id, parent_id, .. } => {
+                if self.expanded_tree_nodes.remove(&id) {
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                    self.rebuild_display_entries();
+                } else if let Some(pid) = parent_id
+                    && let Some(pos) = self
+                        .display_entries
+                        .iter()
+                        .position(|e| matches!(e, DisplayEntry::TreeGroup { id: gid, .. } if gid == &pid))
+                {
+                    self.selected = pos;
+                    self.selected_sub = None;
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                    self.update_selected_ids();
+                }
+            }
+            DisplayEntry::Leaf {
+                vis_idx,
+                key,
+                parent_group_id,
+                ..
+            } => {
+                if let Some(row) = self.visible.get(vis_idx).and_then(|&i| self.rows.get(i)).cloned()
+                    && let Some(sub) = self.selected_sub.clone()
+                {
+                    if self.is_meta_expanded(&key, &sub) {
+                        self.remove_meta_and_descendants(&key, &sub);
+                        self.pending_scroll_to_selected = true;
+                        self.pending_reveal_expanded = false;
+                        return;
+                    }
+                    if let SubRowId::Facet(ref id) = sub {
+                        let layers = self.effective_layers_for(&row);
+                        let tree = build_facet_tree(&layers, self.facet_mode);
+                        if let Some(parent_id) = find_facet_parent_id(&tree, id) {
+                            let parent_sub = SubRowId::Facet(parent_id);
+                            self.remove_meta_and_descendants(&key, &parent_sub);
+                            self.selected_sub = Some(parent_sub);
+                            self.pending_scroll_to_selected = true;
+                            self.pending_reveal_expanded = false;
+                            return;
+                        }
+                    }
+                }
+                if self.expanded.remove(&key) {
+                    self.expanded_meta.retain(|(k, _)| k != &key);
+                    self.selected_sub = None;
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                } else if let Some(pid) = parent_group_id
+                    && let Some(pos) = self
+                        .display_entries
+                        .iter()
+                        .position(|e| matches!(e, DisplayEntry::TreeGroup { id: gid, .. } if gid == &pid))
+                {
+                    self.selected = pos;
+                    self.selected_sub = None;
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                    self.update_selected_ids();
+                } else {
+                    self.selected_sub = None;
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                }
+            }
+            DisplayEntry::FlatLayer {
+                key, layer_idx, ..
+            } => {
+                if let Some(sub) = self.selected_sub.clone()
+                    && self.is_meta_expanded(&key, &sub)
+                {
                     self.remove_meta_and_descendants(&key, &sub);
                     self.pending_scroll_to_selected = true;
                     self.pending_reveal_expanded = false;
                     return;
                 }
-                if let SubRowId::Facet(ref id) = sub {
-                    let layers = self.effective_layers_for(&row);
-                    let tree = build_facet_tree(&layers, self.facet_mode);
-                    if let Some(parent_id) = find_facet_parent_id(&tree, id) {
-                        let parent_sub = SubRowId::Facet(parent_id);
-                        self.remove_meta_and_descendants(&key, &parent_sub);
-                        self.selected_sub = Some(parent_sub);
-                        self.pending_scroll_to_selected = true;
-                        self.pending_reveal_expanded = false;
-                        return;
-                    }
+                self.expanded_flat.remove(&(key.clone(), layer_idx));
+                if !self.row_has_expanded_detail(&key) {
+                    self.expanded_meta.retain(|(k, _)| k != &key);
                 }
+                self.selected_sub = None;
+                self.pending_scroll_to_selected = true;
+                self.pending_reveal_expanded = false;
             }
-            self.expanded.remove(&key);
-            self.expanded_meta.retain(|(k, _)| k != &key);
         }
-        self.selected_sub = None;
-        self.pending_scroll_to_selected = true;
-        self.pending_reveal_expanded = false;
     }
 
-    /// Collapse all expanded rows and Level-2 meta nodes (`Esc` when expanded).
+    /// Collapse all expanded tree groups, leaf rows, flat layers, and Level-2 meta nodes (`Esc`).
     pub fn collapse_all(&mut self) {
+        let had_tree = !self.expanded_tree_nodes.is_empty();
         self.expanded.clear();
         self.expanded_meta.clear();
+        self.expanded_tree_nodes.clear();
+        self.expanded_flat.clear();
         self.selected_sub = None;
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = false;
+        if had_tree && self.view_mode == ViewMode::Tree {
+            self.rebuild_display_entries();
+        }
     }
 
     /// Build a [`WorkerCmd::RefreshRow`] for the currently selected row (`r`),
@@ -1279,22 +1911,55 @@ impl AppState {
         self.rebuild_view();
     }
 
-    /// Toggle a quick filter for the selected row's base provider (`p` / `P`).
+    /// Toggle a quick filter for the selected entry's base provider (`p` / `P`).
+    /// Works on providers, branches, leaves, flat layers, and sub-rows.
     pub fn filter_selected_provider(&mut self, exclude: bool) {
-        let Some(row) = self.selected_row() else {
+        let Some(entry) = self.display_entries.get(self.selected) else {
             return;
         };
-        let provider = crate::rows::row_base(&row.provider).to_string();
+        let provider = match entry {
+            DisplayEntry::TreeGroup { provider, .. } => provider.clone(),
+            DisplayEntry::Leaf { vis_idx, .. } | DisplayEntry::FlatLayer { vis_idx, .. } => {
+                let Some(row) = self.visible.get(*vis_idx).and_then(|&i| self.rows.get(i)) else {
+                    return;
+                };
+                row_base(&row.provider).to_string()
+            }
+        };
         self.toggle_quick_filter("provider", &provider, exclude);
     }
 
-    /// Toggle a quick filter for the selected row's path (`d` / `D`).
+    /// Toggle a quick filter for the selected entry's path (`d` / `D`).
+    /// Works on leaves, flat layers, uniform-path branches/providers, and sub-rows.
     pub fn filter_selected_path(&mut self, exclude: bool) {
-        let Some(row) = self.selected_row() else {
+        let Some(entry) = self.display_entries.get(self.selected) else {
             return;
         };
         let home = libbeachcomber::path::Home::from_env();
-        let path = crate::rows::shown_path(row.path.as_deref(), &home);
+        let path_opt: Option<Option<String>> = match entry {
+            DisplayEntry::TreeGroup { uniform_path, .. } => uniform_path.clone(),
+            DisplayEntry::Leaf { vis_idx, .. } => self
+                .visible
+                .get(*vis_idx)
+                .and_then(|&i| self.rows.get(i))
+                .map(|r| r.path.clone()),
+            DisplayEntry::FlatLayer {
+                vis_idx, layer_idx, ..
+            } => self
+                .visible
+                .get(*vis_idx)
+                .and_then(|&i| self.rows.get(i))
+                .map(|r| {
+                    self.effective_layers_for(r)
+                        .get(*layer_idx)
+                        .map(|l| l.path.clone())
+                        .unwrap_or_else(|| r.path.clone())
+                }),
+        };
+        let Some(p) = path_opt else {
+            return;
+        };
+        let path = crate::rows::shown_path(p.as_deref(), &home);
         self.toggle_quick_filter("path", &path, exclude);
     }
 
@@ -1417,6 +2082,69 @@ impl AppState {
         }
         self.filter_expr = tokens.join(" ");
         self.rebuild_view();
+    }
+}
+
+#[derive(Default)]
+struct TreeTrieNode {
+    leaves: Vec<usize>,
+    children: Vec<(String, TreeTrieNode)>,
+}
+
+impl TreeTrieNode {
+    fn insert(&mut self, segs: &[String], vis_idx: usize) {
+        let Some((head, tail)) = segs.split_first() else {
+            self.leaves.push(vis_idx);
+            return;
+        };
+        if let Some((_, child)) = self.children.iter_mut().find(|(s, _)| s == head) {
+            child.insert(tail, vis_idx);
+        } else {
+            let mut child = TreeTrieNode::default();
+            child.insert(tail, vis_idx);
+            self.children.push((head.clone(), child));
+        }
+    }
+
+    fn collect_leaves(&self, out: &mut Vec<usize>) {
+        out.extend_from_slice(&self.leaves);
+        for (_, child) in &self.children {
+            child.collect_leaves(out);
+        }
+    }
+}
+
+struct GroupStats {
+    leaf_count: usize,
+    error_count: usize,
+    uniform_path: Option<Option<String>>,
+    distinct_paths: usize,
+}
+
+fn compute_group_stats(vis_indices: &[usize], visible: &[usize], rows: &[CacheRow]) -> GroupStats {
+    let mut error_count = 0usize;
+    let mut distinct: Vec<Option<String>> = Vec::new();
+    for &vis_idx in vis_indices {
+        if let Some(row) = visible.get(vis_idx).and_then(|&i| rows.get(i)) {
+            if row.failure.is_some() {
+                error_count += 1;
+            }
+            if !distinct.contains(&row.path) {
+                distinct.push(row.path.clone());
+            }
+        }
+    }
+    let distinct_paths = distinct.len();
+    let uniform_path = if distinct_paths == 1 {
+        distinct.into_iter().next()
+    } else {
+        None
+    };
+    GroupStats {
+        leaf_count: vis_indices.len(),
+        error_count,
+        uniform_path,
+        distinct_paths,
     }
 }
 
@@ -1611,6 +2339,7 @@ mod tests {
     #[test]
     fn disconnect_and_reconnect_preserve_filter_sort_all_scope_and_selection() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.filter_expr = "provider=git".to_string();
         app.include_filters = vec!["lifecycle!=static".to_string()];
         app.exclude_filters = vec!["field=ignored".to_string()];
@@ -1671,6 +2400,7 @@ mod tests {
     #[test]
     fn multi_row_expansion_caches_details_and_refetches_updated_rows_on_snapshot() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         let r1 = sample_row("git", Some("/repo"), "branch", 5_000, 55);
         let r2 = sample_row("aws", None, "profile", 10_000, 50);
         let k1 = row_key(&r1);
@@ -1815,6 +2545,7 @@ mod tests {
     #[test]
     fn subrow_navigation_parent_actions_template_lookup_and_level2_meta_collapse_work() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         let tpl = CacheRow {
             provider: "showcase:template".into(),
             path: Some("/ws".into()),
@@ -1975,6 +2706,7 @@ mod tests {
     #[test]
     fn subrows_omit_short_scalars_and_expand_sets_reveal_and_down_scrolls_trailing_children() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         let short = sample_row("aws", None, "profile", 1_000, 10);
         let mut null_row = sample_row("git", None, "tag", 1_000, 10);
         null_row.value = json!(null);
@@ -2163,5 +2895,177 @@ mod tests {
         app.refresh_palette();
         assert_eq!(app.palette.bg, TermBg::Dark);
         assert_eq!(app.palette.accent().fg, Some(Color::Cyan));
+    }
+
+    #[test]
+    fn default_tree_view_groups_providers_expands_hierarchy_and_auto_expands_on_filter() {
+        use libbeachcomber::protocol::FailureSnapshot;
+
+        let mut app = AppState::new();
+        assert_eq!(app.view_mode, ViewMode::Tree);
+        assert_eq!(app.facet_mode, FacetMode::Nested);
+
+        let r_git = sample_row("git", Some("/ws/app"), "branch", 1_000, 10);
+        let mut r_healthy = sample_row("showcase", Some("/ws/app"), "cluster.healthy", 1_000, 10);
+        r_healthy.failure = Some(FailureSnapshot {
+            consecutive_failures: 2,
+            suppressed_until_unix_ms: None,
+            stopped: false,
+            last_error: Some("timeout".into()),
+        });
+        let r_region = sample_row("showcase", Some("/ws/app"), "cluster.region", 1_000, 10);
+        let r_badge = sample_row("showcase", Some("/ws/app"), "badge", 1_000, 10);
+        let k_healthy = row_key(&r_healthy);
+
+        app.apply_snapshot(Snapshot {
+            rows: vec![r_git, r_badge, r_healthy, r_region],
+            ..Snapshot::default()
+        });
+
+        // Top level shows only providers ("git", "showcase") collapsed by default.
+        assert_eq!(app.display_entries.len(), 2);
+        assert!(matches!(
+            &app.display_entries[0],
+            DisplayEntry::TreeGroup { id, leaf_count: 1, error_count: 0, depth: 0, expanded: false, .. } if id == "git"
+        ));
+        assert!(matches!(
+            &app.display_entries[1],
+            DisplayEntry::TreeGroup { id, leaf_count: 3, error_count: 1, depth: 0, expanded: false, .. } if id == "showcase"
+        ));
+
+        // Quick-filter `p` on provider node works!
+        app.select_next(); // select "showcase"
+        app.filter_selected_provider(false);
+        assert_eq!(app.filter_expr, "provider=showcase");
+        // Filter active -> auto-expands "showcase" and its "showcase.cluster" branch!
+        assert_eq!(app.display_entries.len(), 5); // showcase, badge, cluster, healthy, region
+        assert!(matches!(
+            &app.display_entries[2],
+            DisplayEntry::TreeGroup { id, expanded: true, leaf_count: 2, error_count: 1, .. } if id == "showcase.cluster"
+        ));
+        assert!(matches!(
+            &app.display_entries[3],
+            DisplayEntry::Leaf { key, tree_label: Some(lbl), .. } if key == &k_healthy && lbl == "healthy"
+        ));
+
+        // Clearing filter respects user's manual expand state (still collapsed).
+        app.clear_filter();
+        assert_eq!(app.display_entries.len(), 2);
+
+        // Manually expand showcase -> reveals badge + cluster branch (cluster still collapsed).
+        app.select_last(); // showcase
+        assert_eq!(app.expand_selected(), None);
+        assert_eq!(app.display_entries.len(), 4); // git, showcase, badge, cluster
+
+        // Navigate to cluster branch and expand it -> reveals healthy & region leaves.
+        app.select_next(); // badge
+        app.select_next(); // cluster
+        assert_eq!(app.expand_selected(), None);
+        assert_eq!(app.display_entries.len(), 6); // git, showcase, badge, cluster, healthy, region
+
+        // Navigate to healthy leaf and expand it -> emits FetchDetail!
+        app.select_next(); // healthy
+        let cmd = app.expand_selected();
+        assert!(matches!(cmd, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k_healthy));
+        assert!(app.is_expanded(&k_healthy));
+
+        // Quick-filter `d` works on leaf and uniform-path branch.
+        app.filter_selected_path(false);
+        assert_eq!(app.filter_expr, "path=/ws/app");
+        app.clear_filter();
+
+        // Left (`collapse_selected`) collapses leaf first, then jumps to parent branch `showcase.cluster`.
+        app.collapse_selected();
+        assert!(!app.is_expanded(&k_healthy));
+        app.collapse_selected();
+        assert!(matches!(
+            app.selected_display_entry(),
+            Some(DisplayEntry::TreeGroup { id, .. }) if id == "showcase.cluster"
+        ));
+    }
+
+    #[test]
+    fn view_mode_cycle_and_flat_view_flattens_layers_with_inline_meta() {
+        let mut app = AppState::new();
+        let r_layered = sample_row("showcase", Some("/ws/app"), "layered", 1_000, 10);
+        let k_layered = row_key(&r_layered);
+        let mut layer_stacks = HashMap::new();
+        layer_stacks.insert(
+            k_layered.clone(),
+            vec![
+                LayerRecord {
+                    label: "put".into(),
+                    facet: None,
+                    path: Some("/ws/app".into()),
+                    value: json!("override"),
+                    age_ms: 500,
+                    answered: true,
+                    tier: None,
+                    cache: Some(json!({"source": "put", "decay": 0})),
+                },
+                LayerRecord {
+                    label: "persist".into(),
+                    facet: None,
+                    path: Some("/ws/app".into()),
+                    value: json!("saved"),
+                    age_ms: 2_000,
+                    answered: false,
+                    tier: None,
+                    cache: None,
+                },
+                LayerRecord {
+                    label: "source(main)".into(),
+                    facet: None,
+                    path: Some("/ws/app".into()),
+                    value: json!("base"),
+                    age_ms: 5_000,
+                    answered: false,
+                    tier: None,
+                    cache: None,
+                },
+            ],
+        );
+
+        app.apply_snapshot(Snapshot {
+            rows: vec![r_layered],
+            layer_stacks,
+            ..Snapshot::default()
+        });
+
+        // Cycle Tree -> Sourced -> Flat -> Tree
+        assert_eq!(app.view_mode, ViewMode::Tree);
+        app.cycle_view_mode();
+        assert_eq!(app.view_mode, ViewMode::Sourced);
+        assert_eq!(app.facet_mode, FacetMode::Nested);
+        assert_eq!(app.display_entries.len(), 1);
+
+        app.cycle_view_mode();
+        assert_eq!(app.view_mode, ViewMode::Flat);
+        assert_eq!(app.facet_mode, FacetMode::Flat);
+        assert_eq!(app.display_entries.len(), 3);
+        assert!(matches!(
+            &app.display_entries[0],
+            DisplayEntry::FlatLayer { key, layer_idx: 0, .. } if key == &k_layered
+        ));
+        assert!(matches!(
+            &app.display_entries[1],
+            DisplayEntry::FlatLayer { key, layer_idx: 1, .. } if key == &k_layered
+        ));
+        assert!(matches!(
+            &app.display_entries[2],
+            DisplayEntry::FlatLayer { key, layer_idx: 2, .. } if key == &k_layered
+        ));
+
+        // Expanding a FlatLayer emits FetchDetail and exposes inline :stats / :cache (no duplicate sibling facets).
+        let cmd = app.expand_selected();
+        assert!(matches!(cmd, Some(WorkerCmd::FetchDetail { ref key, .. }) if key == &k_layered));
+        let subs = app.entry_subrows(0);
+        assert!(subs.contains(&SubRowId::Stats));
+        assert!(subs.contains(&SubRowId::Cache));
+        assert!(!subs.iter().any(|s| matches!(s, SubRowId::Facet(_))));
+
+        app.cycle_view_mode();
+        assert_eq!(app.view_mode, ViewMode::Tree);
+        assert_eq!(app.facet_mode, FacetMode::Nested);
     }
 }

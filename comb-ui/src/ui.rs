@@ -3,13 +3,14 @@
 //! and `?` help modal.
 
 use crate::app::{
-    AppState, ConnectionMode, DetailData, OptionalCol, RenderedRow, SubRowId, row_key,
+    AppState, ConnectionMode, DetailData, DisplayEntry, OptionalCol, RenderedRow, SubRowId,
 };
 use crate::rows::{
     CycleWidths, FacetNode, LayerRecord, SortCol, TimeMode, build_facet_tree, format_age,
-    format_age_with_polls, format_cycle, format_poll, format_run, format_ttl,
-    layer_source_truncated, needs_expanded_value, row_facet, sanitize_cell, sanitize_plain,
-    shown_path, shown_value,
+    format_age_with_polls, format_cycle, format_cycle_segments, format_poll, format_run,
+    format_ttl, layer_facet_path, layer_is_expandable, layer_source_truncated,
+    needs_expanded_value, row_base, row_facet, sanitize_cell, sanitize_plain, shown_path,
+    shown_value,
 };
 use crate::theme::Palette;
 use libbeachcomber::path::Home;
@@ -194,11 +195,11 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     };
     let all_label = if app.all { "on" } else { "off" };
     let right_text = format!(
-        "sort: {} {}  [a]ll:{}  [f]acets:{}  [t]ime:{} ",
+        "sort: {} {}  [a]ll:{}  [v]iew:{}  [t]ime:{} ",
         app.sort_col.name(),
         arrow,
         all_label,
-        app.facet_mode.label(),
+        app.view_mode.label(),
         app.time_mode.label()
     );
     let right_width = (UnicodeWidthStr::width(right_text.as_str()) as u16).min(area.width);
@@ -672,6 +673,29 @@ fn finalize_body_line(
     Line::from(full)
 }
 
+fn cycle_cell_segments(
+    row: &CacheRow,
+    now_unix_ms: u64,
+    time_mode: TimeMode,
+    cycle_widths: CycleWidths,
+    ascii: bool,
+    base_style: Style,
+) -> Vec<(String, Style)> {
+    let dim_style = base_style.add_modifier(Modifier::DIM);
+    format_cycle_segments(row, now_unix_ms, time_mode, cycle_widths, ascii)
+        .into_iter()
+        .map(|(text, is_dim)| (text, if is_dim { dim_style } else { base_style }))
+        .collect()
+}
+
+fn tree_prefix_from_ancestors(ancestors_is_last: &[bool], glyphs: &TreeGlyphs) -> String {
+    let mut s = String::with_capacity(ancestors_is_last.len() * 3);
+    for &is_last in ancestors_is_last {
+        s.push_str(glyphs.cont(is_last));
+    }
+    s
+}
+
 fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme, home: &Home) {
     let time_mode = app.time_mode;
     let cycle_widths =
@@ -691,7 +715,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
         })
         .max()
         .unwrap_or(0);
-    let cycle_col_w = max_cycle_w.clamp(18, 26);
+    let cycle_col_w = max_cycle_w.clamp(18, 28);
 
     let layout = compute_table_layout(area, app, cycle_col_w);
     let cols = layout.cols;
@@ -721,7 +745,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
         frame.render_widget(Paragraph::new(header_line), header_area);
     }
 
-    if app.visible.is_empty() {
+    if app.display_entries.is_empty() {
         app.scroll_offset = 0;
         app.pending_scroll_to_selected = false;
         app.pending_reveal_expanded = false;
@@ -752,162 +776,507 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
     let disconnected = app.connection == ConnectionMode::Disconnected;
     let ascii = app.ascii;
     let now_unix_ms = app.now_unix_ms;
-    let selected_vis = app.selected.min(app.visible.len() - 1);
+    let glyphs = TreeGlyphs::new(ascii);
+    let selected_entry = app.selected.min(app.display_entries.len() - 1);
     let selected_sub = app.selected_sub.clone();
     let mut selected_visual_idx = 0usize;
-    let mut visual_lines: Vec<Line<'static>> = Vec::with_capacity(app.visible.len());
+    let mut visual_lines: Vec<Line<'static>> = Vec::with_capacity(app.display_entries.len());
+    let mut rendered_rows: Vec<RenderedRow> = Vec::with_capacity(app.display_entries.len());
 
-    for (vis_pos, &idx) in app.visible.iter().enumerate() {
-        if vis_pos == selected_vis && selected_sub.is_none() {
+    for (entry_pos, entry) in app.display_entries.iter().enumerate() {
+        if entry_pos == selected_entry && selected_sub.is_none() {
             selected_visual_idx = visual_lines.len();
         }
-        let row = &app.rows[idx];
-        let key = row_key(row);
-        let flashing = app.is_flashing(&key);
-        let muted = disconnected || row.shadowed;
+        let is_selected = entry_pos == selected_entry && selected_sub.is_none();
 
-        let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
-        let key_segs = key_cell_segments(&row.provider, &row.field, muted, theme);
-        let src_s = source_cell_style(row, muted, theme);
-        let val_s = value_cell_style(row, &val_raw, muted, flashing, theme);
-        let path_s = if muted { theme.dim() } else { Style::default() };
-        let lifecycle_s = ttl_cell_style(row, muted, theme);
-
-        let mut spans = Vec::with_capacity(cols.len() * 2);
-        for (col_idx, (&col, &w)) in cols.iter().zip(widths.iter()).enumerate() {
-            if col_idx > 0 {
-                spans.push(Span::raw(" "));
-            }
-            match col {
-                TableCol::Key => {
-                    push_padded_segments(&mut spans, &key_segs, w, ascii);
-                }
-                TableCol::Optional(OptionalCol::Source) => {
-                    push_padded_cell(&mut spans, &row.source, w, src_s, ascii);
-                }
-                TableCol::Optional(OptionalCol::Path) => {
-                    let path_raw = shown_path(row.path.as_deref(), home);
-                    push_padded_cell(&mut spans, &path_raw, w, path_s, ascii);
-                }
-                TableCol::Optional(OptionalCol::Cycle) => {
-                    let cycle_raw = format_cycle(row, now_unix_ms, time_mode, cycle_widths, ascii);
-                    let cycle_s = if !muted && row.failure.is_some() {
-                        theme.pill_err
-                    } else {
-                        lifecycle_s
+        match entry {
+            DisplayEntry::TreeGroup {
+                raw_provider,
+                label,
+                depth,
+                ancestors_is_last,
+                is_last,
+                expanded,
+                leaf_count,
+                error_count,
+                uniform_path,
+                distinct_paths,
+                ..
+            } => {
+                let dim = theme.dim();
+                let mut key_segs = Vec::new();
+                if *depth == 0 {
+                    let chev = match (*expanded, ascii) {
+                        (false, false) => "▶ ",
+                        (true, false) => "▼ ",
+                        (false, true) => "> ",
+                        (true, true) => "v ",
                     };
-                    push_padded_cell(&mut spans, &cycle_raw, w, cycle_s, ascii);
-                }
-                TableCol::Optional(OptionalCol::Age) => {
-                    let age_raw =
-                        format_age_with_polls(row.age_ms, row.polls_elapsed, time_mode, ascii);
-                    let age_s = if muted || age_raw == "-" {
-                        theme.dim()
-                    } else {
-                        Style::default()
-                    };
-                    push_right_padded_cell(&mut spans, &age_raw, w, age_s, ascii);
-                }
-                TableCol::Optional(OptionalCol::Poll) => {
-                    let poll_raw = format_poll(row, now_unix_ms, time_mode);
-                    let poll_s = poll_cell_style(row, &poll_raw, muted, theme);
-                    push_right_padded_cell(&mut spans, &poll_raw, w, poll_s, ascii);
-                }
-                TableCol::Optional(OptionalCol::Ttl) => {
-                    let ttl_raw = format_ttl(row, time_mode, ascii);
-                    push_padded_cell(&mut spans, &ttl_raw, w, lifecycle_s, ascii);
-                }
-                TableCol::Optional(OptionalCol::Run) => {
-                    let run_raw = format_run(row);
-                    let run_s = run_cell_style(row, &run_raw, muted, theme);
-                    push_right_padded_cell(&mut spans, &run_raw, w, run_s, ascii);
-                }
-                TableCol::Value => {
-                    push_padded_cell(&mut spans, &val_raw, w, val_s, ascii);
-                }
-            }
-        }
-
-        let is_selected = vis_pos == selected_vis && selected_sub.is_none();
-        let top_row_bg = if !muted && row.failure.is_some() {
-            theme.error_bg
-        } else {
-            None
-        };
-        visual_lines.push(finalize_body_line(
-            spans,
-            is_selected,
-            top_row_bg,
-            total_w,
-            highlight_sym,
-            theme,
-        ));
-        app.rendered_visual_rows.push(RenderedRow {
-            vis_idx: vis_pos,
-            sub: None,
-            is_child: false,
-        });
-
-        if app.is_expanded(&key) {
-            let effective_layers = app.effective_layers_for(row);
-            let facet_tree = build_facet_tree(&effective_layers, app.facet_mode);
-            let error_owner = app
-                .template_error_owner(&key, row, &facet_tree)
-                .map(str::to_string);
-            let show_value = app.needs_value_subrow(row);
-            let sub_lines = build_full_width_subrows(
-                row,
-                &key,
-                &val_raw,
-                show_value,
-                &facet_tree,
-                error_owner.as_deref(),
-                app.detail_for(&key),
-                &app.expanded_meta,
-                &cols,
-                &widths,
-                layout.source_w,
-                layout.value_w,
-                full_body_w,
-                now_unix_ms,
-                time_mode,
-                muted,
-                ascii,
-                theme,
-                home,
-            );
-            for (sub_spans, id, is_child) in sub_lines {
-                let row_selected =
-                    vis_pos == selected_vis && selected_sub.as_ref() == Some(&id) && !is_child;
-                if row_selected {
-                    selected_visual_idx = visual_lines.len();
-                }
-                let is_facet_error_child = is_child
-                    && error_owner
-                        .as_deref()
-                        .is_some_and(|owner| matches!(&id, SubRowId::Facet(f) if f == owner))
-                    && sub_spans.last().is_some_and(|s| s.style == theme.error());
-                let sub_row_bg = if !muted && (id == SubRowId::Error || is_facet_error_child) {
-                    theme.error_bg
+                    key_segs.push((chev.to_string(), dim));
+                    key_segs.extend(key_cell_segments(raw_provider, "", disconnected, theme));
                 } else {
-                    theme.subtree_bg
+                    let prefix = tree_prefix_from_ancestors(ancestors_is_last, &glyphs);
+                    let conn = glyphs.conn_expandable(*is_last, *expanded);
+                    key_segs.push((format!("{prefix}{conn}"), dim));
+                    key_segs.push((
+                        sanitize_plain(label),
+                        if disconnected { dim } else { Style::default() },
+                    ));
+                }
+
+                let path_text = match uniform_path {
+                    Some(p) => shown_path(p.as_deref(), home),
+                    None if *distinct_paths > 1 => format!("{distinct_paths} paths"),
+                    None => String::new(),
                 };
+                let field_word = if *leaf_count == 1 { "field" } else { "fields" };
+                let mut val_segs = vec![(format!("{leaf_count} {field_word}"), dim)];
+                if *error_count > 0 {
+                    let sep = if ascii { " | " } else { " · " };
+                    val_segs.push((sep.to_string(), dim));
+                    val_segs.push((
+                        format!("{error_count} err"),
+                        if disconnected { dim } else { theme.error() },
+                    ));
+                }
+
+                let mut spans = Vec::with_capacity(cols.len() * 2);
+                for (col_idx, (&col, &w)) in cols.iter().zip(widths.iter()).enumerate() {
+                    if col_idx > 0 {
+                        spans.push(Span::raw(" "));
+                    }
+                    match col {
+                        TableCol::Key => {
+                            push_padded_segments(&mut spans, &key_segs, w, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Path) => {
+                            push_padded_cell(&mut spans, &path_text, w, dim, ascii);
+                        }
+                        TableCol::Value => {
+                            push_padded_segments(&mut spans, &val_segs, w, ascii);
+                        }
+                        TableCol::Optional(_) => {
+                            if w > 0 {
+                                spans.push(Span::raw(" ".repeat(w)));
+                            }
+                        }
+                    }
+                }
+
                 visual_lines.push(finalize_body_line(
-                    sub_spans,
-                    row_selected,
-                    sub_row_bg,
+                    spans,
+                    is_selected,
+                    None,
                     total_w,
                     highlight_sym,
                     theme,
                 ));
-                app.rendered_visual_rows.push(RenderedRow {
-                    vis_idx: vis_pos,
-                    sub: Some(id),
-                    is_child,
+                rendered_rows.push(RenderedRow {
+                    vis_idx: entry_pos,
+                    sub: None,
+                    is_child: false,
                 });
+            }
+
+            DisplayEntry::Leaf {
+                vis_idx,
+                key,
+                tree_label,
+                ancestors_is_last,
+                is_last,
+                ..
+            } => {
+                let row = &app.rows[app.visible[*vis_idx]];
+                let flashing = app.is_flashing(key);
+                let muted = disconnected || row.shadowed;
+                let leaf_open = app.is_expanded(key);
+
+                let val_raw = shown_value(row).unwrap_or_else(|| "-".to_string());
+                let (key_segs, subrow_lead) = if let Some(label) = tree_label {
+                    let prefix = tree_prefix_from_ancestors(ancestors_is_last, &glyphs);
+                    let conn = glyphs.conn_expandable(*is_last, leaf_open);
+                    let segs = vec![
+                        (format!("{prefix}{conn}"), theme.dim()),
+                        (
+                            sanitize_plain(label),
+                            if muted { theme.dim() } else { Style::default() },
+                        ),
+                    ];
+                    let lead = format!("{prefix}{}", glyphs.cont(*is_last));
+                    (segs, lead)
+                } else {
+                    (
+                        key_cell_segments(&row.provider, &row.field, muted, theme),
+                        "  ".to_string(),
+                    )
+                };
+
+                let src_s = source_cell_style(row, muted, theme);
+                let val_s = value_cell_style(row, &val_raw, muted, flashing, theme);
+                let path_s = if muted { theme.dim() } else { Style::default() };
+                let lifecycle_s = ttl_cell_style(row, muted, theme);
+
+                let mut spans = Vec::with_capacity(cols.len() * 2);
+                for (col_idx, (&col, &w)) in cols.iter().zip(widths.iter()).enumerate() {
+                    if col_idx > 0 {
+                        spans.push(Span::raw(" "));
+                    }
+                    match col {
+                        TableCol::Key => {
+                            push_padded_segments(&mut spans, &key_segs, w, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Source) => {
+                            push_padded_cell(&mut spans, &row.source, w, src_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Path) => {
+                            let path_raw = shown_path(row.path.as_deref(), home);
+                            push_padded_cell(&mut spans, &path_raw, w, path_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Cycle) => {
+                            let cycle_s = if !muted && row.failure.is_some() {
+                                theme.pill_err
+                            } else {
+                                lifecycle_s
+                            };
+                            let cycle_segs = cycle_cell_segments(
+                                row,
+                                now_unix_ms,
+                                time_mode,
+                                cycle_widths,
+                                ascii,
+                                cycle_s,
+                            );
+                            push_padded_segments(&mut spans, &cycle_segs, w, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Age) => {
+                            let age_raw = format_age_with_polls(
+                                row.age_ms,
+                                row.polls_elapsed,
+                                time_mode,
+                                ascii,
+                            );
+                            let age_s = if muted || age_raw == "-" {
+                                theme.dim()
+                            } else {
+                                Style::default()
+                            };
+                            push_right_padded_cell(&mut spans, &age_raw, w, age_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Poll) => {
+                            let poll_raw = format_poll(row, now_unix_ms, time_mode);
+                            let poll_s = poll_cell_style(row, &poll_raw, muted, theme);
+                            push_right_padded_cell(&mut spans, &poll_raw, w, poll_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Ttl) => {
+                            let ttl_raw = format_ttl(row, time_mode, ascii);
+                            push_padded_cell(&mut spans, &ttl_raw, w, lifecycle_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Run) => {
+                            let run_raw = format_run(row);
+                            let run_s = run_cell_style(row, &run_raw, muted, theme);
+                            push_right_padded_cell(&mut spans, &run_raw, w, run_s, ascii);
+                        }
+                        TableCol::Value => {
+                            push_padded_cell(&mut spans, &val_raw, w, val_s, ascii);
+                        }
+                    }
+                }
+
+                let top_row_bg = if !muted && row.failure.is_some() {
+                    theme.error_bg
+                } else {
+                    None
+                };
+                visual_lines.push(finalize_body_line(
+                    spans,
+                    is_selected,
+                    top_row_bg,
+                    total_w,
+                    highlight_sym,
+                    theme,
+                ));
+                rendered_rows.push(RenderedRow {
+                    vis_idx: entry_pos,
+                    sub: None,
+                    is_child: false,
+                });
+
+                if leaf_open {
+                    let effective_layers = app.effective_layers_for(row);
+                    let facet_tree = build_facet_tree(&effective_layers, app.facet_mode);
+                    let error_owner = app
+                        .template_error_owner(key, row, &facet_tree)
+                        .map(str::to_string);
+                    let show_value = app.needs_value_subrow(row);
+                    let sub_lines = build_full_width_subrows(
+                        row,
+                        key,
+                        &val_raw,
+                        show_value,
+                        &facet_tree,
+                        error_owner.as_deref(),
+                        app.detail_for(key),
+                        &app.expanded_meta,
+                        &subrow_lead,
+                        &cols,
+                        &widths,
+                        layout.source_w,
+                        layout.value_w,
+                        full_body_w,
+                        now_unix_ms,
+                        time_mode,
+                        muted,
+                        ascii,
+                        theme,
+                        home,
+                    );
+                    for (sub_spans, id, is_child) in sub_lines {
+                        let row_selected = entry_pos == selected_entry
+                            && selected_sub.as_ref() == Some(&id)
+                            && !is_child;
+                        if row_selected {
+                            selected_visual_idx = visual_lines.len();
+                        }
+                        let is_facet_error_child = is_child
+                            && error_owner
+                                .as_deref()
+                                .is_some_and(|owner| matches!(&id, SubRowId::Facet(f) if f == owner))
+                            && sub_spans.last().is_some_and(|s| s.style == theme.error());
+                        let sub_row_bg =
+                            if !muted && (id == SubRowId::Error || is_facet_error_child) {
+                                theme.error_bg
+                            } else {
+                                theme.subtree_bg
+                            };
+                        visual_lines.push(finalize_body_line(
+                            sub_spans,
+                            row_selected,
+                            sub_row_bg,
+                            total_w,
+                            highlight_sym,
+                            theme,
+                        ));
+                        rendered_rows.push(RenderedRow {
+                            vis_idx: entry_pos,
+                            sub: Some(id),
+                            is_child,
+                        });
+                    }
+                }
+            }
+
+            DisplayEntry::FlatLayer {
+                vis_idx,
+                key,
+                layer_idx,
+            } => {
+                let row = &app.rows[app.visible[*vis_idx]];
+                let effective_layers = app.effective_layers_for(row);
+                let Some(layer) = effective_layers.get(*layer_idx) else {
+                    continue;
+                };
+                let flashing = layer.answered && app.is_flashing(key);
+                let muted = disconnected || row.shadowed || !layer.answered;
+
+                let facet_prov =
+                    format!("{}:{}", row_base(&row.provider), layer_facet_path(layer).join(":"));
+                let key_segs = key_cell_segments(&facet_prov, &row.field, muted, theme);
+                let path_raw = shown_path(layer.path.as_deref(), home);
+                let src_raw = sanitize_plain(&layer.label);
+                let val_raw = if layer.answered && row.value.is_null() && row.failure.is_some() {
+                    shown_value(row).unwrap_or_else(|| "-".to_string())
+                } else {
+                    render::csv_cell(Some(&layer.value))
+                };
+
+                let path_s = if muted { theme.dim() } else { Style::default() };
+                let src_s = if muted {
+                    theme.dim()
+                } else {
+                    source_cell_style(row, false, theme)
+                };
+                let val_s = if muted {
+                    theme.dim()
+                } else if layer.answered {
+                    value_cell_style(row, &val_raw, false, flashing, theme)
+                } else {
+                    Style::default()
+                };
+                let lifecycle_s = if layer.answered {
+                    ttl_cell_style(row, muted, theme)
+                } else {
+                    theme.dim()
+                };
+
+                let mut spans = Vec::with_capacity(cols.len() * 2);
+                for (col_idx, (&col, &w)) in cols.iter().zip(widths.iter()).enumerate() {
+                    if col_idx > 0 {
+                        spans.push(Span::raw(" "));
+                    }
+                    match col {
+                        TableCol::Key => {
+                            push_padded_segments(&mut spans, &key_segs, w, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Source) => {
+                            push_padded_cell(&mut spans, &src_raw, w, src_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Path) => {
+                            push_padded_cell(&mut spans, &path_raw, w, path_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Cycle) => {
+                            if layer.answered {
+                                let cycle_s = if !muted && row.failure.is_some() {
+                                    theme.pill_err
+                                } else {
+                                    lifecycle_s
+                                };
+                                let cycle_segs = cycle_cell_segments(
+                                    row,
+                                    now_unix_ms,
+                                    time_mode,
+                                    cycle_widths,
+                                    ascii,
+                                    cycle_s,
+                                );
+                                push_padded_segments(&mut spans, &cycle_segs, w, ascii);
+                            } else {
+                                let age = format_age(layer.age_ms, time_mode);
+                                push_padded_cell(
+                                    &mut spans,
+                                    &format!("--- {age}"),
+                                    w,
+                                    theme.dim(),
+                                    ascii,
+                                );
+                            }
+                        }
+                        TableCol::Optional(OptionalCol::Age) => {
+                            let age_raw = if layer.answered {
+                                format_age_with_polls(
+                                    row.age_ms,
+                                    row.polls_elapsed,
+                                    time_mode,
+                                    ascii,
+                                )
+                            } else {
+                                format_age(layer.age_ms, time_mode)
+                            };
+                            let age_s = if muted || age_raw == "-" {
+                                theme.dim()
+                            } else {
+                                Style::default()
+                            };
+                            push_right_padded_cell(&mut spans, &age_raw, w, age_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Poll) => {
+                            let poll_raw = if layer.answered {
+                                format_poll(row, now_unix_ms, time_mode)
+                            } else {
+                                "-".to_string()
+                            };
+                            let poll_s = if layer.answered {
+                                poll_cell_style(row, &poll_raw, muted, theme)
+                            } else {
+                                theme.dim()
+                            };
+                            push_right_padded_cell(&mut spans, &poll_raw, w, poll_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Ttl) => {
+                            let ttl_raw = if layer.answered {
+                                format_ttl(row, time_mode, ascii)
+                            } else {
+                                "---".to_string()
+                            };
+                            push_padded_cell(&mut spans, &ttl_raw, w, lifecycle_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Run) => {
+                            let run_raw = if layer.answered {
+                                format_run(row)
+                            } else {
+                                "-".to_string()
+                            };
+                            let run_s = if layer.answered {
+                                run_cell_style(row, &run_raw, muted, theme)
+                            } else {
+                                theme.dim()
+                            };
+                            push_right_padded_cell(&mut spans, &run_raw, w, run_s, ascii);
+                        }
+                        TableCol::Value => {
+                            push_padded_cell(&mut spans, &val_raw, w, val_s, ascii);
+                        }
+                    }
+                }
+
+                let top_row_bg = if !muted && layer.answered && row.failure.is_some() {
+                    theme.error_bg
+                } else {
+                    None
+                };
+                visual_lines.push(finalize_body_line(
+                    spans,
+                    is_selected,
+                    top_row_bg,
+                    total_w,
+                    highlight_sym,
+                    theme,
+                ));
+                rendered_rows.push(RenderedRow {
+                    vis_idx: entry_pos,
+                    sub: None,
+                    is_child: false,
+                });
+
+                if app.is_flat_expanded(key, *layer_idx) {
+                    let sub_lines = build_flat_layer_subrows(
+                        row,
+                        key,
+                        layer,
+                        app.detail_for(key),
+                        &app.expanded_meta,
+                        &cols,
+                        &widths,
+                        layout.source_w,
+                        layout.value_w,
+                        full_body_w,
+                        now_unix_ms,
+                        time_mode,
+                        disconnected || row.shadowed,
+                        ascii,
+                        theme,
+                    );
+                    for (sub_spans, id, is_child) in sub_lines {
+                        let row_selected = entry_pos == selected_entry
+                            && selected_sub.as_ref() == Some(&id)
+                            && !is_child;
+                        if row_selected {
+                            selected_visual_idx = visual_lines.len();
+                        }
+                        let sub_row_bg = if !disconnected && id == SubRowId::Error {
+                            theme.error_bg
+                        } else {
+                            theme.subtree_bg
+                        };
+                        visual_lines.push(finalize_body_line(
+                            sub_spans,
+                            row_selected,
+                            sub_row_bg,
+                            total_w,
+                            highlight_sym,
+                            theme,
+                        ));
+                        rendered_rows.push(RenderedRow {
+                            vis_idx: entry_pos,
+                            sub: Some(id),
+                            is_child,
+                        });
+                    }
+                }
             }
         }
     }
+
+    app.rendered_visual_rows = rendered_rows;
 
     let max_scroll = visual_lines.len().saturating_sub(viewport_height);
     if app.pending_scroll_to_selected || app.pending_reveal_expanded {
@@ -919,27 +1288,43 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
         }
         if app.pending_reveal_expanded && viewport_height > 0 {
             let mut reveal_end_idx = selected_visual_idx;
+            let selected_group_depth = match app.display_entries.get(selected_entry) {
+                Some(DisplayEntry::TreeGroup { depth, .. }) if selected_sub.is_none() => {
+                    Some(*depth)
+                }
+                _ => None,
+            };
             for (i, rr) in app
                 .rendered_visual_rows
                 .iter()
                 .enumerate()
                 .skip(selected_visual_idx + 1)
             {
-                let belongs = match selected_sub.as_ref() {
-                    None => rr.vis_idx == selected_vis,
-                    Some(SubRowId::Facet(id)) => {
-                        rr.vis_idx == selected_vis
-                            && match rr.sub.as_ref() {
-                                Some(SubRowId::Facet(other)) => {
-                                    (other == id && rr.is_child)
-                                        || other.starts_with(&format!("{id}/"))
-                                        || other.starts_with(&format!("{id}#"))
-                                }
-                                _ => false,
-                            }
+                let belongs = if let Some(g_depth) = selected_group_depth {
+                    match app.display_entries.get(rr.vis_idx) {
+                        Some(DisplayEntry::TreeGroup { depth, .. }) => *depth > g_depth,
+                        Some(DisplayEntry::Leaf { .. }) => true,
+                        _ => false,
                     }
-                    Some(sub) => {
-                        rr.vis_idx == selected_vis && rr.sub.as_ref() == Some(sub) && rr.is_child
+                } else {
+                    match selected_sub.as_ref() {
+                        None => rr.vis_idx == selected_entry,
+                        Some(SubRowId::Facet(id)) => {
+                            rr.vis_idx == selected_entry
+                                && match rr.sub.as_ref() {
+                                    Some(SubRowId::Facet(other)) => {
+                                        (other == id && rr.is_child)
+                                            || other.starts_with(&format!("{id}/"))
+                                            || other.starts_with(&format!("{id}#"))
+                                    }
+                                    _ => false,
+                                }
+                        }
+                        Some(sub) => {
+                            rr.vis_idx == selected_entry
+                                && rr.sub.as_ref() == Some(sub)
+                                && rr.is_child
+                        }
                     }
                 };
                 if belongs {
@@ -1428,9 +1813,11 @@ impl<'a> SubRowWriter<'a> {
         self.push_aligned_wrapped_entry(id, true, first_key, cont_key, "", dim, err_text, style);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_meta_header(
         &mut self,
         id: &SubRowId,
+        lead_prefix: &str,
         is_last: bool,
         open: bool,
         label: &str,
@@ -1438,9 +1825,9 @@ impl<'a> SubRowWriter<'a> {
         summary_segs: &[(String, Style)],
     ) {
         let dim = self.theme.dim();
-        // 2-col indent + 3-col connector (`├▶ ` / `├▼ `) + 2-col status slot (`  `)
-        // matches facet rows (`  ├▶ ● :facet`) so every label aligns vertically.
-        let lead = format!("  {}  ", self.glyphs.conn_expandable(is_last, open));
+        // `lead_prefix` + 3-col connector (`├▶ ` / `├▼ `) + 2-col status slot (`  `)
+        // matches facet rows (`<lead>├▶ ● :facet`) so every label aligns vertically.
+        let lead = format!("{lead_prefix}{}  ", self.glyphs.conn_expandable(is_last, open));
         let key_segs = vec![
             (lead, dim),
             (label.to_string(), if self.muted { dim } else { label_style }),
@@ -1607,6 +1994,7 @@ fn build_full_width_subrows(
     error_owner: Option<&str>,
     detail: Option<&DetailData>,
     expanded_meta: &std::collections::HashSet<(crate::app::RowKey, SubRowId)>,
+    lead_prefix: &str,
     cols: &[TableCol],
     widths: &[usize],
     source_w: usize,
@@ -1667,7 +2055,7 @@ fn build_full_width_subrows(
         } else {
             Style::default()
         };
-        let lead = format!("  {}  ", writer.glyphs.conn_expandable(is_last, open));
+        let lead = format!("{lead_prefix}{}  ", writer.glyphs.conn_expandable(is_last, open));
         let key_segs = vec![(lead, dim), (label.into(), dim)];
         writer.push_aligned_row(
             id.clone(),
@@ -1686,13 +2074,13 @@ fn build_full_width_subrows(
             } else {
                 Style::default()
             };
-            let lead_prefix = format!("  {}", writer.glyphs.cont(is_last));
+            let child_lead = format!("{lead_prefix}{}", writer.glyphs.cont(is_last));
             let entries: Vec<(Option<String>, String, Style)> =
                 format_expanded_value_entries(&row.value, val_raw)
                     .into_iter()
                     .map(|(k, v)| (k, v, val_style))
                     .collect();
-            writer.push_aligned_entries(&id, &lead_prefix, false, entries);
+            writer.push_aligned_entries(&id, &child_lead, false, entries);
         }
     }
 
@@ -1700,7 +2088,7 @@ fn build_full_width_subrows(
         render_facet_nodes(
             &mut writer,
             facet_tree,
-            "  ",
+            lead_prefix,
             !meta_nodes.is_empty(),
             key,
             row,
@@ -1714,6 +2102,142 @@ fn build_full_width_subrows(
         );
     }
 
+    render_meta_subrows(
+        &mut writer,
+        meta_nodes,
+        row,
+        key,
+        detail,
+        None,
+        expanded_meta,
+        lead_prefix,
+        cols,
+        now_unix_ms,
+        time_mode,
+        muted,
+        ascii,
+        theme,
+    );
+    writer.out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_flat_layer_subrows(
+    row: &CacheRow,
+    key: &crate::app::RowKey,
+    layer: &LayerRecord,
+    detail: Option<&DetailData>,
+    expanded_meta: &std::collections::HashSet<(crate::app::RowKey, SubRowId)>,
+    cols: &[TableCol],
+    widths: &[usize],
+    source_w: usize,
+    value_w: usize,
+    full_w: usize,
+    now_unix_ms: u64,
+    time_mode: TimeMode,
+    muted: bool,
+    ascii: bool,
+    theme: &Theme,
+) -> Vec<(Vec<Span<'static>>, SubRowId, bool)> {
+    let mut writer = SubRowWriter {
+        out: Vec::new(),
+        cols,
+        widths,
+        full_w,
+        glyphs: TreeGlyphs::new(ascii),
+        muted,
+        ascii,
+        theme,
+    };
+    let dim = theme.dim();
+    let lead_prefix = "  ";
+    let is_open = |sub: &SubRowId| expanded_meta.contains(&(key.clone(), sub.clone()));
+
+    let mut meta_nodes: Vec<SubRowId> = Vec::new();
+    meta_nodes.push(SubRowId::Stats);
+    if detail.is_some_and(|d| !d.history.is_empty()) {
+        meta_nodes.push(SubRowId::History);
+    }
+    meta_nodes.push(SubRowId::Cache);
+    if row.warn.is_some() || detail.is_some_and(|d| d.error.is_some()) {
+        meta_nodes.push(SubRowId::Warn);
+    }
+    if layer.answered && row.failure.is_some() {
+        meta_nodes.push(SubRowId::Error);
+    }
+
+    if layer_is_expandable(layer, source_w, value_w) {
+        let id = SubRowId::Value;
+        let is_last = meta_nodes.is_empty();
+        let open = is_open(&id);
+        let val_raw = render::csv_cell(Some(&layer.value));
+        let preview = sanitize_plain(&val_raw);
+        let preview_style = if muted { dim } else { Style::default() };
+        let lead = format!("{lead_prefix}{}  ", writer.glyphs.conn_expandable(is_last, open));
+        let key_segs = vec![(lead, dim), ("value".into(), dim)];
+        writer.push_aligned_row(
+            id.clone(),
+            false,
+            key_segs,
+            "",
+            dim,
+            "",
+            dim,
+            &preview,
+            preview_style,
+        );
+        if open {
+            let child_lead = format!("{lead_prefix}{}", writer.glyphs.cont(is_last));
+            writer.push_layer_detail_children(
+                &id,
+                &child_lead,
+                false,
+                layer,
+                source_w,
+                value_w,
+                if muted { dim } else { Style::default() },
+            );
+        }
+    }
+
+    render_meta_subrows(
+        &mut writer,
+        meta_nodes,
+        row,
+        key,
+        detail,
+        layer.cache.as_ref(),
+        expanded_meta,
+        lead_prefix,
+        cols,
+        now_unix_ms,
+        time_mode,
+        muted,
+        ascii,
+        theme,
+    );
+    writer.out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_meta_subrows(
+    writer: &mut SubRowWriter<'_>,
+    meta_nodes: Vec<SubRowId>,
+    row: &CacheRow,
+    key: &crate::app::RowKey,
+    detail: Option<&DetailData>,
+    cache_override: Option<&serde_json::Value>,
+    expanded_meta: &std::collections::HashSet<(crate::app::RowKey, SubRowId)>,
+    lead_prefix: &str,
+    cols: &[TableCol],
+    now_unix_ms: u64,
+    time_mode: TimeMode,
+    muted: bool,
+    ascii: bool,
+    theme: &Theme,
+) {
+    let dim = theme.dim();
+    let is_open = |sub: &SubRowId| expanded_meta.contains(&(key.clone(), sub.clone()));
     let total_meta = meta_nodes.len();
     for (idx, id) in meta_nodes.into_iter().enumerate() {
         let is_last = idx + 1 == total_meta;
@@ -1736,6 +2260,7 @@ fn build_full_width_subrows(
                 };
                 writer.push_meta_header(
                     &id,
+                    lead_prefix,
                     is_last,
                     open,
                     ":stats",
@@ -1743,7 +2268,7 @@ fn build_full_width_subrows(
                     &[(summary_text, summary_style)],
                 );
                 if open {
-                    let lead_prefix = format!("  {}", writer.glyphs.cont(is_last));
+                    let child_lead = format!("{lead_prefix}{}", writer.glyphs.cont(is_last));
                     let metric_rows = collect_stats_metric_rows(stats_val, row);
                     let val_style = if muted { dim } else { Style::default() };
                     let entries: Vec<(Option<String>, String, Style)> = if !metric_rows.is_empty() {
@@ -1756,7 +2281,7 @@ fn build_full_width_subrows(
                     } else {
                         vec![(None, "no timings".into(), dim)]
                     };
-                    writer.push_aligned_entries(&id, &lead_prefix, false, entries);
+                    writer.push_aligned_entries(&id, &child_lead, false, entries);
                 }
             }
             SubRowId::History => {
@@ -1797,9 +2322,17 @@ fn build_full_width_subrows(
                         ));
                         summary.push((format!("  ({count_str})"), dim));
                     }
-                    writer.push_meta_header(&id, is_last, open, ":history", dim, &summary);
+                    writer.push_meta_header(
+                        &id,
+                        lead_prefix,
+                        is_last,
+                        open,
+                        ":history",
+                        dim,
+                        &summary,
+                    );
                     if open {
-                        let lead_prefix = format!("  {}", writer.glyphs.cont(is_last));
+                        let child_lead = format!("{lead_prefix}{}", writer.glyphs.cont(is_last));
                         let count = detail.history.len();
                         let val_style = if muted { dim } else { Style::default() };
                         for (ci, entry) in detail.history.iter().enumerate() {
@@ -1812,7 +2345,7 @@ fn build_full_width_subrows(
                             let val = sanitize_plain(&render::csv_cell(Some(&entry.value)));
                             let key_segs = vec![
                                 (
-                                    format!("{lead_prefix}{}", writer.glyphs.conn(ci + 1 == count)),
+                                    format!("{child_lead}{}", writer.glyphs.conn(ci + 1 == count)),
                                     dim,
                                 ),
                                 (ts, dim),
@@ -1835,7 +2368,7 @@ fn build_full_width_subrows(
             }
             SubRowId::Cache => {
                 let open = is_open(&id);
-                let cache_val = detail.and_then(|d| d.cache.as_ref());
+                let cache_val = cache_override.or_else(|| detail.and_then(|d| d.cache.as_ref()));
                 let (summary_text, is_dim) =
                     summarize_cache(cache_val, detail.is_some_and(|d| d.loading), ascii);
                 let summary_style = if muted || is_dim {
@@ -1845,6 +2378,7 @@ fn build_full_width_subrows(
                 };
                 writer.push_meta_header(
                     &id,
+                    lead_prefix,
                     is_last,
                     open,
                     ":cache",
@@ -1852,7 +2386,7 @@ fn build_full_width_subrows(
                     &[(summary_text, summary_style)],
                 );
                 if open {
-                    let lead_prefix = format!("  {}", writer.glyphs.cont(is_last));
+                    let child_lead = format!("{lead_prefix}{}", writer.glyphs.cont(is_last));
                     let val_style = if muted { dim } else { Style::default() };
                     let mut entries: Vec<(Option<String>, String, Style)> = Vec::new();
                     match cache_val {
@@ -1875,7 +2409,7 @@ fn build_full_width_subrows(
                             entries.push((None, "none".into(), dim));
                         }
                     }
-                    writer.push_aligned_entries(&id, &lead_prefix, false, entries);
+                    writer.push_aligned_entries(&id, &child_lead, false, entries);
                 }
             }
             SubRowId::Warn => {
@@ -1889,10 +2423,10 @@ fn build_full_width_subrows(
                 }
                 let combined = msg_parts.join("\n");
                 let first_key = vec![
-                    (format!("  {}  ", writer.glyphs.conn(is_last)), dim),
+                    (format!("{lead_prefix}{}  ", writer.glyphs.conn(is_last)), dim),
                     ("warn".into(), style),
                 ];
-                let cont_key = vec![(format!("  {}", writer.glyphs.cont(is_last)), dim)];
+                let cont_key = vec![(format!("{lead_prefix}{}", writer.glyphs.cont(is_last)), dim)];
                 writer.push_aligned_wrapped_entry(
                     &id, false, first_key, cont_key, "", dim, &combined, style,
                 );
@@ -1913,10 +2447,10 @@ fn build_full_width_subrows(
                         ("", format!("{badge}: {err}"))
                     };
                     let first_key = vec![
-                        (format!("  {}  ", writer.glyphs.conn(is_last)), dim),
+                        (format!("{lead_prefix}{}  ", writer.glyphs.conn(is_last)), dim),
                         ("error".into(), style),
                     ];
-                    let cont_key = vec![(format!("  {}", writer.glyphs.cont(is_last)), dim)];
+                    let cont_key = vec![(format!("{lead_prefix}{}", writer.glyphs.cont(is_last)), dim)];
                     writer.push_aligned_wrapped_entry(
                         &id, false, first_key, cont_key, src, style, &msg, style,
                     );
@@ -1925,7 +2459,6 @@ fn build_full_width_subrows(
             SubRowId::Value | SubRowId::Facet(_) => {}
         }
     }
-    writer.out
 }
 
 fn facet_node_has_cache(node: &FacetNode<'_>) -> bool {
@@ -2183,9 +2716,9 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     let text = if let Some(notice) = app.notice.as_deref() {
         format!(" {notice}  |  [?] help  [q] quit")
     } else if app.ascii {
-        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [f] facets  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [v] view  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     } else {
-        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [f] facets  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [v] view  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
     };
     let footer =
         Paragraph::new(sanitize_cell(&text, area.width as usize, app.ascii)).style(theme.dim());
@@ -2282,7 +2815,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         Line::from("  /                              Filter (text, key=val, key!=val; * globs)"),
         Line::from("  p / P, d / D, c                Quick filter provider / path / clear"),
         Line::from("  C                              Toggle column picker (show/hide columns)"),
-        Line::from("  f                              Toggle facet layout (nested tree / flat)"),
+        Line::from("  v                              Cycle view mode (tree / sourced / flat)"),
         Line::from("  t                              Toggle time format (smart <600s / seconds)"),
         Line::from("  s / S                          Cycle sort column / reverse direction"),
         Line::from("  a / i / Space                  Toggle --all / cwd scope / pause"),
@@ -2339,7 +2872,7 @@ fn format_unix_ms_utc(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{ConnectionMode, DetailData, Snapshot, row_key};
+    use crate::app::{ConnectionMode, DetailData, Snapshot, ViewMode, row_key};
     use crate::rows::LayerRecord;
     use libbeachcomber::protocol::{
         CacheRow, DaemonHealth, FailureSnapshot, HistoryEntry, RowKind,
@@ -2465,6 +2998,7 @@ mod tests {
     #[test]
     fn table_renders_on_wide_120x30_and_narrow_70x20_without_panic() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
         let tricky = sample_row(
             "git",
@@ -2556,6 +3090,7 @@ mod tests {
     #[test]
     fn inline_expansion_renders_object_value_layers_stats_warnings_errors_and_history() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
         let mut row = sample_row(
             "git",
@@ -2832,6 +3367,7 @@ mod tests {
     #[test]
     fn inline_expansion_wraps_truncated_strings_and_supports_multiple_expanded_rows() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
         let long_str =
             "this-is-a-very-long-branch-name-that-exceeds-the-value-column-width-by-a-lot";
@@ -2950,6 +3486,7 @@ mod tests {
     #[test]
     fn header_badges_stay_visible_on_70_col_terminal_and_wide_table_fits_ttl_and_run() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
         app.scope_to_cwd = true;
         app.cwd = Some("/very/long/workspace/path/to/beachcomber".into());
@@ -2988,7 +3525,7 @@ mod tests {
             "RUN should be hidden by default at 112 cols:\n{wide_112}"
         );
         assert!(
-            wide_112.contains("★ 56s/60s 12/12 ∙"),
+            wide_112.contains("56/60s  12/12/★ ∙"),
             "CYCLE watch dot truncated at 112 cols:\n{wide_112}"
         );
 
@@ -3025,7 +3562,8 @@ mod tests {
         assert!(overlay.contains("4 [ ] AGE"), "{overlay}");
         assert!(overlay.contains("7 [ ] RUN"), "{overlay}");
         assert!(overlay.contains("[C] cols"), "{overlay}");
-        assert!(overlay.contains("[f] facets"), "{overlay}");
+        assert!(overlay.contains("[v] view"), "{overlay}");
+        assert!(overlay.contains("[v]iew:tree"), "{overlay}");
         assert!(overlay.contains("[t]ime:smart"), "{overlay}");
 
         // Toggle AGE on and SOURCE off, close overlay, and verify table header updates.
@@ -3090,6 +3628,7 @@ mod tests {
     #[test]
     fn facet_key_styling_dim_modifier_template_expr_and_modals_render_cleanly() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
         app.all = true;
         let tpl = CacheRow {
@@ -3258,6 +3797,7 @@ mod tests {
     #[test]
     fn bottom_of_viewport_expansion_auto_reveals_children_and_clamps_header() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
         app.all = true;
         let mut rows: Vec<CacheRow> = (0..8)
@@ -3311,6 +3851,7 @@ mod tests {
     #[test]
     fn template_override_shows_winning_put_on_header_and_nested_facet_layers_when_expanded() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
         let prod = CacheRow {
             provider: "showcase".into(),
@@ -3357,7 +3898,7 @@ mod tests {
         );
 
         let collapsed = render_to_string(&mut app, 130, 20);
-        assert!(collapsed.contains("[f]acets:tree"), "{collapsed}");
+        assert!(collapsed.contains("[v]iew:sourced"), "{collapsed}");
         let tpl_line = collapsed
             .lines()
             .find(|l| l.contains("├▶ ● :template"))
@@ -3405,10 +3946,9 @@ mod tests {
             "{l3}"
         );
 
-        // Toggling `f` switches to flat facet mode showing :template:put and :template:config:user at Level 1.
+        // Toggling facet_mode switches to flat facet mode showing :template:put and :template:config:user at Level 1.
         app.toggle_facet_mode();
         let flat = render_to_string(&mut app, 130, 22);
-        assert!(flat.contains("[f]acets:flat"), "{flat}");
         assert!(
             flat.lines()
                 .any(|l| l.contains("├─ ● :template:put") && l.contains("{{ override }}")),
@@ -3425,6 +3965,7 @@ mod tests {
     #[test]
     fn nested_config_facets_and_red_template_eval_error_render_under_causing_node() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
 
         // 1. Nested :config layers (:user > :ditty > :default) group under :config in Nested mode.
@@ -3569,6 +4110,7 @@ mod tests {
     #[test]
     fn cycle_column_aligns_mixed_width_rows_and_time_mode_toggle_switches_units() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
 
         let mut r_fast = sample_row("alpha", "fast", json!("ok"));
@@ -3604,7 +4146,7 @@ mod tests {
             ..Snapshot::default()
         });
 
-        // Smart mode: 599s stays seconds, 600s -> 10m; slashes align vertically across rows.
+        // Smart mode: 599s stays seconds, 600s -> 10m; mixed units show left unit on every row & align '/'.
         let smart = render_to_string(&mut app, 120, 12);
         assert!(smart.contains("[t]ime:smart"), "{smart}");
         let fast_line = smart
@@ -3615,8 +4157,8 @@ mod tests {
             .lines()
             .find(|l| l.contains("beta.long"))
             .expect("beta.long line");
-        assert!(fast_line.contains("★   2s/ 3s 12/12"), "{fast_line}");
-        assert!(long_line.contains("★ 599s/10m  6/ 8 ∙"), "{long_line}");
+        assert!(fast_line.contains("002s/03s  12/12/★"), "{fast_line}");
+        assert!(long_line.contains("599s/10m  06/08/★ ∙"), "{long_line}");
 
         let slash_cols = |line: &str| -> Vec<usize> {
             let mut cols = Vec::new();
@@ -3633,7 +4175,7 @@ mod tests {
         };
         assert_eq!(slash_cols(fast_line), slash_cols(long_line));
 
-        // Toggle to Seconds mode: 600s renders as 600s, and slashes still align vertically.
+        // Toggle to Seconds mode: all units are 's', so left unit is omitted everywhere & slashes align!
         app.toggle_time_mode();
         let secs = render_to_string(&mut app, 120, 12);
         assert!(secs.contains("[t]ime:sec"), "{secs}");
@@ -3645,8 +4187,8 @@ mod tests {
             .lines()
             .find(|l| l.contains("beta.long"))
             .expect("beta.long sec line");
-        assert!(fast_sec.contains("★   2s/  3s 12/12"), "{fast_sec}");
-        assert!(long_sec.contains("★ 599s/600s  6/ 8 ∙"), "{long_sec}");
+        assert!(fast_sec.contains("002/003s  12/12/★"), "{fast_sec}");
+        assert!(long_sec.contains("599/600s  06/08/★ ∙"), "{long_sec}");
 
         // Right-aligned AGE, POLL, RUN columns align their trailing units vertically.
         app.toggle_col(OptionalCol::Age);
@@ -3671,6 +4213,7 @@ mod tests {
     #[test]
     fn meta_and_error_rows_align_when_optional_columns_hidden_and_in_flat_mode() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
         let mut row = sample_row("git", "status", json!("clean"));
         row.failure = Some(FailureSnapshot {
@@ -3833,6 +4376,7 @@ mod tests {
             None,
             Some(&detail),
             &expanded_meta,
+            "  ",
             &cols_no_val,
             &widths_no_val,
             15,
@@ -3894,6 +4438,7 @@ mod tests {
                 None,
                 Some(&detail),
                 &expanded_meta,
+                "  ",
                 cols,
                 widths,
                 0,
@@ -3915,6 +4460,7 @@ mod tests {
     #[test]
     fn per_facet_cache_renders_under_owning_facets_in_nested_and_flat_modes() {
         let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
         app.connection = ConnectionMode::Live;
         let row = CacheRow {
             provider: "git".into(),
@@ -4026,5 +4572,308 @@ mod tests {
             !flat.contains("├▶   :cache") && !flat.contains("└▶   :cache"),
             "no redundant root :cache in Flat mode:\n{flat}"
         );
+    }
+
+    #[test]
+    fn default_tree_view_renders_providers_branches_leaves_inline_facets_and_filter_auto_expand() {
+        let mut app = AppState::new();
+        assert_eq!(app.view_mode, ViewMode::Tree);
+        app.connection = ConnectionMode::Live;
+
+        let r_git = sample_row("git", "branch", json!("main"));
+        let mut r_healthy = sample_row("showcase", "cluster.healthy", json!(true));
+        r_healthy.failure = Some(FailureSnapshot {
+            consecutive_failures: 1,
+            suppressed_until_unix_ms: None,
+            stopped: false,
+            last_error: Some("probe failed".into()),
+        });
+        let r_region = sample_row("showcase", "cluster.region", json!("ap-southeast-2"));
+        let r_badge = CacheRow {
+            provider: "showcase".into(),
+            path: Some("/ws/beachcomber".into()),
+            source: "product".into(),
+            field: "badge".into(),
+            value: json!("ok"),
+            kind: Some(RowKind::Rendered),
+            ..CacheRow::default()
+        };
+        let k_badge = row_key(&r_badge);
+
+        app.apply_snapshot(Snapshot {
+            rows: vec![r_git, r_badge, r_healthy, r_region],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+        app.details.insert(
+            k_badge.clone(),
+            DetailData {
+                key: k_badge.clone(),
+                layers: vec![LayerRecord {
+                    label: "put".into(),
+                    facet: Some("template".into()),
+                    path: Some("/ws/beachcomber".into()),
+                    value: json!("{{ ok }}"),
+                    age_ms: 1_000,
+                    answered: true,
+                    tier: None,
+                    cache: None,
+                }],
+                stats: Some(json!({ "run_ms": 7 })),
+                cache: Some(json!({ "decay": 0 })),
+                loading: false,
+                ..DetailData::default()
+            },
+        );
+
+        // Top level shows collapsed providers with field & error counts.
+        let top = render_to_string(&mut app, 120, 20);
+        assert!(top.contains("[v]iew:tree"), "{top}");
+        assert!(
+            top.lines()
+                .any(|l| l.contains("▶ git") && l.contains("1 field")),
+            "{top}"
+        );
+        assert!(
+            top.lines()
+                .any(|l| l.contains("▶ showcase") && l.contains("3 fields · 1 err")),
+            "{top}"
+        );
+        assert!(!top.contains("cluster"), "branch should start collapsed:\n{top}");
+
+        // Expand provider -> branch -> leaf -> inline facet/meta!
+        app.expanded_tree_nodes.insert("showcase".into());
+        app.expanded_tree_nodes.insert("showcase.cluster".into());
+        app.expanded.insert(k_badge);
+        app.rebuild_display_entries();
+
+        let open = render_to_string(&mut app, 120, 24);
+        assert!(open.contains("▼ showcase"), "{open}");
+        assert!(open.contains("├▼ badge"), "{open}");
+        assert!(open.contains("│  ├─ ● :template"), "{open}");
+        assert!(open.contains("│  ├▶   :stats"), "{open}");
+        assert!(open.contains("└▼ cluster"), "{open}");
+        assert!(open.contains("   ├▶ healthy"), "{open}");
+        assert!(open.contains("   └▶ region"), "{open}");
+
+        // Collapse manual tree nodes and apply a filter -> auto-expands matching provider & branch!
+        app.collapse_all();
+        app.filter_expr = "region".into();
+        app.rebuild_view();
+        let filtered = render_to_string(&mut app, 120, 20);
+        assert!(filtered.contains("▼ showcase"), "{filtered}");
+        assert!(filtered.contains("└▼ cluster"), "{filtered}");
+        assert!(filtered.contains("└▶ region"), "{filtered}");
+        assert!(filtered.contains("ap-southeast-2"), "{filtered}");
+    }
+
+    #[test]
+    fn flat_view_flattens_value_bearing_facets_and_expands_meta_inline() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+
+        let r_badge = CacheRow {
+            provider: "showcase".into(),
+            path: Some("/ws/app".into()),
+            source: "product".into(),
+            field: "badge".into(),
+            value: json!("rendered"),
+            kind: Some(RowKind::Rendered),
+            ..CacheRow::default()
+        };
+        let r_layered = sample_row("showcase", "layered", json!("override"));
+        let k_badge = row_key(&r_badge);
+        let k_layered = row_key(&r_layered);
+
+        let mut layer_stacks = std::collections::HashMap::new();
+        layer_stacks.insert(
+            k_badge.clone(),
+            vec![LayerRecord {
+                label: "put".into(),
+                facet: Some("template".into()),
+                path: Some("/ws/app".into()),
+                value: json!("{{ comb.git.branch }}"),
+                age_ms: 1_000,
+                answered: true,
+                tier: None,
+                cache: None,
+            }],
+        );
+        layer_stacks.insert(
+            k_layered.clone(),
+            vec![
+                LayerRecord {
+                    label: "put".into(),
+                    facet: None,
+                    path: Some("/ws/app".into()),
+                    value: json!("override"),
+                    age_ms: 500,
+                    answered: true,
+                    tier: None,
+                    cache: Some(json!({ "source": "put", "decay": 0 })),
+                },
+                LayerRecord {
+                    label: "persist".into(),
+                    facet: None,
+                    path: Some("/ws/app".into()),
+                    value: json!("saved"),
+                    age_ms: 2_000,
+                    answered: false,
+                    tier: None,
+                    cache: None,
+                },
+                LayerRecord {
+                    label: "source(main)".into(),
+                    facet: None,
+                    path: Some("/ws/app".into()),
+                    value: json!("base"),
+                    age_ms: 5_000,
+                    answered: false,
+                    tier: None,
+                    cache: None,
+                },
+            ],
+        );
+
+        app.apply_snapshot(Snapshot {
+            rows: vec![r_badge, r_layered],
+            layer_stacks,
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+        app.details.insert(
+            k_layered.clone(),
+            DetailData {
+                key: k_layered.clone(),
+                stats: Some(json!({ "run_ms": 8 })),
+                history: vec![HistoryEntry {
+                    at: 1_700_000_000_000,
+                    value: json!("override"),
+                }],
+                loading: false,
+                ..DetailData::default()
+            },
+        );
+
+        // Cycle Tree -> Sourced -> Flat
+        app.cycle_view_mode();
+        assert_eq!(app.view_mode, ViewMode::Sourced);
+        app.cycle_view_mode();
+        assert_eq!(app.view_mode, ViewMode::Flat);
+
+        // Expand `showcase:put.layered` (layer 0) to verify inline meta facets!
+        app.expanded_flat.insert((k_layered, 0));
+
+        let screen = render_to_string(&mut app, 130, 24);
+        assert!(screen.contains("[v]iew:flat"), "{screen}");
+        assert!(screen.contains("showcase:template:put.badge"), "{screen}");
+        assert!(screen.contains("showcase:put.layered"), "{screen}");
+        assert!(screen.contains("showcase:persist.layered"), "{screen}");
+        assert!(screen.contains("showcase:source.layered"), "{screen}");
+        assert!(screen.contains("├▶   :stats"), "{screen}");
+        assert!(screen.contains("├▶   :history"), "{screen}");
+        assert!(screen.contains("└▶   :cache"), "{screen}");
+        assert!(screen.contains("source=put"), "{screen}");
+    }
+
+    #[test]
+    fn cycle_column_dims_leading_zeros_without_dark_gray_and_aligns_shared_vs_mixed_units() {
+        let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
+        app.connection = ConnectionMode::Live;
+
+        let mut r1 = sample_row("alpha", "fast", json!("ok"));
+        r1.kind = Some(RowKind::Lifecycle {
+            decay: 0,
+            depth: 4,
+            watches_files: false,
+        });
+        r1.poll_interval_secs = Some(15);
+        r1.next_poll_in_secs = Some(11);
+        r1.poll_count = Some(8);
+        r1.polls_elapsed = Some(1);
+
+        let mut r2 = sample_row("beta", "decay", json!("ok"));
+        r2.kind = Some(RowKind::Lifecycle {
+            decay: 2,
+            depth: 4,
+            watches_files: false,
+        });
+        r2.poll_interval_secs = Some(8);
+        r2.next_poll_in_secs = Some(2);
+        r2.poll_count = Some(2);
+        r2.polls_elapsed = Some(1);
+
+        app.apply_snapshot(Snapshot {
+            rows: vec![r1.clone(), r2.clone()],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+        // Move selection off r2 so r2's cells aren't highlighted with selection bg/bold.
+        app.select_first();
+
+        let backend = TestBackend::new(120, 12);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal.draw(|f| render(f, &mut app)).expect("draw");
+        let buf = terminal.backend().buffer();
+
+        // Find r2's row (y == 4) and verify `02/08s  01/02/3` has Modifier::DIM on leading '0's,
+        // normal brightness on significant digits, and zero Color::DarkGray cells.
+        let mut row_text = String::new();
+        let mut saw_dark_gray = false;
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                if buf[(x, y)].fg == Color::DarkGray {
+                    saw_dark_gray = true;
+                }
+            }
+        }
+        assert!(!saw_dark_gray, "Color::DarkGray must never be emitted");
+
+        for x in 0..buf.area.width {
+            row_text.push_str(buf[(x, 4)].symbol());
+        }
+        let cycle_pos = row_text
+            .find("02/08s  01/02/2")
+            .unwrap_or_else(|| panic!("expected shared-unit cycle in:\n{row_text}"));
+        let x0 = cycle_pos as u16;
+        // '0' in "02" is DIM, '2' is NOT DIM
+        assert!(buf[(x0, 4)].modifier.contains(Modifier::DIM));
+        assert!(!buf[(x0 + 1, 4)].modifier.contains(Modifier::DIM));
+        // '0' in "08" is DIM, '8' is NOT DIM
+        assert!(buf[(x0 + 3, 4)].modifier.contains(Modifier::DIM));
+        assert!(!buf[(x0 + 4, 4)].modifier.contains(Modifier::DIM));
+        // '0' in "01" is DIM, '1' is NOT DIM
+        assert!(buf[(x0 + 8, 4)].modifier.contains(Modifier::DIM));
+        assert!(!buf[(x0 + 9, 4)].modifier.contains(Modifier::DIM));
+        // '0' in "02" is DIM, '2' is NOT DIM
+        assert!(buf[(x0 + 11, 4)].modifier.contains(Modifier::DIM));
+        assert!(!buf[(x0 + 12, 4)].modifier.contains(Modifier::DIM));
+
+        // Now add a mixed-unit row (45s/10m) and verify every row shows its left unit with '/' aligned!
+        let mut r3 = sample_row("gamma", "mixed", json!("ok"));
+        r3.kind = Some(RowKind::Lifecycle {
+            decay: 0,
+            depth: 4,
+            watches_files: false,
+        });
+        r3.poll_interval_secs = Some(600);
+        r3.next_poll_in_secs = Some(45);
+        r3.poll_count = Some(8);
+        r3.polls_elapsed = Some(1);
+
+        app.apply_snapshot(Snapshot {
+            rows: vec![r1, r2, r3],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+        let mixed_screen = render_to_string(&mut app, 120, 12);
+        assert!(mixed_screen.contains("11s/15s  07/08/★"), "{mixed_screen}");
+        assert!(mixed_screen.contains("02s/08s  01/02/2"), "{mixed_screen}");
+        assert!(mixed_screen.contains("45s/10m  07/08/★"), "{mixed_screen}");
     }
 }

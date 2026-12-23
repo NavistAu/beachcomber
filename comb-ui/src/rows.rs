@@ -877,17 +877,24 @@ impl TimeMode {
 }
 
 /// Per-frame maximum sub-field widths across all visible rows for tabular
-/// space-alignment inside the `CYCLE` column.
+/// alignment inside the `CYCLE` column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CycleWidths {
-    pub rem_w: usize,
-    pub int_w: usize,
-    pub rounds_rem_w: usize,
-    pub rounds_tot_w: usize,
+    /// Max digit count of `next` (left of `/`) across visible lifecycle rows.
+    pub rem_digits: usize,
+    /// Max digit count of `poll` (right of `/`) across visible lifecycle rows.
+    pub int_digits: usize,
+    /// Max digit count of remaining rounds (`curr`) across visible lifecycle rows.
+    pub rounds_rem_digits: usize,
+    /// Max digit count of total rounds (`total`) across visible lifecycle rows.
+    pub rounds_tot_digits: usize,
+    /// True iff ANY visible lifecycle row has a different unit on `next` vs `poll` (e.g. `45s/10m`).
+    pub show_left_unit: bool,
 }
 
 impl CycleWidths {
-    /// Compute per-frame maximum sub-field widths across all visible rows.
+    /// Compute per-frame maximum sub-field widths and shared-unit rule across
+    /// all visible rows.
     pub fn from_rows<'a>(rows: impl IntoIterator<Item = &'a CacheRow>, mode: TimeMode) -> Self {
         let mut widths = Self::default();
         for row in rows {
@@ -898,21 +905,45 @@ impl CycleWidths {
                 && let Some(interval) = row.poll_interval_secs
             {
                 let rem_secs = row.next_poll_in_secs.unwrap_or(0).min(TTL_SECONDS_MAX);
-                let rem_len = format_duration(rem_secs, mode).len();
-                let int_len = format_duration(interval.min(TTL_P_MAX), mode).len();
-                widths.rem_w = widths.rem_w.max(rem_len).max(int_len);
-                widths.int_w = widths.int_w.max(int_len);
+                let (rem_num, rem_unit) = split_duration(rem_secs, mode);
+                let (int_num, int_unit) = split_duration(interval.min(TTL_P_MAX), mode);
+                let rem_len = rem_num.to_string().len();
+                let int_len = int_num.to_string().len();
+                widths.rem_digits = widths.rem_digits.max(rem_len).max(2);
+                widths.int_digits = widths.int_digits.max(int_len).max(2);
+                if rem_unit != int_unit {
+                    widths.show_left_unit = true;
+                }
                 if let Some(total) = row.poll_count {
                     let tot = total.min(99);
                     let rem = total.saturating_sub(row.polls_elapsed.unwrap_or(0)).min(99);
                     let tot_len = tot.to_string().len();
                     let rem_len = rem.to_string().len();
-                    widths.rounds_tot_w = widths.rounds_tot_w.max(tot_len);
-                    widths.rounds_rem_w = widths.rounds_rem_w.max(rem_len).max(tot_len);
+                    widths.rounds_tot_digits = widths.rounds_tot_digits.max(tot_len).max(2);
+                    widths.rounds_rem_digits =
+                        widths.rounds_rem_digits.max(rem_len).max(tot_len).max(2);
                 }
             }
         }
         widths
+    }
+}
+
+/// Split a duration in seconds into `(number, unit_char)` according to `mode`.
+pub fn split_duration(secs: u64, mode: TimeMode) -> (u64, char) {
+    match mode {
+        TimeMode::Seconds => (secs, 's'),
+        TimeMode::Smart => {
+            if secs < 600 {
+                (secs, 's')
+            } else if secs < 3_600 {
+                (secs / 60, 'm')
+            } else if secs < 86_400 {
+                (secs / 3_600, 'h')
+            } else {
+                (secs / 86_400, 'd')
+            }
+        }
     }
 }
 
@@ -921,20 +952,8 @@ impl CycleWidths {
 ///   `>= 600s` -> single-unit compact (`10m`, `45m`, `2h`, `3d`).
 /// - `TimeMode::Seconds`: always raw seconds (`0s`, `90s`, `720s`, `3600s`).
 pub fn format_duration(secs: u64, mode: TimeMode) -> String {
-    match mode {
-        TimeMode::Seconds => format!("{secs}s"),
-        TimeMode::Smart => {
-            if secs < 600 {
-                format!("{secs}s")
-            } else if secs < 3_600 {
-                format!("{}m", secs / 60)
-            } else if secs < 86_400 {
-                format!("{}h", secs / 3_600)
-            } else {
-                format!("{}d", secs / 86_400)
-            }
-        }
-    }
+    let (num, unit) = split_duration(secs, mode);
+    format!("{num}{unit}")
 }
 
 /// Format an age in milliseconds according to `mode`.
@@ -962,37 +981,63 @@ pub fn format_age_with_polls(
     }
 }
 
-/// Format the unified `CYCLE` cell combining lifecycle state, space-aligned
-/// poll countdown/interval and remaining rounds, file-watch indicator,
-/// failure backoff, or static/once age.
-pub fn format_cycle(
+fn push_zero_padded_segment(out: &mut Vec<(String, bool)>, value: u64, width: usize) {
+    let sig = value.to_string();
+    let pad = width.saturating_sub(sig.len());
+    if pad > 0 {
+        out.push(("0".repeat(pad), true));
+    }
+    out.push((sig, false));
+}
+
+/// Format the unified `CYCLE` cell as `(text, is_dim)` segments so leading
+/// zero-padding digits can be rendered with `Modifier::DIM` while significant
+/// digits remain at normal brightness.
+///
+/// Layout:
+/// - Active/decaying polled lifecycle row:
+///   `<next>[<u1>]/<poll><u2>  <curr>/<total>/<decay>[ <dot>]`
+///   (left unit omitted when `widths.show_left_unit == false`, shown on every
+///   row when `true` so `/` and units align vertically).
+/// - Failing/stopped rows: `⚠ err`, `⚠ stop`, `⚠ #09 → 02s`.
+/// - Non-lifecycle rows: `once <age>` or `--- <age>`.
+pub fn format_cycle_segments(
     row: &CacheRow,
     now_unix_ms: u64,
     mode: TimeMode,
     widths: CycleWidths,
     ascii: bool,
-) -> String {
+) -> Vec<(String, bool)> {
     let (star, warn, arrow, dot) = if ascii {
         ("*", "!", "->", "-")
     } else {
         ("\u{2605}", "\u{26a0}", "\u{2192}", "\u{2219}")
     };
 
+    let mut out = Vec::new();
+
     if let Some(f) = &row.failure {
         if matches!(row.kind, Some(RowKind::Rendered)) {
-            return format!("{warn} err");
+            out.push((format!("{warn} err"), false));
+            return out;
         }
         if f.stopped {
-            return format!("{warn} stop");
+            out.push((format!("{warn} stop"), false));
+            return out;
         }
-        let count = f.consecutive_failures.min(99);
+        let count = u64::from(f.consecutive_failures.min(99));
         let retry_secs = match f.suppressed_until_unix_ms {
             Some(until) => until.saturating_sub(now_unix_ms) / 1000,
             None => row.next_poll_in_secs.unwrap_or(0),
         }
         .min(TTL_SECONDS_MAX);
-        let retry = format_duration(retry_secs, mode);
-        return format!("{warn} #{count} {arrow} {retry}");
+        let (retry_num, retry_unit) = split_duration(retry_secs, mode);
+        out.push((format!("{warn} #"), false));
+        push_zero_padded_segment(&mut out, count, 2);
+        out.push((format!(" {arrow} "), false));
+        push_zero_padded_segment(&mut out, retry_num, 2);
+        out.push((retry_unit.to_string(), false));
+        return out;
     }
 
     match &row.kind {
@@ -1001,7 +1046,7 @@ pub fn format_cycle(
             depth,
             watches_files,
         }) => {
-            let lead = if *decay == 0 {
+            let decay_ind = if *decay == 0 {
                 star.to_string()
             } else {
                 depth.saturating_sub(*decay).to_string()
@@ -1013,45 +1058,74 @@ pub fn format_cycle(
             };
             if let Some(interval) = row.poll_interval_secs {
                 let rem_secs = row.next_poll_in_secs.unwrap_or(0).min(TTL_SECONDS_MAX);
-                let rem_str = format_duration(rem_secs, mode);
-                let int_str = format_duration(interval.min(TTL_P_MAX), mode);
-                let rem_w = widths.rem_w.max(rem_str.len());
-                let int_w = widths.int_w.max(int_str.len());
-                let rounds = match row.poll_count {
-                    Some(total) => {
-                        let tot = total.min(99);
-                        let rem = total.saturating_sub(row.polls_elapsed.unwrap_or(0)).min(99);
-                        let rrw = widths.rounds_rem_w.max(rem.to_string().len());
-                        let rtw = widths.rounds_tot_w.max(tot.to_string().len());
-                        format!(" {rem:>rrw$}/{tot:>rtw$}")
-                    }
-                    None => String::new(),
-                };
-                format!("{lead} {rem_str:>rem_w$}/{int_str:>int_w$}{rounds}{watch_ind}")
+                let (rem_num, rem_unit) = split_duration(rem_secs, mode);
+                let (int_num, int_unit) = split_duration(interval.min(TTL_P_MAX), mode);
+                let rem_w = widths.rem_digits.max(2).max(rem_num.to_string().len());
+                let int_w = widths.int_digits.max(2).max(int_num.to_string().len());
+                let show_left = widths.show_left_unit || rem_unit != int_unit;
+
+                push_zero_padded_segment(&mut out, rem_num, rem_w);
+                if show_left {
+                    out.push((format!("{rem_unit}/"), false));
+                } else {
+                    out.push(("/".to_string(), false));
+                }
+                push_zero_padded_segment(&mut out, int_num, int_w);
+                out.push((int_unit.to_string(), false));
+
+                out.push(("  ".to_string(), false));
+                if let Some(total) = row.poll_count {
+                    let tot = u64::from(total.min(99));
+                    let rem = u64::from(total.saturating_sub(row.polls_elapsed.unwrap_or(0)).min(99));
+                    let rrw = widths.rounds_rem_digits.max(2).max(rem.to_string().len());
+                    let rtw = widths.rounds_tot_digits.max(2).max(tot.to_string().len());
+                    push_zero_padded_segment(&mut out, rem, rrw);
+                    out.push(("/".to_string(), false));
+                    push_zero_padded_segment(&mut out, tot, rtw);
+                    out.push((format!("/{decay_ind}{watch_ind}"), false));
+                } else {
+                    out.push((format!("{decay_ind}{watch_ind}"), false));
+                }
             } else {
                 let age = row
                     .age_ms
                     .map(|ms| format_age(ms, mode))
                     .unwrap_or_else(|| "-".to_string());
-                let age_w = widths.rem_w.max(age.len());
-                format!("{lead} {age:>age_w$}{watch_ind}")
+                out.push((format!("{age}  {decay_ind}{watch_ind}"), false));
             }
+            out
         }
         Some(RowKind::Once) => {
             let age = row
                 .age_ms
                 .map(|ms| format_age(ms, mode))
                 .unwrap_or_else(|| "-".to_string());
-            format!("once {age}")
+            out.push((format!("once {age}"), false));
+            out
         }
         Some(RowKind::Static) | Some(RowKind::Rendered) | Some(RowKind::Transient) | None => {
             let age = row
                 .age_ms
                 .map(|ms| format_age(ms, mode))
                 .unwrap_or_else(|| "-".to_string());
-            format!("--- {age}")
+            out.push((format!("--- {age}"), false));
+            out
         }
     }
+}
+
+/// Format the unified `CYCLE` cell as a plain string.
+pub fn format_cycle(
+    row: &CacheRow,
+    now_unix_ms: u64,
+    mode: TimeMode,
+    widths: CycleWidths,
+    ascii: bool,
+) -> String {
+    format_cycle_segments(row, now_unix_ms, mode, widths, ascii)
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect()
 }
 
 /// Format a row's TTL / lifecycle cell using `comb status` glyphs.
@@ -1577,10 +1651,10 @@ mod tests {
     }
 
     #[test]
-    fn format_cycle_covers_all_six_cases_and_tabular_space_alignment() {
+    fn format_cycle_covers_all_six_cases_and_tabular_alignment() {
         let default_w = CycleWidths::default();
 
-        // 1. Polled active with file watch (Unicode & ASCII, no leading zeros)
+        // 1. Polled active with file watch (decay at end, shared-unit omitted, dimmed leading zeros)
         let mut polled_active = make_row("git", Some("/repo"), "branch", json!("main"));
         polled_active.kind = Some(RowKind::Lifecycle {
             decay: 0,
@@ -1590,34 +1664,55 @@ mod tests {
         polled_active.poll_interval_secs = Some(15);
         polled_active.next_poll_in_secs = Some(9);
         polled_active.poll_count = Some(8);
-        polled_active.polls_elapsed = Some(2);
+        polled_active.polls_elapsed = Some(1);
         let w_active = CycleWidths::from_rows([&polled_active], TimeMode::Smart);
+        assert!(!w_active.show_left_unit);
         assert_eq!(
             format_cycle(&polled_active, 0, TimeMode::Smart, w_active, false),
-            "★  9s/15s 6/8 ∙"
+            "09/15s  07/08/★ ∙"
         );
         assert_eq!(
             format_cycle(&polled_active, 0, TimeMode::Smart, w_active, true),
-            "*  9s/15s 6/8 -"
+            "09/15s  07/08/* -"
+        );
+        let segs = format_cycle_segments(&polled_active, 0, TimeMode::Smart, w_active, false);
+        assert_eq!(
+            segs,
+            vec![
+                ("0".into(), true),
+                ("9".into(), false),
+                ("/".into(), false),
+                ("15".into(), false),
+                ("s".into(), false),
+                ("  ".into(), false),
+                ("0".into(), true),
+                ("7".into(), false),
+                ("/".into(), false),
+                ("0".into(), true),
+                ("8".into(), false),
+                ("/★ ∙".into(), false),
+            ]
         );
 
-        // 2. Polled decaying (watch dot hidden when decay > 0)
+        // 2. Polled decaying (watch dot hidden when decay > 0, decay count at end)
         let mut polled_decay = polled_active.clone();
         polled_decay.kind = Some(RowKind::Lifecycle {
-            decay: 2,
+            decay: 1,
             depth: 4,
             watches_files: true,
         });
-        polled_decay.poll_interval_secs = Some(60);
-        polled_decay.next_poll_in_secs = Some(22);
+        polled_decay.poll_interval_secs = Some(8);
+        polled_decay.next_poll_in_secs = Some(2);
+        polled_decay.poll_count = Some(2);
         polled_decay.polls_elapsed = Some(1);
         let w_decay = CycleWidths::from_rows([&polled_decay], TimeMode::Smart);
+        assert!(!w_decay.show_left_unit);
         assert_eq!(
             format_cycle(&polled_decay, 0, TimeMode::Smart, w_decay, false),
-            "2 22s/60s 7/8"
+            "02/08s  01/02/3"
         );
 
-        // 3. Pure watch (active with dot, decaying without dot)
+        // 3. Pure watch (active with dot, decaying without dot, decay at end)
         let mut pure_watch = make_row("fs", Some("/repo"), "changed", json!("yes"));
         pure_watch.kind = Some(RowKind::Lifecycle {
             decay: 0,
@@ -1629,21 +1724,21 @@ mod tests {
         pure_watch.age_ms = Some(240_000);
         assert_eq!(
             format_cycle(&pure_watch, 0, TimeMode::Smart, default_w, false),
-            "★ 240s ∙"
+            "240s  ★ ∙"
         );
         assert_eq!(
             format_cycle(&pure_watch, 0, TimeMode::Smart, default_w, true),
-            "* 240s -"
+            "240s  * -"
         );
 
         pure_watch.age_ms = Some(600_000);
         assert_eq!(
             format_cycle(&pure_watch, 0, TimeMode::Smart, default_w, false),
-            "★ 10m ∙"
+            "10m  ★ ∙"
         );
         assert_eq!(
             format_cycle(&pure_watch, 0, TimeMode::Seconds, default_w, false),
-            "★ 600s ∙"
+            "600s  ★ ∙"
         );
 
         pure_watch.kind = Some(RowKind::Lifecycle {
@@ -1653,24 +1748,24 @@ mod tests {
         });
         assert_eq!(
             format_cycle(&pure_watch, 0, TimeMode::Smart, default_w, false),
-            "2 10m"
+            "10m  2"
         );
 
-        // 4. Failing (retry backoff & fatal/stopped, no leading zeros)
+        // 4. Failing (retry backoff with dimmed leading zeros & fatal/stopped)
         let mut failing = polled_active.clone();
         failing.failure = Some(FailureSnapshot {
             consecutive_failures: 9,
-            suppressed_until_unix_ms: Some(1_004_000),
+            suppressed_until_unix_ms: Some(1_002_000),
             stopped: false,
             last_error: Some("timeout".into()),
         });
         assert_eq!(
             format_cycle(&failing, 1_000_000, TimeMode::Smart, default_w, false),
-            "⚠ #9 → 4s"
+            "⚠ #09 → 02s"
         );
         assert_eq!(
             format_cycle(&failing, 1_000_000, TimeMode::Smart, default_w, true),
-            "! #9 -> 4s"
+            "! #09 -> 02s"
         );
 
         failing.failure.as_mut().unwrap().stopped = true;
@@ -1725,56 +1820,40 @@ mod tests {
             "--- 0s"
         );
 
-        // 7. Column-wide tabular space alignment across mixed-width rows (2s vs 599s)
-        let mut r_fast = make_row("fast", None, "k", json!("1"));
-        r_fast.poll_interval_secs = Some(3);
-        r_fast.next_poll_in_secs = Some(2);
-        r_fast.poll_count = Some(12);
-        r_fast.polls_elapsed = Some(0);
+        // 7. Shared-unit snapshot: left unit omitted when all rows share left/right units
+        let mut r_a = make_row("a", None, "k", json!("1"));
+        r_a.poll_interval_secs = Some(15);
+        r_a.next_poll_in_secs = Some(11);
+        r_a.poll_count = Some(8);
+        r_a.polls_elapsed = Some(1);
 
-        let mut r_med = make_row("med", None, "k", json!("2"));
-        r_med.kind = Some(RowKind::Lifecycle {
-            decay: 0,
-            depth: 4,
-            watches_files: true,
-        });
-        r_med.poll_interval_secs = Some(15);
-        r_med.next_poll_in_secs = Some(14);
-        r_med.poll_count = Some(8);
-        r_med.polls_elapsed = Some(2);
-
-        let mut r_slow = make_row("slow", None, "k", json!("3"));
-        r_slow.kind = Some(RowKind::Lifecycle {
-            decay: 2,
+        let mut r_b = make_row("b", None, "k", json!("2"));
+        r_b.poll_interval_secs = Some(8);
+        r_b.next_poll_in_secs = Some(2);
+        r_b.poll_count = Some(2);
+        r_b.polls_elapsed = Some(1);
+        r_b.kind = Some(RowKind::Lifecycle {
+            decay: 1,
             depth: 4,
             watches_files: false,
         });
-        r_slow.poll_interval_secs = Some(599);
-        r_slow.next_poll_in_secs = Some(599);
-        r_slow.poll_count = Some(8);
-        r_slow.polls_elapsed = Some(1);
 
-        let mixed = [&r_fast, &r_med, &r_slow];
-        let widths = CycleWidths::from_rows(mixed, TimeMode::Smart);
+        let w_shared = CycleWidths::from_rows([&r_a, &r_b], TimeMode::Smart);
         assert_eq!(
-            widths,
+            w_shared,
             CycleWidths {
-                rem_w: 4,
-                int_w: 4,
-                rounds_rem_w: 2,
-                rounds_tot_w: 2,
+                rem_digits: 2,
+                int_digits: 2,
+                rounds_rem_digits: 2,
+                rounds_tot_digits: 2,
+                show_left_unit: false,
             }
         );
+        let c_a = format_cycle(&r_a, 0, TimeMode::Smart, w_shared, false);
+        let c_b = format_cycle(&r_b, 0, TimeMode::Smart, w_shared, false);
+        assert_eq!(c_a, "11/15s  07/08/★");
+        assert_eq!(c_b, "02/08s  01/02/3");
 
-        let c_fast = format_cycle(&r_fast, 0, TimeMode::Smart, widths, false);
-        let c_med = format_cycle(&r_med, 0, TimeMode::Smart, widths, false);
-        let c_slow = format_cycle(&r_slow, 0, TimeMode::Smart, widths, false);
-
-        assert_eq!(c_fast, "★   2s/  3s 12/12");
-        assert_eq!(c_med, "★  14s/ 15s  6/ 8 ∙");
-        assert_eq!(c_slow, "2 599s/599s  7/ 8");
-
-        // Every '/' aligns at the exact same display column across all three rows.
         let slash_cols = |s: &str| -> Vec<usize> {
             let mut cols = Vec::new();
             let mut col = 0;
@@ -1786,8 +1865,25 @@ mod tests {
             }
             cols
         };
-        assert_eq!(slash_cols(&c_fast), slash_cols(&c_med));
-        assert_eq!(slash_cols(&c_med), slash_cols(&c_slow));
+        assert_eq!(slash_cols(&c_a), slash_cols(&c_b));
+
+        // 8. Mixed-unit snapshot: left unit rendered on EVERY row so '/' and units align vertically
+        let mut r_mixed = make_row("c", None, "k", json!("3"));
+        r_mixed.poll_interval_secs = Some(600); // 10m
+        r_mixed.next_poll_in_secs = Some(45); // 45s
+        r_mixed.poll_count = Some(8);
+        r_mixed.polls_elapsed = Some(1);
+
+        let w_mixed = CycleWidths::from_rows([&r_a, &r_b, &r_mixed], TimeMode::Smart);
+        assert!(w_mixed.show_left_unit);
+        let cm_a = format_cycle(&r_a, 0, TimeMode::Smart, w_mixed, false);
+        let cm_b = format_cycle(&r_b, 0, TimeMode::Smart, w_mixed, false);
+        let cm_c = format_cycle(&r_mixed, 0, TimeMode::Smart, w_mixed, false);
+        assert_eq!(cm_a, "11s/15s  07/08/★");
+        assert_eq!(cm_b, "02s/08s  01/02/3");
+        assert_eq!(cm_c, "45s/10m  07/08/★");
+        assert_eq!(slash_cols(&cm_a), slash_cols(&cm_b));
+        assert_eq!(slash_cols(&cm_b), slash_cols(&cm_c));
     }
 
     #[test]

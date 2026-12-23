@@ -428,7 +428,7 @@ fn handle_key(
             app.collapse_selected();
         }
         KeyCode::Esc => {
-            if !app.expanded.is_empty() || !app.expanded_meta.is_empty() {
+            if app.has_any_expanded() {
                 app.collapse_all();
             } else {
                 app.clear_filter();
@@ -467,8 +467,8 @@ fn handle_key(
         KeyCode::Char('t') => {
             app.toggle_time_mode();
         }
-        KeyCode::Char('f') => {
-            app.toggle_facet_mode();
+        KeyCode::Char('v') => {
+            app.cycle_view_mode();
         }
         KeyCode::Char(' ') => {
             for cmd in app.toggle_pause() {
@@ -686,6 +686,7 @@ mod tests {
         let k_git = row_key(&r_git);
 
         let mut app = AppState::new();
+        app.set_view_mode(comb_ui::app::ViewMode::Sourced);
         app.apply_snapshot(Snapshot {
             rows: vec![r_aws, r_git],
             ..Snapshot::default()
@@ -786,6 +787,7 @@ mod tests {
         let k_aws = row_key(&r_aws);
 
         let mut app = AppState::new();
+        app.set_view_mode(comb_ui::app::ViewMode::Sourced);
         app.apply_snapshot(Snapshot {
             rows: vec![r_aws, r_git],
             ..Snapshot::default()
@@ -949,6 +951,7 @@ mod tests {
         rows[5].value = serde_json::json!("c1\nc2\nc3\nc4\nc5\nc6");
 
         let mut app = AppState::new();
+        app.set_view_mode(comb_ui::app::ViewMode::Sourced);
         app.apply_snapshot(Snapshot {
             rows,
             ..Snapshot::default()
@@ -1178,5 +1181,70 @@ mod tests {
             &cmd_tx,
         ));
         assert_eq!(app.time_mode, TimeMode::Smart);
+    }
+
+    #[test]
+    fn v_key_cycles_view_mode_tree_sourced_flat_and_esc_collapses_tree() {
+        use comb_ui::app::{Snapshot, ViewMode};
+        use libbeachcomber::protocol::CacheRow;
+
+        let mut app = AppState::new();
+        assert_eq!(app.view_mode, ViewMode::Tree);
+        app.apply_snapshot(Snapshot {
+            rows: vec![CacheRow {
+                provider: "showcase".into(),
+                field: "cluster.healthy".into(),
+                value: serde_json::json!(true),
+                ..CacheRow::default()
+            }],
+            ..Snapshot::default()
+        });
+
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let mut saved_filter = String::new();
+
+        // Enter expands provider in default Tree view; Esc collapses it.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.expanded_tree_nodes.contains("showcase"));
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.expanded_tree_nodes.is_empty());
+
+        // 'v' cycles Tree -> Sourced -> Flat -> Tree.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.view_mode, ViewMode::Sourced);
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.view_mode, ViewMode::Flat);
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.view_mode, ViewMode::Tree);
     }
 }
