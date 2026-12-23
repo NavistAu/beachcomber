@@ -14,6 +14,7 @@
 //! }
 //! ```
 
+pub mod acl;
 pub mod duration;
 pub mod engine;
 pub mod env;

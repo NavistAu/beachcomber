@@ -180,6 +180,7 @@ pub const ITEMS: &[Item] = &[
     item!("truthy", Filter, Pure, data::add_truthy),
     item!("fmt", Filter, Pure, data::add_fmt),
     item!("exit", Both, Pure, exit::add_exit),
+    item!("self", Function, Pure, add_self),
     // Read once per process, so it is the same on every read.
     item!("os", Value, Pure, host::add_os),
     item!("now", Function, Clock, time::add_now),
@@ -326,6 +327,44 @@ pub fn first_refused(surface: Surface, used: impl Fn(&str) -> bool) -> Option<&'
     ITEMS
         .iter()
         .find(|i| !i.tier.available(surface) && used(i.name))
+}
+
+/// `_.self()` returns `{ key, provider, facet, field, path }` for the current
+/// template evaluation target from [`crate::engine::ctx`].
+fn add_self(env: &mut Environment<'_>) {
+    env.add_function(
+        "self",
+        |args: Rest<MjValue>, kwargs: Kwargs| -> Result<MjValue, Error> {
+            if !args.is_empty() || kwargs.args().next().is_some() {
+                return Err(op_error("self(): takes no arguments"));
+            }
+            let ctx = crate::engine::ctx();
+            let origin = ctx.origin();
+            let (key, provider, facet, field) = match origin {
+                Some(ref raw) => match crate::key::split_key(raw) {
+                    Ok((head, field)) => match crate::key::split_facet(head) {
+                        Ok((provider, facet)) => (
+                            Some(raw.as_str()),
+                            Some(provider),
+                            facet.map(|f| f.canonical_name()),
+                            Some(field),
+                        ),
+                        Err(_) => (Some(raw.as_str()), None, None, None),
+                    },
+                    Err(_) => (Some(raw.as_str()), None, None, None),
+                },
+                None => (None, None, None, None),
+            };
+            let path = ctx.cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
+            Ok(minijinja::context! {
+                key => key,
+                provider => provider,
+                facet => facet,
+                field => field,
+                path => path,
+            })
+        },
+    );
 }
 
 /// A client has no `url` or `plugin`: it says why, rather than "unknown
@@ -663,6 +702,7 @@ mod tests {
             ("which", "[1] | which"),
             ("pgrep", "'(' | pgrep(regex=true)"),
             ("listening", "'nope' | listening"),
+            ("self", "_.self(1)"),
         ] {
             let err = eval(bad).unwrap_err();
             let why = err.strip_prefix("invalid operation: ").unwrap_or(&err);
@@ -789,5 +829,23 @@ mod tests {
                 item.name
             );
         }
+    }
+
+    #[test]
+    fn underscore_self_returns_target_context() {
+        use super::testing::{ctx_with, eval_in};
+        use std::path::Path;
+
+        let ctx = ctx_with(&[], Some(Path::new("/tmp/ws")));
+        ctx.set_origin(Some("git:template.branch".to_string()));
+        assert_eq!(eval_in(ctx.clone(), "_.self().key").unwrap(), "git:template.branch");
+        assert_eq!(eval_in(ctx.clone(), "_.self().provider").unwrap(), "git");
+        assert_eq!(eval_in(ctx.clone(), "_.self().facet").unwrap(), "template");
+        assert_eq!(eval_in(ctx.clone(), "_.self().field").unwrap(), "branch");
+        assert_eq!(eval_in(ctx, "_.self().path").unwrap(), "/tmp/ws");
+
+        let empty = ctx_with(&[], None);
+        assert_eq!(eval_in(empty.clone(), "_.self().provider is none").unwrap(), "True");
+        assert_eq!(eval_in(empty, "_.self().path is none").unwrap(), "True");
     }
 }

@@ -124,6 +124,11 @@ pub const FUNCTIONS: &[DocItem] = &[
         summary: "Resolve a scoped secret from [daemon.secrets] for a daemon Source (scrubbed from logs and caches).",
     },
     DocItem {
+        name: "self",
+        signature: "_.self()",
+        summary: "Return {key, provider, facet, field, path} for the current template evaluation target.",
+    },
+    DocItem {
         name: "spark",
         signature: "_.spark(values, lo=none, hi=none)",
         summary: "Render a sparkline of Unicode block glyphs scaled from lo to hi.",

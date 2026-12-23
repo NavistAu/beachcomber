@@ -101,6 +101,8 @@ pub enum Layers {
     MemoPersist,
     /// `:history` — on-demand read of historical samples from SQLite.
     History,
+    /// `:acl` — versioned access control policy rules, read-only in v1.
+    Acl,
 }
 
 impl Layers {
@@ -173,6 +175,7 @@ impl Layers {
                 | Layers::SourcePersist
                 | Layers::MemoPersist
                 | Layers::History
+                | Layers::Acl
         )
     }
 }

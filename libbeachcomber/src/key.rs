@@ -331,7 +331,8 @@ pub fn field_error(segment: &str) -> Option<&'static str> {
 pub fn check_head(head: &str) -> Result<(), String> {
     if matches!(
         head,
-        "*:cache"
+        "*:acl"
+            | "*:cache"
             | "*:comb:source:cache"
             | "*:template"
             | "*:template:put"
@@ -413,11 +414,13 @@ pub enum Facet {
     Cache,
     /// `<p>:stats` (or `<p>:comb:source:stats`, `<p>:eval:memo:stats`): run timings. Read-only.
     Stats,
+    /// `<p>:acl` (or `*:acl`): versioned access control policy rules. Read-only in v1.
+    Acl,
 }
 
 impl Facet {
     /// Every facet variant.
-    pub const ALL: [Facet; 25] = [
+    pub const ALL: [Facet; 26] = [
         Facet::Final,
         Facet::FinalPut,
         Facet::FinalPersist,
@@ -443,10 +446,11 @@ impl Facet {
         Facet::History,
         Facet::Cache,
         Facet::Stats,
+        Facet::Acl,
     ];
 
     /// What every refusal of a facet name says the facets are.
-    pub const LIST: &'static str = "a facet is final, eval, comb, config (config:project, config:user, config:ditty, config:default, ditty, ditty:<name>), template, macro, memo, memo:persist, put, persist, source, source:persist, history, cache or stats (or a chained layer like comb:put:persist, final:put:persist, template:put:persist, eval:live)";
+    pub const LIST: &'static str = "a facet is final, eval, comb, config (config:project, config:user, config:ditty, config:default, ditty, ditty:<name>), template, macro, memo, memo:persist, put, persist, source, source:persist, history, cache, stats or acl (or a chained layer like comb:put:persist, final:put:persist, template:put:persist, eval:live)";
 
     /// The short name a key writes after the provider colon.
     pub fn name(self) -> &'static str {
@@ -476,6 +480,7 @@ impl Facet {
             Facet::History => "history",
             Facet::Cache => "cache",
             Facet::Stats => "stats",
+            Facet::Acl => "acl",
         }
     }
 
@@ -527,6 +532,7 @@ impl Facet {
                 Some(Facet::ConfigDitty)
             }
             "macro" => Some(Facet::Macro),
+            "acl" => Some(Facet::Acl),
             "stats" | "comb:source:stats" | "eval:memo:stats" => Some(Facet::Stats),
             "history"
             | "stats:history"
@@ -951,7 +957,7 @@ mod tests {
             assert_eq!(Facet::from_name(bad), None, "{bad}");
         }
         assert_eq!(Facet::Stats.name(), "stats");
-        assert_eq!(Facet::ALL.len(), 25);
+        assert_eq!(Facet::ALL.len(), 26);
         assert!(Facet::LIST.contains("stats"));
     }
 
@@ -1344,5 +1350,24 @@ mod tests {
         ] {
             assert!(parse_facet(bad).is_err(), "{bad} must be refused");
         }
+    }
+
+    #[test]
+    fn acl_facet_parses_and_allows_star_and_self_heads() {
+        assert_eq!(Facet::from_name("acl"), Some(Facet::Acl));
+        assert_eq!(Facet::Acl.name(), "acl");
+        assert_eq!(Facet::Acl.canonical_name(), "acl");
+        assert!(Facet::ALL.contains(&Facet::Acl));
+        assert!(Facet::LIST.contains("acl"));
+
+        for head in ["*:acl", "_:acl", "git:acl"] {
+            assert!(check_head(head).is_ok(), "{head} should be allowed");
+            let (_, facet) = split_facet(head).unwrap();
+            assert_eq!(facet, Some(Facet::Acl), "{head}");
+        }
+        assert_eq!(
+            split_key("git:acl.branch").unwrap(),
+            ("git:acl", "branch".to_string())
+        );
     }
 }

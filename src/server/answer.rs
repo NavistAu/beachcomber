@@ -682,7 +682,8 @@ pub(super) fn answer_read(
         | Layers::Stats
         | Layers::SourcePersist
         | Layers::MemoPersist
-        | Layers::History => Answered {
+        | Layers::History
+        | Layers::Acl => Answered {
             merged,
             half: TemplateHalf::default(),
         },

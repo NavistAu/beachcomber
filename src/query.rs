@@ -77,6 +77,7 @@ impl Key {
             Some(Facet::Cache) => (base.to_string(), Layers::Cache),
             Some(Facet::History) => (base.to_string(), Layers::History),
             Some(Facet::Stats) => (base.to_string(), Layers::Stats),
+            Some(Facet::Acl) => (base.to_string(), Layers::Acl),
         };
         let ditty_target = libbeachcomber::key::split_ditty_facet(head)
             .and_then(|(_, target)| target.map(str::to_string));
