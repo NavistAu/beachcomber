@@ -673,7 +673,11 @@ pub(super) async fn handle_get(
         let instances = match all_instances(registry, &plan).await {
             Ok(instances) => instances,
             Err(msg) => {
-                warn!("get {key}: {msg}");
+                warn!(
+                    provider = %provider_name,
+                    path = plan.requested_path.address(),
+                    "get {key}: {msg}"
+                );
                 return Response::error(msg);
             }
         };
@@ -692,7 +696,11 @@ pub(super) async fn handle_get(
         let instances = match all_instances(registry, &plan).await {
             Ok(instances) => instances,
             Err(msg) => {
-                warn!("get {key}: {msg}");
+                warn!(
+                    provider = %provider_name,
+                    path = plan.requested_path.address(),
+                    "get {key}: {msg}"
+                );
                 return Response::error(msg);
             }
         };
@@ -796,7 +804,11 @@ pub(super) async fn handle_get(
     {
         Ok(climbed) => climbed,
         Err(msg) => {
-            warn!("get {key}: {msg}");
+            warn!(
+                provider = %provider_name,
+                path = plan.requested_path.address(),
+                "get {key}: {msg}"
+            );
             return Response::error(msg);
         }
     };
@@ -820,7 +832,11 @@ pub(super) async fn handle_get(
                 called
             }
             Err(msg) => {
-                warn!("get {key}: {msg}");
+                warn!(
+                    provider = %provider_name,
+                    path = plan.requested_path.address(),
+                    "get {key}: {msg}"
+                );
                 return Response::error(msg);
             }
         }

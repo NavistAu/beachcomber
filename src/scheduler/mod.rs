@@ -855,6 +855,8 @@ impl Scheduler {
     ) {
         if self.registry.source(provider_name, source_name).is_none() {
             warn!(
+                provider = %provider_name,
+                path = root,
                 "Refresh for unknown source '{}.{}'",
                 provider_name, source_name
             );
@@ -994,6 +996,8 @@ impl Scheduler {
 
         for key in &plan.evict {
             debug!(
+                provider = %key.provider,
+                path = key.path.as_deref(),
                 "Reload: evicting provider={} path={:?} source={}",
                 key.provider, key.path, key.source
             );
@@ -1054,6 +1058,8 @@ impl Scheduler {
         }
         for retune in &plan.retune {
             debug!(
+                provider = %retune.key.provider,
+                path = retune.key.path.as_deref(),
                 "Reload: retuning provider={} path={:?} source={}",
                 retune.key.provider, retune.key.path, retune.key.source
             );
@@ -1278,7 +1284,7 @@ impl Scheduler {
                             break;
                         }
                         Some(SchedulerMessage::Refresh { provider, instances }) => {
-                            debug!("Refresh: provider={} instances={:?}", provider, instances);
+                            debug!(provider = %provider, "Refresh: provider={} instances={:?}", provider, instances);
                             self.refresh_sources(&provider, &instances);
                             last_activity = Instant::now();
                         }
@@ -1305,7 +1311,12 @@ impl Scheduler {
                         // shutdown.
                         Some(SchedulerMessage::Switch { provider, on, registry }) => {
                             if let Some(next) = self.registry.switched(&provider, on, &self.cache) {
-                                info!("{provider}: enabled.template rendered {on}; switching it {}", if on { "on" } else { "off" });
+                                let target_provider = provider.split('.').next().unwrap_or(&provider);
+                                info!(
+                                    provider = %target_provider,
+                                    "{provider}: enabled.template rendered {on}; switching it {}",
+                                    if on { "on" } else { "off" }
+                                );
                                 let watches = self.reload(next, &registry, &mut lifecycle);
                                 self.rewatch(watches, &mut watch_paths, registrar.as_ref());
                             }
@@ -1534,6 +1545,8 @@ impl Scheduler {
 
                     for key in &actions.polls_due {
                         debug!(
+                            provider = %key.provider,
+                            path = key.path.as_deref(),
                             "Poll tick: provider={} path={:?} source={} node={}",
                             key.provider, key.path, key.source, key.node
                         );
@@ -1549,6 +1562,8 @@ impl Scheduler {
 
                     for key in &actions.evictions {
                         debug!(
+                            provider = %key.provider,
+                            path = key.path.as_deref(),
                             "Evicting source provider={} path={:?} source={}",
                             key.provider, key.path, key.source
                         );
@@ -1563,7 +1578,12 @@ impl Scheduler {
                     }
 
                     for (key, new_state) in &actions.transitions {
-                        debug!("lifecycle: key {:?} -> {:?}", key, new_state);
+                        debug!(
+                            provider = %key.provider,
+                            path = key.path.as_deref(),
+                            "lifecycle: key {:?} -> {:?}",
+                            key, new_state
+                        );
                         self.watchers.notify_lifecycle(&key.provider, key.path.as_deref());
                     }
 
@@ -1698,7 +1718,11 @@ fn watch_key(
     }
     for (path, sub) in watches {
         if !held.contains(&path) {
-            debug!("Watching {path:?} for {key:?}");
+            debug!(
+                provider = %key.provider,
+                path = key.path.as_deref(),
+                "Watching {path:?} for {key:?}"
+            );
             subscribe(registrar, watch_paths, path, sub);
         }
     }

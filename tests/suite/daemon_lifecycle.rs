@@ -360,3 +360,54 @@ fn a_daemon_without_an_env_file_does_not_log_loading_one() {
     assert!(listening, "the daemon logged: {}", text());
     assert!(!text().contains("environment variables"), "{}", text());
 }
+
+/// Every non-empty line the daemon writes to `daemon.log` is a valid JSONL
+/// record carrying `timestamp`, `level`, `target`, and `fields.message`, with
+/// no ANSI escape sequences.
+#[test]
+fn daemon_log_writes_valid_jsonl_records() {
+    let outside = tempfile::tempdir().unwrap();
+    let home = outside.path().join("home");
+    let xdg = outside.path().join("xdg");
+    drop(TestDaemon::spawn_in(
+        IsolatedSocket::new(),
+        home.clone(),
+        xdg,
+    ));
+
+    let log = std::fs::read_to_string(home.join(".local/state/beachcomber/daemon.log"))
+        .expect("the daemon's log");
+    let lines: Vec<&str> = log
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(!lines.is_empty(), "expected daemon.log to have records");
+    for line in &lines {
+        assert!(
+            !line.contains('\x1b'),
+            "daemon.log line must not contain ANSI escapes: {line:?}"
+        );
+        let val: serde_json::Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("invalid JSONL line in daemon.log: {e}: {line:?}"));
+        assert!(
+            val.get("timestamp").and_then(|v| v.as_str()).is_some(),
+            "missing string timestamp in {val}"
+        );
+        assert!(
+            val.get("level").and_then(|v| v.as_str()).is_some(),
+            "missing string level in {val}"
+        );
+        assert!(
+            val.get("target").and_then(|v| v.as_str()).is_some(),
+            "missing string target in {val}"
+        );
+        assert!(
+            val.get("fields")
+                .and_then(|f| f.get("message"))
+                .and_then(|m| m.as_str())
+                .is_some(),
+            "missing string fields.message in {val}"
+        );
+    }
+}
