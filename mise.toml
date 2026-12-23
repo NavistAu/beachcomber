@@ -10,6 +10,7 @@ run = """
 cargo install --path . --root ~/.local --locked
 cargo install --force --path comb-ditty --root ~/.local --locked
 cargo install --force --path comb-ui --root ~/.local --locked
+cargo install --force --path comb-tail --root ~/.local --locked
 """
 
 # Copies plugin/ as a real directory (not a symlink) so agents in any workspace can read it
