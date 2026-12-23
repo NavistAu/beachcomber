@@ -141,49 +141,6 @@ $ comb g tools.style.label.minor website
 node 24.22 npm 11.19
 ```
 
-## deps
-
-*(Opt-in, disabled by default)* Project dependency outdated & CVE aggregator for the nearest directory holding a
-supported manifest. Ships disabled (`enabled = false`) in `defaults/deps.toml` because checking registries and
-advisory databases makes network requests and can be slow. Enable it in `config.toml`:
-
-```toml
-[daemon.providers.deps]
-enabled = true
-```
-
-Each detected ecosystem runs only the native CLIs that are present on the daemon's `PATH`; missing tools or
-malformed output are skipped without failing the rest of the Source. Reruns when a lockfile changes (`Cargo.lock`,
-`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `go.sum`, `Gemfile.lock`, `composer.lock`) and daily
-while read.
-
-| Ecosystem | Manifest(s) | Outdated tool | CVE / audit tool |
-|---|---|---|---|
-| `cargo` | `Cargo.toml` | `cargo-outdated` (`cargo outdated --root-deps-only --format json`) | `cargo-audit` (`cargo audit --json`) |
-| `npm` | `package.json` | `npm` (`npm outdated --json`) | `npm` (`npm audit --json`) |
-| `python` | `pyproject.toml`, `requirements.txt` | `pip` (`pip list --outdated --format=json`) | `pip-audit` (`pip-audit --format=json`) |
-| `go` | `go.mod` | `go` (`go list -u -m all`) | `govulncheck` (`govulncheck -json ./...`) |
-| `ruby` | `Gemfile` | `bundle` (`bundle outdated --parseable`) | `bundle-audit` (`bundle-audit check --format json`) |
-| `php` | `composer.json` | `composer` (`composer outdated --direct --format=json`) | `composer` (`composer audit --format=json`) |
-
-| Field | Value |
-|---|---|
-| `all` | `{ecosystem: {outdated?: {count, packages: [{name, current, latest}]}, cve?: count}}` — every detected ecosystem appears as a key (with `{}` if neither tool is on `PATH`) |
-| `count` | `{ecosystems, outdated, cve}` — totals across all detected/checked ecosystems (`count.ecosystems == all \| length`) |
-| `prompt` | compact prompt segment (e.g. `📦 3 outdated · 1 CVE`), omitting zero parts and absent when both `count.outdated` and `count.cve` are `0` |
-
-```shell-session
-$ comb g.j deps
-{
-  "all": {
-    "cargo": { "outdated": { "count": 1, "packages": [...] }, "cve": 0 },
-    "npm":   { "outdated": { "count": 2, "packages": [...] }, "cve": 1 }
-  },
-  "count": { "ecosystems": 2, "outdated": 3, "cve": 1 },
-  "prompt": "📦 3 outdated · 1 CVE"
-}
-```
-
 ## asdf
 
 The tools set in `.tool-versions`: the nearest one above the directory, then the global `~/.tool-versions` (else
