@@ -2,9 +2,9 @@
 
 use crate::fetch::{
     FetchError, SourceBase, StagedDitty, Transport, config_basename, fetch_config_digests,
-    fetch_manifest, fetch_manifest_for_update, join_safe_relative, parse_spec, plugin_file_name,
-    resolve_index_url, resolve_index_url_for_origin, resolve_origin, resolve_subpath,
-    stage_from_manifest,
+    fetch_manifest, fetch_manifest_for_update, fetch_theme_digests, join_safe_relative, parse_spec,
+    plugin_file_name, resolve_index_url, resolve_index_url_for_origin, resolve_origin,
+    resolve_subpath, stage_from_manifest, theme_basename,
 };
 use crate::manifest::{
     DittyManifest, ManifestOrigin, is_official_auto_trusted, parse_manifest, validate_ditty_author,
@@ -120,6 +120,7 @@ struct InstallPlan {
     official: bool,
     manifest_dest: PathBuf,
     configs: Vec<(PathBuf, usize)>,
+    themes: Vec<(PathBuf, usize)>,
     plugins: Vec<(PathBuf, usize)>,
     bins: Vec<(PathBuf, usize)>,
     /// `(symlink_path, target_path)` for top-level bins this ditty should expose.
@@ -210,6 +211,9 @@ pub fn cmd_rm(
         remove_if_exists(&cfg.path)?;
         revoke_paths.push(cfg.path.clone());
     }
+    for theme in &record.themes {
+        remove_if_exists(&theme.path)?;
+    }
     for plug in &record.plugins {
         remove_if_exists(&plug.path)?;
         revoke_paths.push(plug.path.clone());
@@ -263,6 +267,7 @@ pub fn cmd_rm(
 
     // Remove directories only when empty so unmanaged user files are never deleted.
     let cfg_root = env.store.config_dir().join(beachcomber::ditties::DIR_NAME);
+    prune_empty_dir(&env.store.ditty_themes_dir(&record.repo_slug, rel_path));
     prune_empty_ancestors(
         &env.store.ditty_config_dir(&record.repo_slug, rel_path),
         &cfg_root,
@@ -306,6 +311,9 @@ pub fn cmd_list(env: &Env<'_>, out: &mut dyn Write) -> Result<(), CommandError> 
         let mut kinds = Vec::new();
         if !rec.configs.is_empty() {
             kinds.push("config");
+        }
+        if !rec.themes.is_empty() {
+            kinds.push("theme");
         }
         if !rec.plugins.is_empty() {
             kinds.push("plugin");
@@ -1078,24 +1086,81 @@ fn validate_single_ditty_dir(dir: &Path, official: bool) -> Result<DittyManifest
             path: canonical_cfg.clone(),
             source,
         })?;
-        let table: toml::Table = toml::from_str(&cfg_text).map_err(|e| {
-            CommandError::InvalidInput(format!("config '{rel}' is not valid TOML: {e}"))
+        validate_ditty_config_toml(rel, &cfg_text)?;
+    }
+
+    let mut seen_theme_basenames: BTreeMap<String, String> = BTreeMap::new();
+    for rel in &manifest.themes {
+        let basename = theme_basename(rel)?;
+        if let Some(first) = seen_theme_basenames.insert(basename.clone(), rel.clone()) {
+            return Err(FetchError::ThemeCollision {
+                basename,
+                first,
+                second: rel.clone(),
+            }
+            .into());
+        }
+
+        let joined = join_safe_relative(&canonical_dir, rel)?;
+        let canonical_theme = joined.canonicalize().map_err(|source| {
+            CommandError::InvalidInput(format!("theme '{rel}' is missing or unreadable: {source}"))
         })?;
-        for (key, val) in &table {
-            if key != "daemon" && key != "client" {
-                return Err(CommandError::InvalidInput(format!(
-                    "config '{rel}': unknown top-level key '{key}' (only 'daemon' and 'client' are allowed)"
-                )));
-            }
-            if !val.is_table() {
-                return Err(CommandError::InvalidInput(format!(
-                    "config '{rel}': top-level key '{key}' must be a table"
-                )));
-            }
+        if !canonical_theme.starts_with(&canonical_dir) {
+            return Err(CommandError::InvalidInput(format!(
+                "theme '{rel}' escapes ditty directory '{}'",
+                canonical_dir.display()
+            )));
+        }
+        if !canonical_theme.is_file() {
+            return Err(CommandError::InvalidInput(format!(
+                "theme '{rel}' is not a regular file"
+            )));
+        }
+
+        let theme_text = fs::read_to_string(&canonical_theme).map_err(|source| {
+            CommandError::InvalidInput(format!("theme '{rel}' is not valid UTF-8: {source}"))
+        })?;
+        if rel.ends_with(".toml") {
+            let _: toml::Table = toml::from_str(&theme_text).map_err(|e| {
+                CommandError::InvalidInput(format!("theme '{rel}' is not valid TOML: {e}"))
+            })?;
+        } else if theme_text.trim().is_empty() {
+            return Err(CommandError::InvalidInput(format!(
+                "theme '{rel}' must not be empty"
+            )));
         }
     }
 
     Ok(manifest)
+}
+
+fn validate_ditty_config_toml(rel: &str, cfg_text: &str) -> Result<(), CommandError> {
+    let table: toml::Table = toml::from_str(cfg_text).map_err(|e| {
+        CommandError::InvalidInput(format!("config '{rel}' is not valid TOML: {e}"))
+    })?;
+    for (key, val) in &table {
+        if key != "daemon" && key != "client" {
+            return Err(CommandError::InvalidInput(format!(
+                "config '{rel}': unknown top-level key '{key}' (only 'daemon' and 'client' are allowed)"
+            )));
+        }
+        let Some(section) = val.as_table() else {
+            return Err(CommandError::InvalidInput(format!(
+                "config '{rel}': top-level key '{key}' must be a table"
+            )));
+        };
+        if let Some(providers) = section.get("providers").and_then(toml::Value::as_table) {
+            for provider in providers.keys() {
+                if provider.starts_with('_') {
+                    return Err(CommandError::InvalidInput(format!(
+                        "config '{rel}': provider '{provider}' in [{key}.providers] is forbidden \
+                         (ditties may not define '_' or '_'-prefixed providers)"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Discover ditty directories under `root`, walking arbitrary safe relative
@@ -1165,6 +1230,9 @@ fn manifest_asset_kinds(manifest: &DittyManifest) -> Vec<String> {
     let mut kinds = Vec::new();
     if !manifest.configs.is_empty() {
         kinds.push("config".to_string());
+    }
+    if !manifest.themes.is_empty() {
+        kinds.push("theme".to_string());
     }
     if !manifest.plugins.is_empty() {
         kinds.push("plugin".to_string());
@@ -1256,6 +1324,15 @@ fn install_staged(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), CommandError> {
+    // Validate staged config TOML files (e.g. reject forbidden `_`-prefixed providers)
+    // before prompting or touching the filesystem.
+    for cfg in &staged.configs {
+        let cfg_text = std::str::from_utf8(&cfg.bytes).map_err(|e| {
+            CommandError::InvalidInput(format!("config '{}' is not valid UTF-8: {e}", cfg.rel_path))
+        })?;
+        validate_ditty_config_toml(&cfg.rel_path, cfg_text)?;
+    }
+
     let all_records = env.store.list_records()?;
     let rel_path = subpath.unwrap_or(&staged.manifest.name);
     let plan = build_install_plan(
@@ -1272,10 +1349,11 @@ fn install_staged(
     let author_trusted = authors.is_trusted(&staged.manifest.author, &staged.origin.repo_key());
     let has_bins = !staged.bins.is_empty();
 
-    let has_any_assets =
+    let has_exec_assets =
         !plan.configs.is_empty() || !plan.plugins.is_empty() || !plan.bins.is_empty();
+    let is_pure_theme = !has_exec_assets && !plan.themes.is_empty();
     let all_already_approved =
-        has_any_assets
+        has_exec_assets
             && plan.configs.iter().all(|(p, i)| {
                 reg.lookup(p, &staged.configs[*i].sha256, None) == Standing::Approved
             })
@@ -1287,7 +1365,9 @@ fn install_staged(
                 .iter()
                 .all(|(p, i)| reg.lookup(p, &staged.bins[*i].sha256, None) == Standing::Approved);
 
-    let how_opt: Option<How> = if official {
+    let how_opt: Option<How> = if is_pure_theme {
+        None
+    } else if official {
         Some(How::Api {
             note: format!(
                 "official NavistAu ditty {}@{}",
@@ -1364,6 +1444,13 @@ fn install_staged(
             all_new_paths.insert(dest.clone());
         }
 
+        // 2b. Install themes into <ditty-dir>/themes/<filename> (never <ditty-dir>/*.toml).
+        for (dest, idx) in &plan.themes {
+            backup_path(&mut backups, dest)?;
+            atomic_write_file(dest, &staged.themes[*idx].bytes, false)?;
+            all_new_paths.insert(dest.clone());
+        }
+
         // 3. Install plugins into <config_dir>/plugins/.
         for (dest, idx) in &plan.plugins {
             let bytes =
@@ -1420,6 +1507,15 @@ fn install_staged(
                 .map(|(p, i)| InstalledFile {
                     path: p.clone(),
                     sha256: staged.configs[*i].sha256.clone(),
+                    target: None,
+                })
+                .collect(),
+            themes: plan
+                .themes
+                .iter()
+                .map(|(p, i)| InstalledFile {
+                    path: p.clone(),
+                    sha256: staged.themes[*i].sha256.clone(),
                     target: None,
                 })
                 .collect(),
@@ -1480,6 +1576,7 @@ fn install_staged(
             let stale: Vec<PathBuf> = old
                 .configs
                 .iter()
+                .chain(&old.themes)
                 .chain(&old.plugins)
                 .chain(&old.bins)
                 .map(|f| f.path.clone())
@@ -1543,6 +1640,9 @@ fn install_staged(
                     );
                 }
             }
+            if plan.themes.is_empty() && !old.themes.is_empty() {
+                prune_empty_dir(&env.store.ditty_themes_dir(&plan.repo_slug, &plan.rel_path));
+            }
         }
 
         Ok(())
@@ -1575,6 +1675,10 @@ fn build_install_plan(
     let own_configs: BTreeSet<&Path> = existing
         .into_iter()
         .flat_map(|r| r.configs.iter().map(|f| f.path.as_path()))
+        .collect();
+    let own_themes: BTreeSet<&Path> = existing
+        .into_iter()
+        .flat_map(|r| r.themes.iter().map(|f| f.path.as_path()))
         .collect();
     let own_plugins: BTreeSet<&Path> = existing
         .into_iter()
@@ -1611,6 +1715,20 @@ fn build_install_plan(
             )));
         }
         configs.push((dest, idx));
+    }
+
+    // Theme destinations (inside ditties/<repo>/<rel_path>/themes/<filename>).
+    let themes_dir = store.ditty_themes_dir(&repo_slug, rel_path);
+    let mut themes = Vec::with_capacity(staged.themes.len());
+    for (idx, theme) in staged.themes.iter().enumerate() {
+        let dest = themes_dir.join(&theme.file_name);
+        if path_exists_any(&dest) && !own_themes.contains(dest.as_path()) {
+            return Err(CommandError::Refused(format!(
+                "refusing to overwrite unmanaged file {}",
+                dest.display()
+            )));
+        }
+        themes.push((dest, idx));
     }
 
     // Plugin destinations (<config_dir>/plugins/lib<name>.<ext>).
@@ -1714,6 +1832,7 @@ fn build_install_plan(
         official,
         manifest_dest: store.ditty_manifest_path(&staged.origin.repo_slug(), rel_path),
         configs,
+        themes,
         plugins,
         bins,
         symlinks,
@@ -1840,6 +1959,15 @@ fn render_unified_review(
         out.push('\n');
     }
 
+    for (dest, idx) in &plan.themes {
+        let theme = &staged.themes[*idx];
+        out.push_str(&format!(
+            "theme   {}  sha256 {}\n\n",
+            dest.display(),
+            theme.sha256
+        ));
+    }
+
     for (dest, idx) in &plan.plugins {
         let plug = &staged.plugins[*idx];
         out.push_str(&format!(
@@ -1947,6 +2075,7 @@ fn manifest_matches_existing(
 ) -> Result<bool, CommandError> {
     if existing.version != manifest.version
         || existing.configs.len() != manifest.configs.len()
+        || existing.themes.len() != manifest.themes.len()
         || existing.plugins.len() != manifest.plugins.len()
         || existing.bins.len() != manifest.bins.len()
     {
@@ -1981,10 +2110,22 @@ fn manifest_matches_existing(
     }
 
     let cfg_digests = fetch_config_digests(manifest, base, transport)?;
-    Ok(existing
+    if !existing
         .configs
         .iter()
         .zip(&cfg_digests)
+        .all(|(old, (file_name, sha256))| {
+            old.path.file_name().and_then(|s| s.to_str()) == Some(file_name.as_str())
+                && old.sha256 == *sha256
+        })
+    {
+        return Ok(false);
+    }
+    let theme_digests = fetch_theme_digests(manifest, base, transport)?;
+    Ok(existing
+        .themes
+        .iter()
+        .zip(&theme_digests)
         .all(|(old, (file_name, sha256))| {
             old.path.file_name().and_then(|s| s.to_str()) == Some(file_name.as_str())
                 && old.sha256 == *sha256
@@ -2011,6 +2152,24 @@ fn is_unchanged(existing: &InstalledRecord, staged: &StagedDitty) -> bool {
         .map(|f| (Some(f.file_name.as_str()), f.sha256.as_str()))
         .collect();
     if cfg_key != new_cfg_key {
+        return false;
+    }
+    let theme_key: Vec<(Option<&str>, &str)> = existing
+        .themes
+        .iter()
+        .map(|f| {
+            (
+                f.path.file_name().and_then(|s| s.to_str()),
+                f.sha256.as_str(),
+            )
+        })
+        .collect();
+    let new_theme_key: Vec<(Option<&str>, &str)> = staged
+        .themes
+        .iter()
+        .map(|f| (Some(f.file_name.as_str()), f.sha256.as_str()))
+        .collect();
+    if theme_key != new_theme_key {
         return false;
     }
     let plug_key: Vec<(Option<&str>, &str, Option<&str>)> = existing

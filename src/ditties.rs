@@ -15,6 +15,11 @@ pub const FILE_NAME: &str = "ditties.toml";
 /// Subdirectory holding installed ditty config TOML files beside `config.toml`.
 pub const DIR_NAME: &str = "ditties";
 
+/// Subdirectory inside an installed ditty directory holding declarative theme files
+/// (`<ditty-dir>/themes/*.{toml,tmTheme}`), kept separate from `<ditty-dir>/*.toml`
+/// provider configs.
+pub const THEMES_DIR_NAME: &str = "themes";
+
 /// Default official/community ditty repository (`owner/repo`).
 pub const DEFAULT_REPO: &str = "NavistAu/beachcomber-cove";
 
@@ -296,6 +301,50 @@ pub fn ditty_files_for(config_path: &Path, entry: &InstalledDittyEntry) -> Vec<P
     crate::config::Config::conf_d_files(&dir)
 }
 
+/// Directory holding declarative theme files for `id` (`<ditty-dir>/themes`).
+pub fn ditty_themes_dir_for(config_path: &Path, id: &str) -> Option<PathBuf> {
+    ditty_dir_for(config_path, id).map(|d| d.join(THEMES_DIR_NAME))
+}
+
+fn is_theme_file_name(name: &str) -> bool {
+    if name.starts_with('.') {
+        return false;
+    }
+    let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    ext.eq_ignore_ascii_case("toml") || ext.eq_ignore_ascii_case("tmtheme")
+}
+
+/// Sorted `*.toml` and `*.tmTheme` files inside `<ditty-dir>/themes/` when
+/// `entry.enabled` is `true`. Returns an empty list if disabled or absent.
+pub fn ditty_theme_files_for(config_path: &Path, entry: &InstalledDittyEntry) -> Vec<PathBuf> {
+    if !entry.enabled {
+        return Vec::new();
+    }
+    let Some(dir) = ditty_themes_dir_for(config_path, &entry.id) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if is_theme_file_name(&name) {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
 fn walk_ditty_dirs(dir: &Path, depth: usize, out: &mut Vec<(usize, PathBuf)>) {
     if depth >= MAX_ID_SEGMENTS {
         return;
@@ -317,8 +366,13 @@ fn walk_ditty_dirs(dir: &Path, depth: usize, out: &mut Vec<(usize, PathBuf)>) {
         if !valid_slug_segment(name_str) {
             continue;
         }
-        let path = entry.path();
         let next_depth = depth + 1;
+        // `<ditty-dir>/themes` (depth >= 3, i.e. under `<repo>/<ditty...>/themes`)
+        // holds declarative theme files, never daemon provider configs.
+        if next_depth >= 3 && name_str == THEMES_DIR_NAME {
+            continue;
+        }
+        let path = entry.path();
         out.push((next_depth, path.clone()));
         walk_ditty_dirs(&path, next_depth, out);
     }
@@ -334,8 +388,36 @@ pub fn all_ditty_subdirs(config_path: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// All `<ditty-dir>/themes` directories under `<config-dir>/ditties/` for watching.
+pub fn all_ditty_theme_dirs(config_path: &Path) -> Vec<PathBuf> {
+    let mut found = BTreeSet::new();
+    // 1. Registered ditties from ditties.toml (covers full MAX_ID_SEGMENTS depth).
+    if let Ok(cfg) = load(&ditties_config_path_for(config_path)) {
+        for entry in &cfg.ditties {
+            if let Some(themes_dir) = ditty_themes_dir_for(config_path, &entry.id)
+                && themes_dir.is_dir()
+            {
+                found.insert(themes_dir);
+            }
+        }
+    }
+    // 2. Any `<ditty-dir>/themes` directory present under safe ditty subdirs.
+    for dir in all_ditty_subdirs(config_path) {
+        let themes_dir = dir.join(THEMES_DIR_NAME);
+        if themes_dir.is_dir() {
+            // Only treat as a ditty's themes dir if `dir` is at depth >= 2 (`<repo>/<ditty...>`).
+            if let Ok(rel) = dir.strip_prefix(ditties_dir_for(config_path))
+                && rel.components().count() >= 2
+            {
+                found.insert(themes_dir);
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// All `*.toml` files under `<config-dir>/ditties/<repo>/<path...>/*.toml`
-/// (depth `2..=MAX_ID_SEGMENTS`).
+/// (depth `2..=MAX_ID_SEGMENTS`), excluding `<ditty-dir>/themes/*.toml`.
 pub fn all_ditty_toml_files(config_path: &Path) -> Vec<PathBuf> {
     let root = ditties_dir_for(config_path);
     let mut dirs = Vec::new();
@@ -351,7 +433,8 @@ pub fn all_ditty_toml_files(config_path: &Path) -> Vec<PathBuf> {
 }
 
 /// Extract canonical ditty id `"<repo>/<path...>"` if `file` lies at
-/// `<config-dir>/ditties/<repo>/<path...>/<file>.toml` (depth `2..=MAX_ID_SEGMENTS`).
+/// `<config-dir>/ditties/<repo>/<path...>/<file>.toml` (depth `2..=MAX_ID_SEGMENTS`),
+/// excluding files inside `<ditty-dir>/themes/`.
 pub fn ditty_id_of_path(config_path: &Path, file: &Path) -> Option<String> {
     let rel = file.strip_prefix(ditties_dir_for(config_path)).ok()?;
     let mut parts = Vec::new();
@@ -362,6 +445,9 @@ pub fn ditty_id_of_path(config_path: &Path, file: &Path) -> Option<String> {
         parts.push(seg.to_str()?);
     }
     if parts.len() < 3 || parts.len() > MAX_ID_SEGMENTS + 1 {
+        return None;
+    }
+    if parts.len() >= 4 && parts[parts.len() - 2] == THEMES_DIR_NAME {
         return None;
     }
     let id = parts[..parts.len() - 1].join("/");
@@ -686,5 +772,85 @@ result.b = "2"
             ),
             None
         );
+        assert_eq!(
+            ditty_id_of_path(
+                cfg,
+                Path::new("/xdg/beachcomber/ditties/cove/monokai/themes/monokai.toml")
+            ),
+            None
+        );
+        assert_eq!(
+            ditty_id_of_path(
+                cfg,
+                Path::new("/xdg/beachcomber/ditties/cove/themes/monokai/themes/monokai.toml")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn theme_discovery_and_all_ditty_toml_files_isolation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("config.toml");
+        std::fs::write(&cfg_path, "").unwrap();
+
+        // 1. Nested theme ditty: cove/themes/monokai
+        let nested_dir = tmp.path().join("ditties/cove/themes/monokai");
+        let nested_themes = nested_dir.join("themes");
+        std::fs::create_dir_all(&nested_themes).unwrap();
+        let monokai_toml = nested_themes.join("monokai.toml");
+        let extra_tmtheme = nested_themes.join("extra.tmTheme");
+        std::fs::write(&monokai_toml, "[meta]\nname = \"monokai\"\n").unwrap();
+        std::fs::write(&extra_tmtheme, "<plist/>").unwrap();
+        std::fs::write(nested_themes.join(".hidden.toml"), "").unwrap();
+        std::fs::write(nested_themes.join("README.md"), "").unwrap();
+
+        // 2. Flat mixed ditty: cove/mixed (has both provider config and a theme)
+        let flat_dir = tmp.path().join("ditties/cove/mixed");
+        let flat_themes = flat_dir.join("themes");
+        std::fs::create_dir_all(&flat_themes).unwrap();
+        let flat_cfg = flat_dir.join("mixed.toml");
+        let flat_theme = flat_themes.join("nord.toml");
+        std::fs::write(&flat_cfg, "[daemon]\n").unwrap();
+        std::fs::write(&flat_theme, "[meta]\nname = \"nord\"\n").unwrap();
+
+        // Write ditties.toml registering both.
+        std::fs::write(
+            tmp.path().join("ditties.toml"),
+            r#"
+[[ditty]]
+id = "cove/themes/monokai"
+
+[[ditty]]
+id = "cove/mixed"
+"#,
+        )
+        .unwrap();
+
+        // CRITICAL: all_ditty_toml_files must NEVER return <ditty-dir>/themes/*.toml!
+        let toml_files = all_ditty_toml_files(&cfg_path);
+        assert_eq!(toml_files, vec![flat_cfg]);
+        assert!(!toml_files.contains(&monokai_toml));
+        assert!(!toml_files.contains(&flat_theme));
+
+        // ditty_theme_files_for returns sorted .toml + .tmTheme files when enabled.
+        let parsed = load(&ditties_config_path_for(&cfg_path)).unwrap();
+        assert_eq!(
+            ditty_theme_files_for(&cfg_path, &parsed.ditties[0]),
+            vec![extra_tmtheme, monokai_toml]
+        );
+        assert_eq!(
+            ditty_theme_files_for(&cfg_path, &parsed.ditties[1]),
+            vec![flat_theme]
+        );
+
+        // Disabled ditty returns no theme files.
+        let mut disabled = parsed.ditties[0].clone();
+        disabled.enabled = false;
+        assert!(ditty_theme_files_for(&cfg_path, &disabled).is_empty());
+
+        // all_ditty_theme_dirs returns <ditty-dir>/themes dirs (never topic dir cove/themes).
+        let theme_dirs = all_ditty_theme_dirs(&cfg_path);
+        assert_eq!(theme_dirs, vec![flat_themes, nested_themes]);
     }
 }
