@@ -122,7 +122,14 @@ pub fn run_rm(
         None | Some(Facet::Comb | Facet::Final | Facet::Template | Facet::Macro) => {
             vec![(false, None), (true, store)]
         }
-        Some(Facet::Put | Facet::FinalPut | Facet::TemplatePut | Facet::Memo | Facet::Cache) => {
+        Some(
+            Facet::Put
+            | Facet::FinalPut
+            | Facet::TemplatePut
+            | Facet::Memo
+            | Facet::Cache
+            | Facet::Acl,
+        ) => {
             vec![(false, store)]
         }
         Some(
@@ -142,8 +149,7 @@ pub fn run_rm(
             | Facet::Eval
             | Facet::EvalLive
             | Facet::History
-            | Facet::Stats
-            | Facet::Acl,
+            | Facet::Stats,
         ) => {
             crate::cli::report::error(
                 key,

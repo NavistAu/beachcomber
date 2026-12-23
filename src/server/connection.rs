@@ -21,6 +21,7 @@ pub(super) async fn handle_connection(
     stream: tokio::net::UnixStream,
     ctx: Ctx,
 ) -> std::io::Result<()> {
+    let peer = super::peer::peer_info_from_stream(&stream);
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let max_bytes = ctx.config.daemon().max_request_bytes();
@@ -99,7 +100,7 @@ pub(super) async fn handle_connection(
             }
             Ok(request) => {
                 ctx.requests_total.fetch_add(1, Ordering::Relaxed);
-                let response = handle_request(&ctx, &request).await;
+                let response = handle_request(&ctx, &request, peer.as_ref()).await;
                 out_buf.clear();
                 serde_json::to_writer(&mut out_buf, &response).unwrap();
                 out_buf.push(b'\n');
@@ -119,7 +120,11 @@ pub(super) async fn handle_connection(
 }
 
 /// Answer one request: the op's handler, over the registry in force.
-async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
+async fn handle_request(
+    ctx: &Ctx,
+    request: &Request,
+    peer: Option<&libbeachcomber::acl::PeerInfo>,
+) -> Response {
     // One registry for the whole request: a reload part-way through cannot
     // mix two.
     let registry = &ctx.registry.current();
@@ -161,6 +166,9 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
                 &ctx.cache,
                 registry,
                 &ctx.scheduler,
+                &ctx.acl,
+                "cli",
+                peer.cloned(),
                 key,
                 data,
                 ttl.as_deref(),
@@ -187,6 +195,8 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
         } => {
             handle_memo(
                 ctx,
+                "cli",
+                peer.cloned(),
                 key,
                 path.as_deref(),
                 hash,

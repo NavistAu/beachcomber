@@ -834,6 +834,18 @@ fn stores_overlay_cache(namespace: &str) -> bool {
         }
     }
 
+    /// What the `persist` layer of `namespace`'s entry `at` holds at `node`
+    /// (the whole layer for the root), or `None`.
+    pub fn persist_value(&self, namespace: &str, at: Option<&str>, node: &str) -> Option<Value> {
+        let entry = self.entries.get(&make_cache_key(namespace, at))?;
+        let fields = &entry.persist.as_ref()?.fields;
+        if node.is_empty() {
+            Some(Value::Object(fields.clone()))
+        } else {
+            crate::provider::lookup_path(fields, node).cloned()
+        }
+    }
+
     /// Whether a put at `provider`'s entry `at` states the record at `tail`: a
     /// put address at or above it hides whatever a Source holds there.
     pub fn put_answers(&self, provider: &str, at: Option<&str>, tail: &str) -> bool {

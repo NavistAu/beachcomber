@@ -6,6 +6,7 @@ mod connection;
 mod events;
 pub(crate) mod history;
 mod introspect;
+mod peer;
 mod put;
 mod read;
 mod refresh;
@@ -61,6 +62,8 @@ struct Ctx {
     /// The project files reads have found ([`crate::project::Projects`]): none for a daemon
     /// whose configuration is in memory.
     projects: Arc<crate::project::Projects>,
+    /// Active `:acl` policy store (seeded with built-in v1 system rules before `put_replay`).
+    acl: Arc<libbeachcomber::acl::AclStore>,
 }
 
 pub struct Server {
@@ -113,6 +116,7 @@ impl Server {
                 reaper: None,
                 procs: Arc::new(RealProcessSnapshotter),
                 projects,
+                acl: Arc::new(libbeachcomber::acl::AclStore::system()),
             },
         }
     }
@@ -120,6 +124,12 @@ impl Server {
     /// Serve reads with `projects`, the daemon's own (wired to its scheduler and watched).
     pub fn with_projects(mut self, projects: Arc<crate::project::Projects>) -> Self {
         self.ctx.projects = projects;
+        self
+    }
+
+    /// Attach the `:acl` policy store shared with daemon startup (`put_replay`).
+    pub fn with_acl(mut self, acl: Arc<libbeachcomber::acl::AclStore>) -> Self {
+        self.ctx.acl = acl;
         self
     }
 

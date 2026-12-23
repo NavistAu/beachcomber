@@ -23,6 +23,7 @@ async fn init_persistence(
     cache: &Arc<Cache>,
     registry: &RegistryHandle,
     scheduler: &crate::scheduler::SchedulerHandle,
+    acl: &Arc<libbeachcomber::acl::AclStore>,
     config: &Config,
     puts_file: PathBuf,
 ) -> Arc<crate::persist::PersistManager> {
@@ -56,6 +57,7 @@ async fn init_persistence(
             cache,
             &registry,
             scheduler,
+            acl,
             &entry.key,
             &entry.data,
             ttl.as_deref(),
@@ -371,8 +373,14 @@ async fn run_daemon_with_cancel(
     let scheduler_handle = handle.clone();
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
 
+    // Seed built-in v1 system `:acl` rules before `put_replay` so stale or
+    // tampered persisted SQLite rows on protected keys (e.g. `_.version`) are
+    // blocked instead of replayed into memory.
+    let acl = Arc::new(libbeachcomber::acl::AclStore::system());
+
     let persist = if let Some(file) = config.puts_file() {
-        let mgr = init_persistence(&cache, &registry, &handle, &config, file.to_path_buf()).await;
+        let mgr =
+            init_persistence(&cache, &registry, &handle, &acl, &config, file.to_path_buf()).await;
         mgr.start_stats_writer();
         Some((Arc::clone(&mgr), spawn_persist_prune(mgr, cancel.clone())))
     } else {
@@ -414,7 +422,8 @@ async fn run_daemon_with_cancel(
         config.clone(),
     )
     .with_start_instant(start_instant)
-    .with_projects(projects);
+    .with_projects(projects)
+    .with_acl(acl);
     if let Some(health) = reaper {
         server = server.with_reaper_health(health);
     }

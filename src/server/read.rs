@@ -717,6 +717,9 @@ pub(super) async fn handle_get(
     if plan.layers == crate::cache::Layers::MemoPersist {
         return super::history::handle_memo_persist_facet(ctx, &plan).await;
     }
+    if plan.layers == crate::cache::Layers::Acl {
+        return handle_acl_facet(ctx, &plan);
+    }
     if matches!(
         plan.layers,
         crate::cache::Layers::ConfigAll
@@ -1668,6 +1671,54 @@ fn read_log(
         libbeachcomber::library::log::merge(&mut log, lines);
     }
     log
+}
+
+/// Serve read-only `:acl` inspection (`comb get _:acl`, `comb get *:acl`,
+/// `comb get <p>:acl`, `comb get _:acl._.rules.self.readonly`, or field-scoped
+/// `<p>:acl.<field>[._.rules.<group>.<rule>]`).
+fn handle_acl_facet(ctx: &Ctx, plan: &QueryPlan) -> Response {
+    let provider = plan.provider.as_str();
+    let segs = &plan.target.path;
+
+    if segs.is_empty() {
+        return Response::ok(ctx.acl.inspect_node(provider, ""), 0);
+    }
+
+    // Find the first `_` segment separating any field-attachment address from
+    // the unambiguous `_.rules.<group>.<rule>` metadata subtree.
+    if let Some(meta_idx) = segs.iter().position(|s| s == "_") {
+        let field = if meta_idx == 0 {
+            String::new()
+        } else {
+            libbeachcomber::key::format_address(&segs[..meta_idx])
+        };
+        let node = ctx.acl.inspect_node(provider, &field);
+        return match pluck_json_segments(&node, &segs[meta_idx..]) {
+            Some(val) => Response::ok(val.clone(), 0),
+            None => Response::miss(),
+        };
+    }
+
+    // No `_` segment: inspect rules attached directly to `(provider, field)`.
+    Response::ok(ctx.acl.inspect_node(provider, plan.target.rest()), 0)
+}
+
+fn pluck_json_segments<'a>(
+    root: &'a serde_json::Value,
+    segs: &[String],
+) -> Option<&'a serde_json::Value> {
+    let mut cur = root;
+    for seg in segs {
+        match cur {
+            serde_json::Value::Object(map) => cur = map.get(seg)?,
+            serde_json::Value::Array(arr) => {
+                let idx = seg.parse::<usize>().ok()?;
+                cur = arr.get(idx)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(cur)
 }
 
 #[cfg(test)]
