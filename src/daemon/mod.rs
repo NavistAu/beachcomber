@@ -382,6 +382,29 @@ async fn run_daemon_with_cancel(
     // Start watchdog if configured.
     let watchdog_task = spawn_watchdog(&config, heartbeat, cancel.clone());
 
+    // Populate built-in `_` self-data provider (telemetry + themes) before
+    // binding the socket so the first client read already sees warm values.
+    let start_instant = std::time::Instant::now();
+    let config_path = config.config_file().map(PathBuf::from);
+    {
+        let instances = handle.get_instances().await;
+        crate::self_provider::refresh_telemetry(
+            &cache,
+            start_instant,
+            config_path.as_deref(),
+            &instances,
+        );
+        crate::self_provider::refresh_themes(&cache, config_path.as_deref());
+    }
+    let self_provider_task = crate::self_provider::spawn_self_provider(
+        cache.clone(),
+        handle.clone(),
+        start_instant,
+        config_path,
+        polling_watch,
+        cancel.clone(),
+    );
+
     let mut server = Server::new_with_config(
         socket_path,
         cache,
@@ -390,6 +413,7 @@ async fn run_daemon_with_cancel(
         watchers,
         config.clone(),
     )
+    .with_start_instant(start_instant)
     .with_projects(projects);
     if let Some(health) = reaper {
         server = server.with_reaper_health(health);
@@ -427,6 +451,7 @@ async fn run_daemon_with_cancel(
     if let Some(task) = watchdog_task {
         task.abort();
     }
+    self_provider_task.abort();
     gate_task.abort();
     if scheduler_done || stop_scheduler(&scheduler_handle, scheduler_task).await {
         info!("Daemon shut down cleanly");

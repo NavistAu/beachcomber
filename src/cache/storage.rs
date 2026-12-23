@@ -1057,6 +1057,44 @@ impl Cache {
             .map(|s| Arc::clone(&s))
     }
 
+    /// Snapshot of `(runs, last_slow, recent_ms_samples)` for every active
+    /// source instance whose provider is not `exclude_provider`.
+    pub fn all_source_stats_excluding(
+        &self,
+        exclude_provider: &str,
+    ) -> Vec<(u64, bool, Vec<u32>)> {
+        self.run_stats
+            .iter()
+            .filter(|entry| &*entry.key().provider != exclude_provider)
+            .map(|entry| entry.value().stats.snapshot())
+            .collect()
+    }
+
+    /// Aggregate `(entries, providers, sources, persisted)` counts across the
+    /// cache, excluding `exclude_provider` and all of its facets.
+    pub fn cache_counts_excluding(&self, exclude_provider: &str) -> (usize, usize, usize, usize) {
+        let mut entries = 0usize;
+        let mut providers = std::collections::HashSet::new();
+        let mut sources = 0usize;
+        let mut persisted = 0usize;
+        for entry in self.entries.iter() {
+            let key = entry.key();
+            let ns = key.find('\0').map_or(key.as_str(), |sep| &key[..sep]);
+            let base = ns.split_once(':').map_or(ns, |(b, _)| b);
+            if base == exclude_provider {
+                continue;
+            }
+            entries += 1;
+            if base != "*" {
+                providers.insert(base.to_string());
+            }
+            let ce = entry.value();
+            sources += ce.sources.len();
+            persisted += ce.persists.len();
+        }
+        (entries, providers.len(), sources, persisted)
+    }
+
     /// Count one finished run of `source` at `(provider, root)` into its
     /// stats, made at its first run, and queue its sample when `settings`
     /// keep history and the daemon keeps a store. Returns whether it was slow.

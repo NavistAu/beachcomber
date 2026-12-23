@@ -619,22 +619,23 @@ impl Projects {
             warnings.extend(seed.errors);
             warnings.extend(seed.warnings);
             for (namespace, list) in seed.writes {
-                let keep = matches!(
-                    libbeachcomber::key::split_facet(&namespace),
-                    Ok((
-                        _,
-                        Some(
-                            libbeachcomber::key::Facet::Template
-                                | libbeachcomber::key::Facet::Macro
-                        )
-                    ))
-                );
+                let keep = namespace == crate::self_provider::SELF_PROVIDER
+                    || matches!(
+                        libbeachcomber::key::split_facet(&namespace),
+                        Ok((
+                            _,
+                            Some(
+                                libbeachcomber::key::Facet::Template
+                                    | libbeachcomber::key::Facet::Macro
+                            )
+                        ))
+                    );
                 if keep {
                     writes.insert(namespace, list);
                 } else {
                     warnings.push(format!(
-                        "{}: {namespace} is ignored: a project file sets templates and macros \
-                         of [daemon.providers] and [client]",
+                        "{}: {namespace} is ignored: a project file sets templates, macros, and \
+                         [theme] only",
                         file.display()
                     ));
                 }

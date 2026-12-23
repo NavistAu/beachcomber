@@ -158,6 +158,7 @@ mod scheduler_dedup;
 mod scheduler_failure;
 mod scheduler_timeout;
 mod seed;
+mod self_provider;
 mod server;
 mod shipped;
 mod shutdown;

@@ -5,7 +5,8 @@ use crate::cli::exit::Outcome;
 use crate::cli::output_format::{Format, Preset};
 use crate::cli::status_format::{
     RenderOpts, apply_filters, apply_sort, default_depth, detect_terminal_width, flatten_rows,
-    render_preset, render_template_format, render_tree, resolve_max_width, row_base, row_facet,
+    render_preset_themed, render_template_format, render_tree_themed, resolve_max_width, row_base,
+    row_facet,
 };
 use crate::cli::style::Style;
 use libbeachcomber::resolve::{MemoWrite, Slot, eval_with, resolve_traced, write_back};
@@ -319,6 +320,7 @@ pub fn run_status(
     no_trunc: bool,
     max_width_arg: Option<&str>,
     style: Style,
+    cli_theme: Option<&str>,
     depth: Option<usize>,
     tree: bool,
 ) -> Outcome {
@@ -331,6 +333,7 @@ pub fn run_status(
         no_trunc,
         max_width_arg,
         style,
+        cli_theme,
         depth,
         tree,
         None,
@@ -353,6 +356,7 @@ pub fn run_inspect(
     no_trunc: bool,
     max_width_arg: Option<&str>,
     style: Style,
+    cli_theme: Option<&str>,
 ) -> Outcome {
     let tree = matches!(
         format,
@@ -367,6 +371,7 @@ pub fn run_inspect(
         no_trunc,
         max_width_arg,
         style,
+        cli_theme,
         None,
         tree,
         path,
@@ -387,6 +392,7 @@ fn status(
     no_trunc: bool,
     max_width_arg: Option<&str>,
     style: Style,
+    cli_theme: Option<&str>,
     depth: Option<usize>,
     tree: bool,
     target_path: Option<&str>,
@@ -407,9 +413,15 @@ fn status(
     warn_if_daemon_older(&socket_path);
 
     let Style { color, ascii } = style;
+    let resolved_theme = crate::cli::style::resolve_cli_theme(
+        cli_theme,
+        color,
+        Some(&socket_path),
+        effective_dir(target_path).as_deref(),
+    );
     let opts = RenderOpts {
         is_tty: crate::cli::stdout_is_terminal(),
-        no_color: !color,
+        no_color: !color || resolved_theme.mono,
         max_width: if no_trunc { None } else { Some(max_width) },
         no_trunc,
         ascii,
@@ -437,7 +449,15 @@ fn status(
     let rows = apply_filters(rows, filters).map_err(|e| flag_error("--filter", e))?;
     let rows = apply_sort(rows, sort_col).map_err(|e| flag_error("--sort", e))?;
 
-    let out = render_rows(&client, format, &rows, stacks.as_ref(), tree, &opts)?;
+    let out = render_rows(
+        &client,
+        format,
+        &rows,
+        stacks.as_ref(),
+        tree,
+        &opts,
+        Some(&resolved_theme),
+    )?;
     print!("{out}");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     if !memos.is_empty()
@@ -603,6 +623,7 @@ fn render_rows(
     stacks: Option<&Stacks>,
     tree: bool,
     opts: &RenderOpts,
+    theme: Option<&libbeachcomber::theme::ResolvedTheme>,
 ) -> Result<String, Outcome> {
     match (stacks, format) {
         (_, Format::Template(template)) if !tree => {
@@ -626,9 +647,9 @@ fn render_rows(
                 .iter()
                 .map(|row| stacks.get(&row_id(row)).cloned().unwrap_or_default())
                 .collect();
-            Ok(render_tree(format, rows, &children, opts))
+            Ok(render_tree_themed(format, rows, &children, opts, theme))
         }
-        _ => Ok(render_preset(format, rows, opts)),
+        _ => Ok(render_preset_themed(format, rows, opts, theme)),
     }
 }
 

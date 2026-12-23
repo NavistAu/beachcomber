@@ -166,7 +166,7 @@ fn compose(
     layer
 }
 
-/// `[daemon.providers]` and `[client]` of `table`; everything else warned of as ignored.
+/// `[daemon.providers]`, `[client]`, and `[theme]` of `table`; everything else warned of as ignored.
 fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<String>) -> toml::Table {
     let mut out = toml::Table::new();
     for (key, value) in table {
@@ -175,7 +175,7 @@ fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<Strin
             ("include", _) => warnings.push(format!(
                 "{shown}: include is read in the project file only, not in a file it includes"
             )),
-            ("client", value) => {
+            ("client" | "theme", value) => {
                 out.insert(key, value);
             }
             ("daemon", toml::Value::Table(daemon)) => {
@@ -195,8 +195,8 @@ fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<Strin
                 out.insert(key, toml::Value::Table(kept));
             }
             (other, _) => warnings.push(format!(
-                "{shown}: {other} is ignored: a project file sets [daemon.providers] and [client] \
-                 only"
+                "{shown}: {other} is ignored: a project file sets [daemon.providers], [client] \
+                 and [theme] only"
             )),
         }
     }
@@ -448,6 +448,25 @@ mod tests {
         assert_eq!(
             acting_calls("{{ _.url('https://x', headers={'A': _.secret('tok')}) }}"),
             vec!["url", "secret"]
+        );
+    }
+
+    #[test]
+    fn a_project_file_keeps_theme_without_trust_or_warnings() {
+        let mut warnings = Vec::new();
+        let table: toml::Table =
+            toml::from_str("[theme]\nactive = 'monokai'\n[theme.fg]\naccent = '#66d9ef'\n")
+                .unwrap();
+        let kept = allowed("f", table, true, &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(kept["theme"]["active"].as_str(), Some("monokai"));
+        assert_eq!(kept["theme"]["fg"]["accent"].as_str(), Some("#66d9ef"));
+        let review_items = items(&toml::Value::Table(kept), None);
+        assert!(
+            review_items
+                .iter()
+                .all(|it| it.class == review::Class::Reads),
+            "theme must be pure declarative data requiring no trust: {review_items:?}"
         );
     }
 }

@@ -324,9 +324,10 @@ pub fn field_error(segment: &str) -> Option<&'static str> {
 }
 
 /// Refuse a head whose base no provider could have: a [`reserved`] word, or a
-/// name [`name_error`] refuses. `*:cache` is the one such head a key names: the
-/// abstract provider's decay prototype. The same rule decides a config table's
-/// provider name, so a key names exactly the providers that can exist.
+/// name [`name_error`] refuses. `_` is the built-in self-data provider (valid
+/// as a runtime key head and with any facet, while remaining reserved in
+/// external provider configs); `*:cache` and `*:template*` are the abstract
+/// provider's prototypes.
 pub fn check_head(head: &str) -> Result<(), String> {
     if matches!(
         head,
@@ -340,6 +341,9 @@ pub fn check_head(head: &str) -> Result<(), String> {
         return Ok(());
     }
     let base = head.split_once(':').map_or(head, |(base, _)| base);
+    if base == "_" {
+        return Ok(());
+    }
     match reserved(base).or_else(|| name_error(base).map(str::to_string)) {
         Some(reason) => Err(format!("invalid provider name '{base}': {reason}")),
         None => Ok(()),
@@ -867,21 +871,31 @@ mod tests {
     }
 
     #[test]
-    fn a_reserved_word_is_no_head_but_the_abstract_providers_decay_is() {
-        for head in [
-            "env",
-            "comb",
-            "_",
-            "*",
-            "env:template",
-            "comb:cache",
-            "*:put",
-        ] {
+    fn a_reserved_word_is_no_head_but_the_abstract_providers_decay_and_self_are() {
+        for head in ["env", "comb", "*", "env:template", "comb:cache", "*:put"] {
             let err = check_head(head).unwrap_err();
             assert!(err.contains("is reserved"), "{head}: {err}");
         }
         assert_eq!(check_head("*:cache"), Ok(()));
-        for head in ["git", "git:cache", "environment", "combo", "my_env"] {
+        // Built-in `_` self-data provider is valid as a runtime key head (bare
+        // and with facets), while `reserved("_")` and `field_error("_")` stay
+        // intact for config prototypes and node metadata.
+        assert!(reserved("_").is_some());
+        assert!(field_error("_").is_some());
+        for head in [
+            "_",
+            "_:put",
+            "_:persist",
+            "_:template",
+            "_:cache",
+            "_:source",
+            "_:final",
+            "git",
+            "git:cache",
+            "environment",
+            "combo",
+            "my_env",
+        ] {
             assert_eq!(check_head(head), Ok(()), "{head}");
         }
     }

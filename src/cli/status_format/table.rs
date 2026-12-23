@@ -126,6 +126,17 @@ pub fn render_tree(
     children: &[Vec<crate::cache::LayerRecord>],
     opts: &RenderOpts,
 ) -> String {
+    render_tree_themed(format, rows, children, opts, None)
+}
+
+/// [`render_tree`] with an explicit [`libbeachcomber::theme::ResolvedTheme`].
+pub fn render_tree_themed(
+    format: &Format,
+    rows: &[CacheRow],
+    children: &[Vec<crate::cache::LayerRecord>],
+    opts: &RenderOpts,
+    theme: Option<&libbeachcomber::theme::ResolvedTheme>,
+) -> String {
     if format == &Format::Preset(Preset::Json) {
         let mut out = String::new();
         for (row, layers) in rows.iter().zip(children) {
@@ -139,10 +150,12 @@ pub fn render_tree(
     }
     let (display, marks) = tree_display_rows(rows, children);
     match format {
-        Format::Preset(Preset::Table) => render_table(&display, &marks, false, None, false),
+        Format::Preset(Preset::Table) => {
+            render_table_themed(&display, &marks, false, None, false, None)
+        }
         _ => {
             let trunc = if opts.no_trunc { None } else { opts.max_width };
-            render_table(&display, &marks, !opts.no_color, trunc, opts.ascii)
+            render_table_themed(&display, &marks, !opts.no_color, trunc, opts.ascii, theme)
         }
     }
 }
@@ -155,14 +168,6 @@ pub fn render_human(rows: &[CacheRow], opts: &FormatOptions) -> String {
 
 /// Render rows as aligned columns under a PROVIDER / FIELD / SOURCE / VALUE /
 /// PATH / AGE / POLL / TTL header.
-///
-/// - `marks`: parallel to `rows`; `Some` draws that row as a `--tree` layer.
-/// - `color_enabled`: apply per-cell ANSI colour (AGE yellow when its last run
-///   failed, else green, TTL by decay, failure rows red on non-TTL cells, JSON
-///   syntax highlighting in structured VALUE cells).
-/// - `trunc`: the **total table width cap** (all columns + padding); the
-///   flexible columns shrink to fit it. `None` = no truncation.
-/// - `ascii`: use ASCII-only glyphs instead of Unicode.
 pub(super) fn render_table(
     rows: &[CacheRow],
     marks: &[Option<ChildMark>],
@@ -170,7 +175,19 @@ pub(super) fn render_table(
     trunc: Option<usize>,
     ascii: bool,
 ) -> String {
-    draw(rows, marks, color_enabled, trunc, ascii, &STATUS)
+    render_table_themed(rows, marks, color_enabled, trunc, ascii, None)
+}
+
+/// [`render_table`] with an explicit [`libbeachcomber::theme::ResolvedTheme`].
+pub(super) fn render_table_themed(
+    rows: &[CacheRow],
+    marks: &[Option<ChildMark>],
+    color_enabled: bool,
+    trunc: Option<usize>,
+    ascii: bool,
+    theme: Option<&libbeachcomber::theme::ResolvedTheme>,
+) -> String {
+    draw_themed(rows, marks, color_enabled, trunc, ascii, &STATUS, theme)
 }
 
 /// [`render_table`] in `shape`: `comb status`'s, or a read's
@@ -183,8 +200,33 @@ pub fn draw(
     ascii: bool,
     shape: &Shape,
 ) -> String {
+    draw_themed(rows, marks, color_enabled, trunc, ascii, shape, None)
+}
+
+/// [`draw`] with an explicit [`libbeachcomber::theme::ResolvedTheme`].
+pub fn draw_themed(
+    rows: &[CacheRow],
+    marks: &[Option<ChildMark>],
+    color_enabled: bool,
+    trunc: Option<usize>,
+    ascii: bool,
+    shape: &Shape,
+    theme: Option<&libbeachcomber::theme::ResolvedTheme>,
+) -> String {
+    let effective_theme = match theme {
+        Some(t) => t.clone(),
+        None if color_enabled => crate::cli::style::cli_auto_theme(ansi::light_background()),
+        None => libbeachcomber::theme::ResolvedTheme::resolve(
+            None,
+            libbeachcomber::term::Depth::Basic,
+            true,
+            false,
+            None,
+        ),
+    };
+    let effective_color = color_enabled && !effective_theme.mono;
     let env = Env {
-        color: color_enabled,
+        color: effective_color,
         ascii,
         read: shape.read,
         floors: !shape.read || shape.cols.contains(&H_POLL),
@@ -199,6 +241,7 @@ pub fn draw(
         // Auto-size the TTL cell's `{P}s×{KK} (total)` sub-fields to the
         // widest values in this snapshot.
         ttl_widths: compute_ttl_widths(rows),
+        theme: effective_theme,
     };
     let mark_of = |index: usize| marks.get(index).copied().flatten();
 
@@ -217,11 +260,11 @@ pub fn draw(
         None => Caps::default(),
     };
 
-    let mut lines = vec![header_line(&widths, &caps, color_enabled)];
+    let mut lines = vec![header_line(&widths, &caps, effective_color)];
     for (index, row) in rows.iter().enumerate() {
         lines.push(data_line(row, mark_of(index), &env, &widths, &caps));
     }
-    layout(&lines, color_enabled, shape, &cols)
+    layout(&lines, effective_color, &env.theme, shape, &cols)
 }
 
 /// What every row of one render shares.
@@ -235,6 +278,7 @@ struct Env {
     home: Home,
     now_unix_ms: u64,
     ttl_widths: TtlWidths,
+    theme: libbeachcomber::theme::ResolvedTheme,
 }
 
 /// One table cell: its text, possibly carrying ANSI escapes, and the visible
@@ -706,13 +750,13 @@ fn data_line(
         run_cell(row, mark, env),
     ];
 
-    // Failure-state colouring: red on all cells except TTL (which already
-    // has its own ⚠ + red from format_ttl_cell). POLL is a plain cell — it
-    // gets red-wrapped like PROVIDER/PATH/FIELD/VALUE/AGE.
+    // Failure-state colouring: error colour on all cells except TTL (which
+    // already has its own ⚠ + error colour from ttl_cell). POLL is a plain
+    // cell — it gets wrapped like PROVIDER/PATH/FIELD/VALUE/AGE.
     if env.color && row.failure.is_some() {
         for (i, cell) in cells.iter_mut().enumerate() {
             if i != TTL_COL_IDX {
-                cell.text = ansi::wrap(&cell.text, ansi::Color::Red, true);
+                cell.text = env.theme.wrap_fg(env.theme.fg.error, &cell.text);
             }
         }
     }
@@ -720,7 +764,9 @@ fn data_line(
     // FIELD cell says ([`ChildMark::field`]).
     if env.color && mark.is_some_and(|m| !m.answered) {
         for cell in cells.iter_mut() {
-            cell.text = ansi::wrap(&term::strip_escapes(&cell.text), ansi::Color::Dim, true);
+            cell.text = env
+                .theme
+                .wrap_fg(env.theme.fg.muted, &term::strip_escapes(&cell.text));
         }
     }
     cells
@@ -740,7 +786,7 @@ fn line_cells(
     cells[H_SOURCE] = Cell {
         text: format!(
             "[{}] {}",
-            ansi::level(level, level.name(), env.color),
+            ansi::level_themed(level, level.name(), &env.theme, env.color),
             sanitize_cell(text, env.ascii)
         ),
         vis: 0,
@@ -808,7 +854,7 @@ fn value_cell(
     let value = capped(value, cap, truncate, ellipsis(env.ascii));
     let vis = value.cols();
     let text = if env.color {
-        colour_value(row, value, tainted, env.ascii)
+        colour_value(row, value, tainted, env.ascii, &env.theme)
     } else {
         value
     };
@@ -820,7 +866,7 @@ fn value_cell(
 }
 
 /// The AGE cell, right-aligned against the floored column width (see
-/// [`AGE_MIN_WIDTH`]), yellow when its last run failed.
+/// [`AGE_MIN_WIDTH`]), warn-coloured when its last run failed.
 fn age_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env, width: usize) -> Cell {
     let text = format!("{:>width$}", age_text(row, mark, env));
     let vis = text.cols();
@@ -831,9 +877,9 @@ fn age_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env, width: usize) ->
         .as_ref()
         .is_some_and(|f| f.consecutive_failures > 0)
     {
-        ansi::wrap(&text, ansi::Color::Yellow, true)
+        env.theme.wrap_fg(env.theme.fg.warn, &text)
     } else {
-        ansi::wrap(&text, ansi::Color::BrightGreen, true)
+        env.theme.wrap_fg(env.theme.fg.active, &text)
     };
     Cell {
         text,
@@ -869,7 +915,25 @@ fn ttl_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env) -> Cell {
     };
     let vis = ttl.text.cols();
     let text = match (env.color, ttl.color) {
-        (true, Some(c)) => ansi::wrap(&ttl.text, c, true),
+        (true, Some(c)) => {
+            let resolved = match c {
+                ansi::Color::BrightGreen => env.theme.fg.active,
+                ansi::Color::Yellow => env.theme.fg.warn,
+                ansi::Color::BrightYellow => {
+                    if env.theme.fg.warn == libbeachcomber::theme::ResolvedColor::Ansi(3) {
+                        libbeachcomber::theme::ResolvedColor::Ansi(11)
+                    } else {
+                        env.theme.fg.warn
+                    }
+                }
+                ansi::Color::Red => env.theme.fg.error,
+                ansi::Color::Cyan => env.theme.fg.product,
+                ansi::Color::Magenta => env.theme.fg.template,
+                ansi::Color::Dim => env.theme.fg.muted,
+                ansi::Color::Bold => libbeachcomber::theme::ResolvedColor::Reset,
+            };
+            env.theme.wrap_fg(resolved, &ttl.text)
+        }
         _ => ttl.text,
     };
     Cell {
@@ -897,7 +961,12 @@ fn run_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env) -> Cell {
     let text = run_text(row, mark);
     let vis = text.cols();
     let text = if env.color && row.slow && vis > 0 {
-        ansi::level(libbeachcomber::protocol::Level::Warn, &text, true)
+        ansi::level_themed(
+            libbeachcomber::protocol::Level::Warn,
+            &text,
+            &env.theme,
+            true,
+        )
     } else {
         text
     };
@@ -936,7 +1005,13 @@ fn poll_cell(row: &CacheRow, mark: Option<ChildMark>, env: &Env, width: usize) -
 
 /// Join lines (the header first) into the table: margin, two-space
 /// separators, columns padded to their widest visible cell.
-fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape, cols: &[usize]) -> String {
+fn layout(
+    lines: &[[Cell; COLS]],
+    color: bool,
+    theme: &libbeachcomber::theme::ResolvedTheme,
+    shape: &Shape,
+    cols: &[usize],
+) -> String {
     let mut col_widths = [0usize; COLS];
     for line in lines {
         for (width, cell) in col_widths.iter_mut().zip(line) {
@@ -944,23 +1019,19 @@ fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape, cols: &[usize]) ->
         }
     }
 
-    // The right margin is reserved in the width budget but never painted.
-    // Emitting it padded every row out to exactly `max_width` — i.e. exactly
-    // the terminal width — which viewers that reserve a column wrap: viddy
-    // paints a scrollbar in the last column, so a full-width row spilled its
-    // trailing space onto the next screen line and the whole table rendered
-    // double-spaced. Reserving without printing keeps the two columns of
-    // breathing room and leaves the rows free of trailing whitespace.
     let left_margin = " ".repeat(shape.margin);
     let last = cols.last().copied().unwrap_or(0);
-    let stripe = ansi::stripe_bg();
+    let stripe_esc = theme
+        .surface
+        .stripe
+        .and_then(libbeachcomber::theme::ResolvedColor::bg_escape);
     let mut out = String::new();
     for (idx, line) in lines.iter().enumerate() {
         // Alternate a subtle background on every other data row so the eye
         // can track across long lines. Colour-on only, so watch/viddy
         // without --color=always (and every machine consumer) see plain
         // rows. The header (line 0) is excluded from the count.
-        let striped = color && idx >= 1 && (idx - 1) % 2 == 1;
+        let striped = color && stripe_esc.is_some() && idx >= 1 && (idx - 1) % 2 == 1;
 
         let mut text = String::new();
         for (n, &i) in cols.iter().enumerate() {
@@ -981,7 +1052,7 @@ fn layout(lines: &[[Cell; COLS]], color: bool, shape: &Shape, cols: &[usize]) ->
         }
 
         out.push_str(&left_margin);
-        if striped {
+        if let Some(stripe) = stripe_esc.as_deref().filter(|_| striped) {
             // Every cell's own colour wrap ends in a full reset, which would
             // clear the background mid-stripe — re-open it after each one.
             // Cell text is sanitized, so the only resets are our own.

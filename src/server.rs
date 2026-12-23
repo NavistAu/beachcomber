@@ -123,6 +123,12 @@ impl Server {
         self
     }
 
+    /// Share the daemon's startup instant so `_.uptime_secs` and `introspect` agree.
+    pub fn with_start_instant(mut self, start_instant: Instant) -> Self {
+        self.ctx.start_instant = start_instant;
+        self
+    }
+
     /// Attach reaper health state for introspect surfacing (daemon path only).
     pub fn with_reaper_health(mut self, health: Arc<crate::singleton::ReaperHealth>) -> Self {
         self.ctx.reaper = Some(health);
