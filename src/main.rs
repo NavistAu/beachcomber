@@ -62,6 +62,7 @@ fn main() -> ExitCode {
     };
     let cli = Cli::parse_from(args);
     cli.color.apply_to_env();
+    beachcomber::cli::report::init(cli.color, cli.theme.as_deref());
     beachcomber::cli::set_no_exec(cli.no_exec);
     beachcomber::cli::set_no_autostart(cli.no_autostart);
     let strict = cli.strict;
@@ -87,6 +88,7 @@ fn answer(args: Vec<std::ffi::OsString>) -> Option<u8> {
         return None;
     }
     cli.color.apply_to_env();
+    beachcomber::cli::report::init(cli.color, cli.theme.as_deref());
     beachcomber::cli::set_no_exec(cli.no_exec);
     beachcomber::cli::set_no_autostart(cli.no_autostart);
     let strict = cli.strict;

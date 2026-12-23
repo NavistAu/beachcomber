@@ -419,6 +419,9 @@ fn status(
         Some(&socket_path),
         effective_dir(target_path).as_deref(),
     );
+    if color {
+        crate::cli::report::set_theme(resolved_theme.clone());
+    }
     let opts = RenderOpts {
         is_tty: crate::cli::stdout_is_terminal(),
         no_color: !color || resolved_theme.mono,
