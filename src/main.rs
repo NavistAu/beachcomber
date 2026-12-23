@@ -268,6 +268,8 @@ fn run(cli: Cli) -> Outcome {
             include,
             exclude,
             all,
+            no_trunc,
+            max_width,
         } => {
             let resolved = match path {
                 Some(p) => match cli_path(false, Some(p)) {
@@ -283,6 +285,8 @@ fn run(cli: Cli) -> Outcome {
                 &format,
                 &filters,
                 all,
+                no_trunc,
+                max_width.as_deref(),
                 style,
             )
         }

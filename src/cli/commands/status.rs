@@ -4,13 +4,12 @@ use crate::cache::{CacheRow, RowKind};
 use crate::cli::exit::Outcome;
 use crate::cli::output_format::{Format, Preset};
 use crate::cli::status_format::{
-    RenderOpts, apply_filters, apply_sort, default_depth, flatten_rows, render_preset,
-    render_template_format, render_tree, resolve_max_width, row_base, row_facet,
+    RenderOpts, apply_filters, apply_sort, default_depth, detect_terminal_width, flatten_rows,
+    render_preset, render_template_format, render_tree, resolve_max_width, row_base, row_facet,
 };
 use crate::cli::style::Style;
 use libbeachcomber::resolve::{MemoWrite, Slot, eval_with, resolve_traced, write_back};
 use std::collections::HashMap;
-use std::io::IsTerminal;
 
 /// The namespace facet holding value expressions.
 const TEMPLATE_FACET: &str = ":template";
@@ -344,12 +343,15 @@ pub fn run_status(
 
 /// Shorthand for `comb status --tree` scoped to a single directory's ancestor
 /// chain (defaulting to the current working directory).
+#[allow(clippy::too_many_arguments)]
 pub fn run_inspect(
     daemon: &crate::cli::connect::Daemon<'_>,
     path: Option<&str>,
     format: &Format,
     user_filters: &[String],
     all: bool,
+    no_trunc: bool,
+    max_width_arg: Option<&str>,
     style: Style,
 ) -> Outcome {
     let tree = matches!(
@@ -362,8 +364,8 @@ pub fn run_inspect(
         user_filters,
         all,
         "default",
-        false,
-        None,
+        no_trunc,
+        max_width_arg,
         style,
         None,
         tree,
@@ -398,7 +400,7 @@ fn status(
     // A typo costs nothing: rendering every row can run commands.
     apply_filters(Vec::new(), filters).map_err(|e| flag_error("--filter", e))?;
     apply_sort(Vec::new(), sort_col).map_err(|e| flag_error("--sort", e))?;
-    let cols = terminal_size::terminal_size().map(|(w, _)| w.0 as usize);
+    let cols = detect_terminal_width();
     let max_width =
         resolve_max_width(max_width_arg, cols).map_err(|e| flag_error("--max-width", e))?;
     let socket_path = crate::cli::connect::connect_as_is(daemon)?;
@@ -406,7 +408,7 @@ fn status(
 
     let Style { color, ascii } = style;
     let opts = RenderOpts {
-        is_tty: std::io::stdout().is_terminal(),
+        is_tty: crate::cli::stdout_is_terminal(),
         no_color: !color,
         max_width: if no_trunc { None } else { Some(max_width) },
         no_trunc,

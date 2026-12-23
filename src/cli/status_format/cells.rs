@@ -237,8 +237,11 @@ pub(super) fn template_marker(
     }
     format!("{} ", Glyphs::of(ascii).rendered)
 }
-/// Visible width of the taint marker prefixed to a sanitized row's VALUE cell.
-pub(super) const MARKER_WIDTH: usize = 2;
+/// Visible width of the taint marker (`‼ ` in Unicode, `!! ` in ASCII)
+/// prefixed to a sanitized row's VALUE cell.
+pub(super) fn taint_marker_width(ascii: bool) -> usize {
+    Glyphs::of(ascii).tainted.cols() + 1
+}
 
 /// Whether `chars[i..]` begins with `lit`.
 fn starts_with_at(chars: &[char], i: usize, lit: &str) -> bool {
@@ -358,11 +361,12 @@ pub(super) fn highlight_json(s: &str) -> String {
 /// highlighted token carries a full reset, so on-screen only the cell's
 /// opening brace stays cyan — the row is marked by that lead-in plus its
 /// SOURCE, not by an unbroken cyan span.
-pub(super) fn colour_value(row: &CacheRow, value: String, tainted: bool) -> String {
+pub(super) fn colour_value(row: &CacheRow, value: String, tainted: bool, ascii: bool) -> String {
+    let marker_chars = Glyphs::of(ascii).tainted.chars().count() + 1;
     let (marker_text, body): (String, String) = if tainted {
         (
-            value.chars().take(MARKER_WIDTH).collect(),
-            value.chars().skip(MARKER_WIDTH).collect(),
+            value.chars().take(marker_chars).collect(),
+            value.chars().skip(marker_chars).collect(),
         )
     } else {
         (String::new(), value)
