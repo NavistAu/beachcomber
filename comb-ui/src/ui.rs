@@ -11,6 +11,7 @@ use crate::rows::{
     layer_source_truncated, needs_expanded_value, row_facet, sanitize_cell, sanitize_plain,
     shown_path, shown_value,
 };
+use crate::theme::Palette;
 use libbeachcomber::path::Home;
 use libbeachcomber::protocol::{CacheRow, RowKind};
 use libbeachcomber::render;
@@ -34,162 +35,7 @@ const ASCII_BORDER: border::Set = border::Set {
     horizontal_bottom: "-",
 };
 
-#[derive(Clone, Copy)]
-struct Theme {
-    color: bool,
-}
-
-impl Theme {
-    fn new(color: bool) -> Self {
-        Self { color }
-    }
-
-    fn bold(&self) -> Style {
-        Style::default().add_modifier(Modifier::BOLD)
-    }
-
-    fn dim(&self) -> Style {
-        Style::default().add_modifier(Modifier::DIM)
-    }
-
-    fn facet(&self, facet: &str) -> Style {
-        if !self.color {
-            return self.bold();
-        }
-        if facet == "template" {
-            Style::default().fg(Color::Magenta)
-        } else {
-            Style::default().fg(Color::Cyan)
-        }
-    }
-
-    fn title(&self) -> Style {
-        if self.color {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            self.bold()
-        }
-    }
-
-    fn header_bg(&self) -> Style {
-        if self.color {
-            Style::default().fg(Color::White).bg(Color::Rgb(28, 32, 42))
-        } else {
-            Style::default()
-        }
-    }
-
-    fn badge_live(&self) -> Style {
-        if self.color {
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            self.bold()
-        }
-    }
-
-    fn badge_polling(&self) -> Style {
-        if self.color {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            self.bold()
-        }
-    }
-
-    fn badge_paused(&self) -> Style {
-        if self.color {
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            self.bold()
-        }
-    }
-
-    fn badge_disconnected(&self) -> Style {
-        if self.color {
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
-        } else {
-            self.bold()
-        }
-    }
-
-    fn warn(&self) -> Style {
-        if self.color {
-            Style::default().fg(Color::Yellow)
-        } else {
-            Style::default()
-        }
-    }
-
-    fn error(&self) -> Style {
-        if self.color {
-            Style::default().fg(Color::Red)
-        } else {
-            Style::default()
-        }
-    }
-
-    fn accent(&self) -> Style {
-        if self.color {
-            Style::default().fg(Color::Cyan)
-        } else {
-            Style::default()
-        }
-    }
-
-    fn active(&self) -> Style {
-        if self.color {
-            Style::default().fg(Color::LightGreen)
-        } else {
-            Style::default()
-        }
-    }
-
-    fn decay_warn(&self) -> Style {
-        if self.color {
-            Style::default().fg(Color::LightYellow)
-        } else {
-            Style::default()
-        }
-    }
-
-    fn value_flash(&self) -> Style {
-        if self.color {
-            Style::default()
-                .fg(Color::LightCyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().add_modifier(Modifier::BOLD)
-        }
-    }
-
-    fn selected(&self) -> Style {
-        if self.color {
-            Style::default()
-                .bg(Color::Rgb(42, 54, 72))
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().add_modifier(Modifier::REVERSED)
-        }
-    }
-
-    fn table_header(&self) -> Style {
-        if self.color {
-            Style::default()
-                .fg(Color::Gray)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-        } else {
-            Style::default().add_modifier(Modifier::BOLD)
-        }
-    }
-}
+type Theme = Palette;
 
 fn bordered_block(ascii: bool) -> Block<'static> {
     let block = Block::default().borders(Borders::ALL);
@@ -207,7 +53,11 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
         return;
     }
 
-    let theme = Theme::new(app.color);
+    let theme = if app.color {
+        app.palette
+    } else {
+        Palette::mono()
+    };
     let home = Home::from_env();
 
     let chunks = Layout::default()
@@ -285,7 +135,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, h
     if !app.config_errors.is_empty() {
         left_spans.push(Span::styled(
             format!(" cfg:{} err ", app.config_errors.len()),
-            theme.error(),
+            theme.pill_err,
         ));
     }
 
@@ -304,20 +154,20 @@ fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, h
     } else {
         " [global] ".to_string()
     };
-    left_spans.push(Span::styled(scope, theme.accent()));
+    left_spans.push(Span::styled(scope, theme.pill_scope));
 
     let mut right_spans = Vec::new();
     let mut right_width: usize = 0;
     if app.paused {
         let paused_text = " [paused] ";
         right_width += UnicodeWidthStr::width(paused_text);
-        right_spans.push(Span::styled(paused_text, theme.badge_paused()));
+        right_spans.push(Span::styled(paused_text, theme.pill_paused));
     }
 
     let (conn_label, conn_style) = match app.connection {
-        ConnectionMode::Live => ("[live]", theme.badge_live()),
-        ConnectionMode::Polling => ("[polling]", theme.badge_polling()),
-        ConnectionMode::Disconnected => ("[disconnected]", theme.badge_disconnected()),
+        ConnectionMode::Live => ("[live]", theme.pill_live),
+        ConnectionMode::Polling => ("[polling]", theme.pill_paused),
+        ConnectionMode::Disconnected => ("[disconnected]", theme.pill_err),
     };
     let conn_text = format!(" {conn_label} ");
     right_width += UnicodeWidthStr::width(conn_text.as_str());
@@ -329,8 +179,8 @@ fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, h
         .constraints([Constraint::Min(0), Constraint::Length(badge_w)])
         .split(area);
 
-    let left = Paragraph::new(Line::from(left_spans)).style(theme.header_bg());
-    let right = Paragraph::new(Line::from(right_spans)).style(theme.header_bg());
+    let left = Paragraph::new(Line::from(left_spans)).style(theme.header_style());
+    let right = Paragraph::new(Line::from(right_spans)).style(theme.header_style());
     frame.render_widget(left, cols[0]);
     frame.render_widget(right, cols[1]);
 }
@@ -412,11 +262,14 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         }
         Line::from(spans)
     } else {
-        let text = format!(" / filter: {}", app.filter_expr);
-        Line::from(Span::styled(
-            sanitize_cell(&text, cols[0].width as usize, app.ascii),
-            filter_style,
-        ))
+        let mut segs = vec![(" / filter: ".to_string(), theme.dim())];
+        for (i, tok) in app.filter_expr.split_whitespace().enumerate() {
+            if i > 0 {
+                segs.push((" ".to_string(), Style::default()));
+            }
+            segs.push((sanitize_plain(tok), theme.pill_filter));
+        }
+        clip_styled_segments(&segs, cols[0].width as usize, app.ascii)
     };
     let left = Paragraph::new(left_line);
     let right = Paragraph::new(Line::from(Span::styled(right_text, theme.dim())));
@@ -768,6 +621,7 @@ fn build_header_line(
 fn finalize_body_line(
     mut spans: Vec<Span<'static>>,
     selected: bool,
+    row_bg: Option<Color>,
     total_w: usize,
     highlight_sym: &'static str,
     theme: &Theme,
@@ -775,6 +629,8 @@ fn finalize_body_line(
     let sel_style = theme.selected();
     let gutter = if selected {
         Span::styled(highlight_sym, sel_style)
+    } else if let Some(bg) = row_bg {
+        Span::styled("  ", Style::default().bg(bg))
     } else {
         Span::raw("  ")
     };
@@ -782,17 +638,22 @@ fn finalize_body_line(
     full.push(gutter);
     if selected {
         for span in &mut spans {
-            if theme.color {
-                span.style = span.style.patch(
-                    Style::default()
-                        .bg(Color::Rgb(42, 54, 72))
-                        .add_modifier(Modifier::BOLD),
-                );
-                if span.style.fg.is_none() {
-                    span.style = span.style.fg(Color::White);
-                }
+            if let Some(bg) = theme.selected_bg {
+                span.style = span
+                    .style
+                    .patch(Style::default().bg(bg).add_modifier(Modifier::BOLD));
+            } else if theme.has_color() {
+                span.style = span
+                    .style
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD);
             } else {
                 span.style = span.style.add_modifier(Modifier::REVERSED);
+            }
+        }
+    } else if let Some(bg) = row_bg {
+        for span in &mut spans {
+            if span.style.bg.is_none() {
+                span.style = span.style.bg(bg);
             }
         }
     }
@@ -802,6 +663,8 @@ fn finalize_body_line(
         let pad = " ".repeat(total_w - used);
         if selected {
             full.push(Span::styled(pad, sel_style));
+        } else if let Some(bg) = row_bg {
+            full.push(Span::styled(pad, Style::default().bg(bg)));
         } else {
             full.push(Span::raw(pad));
         }
@@ -928,7 +791,12 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                 }
                 TableCol::Optional(OptionalCol::Cycle) => {
                     let cycle_raw = format_cycle(row, now_unix_ms, time_mode, cycle_widths, ascii);
-                    push_padded_cell(&mut spans, &cycle_raw, w, lifecycle_s, ascii);
+                    let cycle_s = if !muted && row.failure.is_some() {
+                        theme.pill_err
+                    } else {
+                        lifecycle_s
+                    };
+                    push_padded_cell(&mut spans, &cycle_raw, w, cycle_s, ascii);
                 }
                 TableCol::Optional(OptionalCol::Age) => {
                     let age_raw =
@@ -961,9 +829,15 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
         }
 
         let is_selected = vis_pos == selected_vis && selected_sub.is_none();
+        let top_row_bg = if !muted && row.failure.is_some() {
+            theme.error_bg
+        } else {
+            None
+        };
         visual_lines.push(finalize_body_line(
             spans,
             is_selected,
+            top_row_bg,
             total_w,
             highlight_sym,
             theme,
@@ -1008,9 +882,20 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                 if row_selected {
                     selected_visual_idx = visual_lines.len();
                 }
+                let is_facet_error_child = is_child
+                    && error_owner
+                        .as_deref()
+                        .is_some_and(|owner| matches!(&id, SubRowId::Facet(f) if f == owner))
+                    && sub_spans.last().is_some_and(|s| s.style == theme.error());
+                let sub_row_bg = if !muted && (id == SubRowId::Error || is_facet_error_child) {
+                    theme.error_bg
+                } else {
+                    theme.subtree_bg
+                };
                 visual_lines.push(finalize_body_line(
                     sub_spans,
                     row_selected,
+                    sub_row_bg,
                     total_w,
                     highlight_sym,
                     theme,

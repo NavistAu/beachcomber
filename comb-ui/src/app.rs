@@ -6,6 +6,7 @@ use crate::rows::{
     FacetNode, LayerRecord, SortCol, address_chain, build_facet_tree, filter_rows,
     needs_expanded_value, row_base, shown_value, sort_rows,
 };
+use crate::theme::Palette;
 use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
 use ratatui::layout::Rect;
 use std::borrow::Cow;
@@ -263,6 +264,7 @@ pub struct AppState {
     pub flash_until_ms: HashMap<RowKey, u64>,
     pub ascii: bool,
     pub color: bool,
+    pub palette: Palette,
 
     pub paused: bool,
     pub pending_snapshot: Option<Snapshot>,
