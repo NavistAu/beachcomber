@@ -38,19 +38,26 @@ pub(super) fn cache_facet_response(
     let rest = target.rest();
 
     if rest == "_" || rest.starts_with("_.") {
-        let prototypes = cache.read_merged(
-            &crate::cache::facet_of(provider, libbeachcomber::key::Facet::Cache),
-            requested,
-            &[],
-            registry,
-            Layers::All,
-        );
-        return match prototypes.and_then(|m| {
-            crate::provider::lookup_path(&m.fields, rest).and_then(|v| serde_json::to_value(v).ok())
-        }) {
-            Some(value) => Response::ok(value, 0),
-            None => Response::miss(),
-        };
+        if matches!(
+            target.cache_layer,
+            None | Some(libbeachcomber::key::Facet::Source | libbeachcomber::key::Facet::Comb)
+        ) {
+            let prototypes = cache.read_merged(
+                &crate::cache::facet_of(provider, libbeachcomber::key::Facet::Cache),
+                requested,
+                &[],
+                registry,
+                Layers::All,
+            );
+            return match prototypes.and_then(|m| {
+                crate::provider::lookup_path(&m.fields, rest)
+                    .and_then(|v| serde_json::to_value(v).ok())
+            }) {
+                Some(value) => Response::ok(value, 0),
+                None => Response::miss(),
+            };
+        }
+        return Response::miss();
     }
 
     // A key below a leaf (`p:cache.f.age_ms`) reads into that leaf's answer:
@@ -64,6 +71,7 @@ pub(super) fn cache_facet_response(
                 cache,
                 registry,
                 provider,
+                target.cache_layer,
                 &segments[..n],
                 requested,
                 reached,
@@ -78,17 +86,274 @@ pub(super) fn cache_facet_response(
     }
 }
 
+/// Inherit the resolved `decay` prototype into a lifecycle cache answer when
+/// no explicit `decay` key is stored.
+fn inherit_decay(
+    cache: &Cache,
+    registry: &ProviderRegistry,
+    provider: &str,
+    answer: &mut serde_json::Map<String, serde_json::Value>,
+    entry: Option<&str>,
+) {
+    answer.entry("decay").or_insert_with(|| {
+        cache
+            .resolve_decay(provider, &Dir::keyed(entry), registry.home())
+            .into()
+    });
+}
+
+/// Build the `:cache` JSON object for a single stored record (`source`, `put`,
+/// `persist`, `config`, `computed`).
+#[allow(clippy::too_many_arguments)]
+fn record_cache_answer(
+    cache: &Cache,
+    registry: &ProviderRegistry,
+    provider: &str,
+    storage_ns: &str,
+    tail: &str,
+    entry: Option<&str>,
+    origin: &crate::cache::Origin,
+    age_ms: u128,
+) -> serde_json::Value {
+    let mut answer = serde_json::Map::new();
+    answer.insert("age_ms".into(), (age_ms as u64).into());
+    answer.insert("source".into(), origin.presented_label().into());
+    // A Source's record is being brought up to date while a run of its
+    // instance is in flight, whoever started it.
+    if let Some(name) = origin.source_name() {
+        let instance = instance_key(provider, name, entry);
+        answer.insert(
+            "executing".into(),
+            registry.runs().is_running(&instance).into(),
+        );
+    }
+    let stored = cache.stored_keys(storage_ns, entry, origin, tail);
+    for (key, v) in stored.iter().flatten() {
+        if let Ok(v) = serde_json::to_value(v) {
+            answer.insert(key.clone(), v);
+        }
+    }
+    if !origin.is_static() {
+        inherit_decay(cache, registry, provider, &mut answer, entry);
+    }
+    answer.into()
+}
+
+/// Build the `:cache` JSON object for a [`crate::cache::MemoRecord`].
+fn memo_cache_answer(
+    cache: &Cache,
+    registry: &ProviderRegistry,
+    provider: &str,
+    memo: &crate::cache::MemoRecord,
+) -> serde_json::Value {
+    let mut answer = memo.cache_answer();
+    inherit_decay(cache, registry, provider, &mut answer, memo.entry.as_deref());
+    answer.into()
+}
+
+/// Per-layer `:cache` metadata for a [`crate::cache::LayerRecord`] in `layers`.
+/// Returns `Some` for layers that carry cache state (`:memo`, `:source`,
+/// `:put`, `:persist`, `:template:put`, `:template:persist`, etc.), and `None`
+/// for static config seeds, computed fields, or SQLite-only rows.
+fn layer_cache_metadata(
+    cache: &Cache,
+    registry: &ProviderRegistry,
+    provider: &str,
+    tail: &str,
+    record: &crate::cache::LayerRecord,
+) -> Option<serde_json::Value> {
+    use crate::cache::Origin;
+    use libbeachcomber::key::Facet;
+
+    if record.facet.as_deref() == Some("memo") {
+        let memo = cache.memo_record_at(provider, record.path.as_deref(), tail)?;
+        return Some(memo_cache_answer(cache, registry, provider, &memo));
+    }
+
+    let storage_ns = match record.facet.as_deref() {
+        Some("template") => crate::cache::facet_of(provider, Facet::Template),
+        Some("final") => crate::cache::facet_of(provider, Facet::Final),
+        _ => provider.to_string(),
+    };
+
+    if let Some(name) = record
+        .label
+        .strip_prefix("source(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let origin = Origin::source(name);
+        return Some(record_cache_answer(
+            cache,
+            registry,
+            provider,
+            &storage_ns,
+            tail,
+            record.path.as_deref(),
+            &origin,
+            record.age_ms,
+        ));
+    }
+    if record.label == "put" {
+        return Some(record_cache_answer(
+            cache,
+            registry,
+            provider,
+            &storage_ns,
+            tail,
+            record.path.as_deref(),
+            &Origin::Put,
+            record.age_ms,
+        ));
+    }
+    if record.label == "persist" {
+        return Some(record_cache_answer(
+            cache,
+            registry,
+            provider,
+            &storage_ns,
+            tail,
+            record.path.as_deref(),
+            &Origin::Persist,
+            record.age_ms,
+        ));
+    }
+    None
+}
+
 /// The `:cache` tree at `path`, an address's segments, or `None` when the read does not reach a node
 /// there ([`cache_facet_response`]).
+///
+/// When `cache_layer` is `None` (bare `<p>:cache`), resolves the winning layer's
+/// cache metadata across templates/memos and data layers. When `Some(layer)`,
+/// scopes the lookup strictly to that owning layer (e.g. `:memo:cache`,
+/// `:source:cache`, `:put:cache`, `:persist:cache`, `:template:cache`).
 pub(super) fn cache_facet_tree(
     cache: &Cache,
     registry: &ProviderRegistry,
     provider: &str,
+    cache_layer: Option<libbeachcomber::key::Facet>,
     path: &[String],
     requested: &Dir,
     reached: &[Instance],
 ) -> Option<serde_json::Value> {
+    use libbeachcomber::key::Facet;
+
     let rest = &libbeachcomber::key::format_address(path);
+
+    if let Some(layer) = cache_layer {
+        return match layer {
+            Facet::Memo => {
+                if !rest.is_empty()
+                    && let Some(memo) = cache.memo_record(provider, requested, registry.home(), rest)
+                {
+                    return Some(memo_cache_answer(cache, registry, provider, &memo));
+                }
+                let memo_ns = crate::cache::facet_of(provider, Facet::Memo);
+                let merged = cache.read_merged(&memo_ns, requested, &[], registry, Layers::All);
+                let value = merged.as_ref().and_then(|m| {
+                    if path.is_empty() {
+                        Some(crate::provider::Value::Object(m.fields.clone()))
+                    } else {
+                        crate::provider::lookup_segments(&m.fields, path).cloned()
+                    }
+                })?;
+                let memo_leaf = |tail: &str| -> Option<serde_json::Value> {
+                    let memo = cache.memo_record(provider, requested, registry.home(), tail)?;
+                    Some(memo_cache_answer(cache, registry, provider, &memo))
+                };
+                cache_facet_node(rest, Some(&value), None, &memo_leaf, &|_| None)
+            }
+            Facet::Source | Facet::Put | Facet::Persist | Facet::Comb => {
+                let (layers, instances): (Layers, &[Instance]) = match layer {
+                    Facet::Source => (Layers::Source, reached),
+                    Facet::Put => (Layers::Put, &[]),
+                    Facet::Persist => (Layers::Persist, &[]),
+                    Facet::Comb => (Layers::Comb, reached),
+                    _ => unreachable!(),
+                };
+                let merged = cache.read_merged(provider, requested, instances, registry, layers)?;
+                let value = if path.is_empty() {
+                    Some(crate::provider::Value::Object(merged.fields.clone()))
+                } else {
+                    crate::provider::lookup_segments(&merged.fields, path).cloned()
+                }?;
+                let leaf = |tail: &str| -> Option<serde_json::Value> {
+                    let record = merged.records.get(tail)?;
+                    Some(record_cache_answer(
+                        cache,
+                        registry,
+                        provider,
+                        provider,
+                        tail,
+                        record.entry.as_deref(),
+                        &record.source,
+                        record.age_ms(),
+                    ))
+                };
+                cache_facet_node(rest, Some(&value), None, &leaf, &|_| None)
+            }
+            Facet::Template | Facet::TemplatePut | Facet::TemplatePersist => {
+                let layers = match layer {
+                    Facet::Template => Layers::All,
+                    Facet::TemplatePut => Layers::Put,
+                    Facet::TemplatePersist => Layers::Persist,
+                    _ => unreachable!(),
+                };
+                let tpl_ns = crate::cache::facet_of(provider, Facet::Template);
+                let merged = cache.read_merged(&tpl_ns, requested, &[], registry, layers)?;
+                let value = if path.is_empty() {
+                    Some(crate::provider::Value::Object(merged.fields.clone()))
+                } else {
+                    crate::provider::lookup_segments(&merged.fields, path).cloned()
+                }?;
+                let leaf = |tail: &str| -> Option<serde_json::Value> {
+                    let record = merged.records.get(tail)?;
+                    Some(record_cache_answer(
+                        cache,
+                        registry,
+                        provider,
+                        &tpl_ns,
+                        tail,
+                        record.entry.as_deref(),
+                        &record.source,
+                        record.age_ms(),
+                    ))
+                };
+                cache_facet_node(rest, Some(&value), None, &leaf, &|_| None)
+            }
+            Facet::Final | Facet::FinalPut | Facet::FinalPersist => {
+                let layers = match layer {
+                    Facet::Final => Layers::All,
+                    Facet::FinalPut => Layers::Put,
+                    Facet::FinalPersist => Layers::Persist,
+                    _ => unreachable!(),
+                };
+                let final_ns = crate::cache::facet_of(provider, Facet::Final);
+                let merged = cache.read_merged(&final_ns, requested, &[], registry, layers)?;
+                let value = if path.is_empty() {
+                    Some(crate::provider::Value::Object(merged.fields.clone()))
+                } else {
+                    crate::provider::lookup_segments(&merged.fields, path).cloned()
+                }?;
+                let leaf = |tail: &str| -> Option<serde_json::Value> {
+                    let record = merged.records.get(tail)?;
+                    Some(record_cache_answer(
+                        cache,
+                        registry,
+                        provider,
+                        &final_ns,
+                        tail,
+                        record.entry.as_deref(),
+                        &record.source,
+                        record.age_ms(),
+                    ))
+                };
+                cache_facet_node(rest, Some(&value), None, &leaf, &|_| None)
+            }
+            _ => None,
+        };
+    }
+
     let merged = cache.read_merged(provider, requested, reached, registry, Layers::All);
     let Answered { merged, half } =
         answer(cache, registry, provider, path, requested, merged, false);
@@ -104,52 +369,25 @@ pub(super) fn cache_facet_tree(
     if half.rest.is_some() || (value.is_none() && half.template.is_none()) {
         return None;
     }
-    // A lifecycle entry without a decay of its own decays at the prototype's
-    // depth, as `source_lifecycle_config` and `static_lifecycle_config` resolve it.
-    let inherit_decay = |answer: &mut serde_json::Map<String, serde_json::Value>,
-                         entry: Option<&str>| {
-        answer.entry("decay").or_insert_with(|| {
-            cache
-                .resolve_decay(provider, &Dir::keyed(entry), registry.home())
-                .into()
-        });
-    };
     let leaf = |tail: &str| -> Option<serde_json::Value> {
         let record = merged.as_ref()?.records.get(tail)?;
-        let mut answer = serde_json::Map::new();
-        answer.insert("age_ms".into(), (record.age_ms() as u64).into());
-        let origin = &record.source;
-        answer.insert("source".into(), origin.presented_label().into());
-        // A Source's record is being brought up to date while a run of its
-        // instance is in flight, whoever started it.
-        if let Some(name) = origin.source_name() {
-            let instance = instance_key(provider, name, record.entry.as_deref());
-            answer.insert(
-                "executing".into(),
-                registry.runs().is_running(&instance).into(),
-            );
-        }
-        let stored = cache.stored_keys(provider, record.entry.as_deref(), origin, tail);
-        for (key, v) in stored.iter().flatten() {
-            if let Ok(v) = serde_json::to_value(v) {
-                answer.insert(key.clone(), v);
-            }
-        }
-        if !origin.is_static() {
-            inherit_decay(&mut answer, record.entry.as_deref());
-        }
-        Some(answer.into())
+        Some(record_cache_answer(
+            cache,
+            registry,
+            provider,
+            provider,
+            tail,
+            record.entry.as_deref(),
+            &record.source,
+            record.age_ms(),
+        ))
     };
 
     let template_leaf = |tail: &str| -> Option<serde_json::Value> {
         Some(
             match cache.memo_record(provider, requested, registry.home(), tail) {
                 // Every memo is a lifecycle entry (`apply_memo_written`).
-                Some(memo) => {
-                    let mut answer = memo.cache_answer();
-                    inherit_decay(&mut answer, memo.entry.as_deref());
-                    answer.into()
-                }
+                Some(memo) => memo_cache_answer(cache, registry, provider, &memo),
                 None => serde_json::json!({"source": "template"}),
             },
         )
@@ -298,6 +536,9 @@ pub(super) fn layers_response(
         }
     }
     ordered.extend(data);
+    for (tail, record) in &mut ordered {
+        record.cache = layer_cache_metadata(cache, registry, provider, tail, record);
+    }
 
     // Tails are canonical addresses: `a['b.c']` lies under `a`.
     let under = |tail: &str, at: &str| tail != at && libbeachcomber::key::within(tail, at);
@@ -684,6 +925,7 @@ fn attach_ditty_layers(
                 age_ms,
                 answered: false,
                 tier: Some(tier),
+                cache: None,
             };
             if let Ok(v) = serde_json::to_value(rec) {
                 extra.push(v);
@@ -820,6 +1062,7 @@ async fn attach_latest_layers(
             age_ms,
             answered: false,
             tier: None,
+            cache: None,
         };
         match response.data {
             Some(serde_json::Value::Array(ref mut list)) => {
@@ -894,6 +1137,7 @@ async fn attach_latest_layers(
             age_ms,
             answered: false,
             tier: None,
+            cache: None,
         };
         let segs = libbeachcomber::key::segments(&field);
         append_layer_at(&mut tree, &segs, record);

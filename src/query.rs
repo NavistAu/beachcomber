@@ -29,6 +29,10 @@ pub struct Key {
     address: String,
     /// Optional ditty selector from `:ditty:<name>` or `:config:ditty:<name>`.
     pub ditty_target: Option<String>,
+    /// Optional owning layer from a per-facet `:cache` head (e.g. `:memo:cache`
+    /// -> `Some(Facet::Memo)`, `:source:cache` -> `Some(Facet::Source)`).
+    /// `None` for bare `<p>:cache` or non-cache keys.
+    pub cache_layer: Option<libbeachcomber::key::Facet>,
 }
 
 impl Key {
@@ -76,11 +80,14 @@ impl Key {
         };
         let ditty_target = libbeachcomber::key::split_ditty_facet(head)
             .and_then(|(_, target)| target.map(str::to_string));
+        let cache_layer =
+            libbeachcomber::key::split_cache_layer(head).and_then(|(_, layer)| layer);
         let key = Key {
             provider,
             address: libbeachcomber::key::format_address(&path),
             path,
             ditty_target,
+            cache_layer,
         };
         Ok((key, layers))
     }

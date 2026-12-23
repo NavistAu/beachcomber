@@ -544,16 +544,25 @@ impl Facet {
             | "template:put:persist:history"
             | "template:persist:history" => Some(Facet::History),
             "cache"
+            | "comb:cache"
+            | "final:cache"
             | "final:put:cache"
             | "final:put:persist:cache"
             | "final:persist:cache"
             | "comb:source:cache"
+            | "source:cache"
             | "comb:source:persist:cache"
+            | "source:persist:cache"
             | "comb:put:cache"
+            | "put:cache"
             | "comb:put:persist:cache"
             | "comb:persist:cache"
+            | "persist:cache"
             | "eval:memo:cache"
+            | "memo:cache"
             | "eval:memo:persist:cache"
+            | "memo:persist:cache"
+            | "template:cache"
             | "template:put:cache"
             | "template:put:persist:cache"
             | "template:persist:cache" => Some(Facet::Cache),
@@ -622,14 +631,17 @@ pub fn split_cache_layer(head: &str) -> Option<(&str, Option<Facet>)> {
     }
     let layer_str = rest.strip_suffix(":cache")?;
     let layer = match layer_str {
+        "comb" => Facet::Comb,
+        "final" => Facet::Final,
         "final:put" => Facet::FinalPut,
         "final:put:persist" | "final:persist" => Facet::FinalPersist,
-        "comb:source" => Facet::Source,
-        "comb:source:persist" => Facet::SourcePersist,
-        "comb:put" => Facet::Put,
-        "comb:put:persist" | "comb:persist" => Facet::Persist,
-        "eval:memo" => Facet::Memo,
-        "eval:memo:persist" => Facet::MemoPersist,
+        "comb:source" | "source" => Facet::Source,
+        "comb:source:persist" | "source:persist" => Facet::SourcePersist,
+        "comb:put" | "put" => Facet::Put,
+        "comb:put:persist" | "comb:persist" | "persist" => Facet::Persist,
+        "eval:memo" | "memo" => Facet::Memo,
+        "eval:memo:persist" | "memo:persist" => Facet::MemoPersist,
+        "template" => Facet::Template,
         "template:put" => Facet::TemplatePut,
         "template:put:persist" | "template:persist" => Facet::TemplatePersist,
         _ => return None,
@@ -1083,6 +1095,44 @@ mod tests {
             split_cache_layer("git:template:put:persist:cache"),
             Some(("git", Some(Facet::TemplatePersist)))
         );
+        assert_eq!(
+            split_cache_layer("git:memo:cache"),
+            Some(("git", Some(Facet::Memo)))
+        );
+        assert_eq!(
+            split_cache_layer("git:source:cache"),
+            Some(("git", Some(Facet::Source)))
+        );
+        assert_eq!(
+            split_cache_layer("git:put:cache"),
+            Some(("git", Some(Facet::Put)))
+        );
+        assert_eq!(
+            split_cache_layer("git:persist:cache"),
+            Some(("git", Some(Facet::Persist)))
+        );
+        assert_eq!(
+            split_cache_layer("git:template:cache"),
+            Some(("git", Some(Facet::Template)))
+        );
+        assert_eq!(
+            split_cache_layer("git:comb:cache"),
+            Some(("git", Some(Facet::Comb)))
+        );
+        for shorthand in [
+            "memo:cache",
+            "source:cache",
+            "put:cache",
+            "persist:cache",
+            "template:cache",
+            "comb:cache",
+        ] {
+            assert_eq!(
+                Facet::from_name(shorthand),
+                Some(Facet::Cache),
+                "from_name({shorthand})"
+            );
+        }
         assert_eq!(split_cache_layer("git:put"), None);
         assert_eq!(split_cache_layer("git"), None);
     }

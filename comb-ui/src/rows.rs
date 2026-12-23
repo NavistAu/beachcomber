@@ -28,6 +28,10 @@ pub struct LayerRecord {
     /// (e.g. `"project"`, `"user"`, `"ditty(cove/alpha)"`, `"default"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    /// Per-layer cache metadata (`age_ms`, `source`, `executing`, `poll`,
+    /// `watch`, `decay`, `hash`, etc.) when this layer carries cache state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<serde_json::Value>,
 }
 
 /// Strip ANSI escape sequences and flatten newlines/tabs/control chars without truncating.
@@ -143,20 +147,46 @@ pub struct FacetNode<'a> {
     pub answered: bool,
     /// Nested child facet nodes (empty for leaf layers or in [`FacetMode::Flat`]).
     pub children: Vec<FacetNode<'a>>,
+    /// Present when this node is a synthetic `:cache` subfacet node carrying
+    /// the owning layer's cache metadata JSON object.
+    pub cache_meta: Option<&'a serde_json::Value>,
 }
 
 impl<'a> FacetNode<'a> {
-    /// Whether this node can be expanded inline (either it has nested facet
-    /// children, or its winning layer's `SOURCE` or `VALUE` is truncated/multiline/JSON).
+    /// Whether this node can be expanded inline (it is a `:cache` node, has
+    /// nested facet children, or its winning layer's `SOURCE` or `VALUE` is
+    /// truncated/multiline/JSON).
     pub fn is_expandable(&self, source_w: usize, value_w: usize) -> bool {
-        !self.children.is_empty() || layer_is_expandable(self.winner, source_w, value_w)
+        self.cache_meta.is_some()
+            || !self.children.is_empty()
+            || layer_is_expandable(self.winner, source_w, value_w)
     }
+}
+
+fn cache_child_node<'a>(
+    parent_id: &str,
+    root_facet: &str,
+    layer: &'a LayerRecord,
+) -> Option<FacetNode<'a>> {
+    let cache_val = layer.cache.as_ref()?;
+    Some(FacetNode {
+        id: format!("{parent_id}/cache"),
+        label: ":cache".to_string(),
+        root_facet: root_facet.to_string(),
+        winner: layer,
+        answered: false,
+        children: Vec::new(),
+        cache_meta: Some(cache_val),
+    })
 }
 
 /// Build the facet tree for `layers` in `mode` (`Nested` or `Flat`).
 ///
 /// Works uniformly for all nested facets (`:template:*`, `:config:*`, `:memo`,
 /// `:put`, `:persist`, `:source`, etc.) with zero facet-specific special cases.
+/// When a layer carries per-layer `cache` metadata, attaches `:cache` as a
+/// child of that layer in [`FacetMode::Nested`] or as `:<facet>:cache` in
+/// [`FacetMode::Flat`].
 pub fn build_facet_tree<'a>(layers: &'a [LayerRecord], mode: FacetMode) -> Vec<FacetNode<'a>> {
     if layers.is_empty() {
         return Vec::new();
@@ -165,23 +195,35 @@ pub fn build_facet_tree<'a>(layers: &'a [LayerRecord], mode: FacetMode) -> Vec<F
         layers.iter().map(|l| (layer_facet_path(l), l)).collect();
 
     match mode {
-        FacetMode::Flat => items
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (path, layer))| {
+        FacetMode::Flat => {
+            let mut out = Vec::with_capacity(items.len());
+            for (idx, (path, layer)) in items.into_iter().enumerate() {
                 let root_facet = path.first().cloned().unwrap_or_default();
                 let label = format!(":{}", path.join(":"));
                 let id = format!("{}#{idx}", path.join("/"));
-                FacetNode {
-                    id,
-                    label,
-                    root_facet,
+                out.push(FacetNode {
+                    id: id.clone(),
+                    label: label.clone(),
+                    root_facet: root_facet.clone(),
                     winner: layer,
                     answered: layer.answered,
                     children: Vec::new(),
+                    cache_meta: None,
+                });
+                if let Some(cache_val) = layer.cache.as_ref() {
+                    out.push(FacetNode {
+                        id: format!("{id}/cache"),
+                        label: format!("{label}:cache"),
+                        root_facet,
+                        winner: layer,
+                        answered: false,
+                        children: Vec::new(),
+                        cache_meta: Some(cache_val),
+                    });
                 }
-            })
-            .collect(),
+            }
+            out
+        }
         FacetMode::Nested => build_nested_nodes(&items, "", None),
     }
 }
@@ -229,14 +271,19 @@ fn build_nested_nodes<'a>(
 
         if group.len() == 1 {
             // Single-layer group: collapse any trailing single-child path chain
-            // so we don't wrap a single leaf in redundant 1-child folders.
+            // so we don't wrap a single leaf in redundant 1-child folders,
+            // while attaching its `:cache` subfacet if present.
+            let children = cache_child_node(&node_id, &root_facet, winner)
+                .into_iter()
+                .collect();
             out.push(FacetNode {
                 id: node_id,
                 label: format!(":{head}"),
                 root_facet,
                 winner,
                 answered,
-                children: Vec::new(),
+                children,
+                cache_meta: None,
             });
             continue;
         }
@@ -261,13 +308,20 @@ fn build_nested_nodes<'a>(
             group
                 .into_iter()
                 .enumerate()
-                .map(|(idx, (_, layer))| FacetNode {
-                    id: format!("{node_id}#{idx}"),
-                    label: format!(":{head}"),
-                    root_facet: root_facet.clone(),
-                    winner: layer,
-                    answered: layer.answered,
-                    children: Vec::new(),
+                .map(|(idx, (_, layer))| {
+                    let child_id = format!("{node_id}#{idx}");
+                    let children = cache_child_node(&child_id, &root_facet, layer)
+                        .into_iter()
+                        .collect();
+                    FacetNode {
+                        id: child_id,
+                        label: format!(":{head}"),
+                        root_facet: root_facet.clone(),
+                        winner: layer,
+                        answered: layer.answered,
+                        children,
+                        cache_meta: None,
+                    }
                 })
                 .collect()
         };
@@ -279,6 +333,7 @@ fn build_nested_nodes<'a>(
             winner,
             answered,
             children,
+            cache_meta: None,
         });
     }
     out
@@ -1741,6 +1796,7 @@ mod tests {
                 age_ms: 10,
                 answered: true,
                 tier: None,
+                cache: None,
             },
             LayerRecord {
                 label: "source(main)".into(),
@@ -1750,10 +1806,106 @@ mod tests {
                 age_ms: 20,
                 answered: false,
                 tier: None,
+                cache: None,
             },
         ];
         mark_shadowed(&mut rows, &[Some(stack.clone()), Some(stack)], &chain);
         assert!(!rows[0].shadowed);
         assert!(rows[1].shadowed);
+    }
+
+    #[test]
+    fn build_facet_tree_attaches_cache_under_owning_facets_in_nested_and_flat_modes() {
+        let layers = vec![
+            LayerRecord {
+                label: "memo".into(),
+                facet: Some("memo".into()),
+                path: Some("/ws/app".into()),
+                value: json!("rendered"),
+                age_ms: 100,
+                answered: true,
+                tier: None,
+                cache: Some(json!({"source": "memo", "hash": "abcdef1234", "decay": 1})),
+            },
+            LayerRecord {
+                label: "put".into(),
+                facet: Some("template".into()),
+                path: Some("/ws/app".into()),
+                value: json!("{{ comb.git.branch }}"),
+                age_ms: 200,
+                answered: false,
+                tier: None,
+                cache: Some(json!({"source": "put", "decay": 1})),
+            },
+            LayerRecord {
+                label: "config(~/c.toml)".into(),
+                facet: Some("template".into()),
+                path: None,
+                value: json!("{{ default }}"),
+                age_ms: 300,
+                answered: false,
+                tier: Some("user".into()),
+                cache: None,
+            },
+            LayerRecord {
+                label: "source(head)".into(),
+                facet: None,
+                path: Some("/ws/app".into()),
+                value: json!("main"),
+                age_ms: 400,
+                answered: false,
+                tier: None,
+                cache: Some(json!({"source": "source(head)", "executing": false, "decay": 4})),
+            },
+        ];
+
+        // Nested mode: `:cache` attaches as child of `:memo`, `:template` -> `:put`, and `:source`.
+        let nested = build_facet_tree(&layers, FacetMode::Nested);
+        assert_eq!(nested.len(), 3);
+        assert_eq!(nested[0].label, ":memo");
+        assert_eq!(nested[0].children.len(), 1);
+        assert_eq!(nested[0].children[0].id, "memo/cache");
+        assert_eq!(nested[0].children[0].label, ":cache");
+        assert_eq!(
+            nested[0].children[0].cache_meta.unwrap()["hash"],
+            json!("abcdef1234")
+        );
+
+        assert_eq!(nested[1].label, ":template");
+        assert_eq!(nested[1].children.len(), 2);
+        assert_eq!(nested[1].children[0].label, ":put");
+        assert_eq!(nested[1].children[0].children.len(), 1);
+        assert_eq!(nested[1].children[0].children[0].id, "template/put/cache");
+        assert_eq!(nested[1].children[0].children[0].label, ":cache");
+        assert_eq!(nested[1].children[1].label, ":config");
+        assert!(nested[1].children[1].children.is_empty());
+
+        assert_eq!(nested[2].label, ":source");
+        assert_eq!(nested[2].children.len(), 1);
+        assert_eq!(nested[2].children[0].id, "source/cache");
+        assert_eq!(nested[2].children[0].label, ":cache");
+        assert_eq!(
+            nested[2].children[0].cache_meta.unwrap()["source"],
+            json!("source(head)")
+        );
+
+        // Flat mode: `:cache` renders with the full flattened facet path.
+        let flat = build_facet_tree(&layers, FacetMode::Flat);
+        let flat_labels: Vec<(&str, bool)> = flat
+            .iter()
+            .map(|n| (n.label.as_str(), n.cache_meta.is_some()))
+            .collect();
+        assert_eq!(
+            flat_labels,
+            vec![
+                (":memo", false),
+                (":memo:cache", true),
+                (":template:put", false),
+                (":template:put:cache", true),
+                (":template:config:user", false),
+                (":source", false),
+                (":source:cache", true),
+            ]
+        );
     }
 }

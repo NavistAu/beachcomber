@@ -1066,6 +1066,7 @@ mod tests {
             age_ms: 0,
             answered,
             tier: None,
+            cache: None,
         };
         let (display, marks) = tree_display_rows(
             &[row],
@@ -1096,6 +1097,7 @@ mod tests {
             age_ms: 0,
             answered,
             tier: None,
+            cache: None,
         };
         let (display, marks) = tree_display_rows(
             &[row],

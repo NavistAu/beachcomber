@@ -707,6 +707,7 @@ impl AppState {
                 age_ms: 0,
                 answered: true,
                 tier: None,
+                cache: None,
             }]);
         }
         Cow::Borrowed(&[])
@@ -756,8 +757,9 @@ impl AppState {
             if let Some(child) = node
                 .children
                 .iter()
+                .filter(|c| c.cache_meta.is_none())
                 .find(|c| c.answered)
-                .or_else(|| node.children.first())
+                .or_else(|| node.children.iter().find(|c| c.cache_meta.is_none()))
             {
                 node = child;
             } else {
@@ -794,11 +796,15 @@ impl AppState {
 
         collect_visible_facet_subrows(&tree, &key, &self.expanded_meta, &mut out);
 
+        let has_layer_cache = layers.iter().any(|l| l.cache.is_some());
+
         out.push(SubRowId::Stats);
         if detail.is_some_and(|d| !d.history.is_empty()) {
             out.push(SubRowId::History);
         }
-        out.push(SubRowId::Cache);
+        if !has_layer_cache {
+            out.push(SubRowId::Cache);
+        }
         if row.warn.is_some() || detail.is_some_and(|d| d.error.is_some()) {
             out.push(SubRowId::Warn);
         }
@@ -1652,6 +1658,7 @@ mod tests {
                 age_ms: 5_000,
                 answered: true,
                 tier: None,
+                cache: None,
             }],
         );
         app.apply_snapshot(Snapshot {

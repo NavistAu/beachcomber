@@ -343,7 +343,7 @@ impl Cache {
         {
             return Ok(());
         }
-        if matches!(*origin, Origin::Put | Origin::Persist) && !namespace.contains(':') {
+        if matches!(*origin, Origin::Put | Origin::Persist) && Self::stores_overlay_cache(namespace) {
             self.write_overlay_schedule(namespace, path, origin, node, &value, interval_secs);
         }
         let mut leaves = Vec::new();
@@ -429,7 +429,13 @@ impl Cache {
         }
     }
 
-    /// Remove the `put` subtree at `node` — the dotted tail below `namespace`,
+    /// Whether puts/persists in `namespace` store overlay cache metadata
+/// (`poll`, `decay`, `persist`) in `<namespace>:cache`.
+fn stores_overlay_cache(namespace: &str) -> bool {
+    !namespace.contains(':') || namespace.ends_with(":template") || namespace.ends_with(":final")
+}
+
+/// Remove the `put` subtree at `node` — the dotted tail below `namespace`,
     /// `""` for the namespace root. The layers below (`persist`, Sources,
     /// `config:` seeds) are untouched and show through at once.
     pub fn remove_put(&self, namespace: &str, path: Option<&str>, node: &str) -> bool {
@@ -461,7 +467,7 @@ impl Cache {
         drop: fn(&mut CacheEntry, &str) -> bool,
     ) -> bool {
         let key = make_cache_key(namespace, path);
-        if !namespace.contains(':') {
+        if Self::stores_overlay_cache(namespace) {
             self.drop_overlay_schedule(namespace, path, &Origin::Persist, node, drop);
         }
         let mut removed = false;
@@ -521,7 +527,7 @@ impl Cache {
     /// Mark the persisted put just written at `node` (`value`, as written)
     /// persisted: `persist: true` beside its schedule in `<namespace>:cache`.
     pub fn mark_persisted(&self, namespace: &str, path: Option<&str>, node: &str, value: &Value) {
-        if namespace.contains(':') {
+        if !Self::stores_overlay_cache(namespace) {
             return;
         }
         let facet = facet_of(namespace, Facet::Cache);
@@ -553,7 +559,7 @@ impl Cache {
     /// `--persist` no longer is kept, and an equal one leaves the mark of the
     /// put it renews.
     pub fn unmark_persisted(&self, namespace: &str, path: Option<&str>, node: &str, value: &Value) {
-        if namespace.contains(':') {
+        if !Self::stores_overlay_cache(namespace) {
             return;
         }
         let facet = facet_of(namespace, Facet::Cache);
@@ -636,7 +642,7 @@ impl Cache {
         node: &str,
         drop: fn(&mut CacheEntry, &str) -> bool,
     ) -> bool {
-        if !namespace.contains(':') {
+        if Self::stores_overlay_cache(namespace) {
             self.drop_put_schedule(namespace, path, node, drop);
         }
         let key = make_cache_key(namespace, path);

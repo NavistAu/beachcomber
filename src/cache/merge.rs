@@ -27,6 +27,10 @@ pub struct LayerRecord {
     /// (e.g. `"project"`, `"user"`, `"ditty(cove/alpha)"`, `"default"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    /// Per-layer cache metadata (`age_ms`, `source`, `executing`, `poll`,
+    /// `watch`, `decay`, `hash`, etc.) when this layer carries cache state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<serde_json::Value>,
 }
 
 impl LayerRecord {
@@ -45,6 +49,7 @@ impl LayerRecord {
             age_ms,
             answered: false,
             tier: None,
+            cache: None,
         }
     }
 }
@@ -784,6 +789,7 @@ impl Cache {
                             age_ms: stamp.age_ms(),
                             answered: false,
                             tier: None,
+                            cache: None,
                         },
                     ));
                 }
