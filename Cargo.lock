@@ -568,6 +568,7 @@ dependencies = [
  "clap",
  "crossterm",
  "libbeachcomber",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

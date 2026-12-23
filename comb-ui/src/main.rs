@@ -3,6 +3,7 @@
 use clap::{Parser, ValueEnum};
 use comb_ui::app::{AppState, OptionalCol, WorkerCmd};
 use comb_ui::rows::SortCol;
+use comb_ui::theme::{Palette, ThemeMode};
 use comb_ui::ui::render;
 use comb_ui::worker::{WorkerConfig, spawn_worker};
 use crossterm::event::{
@@ -83,6 +84,10 @@ struct Cli {
     /// Color output mode: auto (respects NO_COLOR / CLICOLOR_FORCE), always, or never.
     #[arg(short = 'c', long = "color", value_enum, default_value_t = ColorChoice::Auto)]
     color: ColorChoice,
+
+    /// Color theme mode: auto (detects depth & dark/light), dark, light, ansi, or mono.
+    #[arg(long = "theme", value_enum, default_value_t = ThemeMode::Auto)]
+    theme: ThemeMode,
 }
 
 fn parse_duration_any(s: &str) -> Result<Duration, String> {
@@ -184,12 +189,21 @@ fn run(cli: Cli) -> io::Result<()> {
 
     let no_color = std::env::var("NO_COLOR").ok();
     let clicolor_force = std::env::var("CLICOLOR_FORCE").ok();
+    let is_tty = io::stdout().is_terminal();
     let color = resolve_color(
         cli.color,
         no_color.as_deref(),
         clicolor_force.as_deref(),
-        io::stdout().is_terminal(),
+        is_tty,
     );
+    let force_color = cli.color == ColorChoice::Always
+        || (cli.color == ColorChoice::Auto
+            && clicolor_force
+                .as_deref()
+                .is_some_and(|v| !v.is_empty() && v != "0"));
+    // Query terminal background / resolve palette BEFORE entering alternate screen
+    // so OSC 11 never races with crossterm's event reader.
+    let palette = Palette::detect(cli.theme, color, force_color, is_tty);
 
     let mut app = AppState::new();
     app.all = cli.all;
@@ -199,7 +213,8 @@ fn run(cli: Cli) -> io::Result<()> {
     app.cwd = cwd.clone();
     app.scope_to_cwd = scope_to_cwd;
     app.ascii = cli.ascii;
-    app.color = color;
+    app.color = palette.has_color();
+    app.palette = palette;
 
     let worker_cfg = WorkerConfig {
         socket_path: cli.socket,
@@ -610,6 +625,8 @@ mod tests {
             "--ascii",
             "-c",
             "never",
+            "--theme",
+            "light",
         ])
         .expect("parse flags");
 
@@ -624,6 +641,7 @@ mod tests {
         assert!(cli.no_exec);
         assert!(cli.ascii);
         assert_eq!(cli.color, ColorChoice::Never);
+        assert_eq!(cli.theme, ThemeMode::Light);
     }
 
     #[test]
