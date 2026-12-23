@@ -124,7 +124,9 @@ jobs:
 
       - name: Install cross
         if: matrix.cross
-        run: cargo install cross --version 0.2.5 --locked
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cross@0.2.5
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -307,17 +309,25 @@ jobs:
           mkdir -p target/${{ matrix.target }}/release
           tar xzf beachcomber-*.tar.gz -C target/${{ matrix.target }}/release
 
+      - name: Install cargo-deb
+        if: matrix.format == 'deb'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deb@3.8.0
+
       - name: Build deb
         if: matrix.format == 'deb'
-        run: |
-          cargo install cargo-deb --version 3.8.0 --locked
-          cargo deb --no-build --target ${{ matrix.target }}
+        run: cargo deb --no-build --target ${{ matrix.target }}
+
+      - name: Install cargo-generate-rpm
+        if: matrix.format == 'rpm'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-generate-rpm@0.21.1
 
       - name: Build rpm
         if: matrix.format == 'rpm'
-        run: |
-          cargo install cargo-generate-rpm --version 0.21.1 --locked
-          cargo generate-rpm --target ${{ matrix.target }}
+        run: cargo generate-rpm --target ${{ matrix.target }}
 
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
