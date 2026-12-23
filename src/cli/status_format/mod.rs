@@ -33,6 +33,50 @@ pub use text::pad_cols;
 use machine::render_json;
 use table::render_table;
 
+/// Parse a `COLUMNS` environment variable value into a positive column count.
+fn parse_columns_env(value: Option<&str>) -> Option<usize> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&w| w > 0)
+}
+
+/// Detect the target terminal width in columns.
+///
+/// Checks `COLUMNS` from the caller's shell environment first (allowing
+/// explicit overrides in scripts, pipes, tests, and the shell resolver), then
+/// falls back to `ioctl(TIOCGWINSZ)` via `terminal_size`.
+pub fn detect_terminal_width() -> Option<usize> {
+    let env = crate::cli::shell_env();
+    if let Some(cols) = parse_columns_env(
+        libbeachcomber::env::Vars::vars(&env)
+            .get("COLUMNS")
+            .map(String::as_str),
+    ) {
+        return Some(cols);
+    }
+    terminal_size::terminal_size()
+        .map(|(w, _)| w.0 as usize)
+        .filter(|&w| w > 0)
+}
+
+/// Detect the target terminal width for a specific stream (e.g. stderr),
+/// respecting `COLUMNS` first.
+pub fn detect_terminal_width_of<Fd: std::os::fd::AsFd>(fd: Fd) -> Option<usize> {
+    let env = crate::cli::shell_env();
+    if let Some(cols) = parse_columns_env(
+        libbeachcomber::env::Vars::vars(&env)
+            .get("COLUMNS")
+            .map(String::as_str),
+    ) {
+        return Some(cols);
+    }
+    terminal_size::terminal_size_of(fd)
+        .map(|(w, _)| w.0 as usize)
+        .filter(|&w| w > 0)
+}
+
 /// Resolve the maximum **total table** width.
 ///
 /// - `None` arg → use `terminal_cols` if available, else the default (120).
@@ -116,5 +160,22 @@ pub fn render_preset(format: &Format, rows: &[CacheRow], opts: &RenderOpts) -> S
         Format::Template(_) => {
             unreachable!("a status template renders through render_template_format")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_columns_env_accepts_positive_ints_and_ignores_invalid() {
+        assert_eq!(parse_columns_env(Some("80")), Some(80));
+        assert_eq!(parse_columns_env(Some(" 120 \n")), Some(120));
+        assert_eq!(parse_columns_env(Some("0")), None);
+        assert_eq!(parse_columns_env(Some("-10")), None);
+        assert_eq!(parse_columns_env(Some("")), None);
+        assert_eq!(parse_columns_env(Some("   ")), None);
+        assert_eq!(parse_columns_env(Some("wide")), None);
+        assert_eq!(parse_columns_env(None), None);
     }
 }

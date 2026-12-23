@@ -256,6 +256,12 @@ pub enum Commands {
         /// Show every row (drop the default facet=- and value!=- filters)
         #[arg(long, short = 'a')]
         all: bool,
+        /// Disable value truncation
+        #[arg(long)]
+        no_trunc: bool,
+        /// Maximum total table width in human format: integer or 'auto' (the default): COLUMNS / terminal width, or 120 when not a terminal.
+        #[arg(long)]
+        max_width: Option<String>,
     },
     /// Put ephemeral data at any node (in-memory, shadows :persist); null data removes only the :put tier
     #[command(visible_alias = "p")]

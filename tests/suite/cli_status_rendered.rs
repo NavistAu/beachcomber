@@ -921,3 +921,125 @@ result.b = "{{ 'src-b' }}"
     let all = rows_of(&d, &cwd, "s", &["-a"]);
     assert!(!all.iter().any(|l| l.contains("src-b")), "{all:?}");
 }
+
+/// `comb status`, `comb status --tree`, and `comb inspect` must honour
+/// `COLUMNS` at narrow (80), medium (100), and wide (120) widths — never
+/// exceeding the target width, keeping columns aligned even with ANSI colour,
+/// wide Unicode, and embedded newlines — while leaving `--no-trunc` and
+/// `-f json` untouched.
+#[test]
+fn status_and_inspect_respect_columns_env_at_80_100_120() {
+    let d = TestDaemon::serve();
+    let cwd = project(&d);
+
+    // Seed global + project layers with long provider/field/value, wide
+    // Unicode, and embedded newlines so both flat status and --tree/inspect
+    // exercise truncation, sanitization, and layer rendering.
+    put(
+        &d,
+        &cwd,
+        &[
+            "--global",
+            "long_provider_name",
+            &serde_json::json!({
+                "deep": {
+                    "nested_status_field": "global fallback value ".repeat(6),
+                },
+                "unicode": "日本語🚀ステータス確認中".repeat(4),
+                "multiline": "line one\nline two\r\n\t\x1b[31mred\x1b[0m"
+            })
+            .to_string(),
+        ],
+    );
+    put(
+        &d,
+        &cwd,
+        &[
+            "long_provider_name",
+            &serde_json::json!({
+                "deep": {
+                    "nested_status_field": "project override value ".repeat(8),
+                }
+            })
+            .to_string(),
+        ],
+    );
+
+    for width in [80usize, 100, 120] {
+        for color in ["never", "always"] {
+            for args in [
+                vec!["status", "--color", color],
+                vec!["status", "--tree", "--color", color],
+                vec!["inspect", "--color", color],
+            ] {
+                let output = comb(&d, &cwd)
+                    .env("COLUMNS", width.to_string())
+                    .args(&args)
+                    .assert()
+                    .success()
+                    .get_output()
+                    .stdout
+                    .clone();
+                let out = String::from_utf8(output).unwrap();
+                assert!(
+                    out.lines().count() >= 4,
+                    "expected header + rows for {args:?} at COLUMNS={width}:\n{out}"
+                );
+                for line in out.lines() {
+                    let vis = libbeachcomber::term::width(line);
+                    assert!(
+                        vis <= width,
+                        "{args:?} at COLUMNS={width} exceeded width ({vis} > {width}):\n{line:?}\nfull:\n{out}"
+                    );
+                }
+                // Embedded newline in multiline value must be sanitized, never
+                // breaking into a stray "line two" line.
+                assert!(
+                    !out.lines()
+                        .any(|l| libbeachcomber::term::strip_escapes(l).trim_start().starts_with("line two")),
+                    "embedded newline broke table layout for {args:?} at COLUMNS={width}:\n{out}"
+                );
+            }
+        }
+    }
+
+    // `--no-trunc` works on both `status` and `inspect` and preserves the full value.
+    let full_val = "project override value ".repeat(8);
+    for args in [
+        vec!["status", "--no-trunc", "--color", "never"],
+        vec!["inspect", "--no-trunc", "--color", "never"],
+    ] {
+        let output = comb(&d, &cwd)
+            .env("COLUMNS", "80")
+            .args(&args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let out = String::from_utf8(output).unwrap();
+        assert!(
+            out.contains(&full_val),
+            "{args:?} with --no-trunc must not truncate:\n{out}"
+        );
+    }
+
+    // `-f json` stays valid NDJSON unaffected by narrow COLUMNS.
+    for args in [vec!["status", "-f", "json"], vec!["inspect", "-f", "json"]] {
+        let output = comb(&d, &cwd)
+            .env("COLUMNS", "80")
+            .args(&args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let out = String::from_utf8(output).unwrap();
+        let rows: Vec<serde_json::Value> = out
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_str(l).expect("valid NDJSON"))
+            .collect();
+        assert!(!rows.is_empty(), "{args:?} returned no JSON rows");
+    }
+}

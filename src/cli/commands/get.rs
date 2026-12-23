@@ -431,8 +431,7 @@ fn verbose_text(
             } else {
                 Vec::new()
             };
-            let cols =
-                terminal_size::terminal_size_of(std::io::stderr()).map(|(w, _)| w.0 as usize);
+            let cols = crate::cli::status_format::detect_terminal_width_of(std::io::stderr());
             let width = crate::cli::status_format::resolve_max_width(None, cols)
                 .expect("no --max-width to refuse");
             let reads: Vec<super::verbose::Read<'_>> = metas
