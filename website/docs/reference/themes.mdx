@@ -1,0 +1,127 @@
+---
+sidebar_position: 7
+title: Themes & Self-Data (_)
+---
+
+# Themes & Built-in Self-Data (`_`)
+
+Beachcomber unifies colours across `comb status`, `comb inspect`, `comb get -v`, stderr diagnostics (`warning:` / `error:`), and `comb-ui` (`combtop`) through a single semantic theme engine in `libbeachcomber::theme` — backed by the built-in **`_`** self-data provider.
+
+## Installing themes from Cove
+
+The typical way to add themes is through [`comb-ditty`](../ditties/overview.md) and the [Cove Explorer](/cove). Pure theme ditties contain only declarative colour data (no executables or Sources), so they install without trust prompts:
+
+```shell-session
+# Install one or more theme ditties from NavistAu/beachcomber-cove
+$ comb ditty add themes/monokai
+$ comb ditty add themes/catppuccin-mocha
+$ comb ditty add themes/tokyo-night
+
+# Switch active theme live (updates comb-ui immediately with zero restart)
+$ comb put _.theme monokai
+
+# Or persist it across daemon restarts
+$ comb persist _.theme catppuccin-mocha
+
+# List all loaded themes
+$ comb get _.themes
+```
+
+Official themes available in Cove: `themes/monokai`, `themes/catppuccin-mocha`, `themes/catppuccin-latte`, `themes/tokyo-night`, `themes/gruvbox-dark`, `themes/solarized-dark`, `themes/nord`, and `themes/dracula`.
+
+## Selecting & overriding themes
+
+### Precedence
+
+1. `--color never` or non-empty `NO_COLOR` (unless `--color always`) **always wins** and forces `Mono` (modifiers only, zero ANSI colours).
+2. Explicit CLI flag `--theme <name|auto|dark|light|ansi|mono>` (global flag on `comb` and `comb-ui`).
+3. `COMB_THEME` environment variable.
+4. Resolved `_.theme` from the daemon (supports `:template`, `:put`, `:persist`, `.comb.toml`, and `config.toml`).
+5. Built-in compiled `"auto"` fallback (zero blocking IPC if the daemon is offline).
+
+### Config & per-project `.comb.toml` overrides (`[theme]`)
+
+Set a default theme or tweak individual tokens in `config.toml`, `conf.d/`, or a project's `.comb.toml`. Because `[theme]` is pure declarative colour data (no exec/Sources), it applies in `.comb.toml` without requiring `comb trust`:
+
+```toml title=".comb.toml"
+[theme]
+active = "tokyo-night"
+
+[theme.surface]
+header = "#3b1d2a"   # tint header bar red in a production repo
+```
+
+### Dynamic themes with `:template`
+
+Because `_.theme` is a normal comb key, you can even drive it with a template (for example switching between `catppuccin-latte` and `catppuccin-mocha` based on an OS appearance provider):
+
+```shell-session
+$ comb put _:template.theme '{{ "catppuccin-mocha" if comb.os.dark_mode else "catppuccin-latte" }}'
+```
+
+## Adaptive `"auto"` mode & 4-tier degradation
+
+When `_.theme` is `"auto"` (the default), beachcomber infers colours cleanly from your terminal:
+
+- **Colour depth:** `TrueColor` (`COLORTERM=truecolor|24bit` or known truecolor terminals) → `Ansi256` (`*256color`) → `Ansi16` → `Mono` (`NO_COLOR`).
+- **Background detection:** `comb-ui` queries your terminal's real background RGB via **OSC 11** (including `tmux` DCS passthrough) with `COLORFGBG` fallback, and blends subtle `bg` tints directly against your actual terminal background.
+- **Foregrounds:** Under `"auto"`, foregrounds use ANSI-16 so they naturally inherit your terminal's own palette (and `Color::DarkGray` is never emitted anywhere — `Modifier::DIM` is used instead).
+- **Named themes:** Hex `#rrggbb` tokens render directly in `TrueColor`, downsample to nearest xterm-256 in `Ansi256`, map to nearest ANSI-16 in `Ansi16`, and strip cleanly in `Mono`.
+
+## Custom theme files & importers
+
+Drop custom theme files into `${XDG_CONFIG_HOME:-~/.config}/beachcomber/themes/`. The daemon watches both your user `themes/` directory and enabled ditties' `<ditty-dir>/themes/` directories via `fswatch`, hot-reloading changes live.
+
+- **Identity:** Derived from the lowercase filename stem (`monokai.toml` → `monokai`). Reserved names (`auto`, `dark`, `light`, `ansi`, `mono`) cannot be overridden.
+- **Precedence:** User `themes/` > installed ditties (in `ditties.toml` install order). Higher precedence **replaces the entire theme atomically** — two themes are never half-merged.
+- **Supported formats:**
+  - **Native TOML (`*.toml`):** `[meta]`, `[fg]`, `[json]`, `[log]`, `[surface]`, `[pill]`. Every token is optional and accepts `#rrggbb`, ANSI names (`cyan`, `bright_green`), xterm-256 indices (`0..=255`), `"dim"` (fg only), or `"reset"`.
+  - **TextMate / `bat` (`*.tmTheme`):** Pure-Rust XML plist importer mapping `background`, `foreground`, `selection`, `lineHighlight`, and standard TextMate scopes directly into beachcomber's semantic tokens.
+
+```toml title="~/.config/beachcomber/themes/my-theme.toml"
+[meta]
+name = "my-theme"
+appearance = "dark"   # "dark" | "light" | "ansi"
+
+[fg]
+accent = "#66d9ef"
+product = "#66d9ef"
+template = "#ae81ff"
+active = "#a6e22e"
+warn = "#e6db74"
+error = "#f92672"
+
+[surface]
+header = "#1e1f1c"
+selected = "#49483e"
+subtree = "#22231e"
+error = "#3c1f29"
+stripe = "#272822"
+```
+
+## Built-in `_` self-data provider
+
+The daemon populates an isolated, in-process `_` provider exposing beachcomber's own state. It is hidden from default `comb status`, `comb inspect`, and `comb ui` output unless `-a` (`a` in `comb ui`) or an explicit `provider=_` filter is used.
+
+| Key | Description |
+|---|---|
+| `_.version` | Daemon version string |
+| `_.pid` | Daemon PID |
+| `_.uptime_secs` | Seconds since daemon start |
+| `_.ditties` | `{ count, enabled, installed: [...] }` |
+| `_.cache` | `{ entries, providers, sources, persisted }` (excluding `_`) |
+| `_.stats` | `{ runs, failing_sources, stopped_sources, slow_sources, avg_run_ms, p95_run_ms }` (pooled sample windows, excluding `_`) |
+| `_.theme` | Active theme selector (default `"auto"`, writable via `put`/`persist`/`:template`/`[theme]`) |
+| `_.themes.<name>` | Normalized `ThemeSpec` for each loaded theme |
+| `_.theme_overrides` | Active `[theme.*]` token overrides when configured |
+
+```shell-session
+# Inspect self-provider telemetry
+$ comb get _.version _.uptime_secs _.stats
+$ comb status -i provider=_
+
+# Read from templates via `comb._.*` (`_` stays the template helper global)
+{{ comb._.version }}
+```
+
+External configs and ditties are banned at runtime from declaring `_`-prefixed provider tables, and read-only telemetry keys are protected by [`acl.self.readonly`](./acl.mdx).

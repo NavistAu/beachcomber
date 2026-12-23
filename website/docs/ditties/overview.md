@@ -74,6 +74,18 @@ Browse the live catalog in the [Cove Explorer](/cove).
 
 Ditties from different repositories are namespaced by **repo slug** (`cove` for the default `NavistAu/beachcomber-cove` repo, deterministic slugs like `owner-repo` for custom repos, `local` for local paths), so canonical IDs take the form `<repo-slug>/<path...>` (up to 5 segments total, such as `cove/comb/ui` or `owner-tool/contrib/comb`) and two repositories can never silently overwrite each other.
 
+## Installing themes from Cove
+
+Installing a theme ditty from [Cove](/cove) is the standard way to add colour palettes for `comb status`, `comb inspect`, and `comb ui`. Theme ditties ship declarative `.toml` or `.tmTheme` files only (no executable Sources or binaries), so they install into `<ditty-dir>/themes/` without trust prompts and hot-reload immediately:
+
+```shell-session
+$ comb ditty add themes/monokai
+$ comb ditty add themes/catppuccin-mocha
+$ comb persist _.theme monokai
+```
+
+Multiple theme ditties can be installed side by side without colliding — each registers under `_.themes.<name>`, and `_.theme` (or `--theme` / `[theme]` in `config.toml` or `.comb.toml`) selects the active one. See [Themes & Self-Data (`_`)](../reference/themes.mdx) for the full list of official themes, `.tmTheme` import support, and custom theme authoring.
+
 ## Explore with `comb/showcase`
 
 To try custom Sources and templates without writing config by hand, install the official showcase ditty:
