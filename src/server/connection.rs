@@ -91,10 +91,24 @@ pub(super) async fn handle_connection(
                 handle_watch(&ctx, key, path, &mut reader, &mut writer).await;
                 return Ok(());
             }
-            Ok(Request::Events { .. }) => {
+            Ok(Request::Events {
+                detail,
+                recent,
+                since_generation,
+            }) => {
                 ctx.requests_total.fetch_add(1, Ordering::Relaxed);
                 // Events takes over the connection — enter passive streaming mode
-                handle_events(&ctx, &mut reader, &mut writer).await;
+                handle_events(
+                    &ctx,
+                    libbeachcomber::EventsOptions {
+                        detail,
+                        recent,
+                        since_generation,
+                    },
+                    &mut reader,
+                    &mut writer,
+                )
+                .await;
                 return Ok(());
             }
             Ok(request) => {

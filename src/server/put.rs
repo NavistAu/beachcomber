@@ -619,15 +619,15 @@ pub(super) async fn handle_memo(
         Ok((provider, path, field, write)) => {
             // Timed before the value lands, so whatever its write wakes reads
             // the count. An absence memo, or an old client's, is not timed.
-            let timed = render_ms.filter(|_| data.is_some()).map(|ms| {
+            if let Some(ms) = render_ms.filter(|_| data.is_some()) {
                 ctx.cache.record_memo_render(
                     &provider,
                     path.as_deref(),
                     &field,
                     std::time::Duration::from_millis(ms.into()),
                     &registry.daemon_stats(),
-                )
-            });
+                );
+            }
             let ttl_secs = write.ttl_secs;
             let watch_paths = write.watch.clone();
             let written = crate::scheduler::SchedulerMessage::MemoWritten {
@@ -639,8 +639,12 @@ pub(super) async fn handle_memo(
             };
             ctx.cache
                 .write_memo(&provider, path.as_deref(), &field, write);
-            if timed.is_some() {
-                ctx.cache.stats_ran(&provider, path.as_deref());
+            if let Some(ms) = render_ms.filter(|_| data.is_some()) {
+                ctx.cache.stats_ran_detail(
+                    &provider,
+                    path.as_deref(),
+                    format!("memo({field}) {ms}ms"),
+                );
             }
             ctx.scheduler.send(written).await;
 

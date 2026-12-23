@@ -366,6 +366,7 @@ impl Reader {
             match key.as_str() {
                 "providers" | "plugin" | "persist" | "secrets" => {}
                 "stats" => self.stats("[daemon] stats", "[daemon.stats] ", "[daemon.stats]", value),
+                "events" => self.daemon_events(value),
                 "limits" => self.daemon_limits(value),
                 "http" => self.daemon_http(value),
                 "socket_path" | "env_file" => match value.as_str() {
@@ -426,6 +427,36 @@ impl Reader {
                     }
                 }
                 _ => self.err(format!("unknown key '{key}' in [daemon]")),
+            }
+        }
+    }
+
+    /// `[daemon.events]`: ring-buffer capacities and bounded diff budgets.
+    fn daemon_events(&mut self, events: &toml::Value) {
+        let Some(table) = events.as_table() else {
+            return self.err("[daemon.events] must be a table".into());
+        };
+        for (key, value) in table {
+            let min = match key.as_str() {
+                "state_ring_capacity"
+                | "stats_ring_capacity"
+                | "max_changes_per_event"
+                | "max_value_bytes"
+                | "max_event_bytes" => 1,
+                _ => {
+                    self.err(format!("unknown key '{key}' in [daemon.events]"));
+                    continue;
+                }
+            };
+            match value.as_integer() {
+                Some(n) if n >= min => {}
+                Some(n) => self.err(format!(
+                    "[daemon.events] {key} must be at least {min}, got {n}"
+                )),
+                None => self.err(format!(
+                    "[daemon.events] {key} must be an integer, not {}",
+                    value.type_str()
+                )),
             }
         }
     }
@@ -535,7 +566,9 @@ impl Reader {
             match toml::Value::Table(spec_table).try_into::<libbeachcomber::theme::ThemeSpec>() {
                 Ok(spec) => match serde_json::to_value(&spec) {
                     Ok(serde_json::Value::Object(mut obj)) => {
-                        obj.retain(|_, v| !matches!(v, serde_json::Value::Object(m) if m.is_empty()));
+                        obj.retain(
+                            |_, v| !matches!(v, serde_json::Value::Object(m) if m.is_empty()),
+                        );
                         (!obj.is_empty()).then_some(serde_json::Value::Object(obj))
                     }
                     Ok(_) => None,

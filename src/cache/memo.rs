@@ -5,6 +5,12 @@ use crate::provider::Value;
 use std::collections::HashMap;
 use tokio::time::Instant;
 
+struct DroppedMemos {
+    gone: Vec<String>,
+    old_memos: Vec<(String, Option<Value>)>,
+    old_caches: Vec<(String, Option<Value>)>,
+}
+
 /// What a `memo` op stores for one template leaf.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoWrite {
@@ -157,13 +163,46 @@ impl Cache {
         // thrash a single slot.
         let preserved_alts = self.capture_alt_memos(provider, path, field, &new_hash);
 
-        let replaced = self.drop_memos(provider, path, |address| overlaps(address, field));
+        let mut budget = self.diff_budget();
+        let dropped = self.drop_memos_capturing(
+            provider,
+            path,
+            |address| overlaps(address, field),
+            budget.is_some(),
+        );
         // A memo this one displaces takes its stats; this address keeps its own.
-        if replaced.iter().any(|a| a != field) {
+        if dropped.gone.iter().any(|a| a != field) {
             let key = make_cache_key(provider, path);
-            for address in replaced.into_iter().filter(|a| a != field) {
+            for address in dropped.gone.into_iter().filter(|a| a != field) {
                 self.memo_stats.remove(&(key.clone(), address));
             }
+        }
+        if let Some(ref mut b) = budget {
+            let memo_facet = Facet::Memo.canonical_name();
+            let memo_source = Origin::Memo.presented_label();
+            let mut old_at_field = None;
+            for (addr, old_v) in &dropped.old_memos {
+                if addr == field {
+                    old_at_field = old_v.as_ref();
+                } else if old_v.is_some() {
+                    diff::diff_at_into(
+                        addr,
+                        old_v.as_ref(),
+                        None,
+                        memo_facet,
+                        Some(&memo_source),
+                        b,
+                    );
+                }
+            }
+            diff::diff_at_into(
+                field,
+                old_at_field,
+                memo.data.as_ref(),
+                memo_facet,
+                Some(&memo_source),
+                b,
+            );
         }
         {
             let mut entry = self
@@ -189,6 +228,34 @@ impl Cache {
                 src.last_refreshed = now;
             }
         }
+        let new_keys = Value::Object(keys);
+        if let Some(ref mut b) = budget {
+            let cache_facet = Facet::Cache.canonical_name();
+            let memo_source = Origin::Memo.presented_label();
+            let mut old_keys_at_field = None;
+            for (addr, old_k) in &dropped.old_caches {
+                if addr == field {
+                    old_keys_at_field = old_k.as_ref();
+                } else if old_k.is_some() {
+                    diff::diff_at_into(
+                        addr,
+                        old_k.as_ref(),
+                        None,
+                        cache_facet,
+                        Some(&memo_source),
+                        b,
+                    );
+                }
+            }
+            diff::diff_at_into(
+                field,
+                old_keys_at_field,
+                Some(&new_keys),
+                cache_facet,
+                Some(&memo_source),
+                b,
+            );
+        }
         {
             let mut entry = self
                 .entries
@@ -197,12 +264,13 @@ impl Cache {
             let src = entry
                 .memo
                 .get_or_insert_with(|| Box::new(CacheSourceEntry::static_at(now)));
-            crate::provider::insert_path(&mut src.fields, field, Value::Object(keys));
+            crate::provider::insert_path(&mut src.fields, field, new_keys);
             src.last_refreshed = now;
         }
         drop(listed);
         if let Some(ref watchers) = self.watchers {
-            watchers.notify(provider, path);
+            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+            watchers.notify_write(provider, path, changes);
         }
     }
 
@@ -212,12 +280,17 @@ impl Cache {
     /// stays. A directory left holding no memo of `provider` is no longer
     /// listed for it. Whether there was one.
     pub fn evict_memo(&self, provider: &str, path: Option<&str>, field: &str) -> bool {
-        let evicted = {
+        let mut budget = self.diff_budget();
+        let (evicted, dropped) = {
             // Under the provider's listing, as `write_memo` stores under it.
             let listed = self.memo_paths.entry(provider.to_string());
-            let evicted = !self
-                .drop_memos(provider, path, |address| address == field)
-                .is_empty();
+            let dropped = self.drop_memos_capturing(
+                provider,
+                path,
+                |address| address == field,
+                budget.is_some(),
+            );
+            let evicted = !dropped.gone.is_empty();
             self.memo_stats
                 .remove(&(make_cache_key(provider, path), field.to_string()));
             if let dashmap::Entry::Occupied(mut listed) = listed
@@ -230,25 +303,58 @@ impl Cache {
                     listed.remove();
                 }
             }
-            evicted
+            (evicted, dropped)
         };
+        if evicted && let Some(ref mut b) = budget {
+            let memo_facet = Facet::Memo.canonical_name();
+            let cache_facet = Facet::Cache.canonical_name();
+            let memo_source = Origin::Memo.presented_label();
+            for (addr, old_v) in &dropped.old_memos {
+                if old_v.is_some() {
+                    diff::diff_at_into(
+                        addr,
+                        old_v.as_ref(),
+                        None,
+                        memo_facet,
+                        Some(&memo_source),
+                        b,
+                    );
+                }
+            }
+            for (addr, old_k) in &dropped.old_caches {
+                if old_k.is_some() {
+                    diff::diff_at_into(
+                        addr,
+                        old_k.as_ref(),
+                        None,
+                        cache_facet,
+                        Some(&memo_source),
+                        b,
+                    );
+                }
+            }
+        }
         if evicted && let Some(ref watchers) = self.watchers {
-            watchers.notify(provider, path);
+            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+            watchers.notify_write(provider, path, changes);
         }
         evicted
     }
 
     /// Remove every memo of `provider` at `path` whose address `which` names
     /// — its stamp, its value and its stored keys — and return their
-    /// addresses. Each entry is held on its own; an entry left holding
-    /// nothing goes.
-    fn drop_memos(
+    /// addresses plus optional old values/keys for diffing. Each entry is held
+    /// on its own; an entry left holding nothing goes.
+    fn drop_memos_capturing(
         &self,
         provider: &str,
         path: Option<&str>,
         which: impl Fn(&str) -> bool,
-    ) -> Vec<String> {
+        capture: bool,
+    ) -> DroppedMemos {
         let mut gone: Vec<String> = Vec::new();
+        let mut old_memos: Vec<(String, Option<Value>)> = Vec::new();
+        let mut old_caches: Vec<(String, Option<Value>)> = Vec::new();
         if let dashmap::Entry::Occupied(mut occupied) = self
             .entries
             .entry(make_cache_key(&facet_of(provider, Facet::Memo), path))
@@ -261,7 +367,10 @@ impl Cache {
             }
             if let Some(src) = entry.memo.as_mut() {
                 for address in &gone {
-                    crate::provider::remove_path(&mut src.fields, address);
+                    let removed = crate::provider::remove_path(&mut src.fields, address);
+                    if capture {
+                        old_memos.push((address.clone(), removed));
+                    }
                 }
                 if src.fields.is_empty() {
                     entry.memo = None;
@@ -272,7 +381,11 @@ impl Cache {
             }
         }
         if gone.is_empty() {
-            return gone;
+            return DroppedMemos {
+                gone,
+                old_memos,
+                old_caches,
+            };
         }
         if let dashmap::Entry::Occupied(mut occupied) = self
             .entries
@@ -281,7 +394,10 @@ impl Cache {
             let entry = occupied.get_mut();
             if let Some(src) = entry.memo.as_mut() {
                 for address in &gone {
-                    crate::provider::remove_path(&mut src.fields, address);
+                    let removed = crate::provider::remove_path(&mut src.fields, address);
+                    if capture {
+                        old_caches.push((address.clone(), removed));
+                    }
                 }
                 if src.fields.is_empty() {
                     entry.memo = None;
@@ -291,7 +407,11 @@ impl Cache {
                 occupied.remove();
             }
         }
-        gone
+        DroppedMemos {
+            gone,
+            old_memos,
+            old_caches,
+        }
     }
 
     /// Whether `provider` has ever been given a memo: when not, a read has
@@ -304,7 +424,12 @@ impl Cache {
     /// read from `chain_from` finds: up its directory chain, nearest first,
     /// The memo record stored at the exact directory `at` (or global when `None`)
     /// for `provider`'s template leaf `tail`, if any.
-    pub fn memo_record_at(&self, provider: &str, at: Option<&str>, tail: &str) -> Option<MemoRecord> {
+    pub fn memo_record_at(
+        &self,
+        provider: &str,
+        at: Option<&str>,
+        tail: &str,
+    ) -> Option<MemoRecord> {
         if !self.has_memos(provider) {
             return None;
         }
@@ -466,26 +591,39 @@ impl Cache {
     /// next render writes a new one. Notifies the namespace at `path` when a
     /// hash went. Whether one did.
     pub fn drop_memo_hash(&self, provider: &str, path: Option<&str>, field: &str) -> bool {
-        let dropped = self
+        let mut budget = self.diff_budget();
+        let removed_hash = self
             .entries
             .get_mut(&make_cache_key(&facet_of(provider, Facet::Cache), path))
-            .is_some_and(|mut entry| {
-                let Some(src) = entry.memo.as_mut() else {
-                    return false;
-                };
+            .and_then(|mut entry| {
+                let src = entry.memo.as_mut()?;
                 match crate::provider::lookup_path_mut(&mut src.fields, field) {
-                    Some(Value::Object(keys)) => keys.remove("hash").is_some(),
-                    _ => false,
+                    Some(Value::Object(keys)) => keys.remove("hash"),
+                    _ => None,
                 }
             });
+        let dropped = removed_hash.is_some();
         if let Some(mut entry) = self
             .entries
             .get_mut(&make_cache_key(&facet_of(provider, Facet::Memo), path))
         {
             entry.alt_memos.remove(field);
         }
+        if let (Some(b), Some(old_hash)) = (&mut budget, removed_hash) {
+            let hash_path = libbeachcomber::key::push(field, "hash");
+            let memo_source = Origin::Memo.presented_label();
+            diff::diff_at_into(
+                &hash_path,
+                Some(&old_hash),
+                None,
+                Facet::Cache.canonical_name(),
+                Some(&memo_source),
+                b,
+            );
+        }
         if dropped && let Some(ref watchers) = self.watchers {
-            watchers.notify(provider, path);
+            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+            watchers.notify_write(provider, path, changes);
         }
         dropped
     }

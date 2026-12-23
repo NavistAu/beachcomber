@@ -1388,7 +1388,20 @@ impl Scheduler {
                                     StateTransition::NewlyActive
                                         | StateTransition::Reinstated { .. }
                                 ) {
-                                    self.watchers.notify_lifecycle(provider, root.as_deref());
+                                    let transition = match outcome.transition {
+                                        StateTransition::NewlyActive => "active",
+                                        StateTransition::Reinstated { .. } => "reinstated",
+                                        _ => unreachable!(),
+                                    };
+                                    let summary = format!(
+                                        "{} -> {transition}",
+                                        key.source.presented_label()
+                                    );
+                                    self.watchers.notify_lifecycle_detail(
+                                        provider,
+                                        root.as_deref(),
+                                        summary,
+                                    );
                                 }
 
                                 if matches!(outcome.transition, StateTransition::NewlyActive) {
@@ -1574,7 +1587,16 @@ impl Scheduler {
                         settling.drop_key(key);
                         drop_watches_for_key(key, &mut watch_paths, registrar.as_ref());
                         self.cache.tree_forget(&key.provider, key.path.as_deref(), key.source.name());
-                        self.watchers.notify_lifecycle(&key.provider, key.path.as_deref());
+                        let summary = if key.node.is_empty() {
+                            format!("{} evicted", key.source.presented_label())
+                        } else {
+                            format!("{} ({}) evicted", key.source.presented_label(), key.node)
+                        };
+                        self.watchers.notify_lifecycle_detail(
+                            &key.provider,
+                            key.path.as_deref(),
+                            summary,
+                        );
                     }
 
                     for (key, new_state) in &actions.transitions {
@@ -1584,7 +1606,20 @@ impl Scheduler {
                             "lifecycle: key {:?} -> {:?}",
                             key, new_state
                         );
-                        self.watchers.notify_lifecycle(&key.provider, key.path.as_deref());
+                        let summary = if key.node.is_empty() {
+                            format!("{} -> {new_state:?}", key.source.presented_label())
+                        } else {
+                            format!(
+                                "{} ({}) -> {new_state:?}",
+                                key.source.presented_label(),
+                                key.node
+                            )
+                        };
+                        self.watchers.notify_lifecycle_detail(
+                            &key.provider,
+                            key.path.as_deref(),
+                            summary,
+                        );
                     }
 
                     // Idle shutdown: the daemon's own config seeds do not

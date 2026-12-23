@@ -970,7 +970,12 @@ fn record(
             if cache.record_run(provider, root, source_name, took, failed, settings) {
                 warn_slow(provider, source_name, took, settings.slow_ms);
             }
-            cache.stats_ran(provider, root);
+            let failed_tag = if failed { " failed" } else { "" };
+            let summary = format!(
+                "source({source_name}) {}ms{failed_tag}",
+                crate::stats::whole_ms(took)
+            );
+            cache.stats_ran_detail(provider, root, summary);
             outcome
         })
         .unwrap_or_else(|| {

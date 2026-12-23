@@ -3,6 +3,7 @@
 use super::*;
 use crate::provider::{Schedule, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::time::Instant;
 
 /// What a Source's records carry into the `<p>:cache` facet beside them:
@@ -86,31 +87,63 @@ impl Cache {
         };
         let facet_key = make_cache_key(&facet_of(provider, Facet::Cache), path);
         let stored = schedule.stored_keys(validity.as_ref());
+        let mut budget = self.diff_budget();
+        let origin = Origin::source(source_name);
+        let source_label = origin.presented_label();
         if stored.is_empty() {
-            if let Some(mut entry) = self.entries.get_mut(&facet_key) {
-                entry.sources.remove(source_name);
-            }
+            let removed = if let Some(mut entry) = self.entries.get_mut(&facet_key) {
+                entry.sources.remove(source_name).map(|e| e.fields)
+            } else {
+                None
+            };
             self.entries
                 .remove_if(&facet_key, |_, entry| entry.holds_no_map());
+            if let (Some(b), Some(old_fields)) = (&mut budget, removed) {
+                let empty = HashMap::new();
+                diff::diff_maps_into(
+                    &old_fields,
+                    &empty,
+                    Facet::Cache.canonical_name(),
+                    Some(&source_label),
+                    b,
+                );
+            }
         } else {
-            let per_field = fields
+            let per_field: HashMap<String, Value> = fields
                 .into_iter()
                 .map(|f| (f, Value::Object(stored.clone())))
                 .collect();
-            self.insert_source_map(
-                facet_key,
-                source_name,
-                CacheSourceEntry {
-                    fields: per_field,
-                    last_refreshed: Instant::now(),
-                    expected_interval_secs: None,
-                    validity: None,
-                    ditty: None,
-                },
-            );
+            let next_cache = budget.is_some().then(|| per_field.clone());
+            let prev = self
+                .entries
+                .entry(facet_key)
+                .or_insert_with(|| CacheEntry::empty(Instant::now()))
+                .sources
+                .insert(
+                    Arc::from(source_name),
+                    CacheSourceEntry {
+                        fields: per_field,
+                        last_refreshed: Instant::now(),
+                        expected_interval_secs: None,
+                        validity: None,
+                        ditty: None,
+                    },
+                )
+                .map(|e| e.fields);
+            if let (Some(b), Some(next_fields)) = (&mut budget, next_cache) {
+                let old_fields = prev.unwrap_or_default();
+                diff::diff_maps_into(
+                    &old_fields,
+                    &next_fields,
+                    Facet::Cache.canonical_name(),
+                    Some(&source_label),
+                    b,
+                );
+            }
         }
         if let Some(ref watchers) = self.watchers {
-            watchers.notify(provider, path);
+            let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+            watchers.notify_write(provider, path, changes);
         }
     }
 }
