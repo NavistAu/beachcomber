@@ -132,11 +132,11 @@ $ comb get github:ditty:cove/github.prs
 
 ## Read-only inspection facets
 
-Three read-only suffix facets let you inspect cache metadata, execution timing, and persisted history without changing state.
+Four read-only facets let you inspect cache metadata, execution timing, persisted history, and access-control policies without changing state.
 
 ### Cache metadata (`:cache`) \{#what-the-daemon-knows\}
 
-`:cache` shows a value's age, which Source or memo produced it, and what keeps it fresh:
+Bare `<p>:cache.<f>` shows metadata for whichever layer currently wins a read of `<p>.<f>` — its age, which Source or memo produced it, and what keeps it fresh:
 
 ```shell-session
 $ comb get terraform:cache.workspace
@@ -144,6 +144,16 @@ age_ms  26326
 source  source(state)
 watch
 └─ .terraform/environment
+```
+
+`:cache` also attaches as a suffix to **any** specific layer facet — such as `:source:cache` (`:comb:source:cache`), `:memo:cache` (`:eval:memo:cache`), `:put:cache` (`:comb:put:cache`), `:persist:cache`, or `:template:put:cache` — so you can inspect that layer's metadata even when a higher layer shadows it:
+
+```shell-session
+# Inspect the underlying Source's cache metadata even when a put or template wins
+$ comb get terraform:source:cache.workspace
+
+# Inspect a memoised template leaf's cache metadata directly
+$ comb get kubecontext:memo:cache.context
 ```
 
 ### Timing and slow runs (`:stats`) \{#how-long-it-took-stats\}
@@ -173,6 +183,20 @@ To read just the single latest persisted fallback directly, query `:source:persi
 :::tip
 You can feed `:history` or `_.history()` into time-series helpers like `avg`, `delta`, `rate`, and `_.spark()` to build trends, rate-of-change indicators, and sparklines — that's how built-in fields like `battery.trend` and `battery.rate_per_hour` work. See the [Template library](../reference/template-library.mdx).
 :::
+
+### Access control policies (`:acl`) \{#access-control-policies\}
+
+`:acl` exposes the read-only access-control policies governing writes (`put`, `persist`), deletes (`rm`), and refreshes (`refresh`). Policies attach as facets at `*:acl` (global), `_:acl` (built-in self-provider), or `<p>:acl` (provider-scoped), and cascade across paths like any other facet:
+
+```shell-session
+# Inspect the built-in self-provider policies
+$ comb get _:acl
+
+# Inspect all active global policies
+$ comb get *:acl
+```
+
+Policies are read-only over the wire and evaluate with explicit-deny-wins semantics. For the full rule syntax, `version = 1` schema, resource globs, and sandboxed template conditions, see [Access Control (`:acl`)](../reference/acl.mdx).
 
 ## Seeing every layer at once
 

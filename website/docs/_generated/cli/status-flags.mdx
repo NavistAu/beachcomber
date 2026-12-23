@@ -3,9 +3,9 @@
 | Flag / Argument | Env | Default | Description |
 |---|---|---|---|
 | `-f, --format <FORMAT>` | — | `human` | Output format: human (default), table, json, sh, csv, CSV, tsv, TSV, or a template (\{\{ … \}\}) |
-| `-i, --include <KEY=VALUE>` | — | — | Include rows matching KEY=VALUE (or KEY!=VALUE), repeatable, all must match. Keys: provider (base name), facet, path, field, source, value, shadowed, lifecycle; `*` globs, and `-` means none for facet, path and value. Without a filter on that key, facet=-, value!=- and shadowed=false apply: facet rows, absent values and records a read here does not take are hidden |
+| `-i, --include <KEY=VALUE>` | — | — | Include rows matching KEY=VALUE (or KEY!=VALUE), repeatable, all must match. Keys: provider (base name), facet, path, field, source, value, lifecycle; `*` globs, and `-` means none for facet, path and value. Without a filter on that key, facet=- and value!=- apply: facet rows and absent values are hidden |
 | `-e, --exclude <KEY=VALUE>` | — | — | Exclude rows matching KEY=VALUE (shorthand for `--include KEY!=VALUE`), repeatable |
-| `-a, --all` | — | — | Show every row: drop the default facet=-, value!=- and shadowed=false filters |
+| `-a, --all` | — | — | Show every row: drop the default facet=- and value!=- filters |
 | `-s, --sort <SORT>` | — | `default` | Sort by column: default (provider, then its facets, field, path), provider, path, field, value, age, lifecycle, poll_interval |
 | `--no-trunc` | — | — | Disable value truncation |
 | `--max-width <MAX_WIDTH>` | — | — | Maximum width for VALUE in human format: integer or 'auto' (the default): the terminal width, or 120 when stdout is not a terminal |

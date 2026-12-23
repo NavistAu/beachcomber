@@ -114,9 +114,9 @@ The address is a sequence of segments below the head. Segments use Jinja's synta
 
 - Only a colon in the head names a facet. Below the head, a colon is an ordinary character, so `git.branch:age` is simply a miss.
 - Facets form a closed hierarchical set:
-  - Base facets: `:final`, `:eval`, `:comb`, `:config`, `:ditty`, `:template`, `:macro`, `:memo`, `:memo:persist`, `:put`, `:persist`, `:source`, `:source:persist`, `:history`, `:cache`, and `:stats`.
+  - Base facets: `:final`, `:eval`, `:comb`, `:config`, `:ditty`, `:template`, `:macro`, `:memo`, `:memo:persist`, `:put`, `:persist`, `:source`, `:source:persist`, `:history`, `:cache`, `:stats`, and `:acl`.
   - Chained layer addresses: `:final:put`, `:final:put:persist` (`:final:persist`), `:eval:memo`, `:eval:memo:persist`, `:eval:live`, `:config:project`, `:config:user`, `:config:ditty` (shorthands `:ditty`, `:ditty:<name>`, `:ditty:<repo>/<name>`, `:config:ditty:<name>`, `:config:ditty:<repo>/<name>`), `:config:default`, `:template:put`, `:template:put:persist` (`:template:persist`), `:template:config`, `:comb:put`, `:comb:put:persist` (`:comb:persist`), `:comb:source`, and `:comb:source:persist`.
-  - Read-only per-layer suffixes: `:cache` and `:history` (plus `:stats` on the three heads documented in [The `:stats` facet](#the-stats-facet)).
+  - Read-only per-layer suffixes: `:cache` (attaches to any layer, e.g. `:source:cache`, `:memo:cache`, `:put:cache`, `:template:put:cache`) and `:history` (plus `:stats` on the three heads documented in [The `:stats` facet](#the-stats-facet)).
 - Any unknown facet name or empty provider before the colon returns `invalid facet key: <head> (…)` on every operation.
 - Any other malformed key returns `invalid key: <key>`. This includes an empty head or segment (`p..a`, a trailing `.`), a head starting with `/` or `~`, a stray `]`, an unterminated bracket or quote, or a non-canonical decimal index such as `[01]`.
 
@@ -136,14 +136,15 @@ A field's value resolves from the first layer that defines it: the effective tem
 - `<p>:memo:persist` (`:eval:memo:persist`) — the latest persisted memo record in SQLite, loaded on demand. Writing `null` tombstones the SQLite record without evicting RAM; non-null writes are refused as read-only.
 - `<p>:source:persist` (`:comb:source:persist`) — the latest persisted Source record from SQLite, loaded on demand on a cold miss and type-uniform with `:source`. Read-only.
 - `<p>:history` (or `<p>:<layer>:history`) — newest-first `[{"at": <unix_ms>, "value": <v>}, ...]` series loaded on demand from SQLite (default 50 entries). Read-only.
-- `<p>:cache` — daemon metadata about `<p>`, described in [The `:cache` facet](#the-cache-facet).
+- `<p>:cache` (or `<p>:<layer>:cache`) — daemon metadata about `<p>`'s winning layer or a specific layer (such as `:source:cache`, `:memo:cache`, `:put:cache`, `:template:put:cache`), described in [The `:cache` facet](#the-cache-facet).
 - `<p>:stats` — execution timing for `<p>`'s Source runs (`:comb:source:stats`) or memo renders (`:eval:memo:stats`), described in [The `:stats` facet](#the-stats-facet). Read-only.
+- `<p>:acl` (`*:acl`, `_:acl`) — read-only access-control policy rules governing writes, deletes, and refreshes, described in [Access Control (`:acl`)](./acl.mdx). Read-only.
 
 `<p>:put` and `<p>:source` are read-only: a `put` to either returns `<p>:put and <p>:source are read-only; write <p>.<node>`, and reading them never warms a Source or starts a lifecycle. `null` means absent, never `""`: a Source or `put` with no value for a field simply has no node for it.
 
 ### The `:cache` facet
 
-`<p>:cache.<field>` holds the daemon's metadata for `<p>.<field>` at the same path and for the exact record that a read of `<p>.<field>` resolves to, so a value is never paired with another record's metadata. It mirrors `<p>.<path>` for any node: a leaf (terminal value) returns a metadata object, and an object node returns a tree of its leaves' metadata objects.
+`<p>:cache.<field>` holds the daemon's metadata for `<p>.<field>` at the same path and for the exact record that a read of `<p>.<field>` resolves to, so a value is never paired with another record's metadata. Suffixing `:cache` onto a specific layer (for example `<p>:comb:source:cache.<field>`, `<p>:eval:memo:cache.<field>`, `<p>:comb:put:cache.<field>`, or `<p>:template:put:cache.<field>`) inspects that layer's metadata directly even when shadowed by a higher layer. Both forms mirror `<p>.<path>` for any node: a leaf (terminal value) returns a metadata object, and an object node returns a tree of its leaves' metadata objects.
 
 ```json
 {"age_ms": 1200, "source": "source(head)", "executing": false,

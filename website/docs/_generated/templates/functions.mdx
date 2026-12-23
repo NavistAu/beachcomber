@@ -20,6 +20,7 @@
 | `plugin` | `_.plugin(name, ...)` | Invoke a configured beachcomber plugin from within a daemon Source. |
 | `rand` | `_.rand() / _.rand(lo, hi)` | Return a non-cryptographic random float in [0, 1) or number in [lo, hi]. |
 | `secret` | `_.secret(name)` | Resolve a scoped secret from [daemon.secrets] for a daemon Source (scrubbed from logs and caches). |
+| `self` | `_.self()` | Return \{key, provider, facet, field, path\} for the current template evaluation target. |
 | `spark` | `_.spark(values, lo=none, hi=none)` | Render a sparkline of Unicode block glyphs scaled from lo to hi. |
 | `spinner` | `_.spinner(frames, step='1s')` | Select the current frame from frames based on the render clock and step duration. |
 | `sql` | `_.sql(dsn, query, params=[], opts={})` | Run a read-only parameterised SQL query in a daemon Source and return a list of row objects. |

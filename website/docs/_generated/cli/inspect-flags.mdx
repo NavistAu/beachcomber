@@ -6,4 +6,6 @@
 | `-f, --format <FORMAT>` | — | `human` | Output format: human (default), table, json, sh, csv, CSV, tsv, TSV, or a template (\{\{ … \}\}) |
 | `-i, --include <KEY=VALUE>` | — | — | Include rows matching KEY=VALUE (same as `comb status --include`) |
 | `-e, --exclude <KEY=VALUE>` | — | — | Exclude rows matching KEY=VALUE (same as `comb status --exclude`) |
-| `-a, --all` | — | — | Show every row (drop the default facet=-, value!=- and shadowed=false filters) |
+| `-a, --all` | — | — | Show every row (drop the default facet=- and value!=- filters) |
+| `--no-trunc` | — | — | Disable value truncation |
+| `--max-width <MAX_WIDTH>` | — | — | Maximum total table width in human format: integer or 'auto' (the default): COLUMNS / terminal width, or 120 when not a terminal |
