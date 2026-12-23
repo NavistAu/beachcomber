@@ -5,6 +5,8 @@ title: Overview
 
 # Ditties
 
+## What is a ditty?
+
 **Ditties** are lightweight extension bundles for beachcomber. A single ditty can ship any mix of:
 
 - **Provider configs** (`.toml`) — custom daemon Sources and client templates.
@@ -13,6 +15,10 @@ title: Overview
 - **External commands** (`comb-<name>`) — standalone binaries dispatched git-style as `comb <name>`.
 
 Ditties are managed by the `comb-ditty` sister binary, which ships alongside `comb` in release tarballs, Homebrew, `.deb`, `.rpm`, Nix, and AUR packages (not npm, PyPI, or crates.io) and is invoked as `comb ditty`.
+
+:::note[Why "ditty"?]
+In nautical slang, a **ditty bag** (or *ditty box*) is the small canvas pouch sailors carry for their odds and ends — needles, twine, spare tools, and small treasures. In keeping with beachcomber's coastal theme, a **ditty** is a self-contained bundle of extras you pick up from the community **cove** (`NavistAu/beachcomber-cove`).
+:::
 
 ## Installing and managing ditties
 
@@ -84,7 +90,7 @@ $ comb ditty add themes/catppuccin-mocha
 $ comb persist _.theme monokai
 ```
 
-Multiple theme ditties can be installed side by side without colliding — each registers under `_.themes.<name>`, and `_.theme` (or `--theme` / `[theme]` in `config.toml` or `.comb.toml`) selects the active one. See [Themes & Self-Data (`_`)](../reference/themes.mdx) for the full list of official themes, `.tmTheme` import support, and custom theme authoring.
+Multiple theme ditties can be installed side by side without colliding — each registers under `_.themes.<name>`, and `_.theme` (or `--theme` / `[theme]` in `config.toml` or `.comb.toml`) selects the active one. See [Themes](../reference/themes.mdx) for the full list of official themes, `.tmTheme` import support, and custom theme authoring.
 
 ## Explore with `comb/showcase`
 

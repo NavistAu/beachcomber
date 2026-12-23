@@ -1,11 +1,11 @@
 ---
 sidebar_position: 7
-title: Themes & Self-Data (_)
+title: Themes
 ---
 
-# Themes & Built-in Self-Data (`_`)
+# Themes
 
-Beachcomber unifies colours across `comb status`, `comb inspect`, `comb get -v`, stderr diagnostics (`warning:` / `error:`), and `comb-ui` (`combtop`) through a single semantic theme engine in `libbeachcomber::theme` — backed by the built-in **`_`** self-data provider.
+Beachcomber unifies colours across `comb status`, `comb inspect`, `comb get -v`, stderr diagnostics (`warning:` / `error:`), and `comb-ui` (`combtop`) through a single semantic theme engine in `libbeachcomber::theme` — backed by the built-in [`_` self-data provider](./self-provider.mdx).
 
 ## Installing themes from Cove
 
@@ -99,29 +99,6 @@ error = "#3c1f29"
 stripe = "#272822"
 ```
 
-## Built-in `_` self-data provider
+## Backing state (`_.theme` & `_.themes`)
 
-The daemon populates an isolated, in-process `_` provider exposing beachcomber's own state. It is hidden from default `comb status`, `comb inspect`, and `comb ui` output unless `-a` (`a` in `comb ui`) or an explicit `provider=_` filter is used.
-
-| Key | Description |
-|---|---|
-| `_.version` | Daemon version string |
-| `_.pid` | Daemon PID |
-| `_.uptime_secs` | Seconds since daemon start |
-| `_.ditties` | `{ count, enabled, installed: [...] }` |
-| `_.cache` | `{ entries, providers, sources, persisted }` (excluding `_`) |
-| `_.stats` | `{ runs, failing_sources, stopped_sources, slow_sources, avg_run_ms, p95_run_ms }` (pooled sample windows, excluding `_`) |
-| `_.theme` | Active theme selector (default `"auto"`, writable via `put`/`persist`/`:template`/`[theme]`) |
-| `_.themes.<name>` | Normalized `ThemeSpec` for each loaded theme |
-| `_.theme_overrides` | Active `[theme.*]` token overrides when configured |
-
-```shell-session
-# Inspect self-provider telemetry
-$ comb get _.version _.uptime_secs _.stats
-$ comb status -i provider=_
-
-# Read from templates via `comb._.*` (`_` stays the template helper global)
-{{ comb._.version }}
-```
-
-External configs and ditties are banned at runtime from declaring `_`-prefixed provider tables, and read-only telemetry keys are protected by [`acl.self.readonly`](./acl.mdx).
+Theme selection (`_.theme`), loaded theme definitions (`_.themes.<name>`), and `[theme.*]` overrides (`_.theme_overrides`) live under the built-in `_` self-data provider. See [Self-Data Provider (`_`)](./self-provider.mdx) for the full `_` key reference, template access (`comb._.*`), and ACL protection.
