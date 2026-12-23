@@ -1167,8 +1167,6 @@ fn run_cell_style(row: &CacheRow, run_raw: &str, muted: bool, theme: &Theme) -> 
     theme.active()
 }
 
-const META_LABEL_WIDTH: usize = 9;
-
 struct TreeGlyphs {
     mid: &'static str,
     end: &'static str,
@@ -1237,6 +1235,8 @@ impl TreeGlyphs {
 
 struct SubRowWriter<'a> {
     out: Vec<(Vec<Span<'static>>, SubRowId, bool)>,
+    cols: &'a [TableCol],
+    widths: &'a [usize],
     full_w: usize,
     glyphs: TreeGlyphs,
     muted: bool,
@@ -1245,24 +1245,55 @@ struct SubRowWriter<'a> {
 }
 
 impl<'a> SubRowWriter<'a> {
+    /// Available width for text starting at the `VALUE` column (spanning into
+    /// trailing columns up to `full_w`). When `TableCol::Value` is absent from
+    /// `self.cols`, degrades gracefully to the space starting after `KEY`,
+    /// `PATH`, and `SOURCE`.
+    fn value_avail_width(&self) -> usize {
+        let mut used_w = 0usize;
+        for (col_idx, (&col, &w)) in self.cols.iter().zip(self.widths.iter()).enumerate() {
+            if col_idx > 0 {
+                used_w += 1;
+            }
+            match col {
+                TableCol::Value => {
+                    return self.full_w.saturating_sub(used_w);
+                }
+                TableCol::Key | TableCol::Optional(OptionalCol::Path | OptionalCol::Source) => {
+                    used_w += w;
+                }
+                TableCol::Optional(_) => {
+                    if !self.cols.contains(&TableCol::Value) {
+                        return self.full_w.saturating_sub(used_w);
+                    }
+                    used_w += w;
+                }
+            }
+        }
+        if used_w + 1 < self.full_w {
+            self.full_w.saturating_sub(used_w + 1)
+        } else {
+            0
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn push_aligned_row(
+    fn push_aligned_segments(
         &mut self,
         id: SubRowId,
         is_child: bool,
-        cols: &[TableCol],
-        widths: &[usize],
         key_segs: Vec<(String, Style)>,
         path: &str,
         path_style: Style,
         source: &str,
         source_style: Style,
-        value: &str,
-        value_style: Style,
+        value_segs: &[(String, Style)],
     ) {
-        let mut spans = Vec::with_capacity(cols.len() * 2);
+        let has_value_col = self.cols.contains(&TableCol::Value);
+        let mut spans = Vec::with_capacity(self.cols.len() * 2);
         let mut used_w = 0usize;
-        for (col_idx, (&col, &w)) in cols.iter().zip(widths.iter()).enumerate() {
+        let mut wrote_value = false;
+        for (col_idx, (&col, &w)) in self.cols.iter().zip(self.widths.iter()).enumerate() {
             if col_idx > 0 {
                 spans.push(Span::raw(" "));
                 used_w += 1;
@@ -1281,38 +1312,144 @@ impl<'a> SubRowWriter<'a> {
                     used_w += w;
                 }
                 TableCol::Value => {
-                    let avail = self.full_w.saturating_sub(used_w).max(w);
-                    let clipped = sanitize_cell(value, avail, self.ascii);
-                    if !clipped.is_empty() {
-                        spans.push(Span::styled(clipped, value_style));
-                    }
+                    let avail = self.full_w.saturating_sub(used_w);
+                    let clipped = clip_styled_segments(value_segs, avail, self.ascii);
+                    spans.extend(clipped.spans);
+                    wrote_value = true;
                     break;
                 }
                 TableCol::Optional(_) => {
+                    if !has_value_col {
+                        let avail = self.full_w.saturating_sub(used_w);
+                        let clipped = clip_styled_segments(value_segs, avail, self.ascii);
+                        spans.extend(clipped.spans);
+                        wrote_value = true;
+                        break;
+                    }
                     spans.push(Span::raw(" ".repeat(w)));
                     used_w += w;
                 }
             }
         }
+        if !wrote_value && !value_segs.is_empty() && used_w + 1 < self.full_w {
+            spans.push(Span::raw(" "));
+            used_w += 1;
+            let avail = self.full_w.saturating_sub(used_w);
+            let clipped = clip_styled_segments(value_segs, avail, self.ascii);
+            spans.extend(clipped.spans);
+        }
         self.out.push((spans, id, is_child));
     }
 
-    fn push_children_with_lead(
+    #[allow(clippy::too_many_arguments)]
+    fn push_aligned_row(
+        &mut self,
+        id: SubRowId,
+        is_child: bool,
+        key_segs: Vec<(String, Style)>,
+        path: &str,
+        path_style: Style,
+        source: &str,
+        source_style: Style,
+        value: &str,
+        value_style: Style,
+    ) {
+        let clean_val = sanitize_plain(value);
+        let value_segs = if clean_val.is_empty() {
+            Vec::new()
+        } else {
+            vec![(clean_val, value_style)]
+        };
+        self.push_aligned_segments(
+            id,
+            is_child,
+            key_segs,
+            path,
+            path_style,
+            source,
+            source_style,
+            &value_segs,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_aligned_wrapped_entry(
+        &mut self,
+        id: &SubRowId,
+        is_child: bool,
+        first_key_segs: Vec<(String, Style)>,
+        cont_key_segs: Vec<(String, Style)>,
+        source: &str,
+        source_style: Style,
+        text: &str,
+        text_style: Style,
+    ) {
+        let val_avail = self.value_avail_width();
+        let mut wrapped = Vec::new();
+        if val_avail == 0 {
+            wrapped.push(sanitize_plain(text));
+        } else {
+            for seg in text.split('\n') {
+                wrapped.extend(wrap_single_line(seg, val_avail));
+            }
+        }
+        if wrapped.is_empty() {
+            wrapped.push(String::new());
+        }
+        let dim = self.theme.dim();
+        for (i, line) in wrapped.into_iter().enumerate() {
+            let key_segs = if i == 0 {
+                first_key_segs.clone()
+            } else {
+                cont_key_segs.clone()
+            };
+            let (src, src_s) = if i == 0 {
+                (source, source_style)
+            } else {
+                ("", dim)
+            };
+            let val_segs = if line.is_empty() {
+                Vec::new()
+            } else {
+                vec![(line, text_style)]
+            };
+            self.push_aligned_segments(
+                id.clone(),
+                is_child || i > 0,
+                key_segs,
+                "",
+                dim,
+                src,
+                src_s,
+                &val_segs,
+            );
+        }
+    }
+
+    fn push_aligned_entries(
         &mut self,
         id: &SubRowId,
         lead_prefix: &str,
-        children: Vec<Vec<(String, Style)>>,
+        entries: Vec<(Option<String>, String, Style)>,
     ) {
-        let count = children.len();
-        for (ci, segs) in children.into_iter().enumerate() {
-            let lead = format!("{lead_prefix}{}", self.glyphs.conn(ci + 1 == count));
-            let avail = self
-                .full_w
-                .saturating_sub(UnicodeWidthStr::width(lead.as_str()));
-            let mut spans = vec![Span::styled(lead, self.theme.dim())];
-            let clipped = clip_styled_segments(&segs, avail, self.ascii);
-            spans.extend(clipped.spans);
-            self.out.push((spans, id.clone(), true));
+        let dim = self.theme.dim();
+        let count = entries.len();
+        for (ci, (label_opt, val_text, val_style)) in entries.into_iter().enumerate() {
+            let entry_is_last = ci + 1 == count;
+            let mut first_key = vec![(
+                format!("{lead_prefix}{}", self.glyphs.conn(entry_is_last)),
+                dim,
+            )];
+            if let Some(label) = label_opt {
+                first_key.push((sanitize_plain(&label), dim));
+            }
+            let cont_key = vec![(
+                format!("{lead_prefix}{}", self.glyphs.cont(entry_is_last)),
+                dim,
+            )];
+            self.push_aligned_wrapped_entry(
+                id, true, first_key, cont_key, "", dim, &val_text, val_style,
+            );
         }
     }
 
@@ -1326,37 +1463,25 @@ impl<'a> SubRowWriter<'a> {
         value_w: usize,
         text_style: Style,
     ) {
-        let dim = self.theme.dim();
-        let lead_w = UnicodeWidthStr::width(lead_prefix) + 3;
-        let l_avail = self.full_w.saturating_sub(lead_w).max(8);
-        let mut children: Vec<Vec<(String, Style)>> = Vec::new();
+        let mut entries: Vec<(Option<String>, String, Style)> = Vec::new();
 
         if layer_source_truncated(layer, source_w) {
-            let full_src = sanitize_plain(&layer.label);
-            let src_line = format!("source: {full_src}");
-            for wrapped in wrap_single_line(&src_line, l_avail) {
-                if let Some(rest) = wrapped.strip_prefix("source: ") {
-                    children.push(vec![
-                        ("source: ".into(), dim),
-                        (rest.to_string(), text_style),
-                    ]);
-                } else {
-                    children.push(vec![(wrapped, text_style)]);
-                }
-            }
+            entries.push((
+                Some("source".to_string()),
+                sanitize_plain(&layer.label),
+                text_style,
+            ));
         }
 
         let val_raw = render::csv_cell(Some(&layer.value));
         if needs_expanded_value(&layer.value, &val_raw, value_w) {
-            for raw_line in format_expanded_value_lines(&layer.value, &val_raw) {
-                for wrapped in wrap_single_line(&raw_line, l_avail) {
-                    children.push(vec![(wrapped, text_style)]);
-                }
+            for (label_opt, val_line) in format_expanded_value_entries(&layer.value, &val_raw) {
+                entries.push((label_opt, val_line, text_style));
             }
         }
 
-        if !children.is_empty() {
-            self.push_children_with_lead(id, lead_prefix, children);
+        if !entries.is_empty() {
+            self.push_aligned_entries(id, lead_prefix, entries);
         }
     }
 
@@ -1367,37 +1492,26 @@ impl<'a> SubRowWriter<'a> {
         has_following_siblings: bool,
         err_text: &str,
     ) {
-        let style = if self.muted {
-            self.theme.dim()
-        } else {
-            self.theme.error()
-        };
-        let lead_w = UnicodeWidthStr::width(lead_prefix) + 3;
-        let avail = self.full_w.saturating_sub(lead_w + 7).max(8);
-        let mut wrapped = Vec::new();
-        for seg in err_text.split('\n') {
-            wrapped.extend(wrap_single_line(seg, avail));
-        }
-        if wrapped.is_empty() {
-            wrapped.push(String::new());
-        }
-        let count = wrapped.len();
-        for (i, line) in wrapped.into_iter().enumerate() {
-            let is_last = !has_following_siblings && i + 1 == count;
-            let lead = if i == 0 {
-                format!("{lead_prefix}{}", self.glyphs.conn(is_last))
-            } else {
-                format!("{lead_prefix}{}", self.glyphs.cont(!has_following_siblings))
-            };
-            let mut spans = vec![Span::styled(lead, self.theme.dim())];
-            if i == 0 {
-                spans.push(Span::styled("error: ".to_string(), style));
-            } else {
-                spans.push(Span::raw("       "));
-            }
-            spans.push(Span::styled(line, style));
-            self.out.push((spans, id.clone(), true));
-        }
+        let dim = self.theme.dim();
+        let style = if self.muted { dim } else { self.theme.error() };
+        let first_key = vec![
+            (
+                format!(
+                    "{lead_prefix}{}",
+                    self.glyphs.conn(!has_following_siblings)
+                ),
+                dim,
+            ),
+            ("error".into(), style),
+        ];
+        let cont_key = vec![(
+            format!(
+                "{lead_prefix}{}",
+                self.glyphs.cont(!has_following_siblings)
+            ),
+            dim,
+        )];
+        self.push_aligned_wrapped_entry(id, true, first_key, cont_key, "", dim, err_text, style);
     }
 
     fn push_meta_header(
@@ -1407,110 +1521,17 @@ impl<'a> SubRowWriter<'a> {
         open: bool,
         label: &str,
         label_style: Style,
-        summary_spans: Vec<Span<'static>>,
+        summary_segs: &[(String, Style)],
     ) {
         let dim = self.theme.dim();
         // 2-col indent + 3-col connector (`├▶ ` / `├▼ `) + 2-col status slot (`  `)
         // matches facet rows (`  ├▶ ● :facet`) so every label aligns vertically.
-        let prefix_str = format!("  {}  ", self.glyphs.conn_expandable(is_last, open));
-        let padded_label = format!("{label:<META_LABEL_WIDTH$}  ");
-        let used = UnicodeWidthStr::width(prefix_str.as_str())
-            + UnicodeWidthStr::width(padded_label.as_str());
-        let mut spans = vec![
-            Span::styled(prefix_str, dim),
-            Span::styled(padded_label, if self.muted { dim } else { label_style }),
+        let lead = format!("  {}  ", self.glyphs.conn_expandable(is_last, open));
+        let key_segs = vec![
+            (lead, dim),
+            (label.to_string(), if self.muted { dim } else { label_style }),
         ];
-        let avail = self.full_w.saturating_sub(used);
-        let segs: Vec<(String, Style)> = summary_spans
-            .into_iter()
-            .map(|s| (s.content.into_owned(), s.style))
-            .collect();
-        let clipped = clip_styled_segments(&segs, avail, self.ascii);
-        spans.extend(clipped.spans);
-        self.out.push((spans, id.clone(), false));
-    }
-
-    fn push_child(
-        &mut self,
-        id: &SubRowId,
-        parent_is_last: bool,
-        child_is_last: bool,
-        content_segs: &[(String, Style)],
-    ) {
-        let lead = format!(
-            "  {}{}",
-            self.glyphs.cont(parent_is_last),
-            self.glyphs.conn(child_is_last)
-        );
-        let avail = self
-            .full_w
-            .saturating_sub(UnicodeWidthStr::width(lead.as_str()));
-        let mut spans = vec![Span::styled(lead, self.theme.dim())];
-        let clipped = clip_styled_segments(content_segs, avail, self.ascii);
-        spans.extend(clipped.spans);
-        self.out.push((spans, id.clone(), true));
-    }
-
-    fn push_children(
-        &mut self,
-        id: &SubRowId,
-        parent_is_last: bool,
-        children: Vec<Vec<(String, Style)>>,
-    ) {
-        let count = children.len();
-        for (ci, segs) in children.into_iter().enumerate() {
-            self.push_child(id, parent_is_last, ci + 1 == count, &segs);
-        }
-    }
-
-    fn push_plain_wrapped(
-        &mut self,
-        id: &SubRowId,
-        is_last: bool,
-        label: &str,
-        lead_prefix: &str,
-        text: &str,
-        style: Style,
-    ) {
-        let dim = self.theme.dim();
-        let first_lead = format!("  {}", self.glyphs.conn(is_last));
-        let cont_lead = format!("  {}", self.glyphs.cont(is_last));
-        let padded_label = format!("{label:<META_LABEL_WIDTH$}  ");
-        // Extra 2 cols matches the `● ` / `  ` status slot so labels align vertically.
-        let label_pad_w = 2 + UnicodeWidthStr::width(padded_label.as_str());
-        let head_w = UnicodeWidthStr::width(first_lead.as_str()) + label_pad_w;
-        let body_prefix_w = UnicodeWidthStr::width(lead_prefix);
-        let avail = self.full_w.saturating_sub(head_w + body_prefix_w).max(8);
-
-        let mut wrapped = Vec::new();
-        for segment in text.split('\n') {
-            wrapped.extend(wrap_single_line(segment, avail));
-        }
-        if wrapped.is_empty() {
-            wrapped.push(String::new());
-        }
-
-        for (i, line) in wrapped.into_iter().enumerate() {
-            let mut spans = if i == 0 {
-                vec![
-                    Span::styled(first_lead.clone(), dim),
-                    Span::raw("  "),
-                    Span::styled(padded_label.clone(), style),
-                ]
-            } else {
-                vec![
-                    Span::styled(cont_lead.clone(), dim),
-                    Span::raw(" ".repeat(label_pad_w)),
-                ]
-            };
-            if i == 0 && !lead_prefix.is_empty() {
-                spans.push(Span::styled(lead_prefix.to_string(), style));
-            } else if !lead_prefix.is_empty() {
-                spans.push(Span::raw(" ".repeat(body_prefix_w)));
-            }
-            spans.push(Span::styled(line, style));
-            self.out.push((spans, id.clone(), i > 0));
-        }
+        self.push_aligned_segments(id.clone(), false, key_segs, "", dim, "", dim, summary_segs);
     }
 }
 
@@ -1524,8 +1545,6 @@ fn render_facet_nodes(
     row: &CacheRow,
     error_owner: Option<&str>,
     expanded_meta: &std::collections::HashSet<(crate::app::RowKey, SubRowId)>,
-    cols: &[TableCol],
-    widths: &[usize],
     source_w: usize,
     value_w: usize,
     muted: bool,
@@ -1572,8 +1591,6 @@ fn render_facet_nodes(
         writer.push_aligned_row(
             sub.clone(),
             false,
-            cols,
-            widths,
             key_segs,
             &path_clean,
             text_style,
@@ -1610,8 +1627,6 @@ fn render_facet_nodes(
                     row,
                     error_owner,
                     expanded_meta,
-                    cols,
-                    widths,
                     source_w,
                     value_w,
                     muted,
@@ -1656,6 +1671,8 @@ fn build_full_width_subrows(
 ) -> Vec<(Vec<Span<'static>>, SubRowId, bool)> {
     let mut writer = SubRowWriter {
         out: Vec::new(),
+        cols,
+        widths,
         full_w,
         glyphs: TreeGlyphs::new(ascii),
         muted,
@@ -1701,8 +1718,6 @@ fn build_full_width_subrows(
         writer.push_aligned_row(
             id.clone(),
             false,
-            cols,
-            widths,
             key_segs,
             "",
             dim,
@@ -1712,22 +1727,18 @@ fn build_full_width_subrows(
             preview_style,
         );
         if open {
-            let l2_avail = full_w.saturating_sub(8).max(8);
-            let raw_lines = format_expanded_value_lines(&row.value, val_raw);
-            let mut children: Vec<Vec<(String, Style)>> = Vec::new();
-            for raw_line in raw_lines {
-                for wrapped in wrap_single_line(&raw_line, l2_avail) {
-                    children.push(vec![(
-                        wrapped,
-                        if muted || row.value.is_null() {
-                            dim
-                        } else {
-                            Style::default()
-                        },
-                    )]);
-                }
-            }
-            writer.push_children(&id, is_last, children);
+            let val_style = if muted || row.value.is_null() {
+                dim
+            } else {
+                Style::default()
+            };
+            let lead_prefix = format!("  {}", writer.glyphs.cont(is_last));
+            let entries: Vec<(Option<String>, String, Style)> =
+                format_expanded_value_entries(&row.value, val_raw)
+                    .into_iter()
+                    .map(|(k, v)| (k, v, val_style))
+                    .collect();
+            writer.push_aligned_entries(&id, &lead_prefix, entries);
         }
     }
 
@@ -1741,8 +1752,6 @@ fn build_full_width_subrows(
             row,
             error_owner,
             expanded_meta,
-            cols,
-            widths,
             source_w,
             value_w,
             muted,
@@ -1777,26 +1786,23 @@ fn build_full_width_subrows(
                     open,
                     ":stats",
                     dim,
-                    vec![Span::styled(summary_text, summary_style)],
+                    &[(summary_text, summary_style)],
                 );
                 if open {
+                    let lead_prefix = format!("  {}", writer.glyphs.cont(is_last));
                     let metric_rows = collect_stats_metric_rows(stats_val, row);
-                    let children: Vec<Vec<(String, Style)>> = if !metric_rows.is_empty() {
+                    let val_style = if muted { dim } else { Style::default() };
+                    let entries: Vec<(Option<String>, String, Style)> = if !metric_rows.is_empty() {
                         metric_rows
                             .into_iter()
-                            .map(|(name, val)| {
-                                vec![
-                                    (format!("{name:<8} "), dim),
-                                    (val, if muted { dim } else { Style::default() }),
-                                ]
-                            })
+                            .map(|(name, val)| (Some(name), val, val_style))
                             .collect()
                     } else if detail.is_some_and(|d| d.loading) {
-                        vec![vec![("loading...".into(), dim)]]
+                        vec![(None, "loading...".into(), dim)]
                     } else {
-                        vec![vec![("no timings".into(), dim)]]
+                        vec![(None, "no timings".into(), dim)]
                     };
-                    writer.push_children(&id, is_last, children);
+                    writer.push_aligned_entries(&id, &lead_prefix, entries);
                 }
             }
             SubRowId::History => {
@@ -1821,26 +1827,28 @@ fn build_full_width_subrows(
                         })
                         .collect();
                     let spark_opt = (!nums.is_empty()).then(|| render_sparkline(&nums, ascii));
-                    let mut summary = Vec::new();
+                    let mut summary: Vec<(String, Style)> = Vec::new();
                     if let Some(ref spark) = spark_opt {
-                        summary.push(Span::styled(
+                        summary.push((
                             spark.clone(),
                             if muted { dim } else { theme.accent() },
                         ));
-                        summary.push(Span::styled(format!("  ({count_str})"), dim));
+                        summary.push((format!("  ({count_str})"), dim));
                     } else {
                         let latest_val =
                             sanitize_plain(&render::csv_cell(Some(&detail.history[0].value)));
-                        summary.push(Span::styled(
+                        summary.push((
                             latest_val,
                             if muted { dim } else { Style::default() },
                         ));
-                        summary.push(Span::styled(format!("  ({count_str})"), dim));
+                        summary.push((format!("  ({count_str})"), dim));
                     }
-                    writer.push_meta_header(&id, is_last, open, ":history", dim, summary);
+                    writer.push_meta_header(&id, is_last, open, ":history", dim, &summary);
                     if open {
-                        let mut children: Vec<Vec<(String, Style)>> = Vec::new();
-                        for entry in &detail.history {
+                        let lead_prefix = format!("  {}", writer.glyphs.cont(is_last));
+                        let count = detail.history.len();
+                        let val_style = if muted { dim } else { Style::default() };
+                        for (ci, entry) in detail.history.iter().enumerate() {
                             let ts = format_unix_ms_utc(entry.at);
                             let age = if now_unix_ms >= entry.at {
                                 format_age((now_unix_ms - entry.at) as u128, time_mode)
@@ -1848,12 +1856,26 @@ fn build_full_width_subrows(
                                 "0s".to_string()
                             };
                             let val = sanitize_plain(&render::csv_cell(Some(&entry.value)));
-                            children.push(vec![
-                                (format!("{ts} ({age:>4} ago)  "), dim),
-                                (val, if muted { dim } else { Style::default() }),
-                            ]);
+                            let key_segs = vec![
+                                (
+                                    format!("{lead_prefix}{}", writer.glyphs.conn(ci + 1 == count)),
+                                    dim,
+                                ),
+                                (ts, dim),
+                            ];
+                            let value_segs =
+                                vec![(val, val_style), (format!("  ({age} ago)"), dim)];
+                            writer.push_aligned_segments(
+                                id.clone(),
+                                true,
+                                key_segs,
+                                "",
+                                dim,
+                                "",
+                                dim,
+                                &value_segs,
+                            );
                         }
-                        writer.push_children(&id, is_last, children);
                     }
                 }
             }
@@ -1873,44 +1895,33 @@ fn build_full_width_subrows(
                     open,
                     ":cache",
                     dim,
-                    vec![Span::styled(summary_text, summary_style)],
+                    &[(summary_text, summary_style)],
                 );
                 if open {
-                    let l2_avail = full_w.saturating_sub(8).max(8);
-                    let mut children: Vec<Vec<(String, Style)>> = Vec::new();
+                    let lead_prefix = format!("  {}", writer.glyphs.cont(is_last));
+                    let val_style = if muted { dim } else { Style::default() };
+                    let mut entries: Vec<(Option<String>, String, Style)> = Vec::new();
                     match cache_val {
                         Some(serde_json::Value::Object(map)) if !map.is_empty() => {
                             for (k, v) in map {
-                                let formatted = format_json_leaf(v);
-                                let line = format!("{k}: {formatted}");
-                                for wrapped in wrap_single_line(&line, l2_avail) {
-                                    children.push(vec![(
-                                        wrapped,
-                                        if muted { dim } else { Style::default() },
-                                    )]);
-                                }
+                                entries.push((Some(k.clone()), format_json_leaf(v), val_style));
                             }
                         }
                         Some(val) => {
                             let pretty = serde_json::to_string_pretty(val)
                                 .unwrap_or_else(|_| val.to_string());
                             for raw_line in pretty.lines() {
-                                for wrapped in wrap_single_line(raw_line, l2_avail) {
-                                    children.push(vec![(
-                                        wrapped,
-                                        if muted { dim } else { Style::default() },
-                                    )]);
-                                }
+                                entries.push((None, raw_line.to_string(), val_style));
                             }
                         }
                         None if detail.is_some_and(|d| d.loading) => {
-                            children.push(vec![("loading...".into(), dim)]);
+                            entries.push((None, "loading...".into(), dim));
                         }
                         None => {
-                            children.push(vec![("none".into(), dim)]);
+                            entries.push((None, "none".into(), dim));
                         }
                     }
-                    writer.push_children(&id, is_last, children);
+                    writer.push_aligned_entries(&id, &lead_prefix, entries);
                 }
             }
             SubRowId::Warn => {
@@ -1923,18 +1934,38 @@ fn build_full_width_subrows(
                     msg_parts.push(format!("detail: {err}"));
                 }
                 let combined = msg_parts.join("\n");
-                writer.push_plain_wrapped(&id, is_last, "warn", "", &combined, style);
+                let first_key = vec![
+                    (format!("  {}  ", writer.glyphs.conn(is_last)), dim),
+                    ("warn".into(), style),
+                ];
+                let cont_key = vec![(format!("  {}", writer.glyphs.cont(is_last)), dim)];
+                writer.push_aligned_wrapped_entry(
+                    &id, false, first_key, cont_key, "", dim, &combined, style,
+                );
             }
             SubRowId::Error => {
                 if let Some(f) = row.failure.as_ref() {
                     let style = if muted { dim } else { theme.error() };
-                    let status = if f.stopped {
-                        "stopped: ".to_string()
+                    let badge = if f.stopped {
+                        "stopped".to_string()
                     } else {
-                        format!("#{} backoff: ", f.consecutive_failures)
+                        format!("#{} backoff", f.consecutive_failures)
                     };
                     let err = f.last_error.as_deref().unwrap_or("unknown error");
-                    writer.push_plain_wrapped(&id, is_last, "error", &status, err, style);
+                    let has_source_col = cols.contains(&TableCol::Optional(OptionalCol::Source));
+                    let (src, msg) = if has_source_col {
+                        (badge.as_str(), err.to_string())
+                    } else {
+                        ("", format!("{badge}: {err}"))
+                    };
+                    let first_key = vec![
+                        (format!("  {}  ", writer.glyphs.conn(is_last)), dim),
+                        ("error".into(), style),
+                    ];
+                    let cont_key = vec![(format!("  {}", writer.glyphs.cont(is_last)), dim)];
+                    writer.push_aligned_wrapped_entry(
+                        &id, false, first_key, cont_key, src, style, &msg, style,
+                    );
                 }
             }
             SubRowId::Value | SubRowId::Facet(_) => {}
@@ -1943,26 +1974,29 @@ fn build_full_width_subrows(
     writer.out
 }
 
-fn format_expanded_value_lines(value: &serde_json::Value, val_raw: &str) -> Vec<String> {
-    let mut raw_lines = Vec::new();
+fn format_expanded_value_entries(
+    value: &serde_json::Value,
+    val_raw: &str,
+) -> Vec<(Option<String>, String)> {
+    let mut entries = Vec::new();
     match value {
         serde_json::Value::Null => {
-            raw_lines.push("(null)".to_string());
+            entries.push((None, "(null)".to_string()));
         }
         serde_json::Value::Object(map) if !map.is_empty() => {
-            push_inline_json_entries(value, 0, &mut raw_lines);
+            push_inline_json_entries(value, 0, &mut entries);
         }
         serde_json::Value::Array(items) if !items.is_empty() => {
-            push_inline_json_entries(value, 0, &mut raw_lines);
+            push_inline_json_entries(value, 0, &mut entries);
         }
         _ => {
             let src = value.as_str().unwrap_or(val_raw);
             for seg in src.split('\n') {
-                raw_lines.push(seg.to_string());
+                entries.push((None, seg.to_string()));
             }
         }
     }
-    raw_lines
+    entries
 }
 
 fn summarize_cache(
@@ -2009,22 +2043,26 @@ fn summarize_cache(
     }
 }
 
-fn push_inline_json_entries(value: &serde_json::Value, indent: usize, out: &mut Vec<String>) {
+fn push_inline_json_entries(
+    value: &serde_json::Value,
+    indent: usize,
+    out: &mut Vec<(Option<String>, String)>,
+) {
     let pad = "  ".repeat(indent);
     match value {
         serde_json::Value::Object(map) => {
             for (k, v) in map {
                 match v {
                     serde_json::Value::Object(inner) if !inner.is_empty() => {
-                        out.push(format!("{pad}{k}:"));
+                        out.push((Some(format!("{pad}{k}")), String::new()));
                         push_inline_json_entries(v, indent + 1, out);
                     }
                     serde_json::Value::Array(items) if !items.is_empty() => {
-                        out.push(format!("{pad}{k}:"));
+                        out.push((Some(format!("{pad}{k}")), String::new()));
                         push_inline_json_entries(v, indent + 1, out);
                     }
                     _ => {
-                        out.push(format!("{pad}{k}: {}", format_json_leaf(v)));
+                        out.push((Some(format!("{pad}{k}")), format_json_leaf(v)));
                     }
                 }
             }
@@ -2033,20 +2071,20 @@ fn push_inline_json_entries(value: &serde_json::Value, indent: usize, out: &mut 
             for (idx, item) in items.iter().enumerate() {
                 match item {
                     serde_json::Value::Object(inner) if !inner.is_empty() => {
-                        out.push(format!("{pad}[{idx}]:"));
+                        out.push((Some(format!("{pad}[{idx}]")), String::new()));
                         push_inline_json_entries(item, indent + 1, out);
                     }
                     serde_json::Value::Array(inner) if !inner.is_empty() => {
-                        out.push(format!("{pad}[{idx}]:"));
+                        out.push((Some(format!("{pad}[{idx}]")), String::new()));
                         push_inline_json_entries(item, indent + 1, out);
                     }
                     _ => {
-                        out.push(format!("{pad}[{idx}]: {}", format_json_leaf(item)));
+                        out.push((Some(format!("{pad}[{idx}]")), format_json_leaf(item)));
                     }
                 }
             }
         }
-        _ => out.push(format!("{pad}{}", format_json_leaf(value))),
+        _ => out.push((None, format!("{pad}{}", format_json_leaf(value)))),
     }
 }
 
@@ -2697,30 +2735,71 @@ mod tests {
         assert_eq!(char_col(layer1_line, "fallback"), value_col);
         // Sub-rows must not include cycle data
         assert!(!layer0_line.contains("56s/60s"), "{layer0_line}");
-        // Collapsed Level-1 meta nodes carry fixed-width `├▶   ` connector
+        // Collapsed Level-1 meta nodes carry fixed-width `├▶   ` connector and align summaries at VALUE
         assert!(screen.contains("├▶   :stats"), "{screen}");
         assert!(screen.contains("├▶   :history"), "{screen}");
         assert!(screen.contains("├▶   :cache"), "{screen}");
-        assert!(screen.contains("decay=0"), "{screen}");
+        assert_eq!(
+            char_col(stats_line, "last 12ms"),
+            value_col,
+            ":stats summary must align to VALUE column:\n{header_line}\n{stats_line}"
+        );
+        let history_line = screen
+            .lines()
+            .find(|l| l.contains("├▶   :history"))
+            .expect(":history line");
+        let cache_line = screen
+            .lines()
+            .find(|l| l.contains("├▶   :cache"))
+            .expect(":cache line");
+        assert_eq!(
+            char_col(cache_line, "decay=0"),
+            value_col,
+            ":cache summary must align to VALUE column:\n{header_line}\n{cache_line}"
+        );
+        let spark_char = history_line
+            .chars()
+            .find(|&c| c == '▁' || c == '█')
+            .expect("sparkline char in :history");
+        assert_eq!(
+            char_col(history_line, &spark_char.to_string()),
+            value_col,
+            ":history sparkline must align to VALUE column:\n{header_line}\n{history_line}"
+        );
         // No redundant `value` sub-row when data layers already exist for a non-rendered key
         assert!(!screen.contains("├▶   value"), "{screen}");
-        // Stats summary tokens
+        // Stats summary tokens (spanning from VALUE into trailing columns, gracefully truncated)
         assert!(screen.contains("last 12ms"), "{screen}");
         assert!(screen.contains("p50 9ms"), "{screen}");
         assert!(screen.contains("p95 18ms"), "{screen}");
         assert!(screen.contains("max 25ms"), "{screen}");
         assert!(screen.contains("runs 142"), "{screen}");
-        assert!(screen.contains("slow 2"), "{screen}");
-        assert!(screen.contains("failed 1"), "{screen}");
-        // Warnings & failures
-        assert!(screen.contains("slow git status"), "{screen}");
-        assert!(screen.contains("transient error"), "{screen}");
+        // Warnings & failures obey the column grid
+        let warn_line = screen
+            .lines()
+            .find(|l| l.contains("├─   warn"))
+            .expect("warn line");
+        assert_eq!(
+            char_col(warn_line, "slow git status"),
+            value_col,
+            "warn message must align to VALUE column:\n{header_line}\n{warn_line}"
+        );
+        let error_line = screen
+            .lines()
+            .find(|l| l.contains("└─   error"))
+            .expect("error line");
+        assert_eq!(
+            char_col(error_line, "#1 backoff"),
+            source_col,
+            "error backoff badge must align to SOURCE column:\n{header_line}\n{error_line}"
+        );
+        assert_eq!(
+            char_col(error_line, "transient error"),
+            value_col,
+            "error message must align to VALUE column:\n{header_line}\n{error_line}"
+        );
         // History sparkline + sample count
         assert!(screen.contains("3 samples"), "{screen}");
-        assert!(
-            screen.contains('▁') || screen.contains('█'),
-            "missing sparkline:\n{screen}"
-        );
 
         // Expand Level-2 inline details for :stats, :history, and :cache
         let key = row_key(&app.rows[0]);
@@ -2728,18 +2807,46 @@ mod tests {
         app.expanded_meta.insert((key.clone(), SubRowId::History));
         app.expanded_meta.insert((key.clone(), SubRowId::Cache));
         let expanded_l2 = render_to_string(&mut app, 130, 50);
+        let l2_header = expanded_l2.lines().nth(2).expect("l2 header");
+        let l2_value_col = l2_header.find("VALUE").expect("l2 VALUE header");
         assert!(expanded_l2.contains("├▼   :stats"), "{expanded_l2}");
-        assert!(expanded_l2.contains("│  ├─ last     12ms"), "{expanded_l2}");
-        assert!(
-            expanded_l2.contains("│  └─ slow_ms  1000ms"),
-            "{expanded_l2}"
+        let last_line = expanded_l2
+            .lines()
+            .find(|l| l.contains("│  ├─ last"))
+            .expect("expanded :stats last child");
+        assert_eq!(
+            char_col(last_line, "12ms"),
+            l2_value_col,
+            ":stats child value must align to VALUE:\n{l2_header}\n{last_line}"
+        );
+        let slow_ms_line = expanded_l2
+            .lines()
+            .find(|l| l.contains("│  └─ slow_ms"))
+            .expect("expanded :stats slow_ms child");
+        assert_eq!(
+            char_col(slow_ms_line, "1000ms"),
+            l2_value_col,
+            ":stats slow_ms value must align to VALUE:\n{l2_header}\n{slow_ms_line}"
         );
         assert!(expanded_l2.contains("├▼   :history"), "{expanded_l2}");
-        assert!(expanded_l2.contains("2023-11-14"), "{expanded_l2}");
+        let hist_child = expanded_l2
+            .lines()
+            .find(|l| l.contains("2023-11-14") && l.contains("84"))
+            .expect("expanded :history child");
+        assert_eq!(
+            char_col(hist_child, "84"),
+            l2_value_col,
+            ":history child value must align to VALUE:\n{l2_header}\n{hist_child}"
+        );
         assert!(expanded_l2.contains("├▼   :cache"), "{expanded_l2}");
-        assert!(
-            expanded_l2.contains("hash: \"9c6001d328a94690\""),
-            "{expanded_l2}"
+        let hash_line = expanded_l2
+            .lines()
+            .find(|l| l.contains("└─ hash"))
+            .expect("expanded :cache hash child");
+        assert_eq!(
+            char_col(hash_line, "\"9c6001d328a94690\""),
+            l2_value_col,
+            ":cache child value must align to VALUE:\n{l2_header}\n{hash_line}"
         );
 
         // ASCII mode uses |- / \- / |> / |v connectors and * / o layer glyphs
@@ -2812,13 +2919,34 @@ mod tests {
             val_pos, value_col,
             "value sub-row must align to VALUE column:\n{header}\n{val_line}"
         );
-        // Level-2 expanded long value renders full wrapped text with no truncation.
+        // Level-2 expanded long value renders full wrapped text aligned at VALUE with no truncation.
         app.expanded_meta.insert((k2, SubRowId::Value));
         let l2 = render_to_string(&mut app, 120, 30);
-        assert!(l2.contains("├▼   value"), "{l2}");
-        assert!(
-            l2.contains("exceeds-the-value-column-width-by-a-lot"),
-            "{l2}"
+        let l2_header = l2.lines().nth(2).expect("l2 header");
+        let l2_val_col = l2_header.find("VALUE").expect("l2 VALUE header");
+        let l2_lines: Vec<&str> = l2.lines().collect();
+        let val_hdr_idx = l2_lines
+            .iter()
+            .position(|l| l.contains("├▼   value"))
+            .expect("expanded value header");
+        let wrapped_0 = l2_lines[val_hdr_idx + 1];
+        let wrapped_1 = l2_lines[val_hdr_idx + 2];
+        let joined_wrapped = format!(
+            "{}{}",
+            wrapped_0
+                .chars()
+                .skip(l2_val_col)
+                .collect::<String>()
+                .trim(),
+            wrapped_1
+                .chars()
+                .skip(l2_val_col)
+                .collect::<String>()
+                .trim()
+        );
+        assert_eq!(
+            joined_wrapped, long_str,
+            "expanded long value must wrap cleanly at VALUE column:\n{l2}"
         );
     }
 
@@ -3115,16 +3243,36 @@ mod tests {
         assert!(!text.contains("├▶   product"), "{text}");
 
         // Expanding Level-2 :template, :history, and :cache renders all details inline,
-        // including full untruncated `source:` path under :template and only ONE sparkline in :history.
+        // including full untruncated `source` under :template aligned at VALUE and only ONE sparkline in :history.
         app.expanded_meta
             .insert((prod_key.clone(), SubRowId::Facet("template".into())));
         app.expanded_meta
             .insert((prod_key.clone(), SubRowId::History));
         app.expanded_meta.insert((prod_key, SubRowId::Cache));
         let inline_l2 = render_to_string(&mut app, 120, 34);
-        assert!(
-            inline_l2.contains("source: config(~/.config/beachcomber/conf.d/99-showcase.toml)"),
-            "expanded :template should reveal full untruncated source path:\n{inline_l2}"
+        let l2_header = inline_l2.lines().nth(2).expect("l2 header");
+        let l2_val_col = l2_header.find("VALUE").expect("l2 VALUE header");
+        let l2_lines: Vec<&str> = inline_l2.lines().collect();
+        let src_idx = l2_lines
+            .iter()
+            .position(|l| l.contains("└─ source"))
+            .expect("expanded :template source child");
+        let src_full = format!(
+            "{}{}",
+            l2_lines[src_idx]
+                .chars()
+                .skip(l2_val_col)
+                .collect::<String>()
+                .trim(),
+            l2_lines[src_idx + 1]
+                .chars()
+                .skip(l2_val_col)
+                .collect::<String>()
+                .trim()
+        );
+        assert_eq!(
+            src_full, "config(~/.config/beachcomber/conf.d/99-showcase.toml)",
+            "expanded :template should reveal full untruncated source path at VALUE:\n{inline_l2}"
         );
         assert!(
             inline_l2.contains("{{ comb.git.branch }}"),
@@ -3274,12 +3422,23 @@ mod tests {
             "{expanded}"
         );
 
-        // Expanding the shadowed :config layer reveals its full untruncated config path.
+        // Expanding the shadowed :config layer reveals its full untruncated config path at VALUE.
         app.expanded_meta
             .insert((prod_key.clone(), SubRowId::Facet("template/config".into())));
         let l3 = render_to_string(&mut app, 130, 22);
+        let l3_header = l3.lines().nth(2).expect("l3 header");
+        let l3_val_col = l3_header.find("VALUE").expect("l3 VALUE header");
+        let src_line = l3
+            .lines()
+            .find(|l| l.contains("└─ source"))
+            .expect("expanded :config source child");
+        let src_pos = UnicodeWidthStr::width(&src_line[..src_line.find("config(~/.config").unwrap()]);
+        assert_eq!(
+            src_pos, l3_val_col,
+            "expanded :config source must align at VALUE:\n{l3_header}\n{src_line}"
+        );
         assert!(
-            l3.contains("source: config(~/.config/beachcomber/conf.d/99-showcase.toml)"),
+            src_line.contains("config(~/.config/beachcomber/conf.d/99-showcase.toml)"),
             "{l3}"
         );
 
@@ -3395,13 +3554,21 @@ mod tests {
         assert!(screen.contains("⚠ err"), "{screen}");
         assert!(!screen.contains("├▶   product"), "{screen}");
         let lines: Vec<&str> = screen.lines().collect();
+        let hdr_val_col = lines[2].find("VALUE").expect("VALUE header");
         let tpl_idx = lines
             .iter()
             .position(|l| l.contains("├▶ ● :template"))
             .expect(":template line");
+        let tpl_err = lines[tpl_idx + 1];
         assert!(
-            lines[tpl_idx + 1].contains("error: _.get is unknown"),
+            tpl_err.contains("└─ error") && tpl_err.contains("_.get is unknown"),
             "template error must render directly under winning :template:\n{screen}"
+        );
+        assert_eq!(
+            UnicodeWidthStr::width(&tpl_err[..tpl_err.find("_.get is unknown").unwrap()]),
+            hdr_val_col,
+            "template error message must align at VALUE:\n{}\n{tpl_err}",
+            lines[2]
         );
 
         // Expanding :config reveals :user and :ditty children.
@@ -3414,13 +3581,21 @@ mod tests {
         assert!(expanded.contains("├▶ ● :user"), "{expanded}");
         assert!(expanded.contains("└▶ ○ :ditty"), "{expanded}");
         let exp_lines: Vec<&str> = expanded.lines().collect();
+        let exp_val_col = exp_lines[2].find("VALUE").expect("expanded VALUE header");
         let put_idx = exp_lines
             .iter()
             .position(|l| l.contains("├─ ● :put"))
             .expect(":put child under :template");
+        let put_err = exp_lines[put_idx + 1];
         assert!(
-            exp_lines[put_idx + 1].contains("error: _.get is unknown"),
+            put_err.contains("└─ error") && put_err.contains("_.get is unknown"),
             "expanded :template must move error under winning :put child:\n{expanded}"
+        );
+        assert_eq!(
+            UnicodeWidthStr::width(&put_err[..put_err.find("_.get is unknown").unwrap()]),
+            exp_val_col,
+            "expanded template error message must align at VALUE:\n{}\n{put_err}",
+            exp_lines[2]
         );
     }
 
@@ -3524,5 +3699,248 @@ mod tests {
             UnicodeWidthStr::width(&line[..idx]) + 2
         };
         assert_eq!(run_end(l1), run_end(l2), "RUN right-alignment:\n{l1}\n{l2}");
+    }
+
+    #[test]
+    fn meta_and_error_rows_align_when_optional_columns_hidden_and_in_flat_mode() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        let mut row = sample_row("git", "status", json!("clean"));
+        row.failure = Some(FailureSnapshot {
+            consecutive_failures: 2,
+            suppressed_until_unix_ms: None,
+            stopped: false,
+            last_error: Some("socket timeout".into()),
+        });
+        let key = row_key(&row);
+        app.apply_snapshot(Snapshot {
+            rows: vec![row],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+        app.expanded.insert(key.clone());
+        app.details.insert(
+            key.clone(),
+            DetailData {
+                key: key.clone(),
+                layers: vec![LayerRecord {
+                    label: "put".into(),
+                    facet: Some("template".into()),
+                    path: Some("/ws/beachcomber".into()),
+                    value: json!("clean"),
+                    age_ms: 1_000,
+                    answered: true,
+                    tier: None,
+                }],
+                stats: Some(json!({ "run_ms": 14, "p50_ms": 10, "runs": 7 })),
+                cache: Some(json!({ "ttl": 60, "decay": 0 })),
+                history: vec![
+                    HistoryEntry {
+                        at: 1_700_000_000_000,
+                        value: json!("clean"),
+                    },
+                    HistoryEntry {
+                        at: 1_699_999_940_000,
+                        value: json!("dirty"),
+                    },
+                ],
+                loading: false,
+                error: None,
+            },
+        );
+
+        // Hide PATH and SOURCE via column picker toggles and switch to Flat facet mode.
+        app.toggle_col(OptionalCol::Path);
+        app.toggle_col(OptionalCol::Source);
+        app.toggle_facet_mode();
+        app.expanded_meta.insert((key.clone(), SubRowId::Stats));
+        app.expanded_meta.insert((key.clone(), SubRowId::History));
+        app.expanded_meta.insert((key, SubRowId::Cache));
+
+        let screen = render_to_string(&mut app, 110, 32);
+        let header = screen.lines().nth(2).expect("header");
+        assert!(!header.contains("PATH"), "{header}");
+        assert!(!header.contains("SOURCE"), "{header}");
+        let value_col = header.find("VALUE").expect("VALUE header");
+        let char_col = |line: &str, needle: &str| -> usize {
+            let byte_idx = line
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?} in {line:?}"));
+            UnicodeWidthStr::width(&line[..byte_idx])
+        };
+
+        let stats_hdr = screen
+            .lines()
+            .find(|l| l.contains("├▼   :stats"))
+            .expect(":stats header");
+        assert_eq!(char_col(stats_hdr, "last 14ms"), value_col, "{stats_hdr}");
+        let stats_child = screen
+            .lines()
+            .find(|l| l.contains("│  ├─ last"))
+            .expect(":stats child");
+        assert_eq!(char_col(stats_child, "14ms"), value_col, "{stats_child}");
+
+        let hist_hdr = screen
+            .lines()
+            .find(|l| l.contains("├▼   :history"))
+            .expect(":history header");
+        assert_eq!(char_col(hist_hdr, "clean"), value_col, "{hist_hdr}");
+        let hist_child = screen
+            .lines()
+            .find(|l| l.contains("2023-11-14") && l.contains("dirty"))
+            .expect(":history child");
+        assert_eq!(char_col(hist_child, "dirty"), value_col, "{hist_child}");
+
+        let cache_hdr = screen
+            .lines()
+            .find(|l| l.contains("├▼   :cache"))
+            .expect(":cache header");
+        assert_eq!(char_col(cache_hdr, "ttl=60"), value_col, "{cache_hdr}");
+        let cache_child = screen
+            .lines()
+            .find(|l| l.contains("│  ├─ ttl") || l.contains("│  └─ ttl"))
+            .expect(":cache child");
+        assert_eq!(char_col(cache_child, "60"), value_col, "{cache_child}");
+
+        // With SOURCE hidden, error sub-row prefixes `#2 backoff: ` in VALUE so badge isn't lost.
+        let err_line = screen
+            .lines()
+            .find(|l| l.contains("└─   error"))
+            .expect("error line");
+        assert_eq!(
+            char_col(err_line, "#2 backoff: socket timeout"),
+            value_col,
+            "{err_line}"
+        );
+        // Flat facet mode still renders `:template:put` aligned cleanly.
+        assert!(screen.contains(":template:put"), "{screen}");
+    }
+
+    #[test]
+    fn subrows_degrade_gracefully_without_value_column_or_with_tiny_width() {
+        let mut row = sample_row("git", "branch", json!("main"));
+        row.failure = Some(FailureSnapshot {
+            consecutive_failures: 3,
+            suppressed_until_unix_ms: None,
+            stopped: true,
+            last_error: Some("permission denied".into()),
+        });
+        let key = row_key(&row);
+        let detail = DetailData {
+            key: key.clone(),
+            layers: Vec::new(),
+            stats: Some(json!({ "run_ms": 9, "runs": 4 })),
+            cache: Some(json!({ "ttl": 30, "decay": 0 })),
+            history: vec![HistoryEntry {
+                at: 1_700_000_000_000,
+                value: json!(42),
+            }],
+            loading: false,
+            error: None,
+        };
+        let mut expanded_meta = std::collections::HashSet::new();
+        expanded_meta.insert((key.clone(), SubRowId::Stats));
+        expanded_meta.insert((key.clone(), SubRowId::History));
+        expanded_meta.insert((key.clone(), SubRowId::Cache));
+
+        let theme = Theme::new(true);
+        let home = Home::from_env();
+
+        // Case 1: VALUE column omitted, trailing CYCLE column present.
+        let cols_no_val = [
+            TableCol::Key,
+            TableCol::Optional(OptionalCol::Path),
+            TableCol::Optional(OptionalCol::Source),
+            TableCol::Optional(OptionalCol::Cycle),
+        ];
+        let widths_no_val = [22, 14, 15, 22];
+        let full_w = 76;
+        let rows = build_full_width_subrows(
+            &row,
+            &key,
+            "main",
+            false,
+            &[],
+            None,
+            Some(&detail),
+            &expanded_meta,
+            &cols_no_val,
+            &widths_no_val,
+            15,
+            0,
+            full_w,
+            1_700_000_000_000,
+            TimeMode::Smart,
+            false,
+            false,
+            &theme,
+            &home,
+        );
+        assert!(!rows.is_empty());
+        for (spans, _, _) in &rows {
+            let line_w = spans_width(spans);
+            assert!(
+                line_w <= full_w,
+                "row exceeded full_w ({line_w} > {full_w}): {:?}",
+                spans
+            );
+        }
+        let rendered_lines: Vec<String> = rows
+            .iter()
+            .map(|(spans, _, _)| {
+                spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+        let cycle_start = 22 + 1 + 14 + 1 + 15 + 1;
+        let stats_row = rendered_lines
+            .iter()
+            .find(|l| l.contains(":stats"))
+            .expect(":stats row");
+        assert_eq!(
+            UnicodeWidthStr::width(&stats_row[..stats_row.find("last 9ms").unwrap()]),
+            cycle_start,
+            "when VALUE is omitted, summary should start cleanly after SOURCE without overlap:\n{stats_row}"
+        );
+        let err_row = rendered_lines
+            .iter()
+            .find(|l| l.contains("error"))
+            .expect("error row");
+        assert!(err_row.contains("stopped"), "{err_row}");
+        assert!(err_row.contains("permission denied"), "{err_row}");
+
+        // Case 2: Only KEY column present (no VALUE, no trailing columns) and tiny width 0.
+        for (cols, widths, fw) in [
+            (&[TableCol::Key][..], &[20usize][..], 20usize),
+            (&[TableCol::Key][..], &[0usize][..], 0usize),
+        ] {
+            let out = build_full_width_subrows(
+                &row,
+                &key,
+                "main",
+                false,
+                &[],
+                None,
+                Some(&detail),
+                &expanded_meta,
+                cols,
+                widths,
+                0,
+                0,
+                fw,
+                1_700_000_000_000,
+                TimeMode::Smart,
+                false,
+                false,
+                &theme,
+                &home,
+            );
+            for (spans, _, _) in &out {
+                assert!(spans_width(spans) <= fw);
+            }
+        }
     }
 }

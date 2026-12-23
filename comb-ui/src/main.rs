@@ -988,8 +988,14 @@ mod tests {
         );
         let screen = draw_text(&mut terminal, &mut app);
         assert!(screen.contains("└▼   :cache"), "{screen}");
-        assert!(screen.contains("k4: \"c4\""), "{screen}");
-        assert!(!screen.contains("k6: \"c6\""), "{screen}");
+        assert!(
+            screen.lines().any(|l| l.contains("├─ k4") && l.contains("\"c4\"")),
+            "{screen}"
+        );
+        assert!(
+            !screen.lines().any(|l| l.contains("└─ k6") && l.contains("\"c6\"")),
+            "{screen}"
+        );
 
         // Pressing j / Down at the last selectable row scrolls down to reveal k5 and k6.
         handle_key(
@@ -1000,7 +1006,10 @@ mod tests {
             &cmd_tx,
         );
         let screen = draw_text(&mut terminal, &mut app);
-        assert!(screen.contains("k5: \"c5\""), "{screen}");
+        assert!(
+            screen.lines().any(|l| l.contains("├─ k5") && l.contains("\"c5\"")),
+            "{screen}"
+        );
 
         handle_key(
             &mut app,
@@ -1010,7 +1019,10 @@ mod tests {
             &cmd_tx,
         );
         let screen = draw_text(&mut terminal, &mut app);
-        assert!(screen.contains("k6: \"c6\""), "{screen}");
+        assert!(
+            screen.lines().any(|l| l.contains("└─ k6") && l.contains("\"c6\"")),
+            "{screen}"
+        );
         assert_eq!(app.selected_sub, Some(SubRowId::Cache));
     }
 
