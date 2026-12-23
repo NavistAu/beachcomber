@@ -654,7 +654,7 @@ pub(super) async fn handle_get(
         && plan.layers.includes_sources()
         && !matches!(
             plan.target.path.first().map(String::as_str),
-            Some("theme" | "themes" | "theme_overrides")
+            Some("theme" | "themes" | "theme_overrides" | "ditty")
         )
     {
         let instances = scheduler.get_instances().await;

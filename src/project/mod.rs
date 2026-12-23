@@ -166,7 +166,7 @@ fn compose(
     layer
 }
 
-/// `[daemon.providers]`, `[client]`, and `[theme]` of `table`; everything else warned of as ignored.
+/// `[daemon.providers]`, `[client]`, `[theme]`, and `[ditty]` of `table`; everything else warned of as ignored.
 fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<String>) -> toml::Table {
     let mut out = toml::Table::new();
     for (key, value) in table {
@@ -175,7 +175,7 @@ fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<Strin
             ("include", _) => warnings.push(format!(
                 "{shown}: include is read in the project file only, not in a file it includes"
             )),
-            ("client" | "theme", value) => {
+            ("client" | "theme" | "ditty", value) => {
                 out.insert(key, value);
             }
             ("daemon", toml::Value::Table(daemon)) => {
@@ -195,8 +195,8 @@ fn allowed(shown: &str, table: toml::Table, root: bool, warnings: &mut Vec<Strin
                 out.insert(key, toml::Value::Table(kept));
             }
             (other, _) => warnings.push(format!(
-                "{shown}: {other} is ignored: a project file sets [daemon.providers], [client] \
-                 and [theme] only"
+                "{shown}: {other} is ignored: a project file sets [daemon.providers], [client], \
+                 [theme] and [ditty] only"
             )),
         }
     }
@@ -321,7 +321,14 @@ fn walk(value: &toml::Value, at: &mut Vec<String>, out: &mut Vec<review::Item>) 
             }
         }
         toml::Value::String(text) => {
-            let acts = acting_calls(text);
+            let declarative_root = at
+                .first()
+                .is_some_and(|root| root == "theme" || root == "ditty");
+            let acts = if declarative_root {
+                Vec::new()
+            } else {
+                acting_calls(text)
+            };
             let class = if acts.is_empty() {
                 review::Class::Reads
             } else {
@@ -467,6 +474,29 @@ mod tests {
                 .iter()
                 .all(|it| it.class == review::Class::Reads),
             "theme must be pure declarative data requiring no trust: {review_items:?}"
+        );
+    }
+
+    #[test]
+    fn a_project_file_keeps_ditty_without_trust_or_warnings() {
+        let mut warnings = Vec::new();
+        let table: toml::Table = toml::from_str(
+            "[ditty.tail]\nlines = 200\nmax_scan_bytes = 2097152\nlabel = 'exec(demo)'\n",
+        )
+        .unwrap();
+        let kept = allowed("f", table, true, &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(kept["ditty"]["tail"]["lines"].as_integer(), Some(200));
+        assert_eq!(
+            kept["ditty"]["tail"]["max_scan_bytes"].as_integer(),
+            Some(2097152)
+        );
+        let review_items = items(&toml::Value::Table(kept), None);
+        assert!(
+            review_items
+                .iter()
+                .all(|it| it.class == review::Class::Reads),
+            "ditty must be pure declarative data requiring no trust: {review_items:?}"
         );
     }
 }

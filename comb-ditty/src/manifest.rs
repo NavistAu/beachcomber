@@ -47,6 +47,8 @@ pub struct DittyManifest {
     pub configs: Vec<String>,
     #[serde(default)]
     pub themes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<String>,
     #[serde(default)]
     pub plugins: Vec<PluginSpec>,
     #[serde(default)]
@@ -159,6 +161,8 @@ pub enum ManifestError {
     InvalidThemePath(String, String),
     #[error("duplicate theme path '{0}'")]
     DuplicateThemePath(String),
+    #[error("invalid defaults path '{0}': {1}")]
+    InvalidDefaultsPath(String, String),
     #[error("missing required 'source' HTTPS URL (required when plugins or bins are declared)")]
     MissingSourceUrl,
     #[error("invalid HTTPS URL for {field}: '{url}'")]
@@ -317,6 +321,10 @@ pub fn validate_manifest(manifest: &DittyManifest) -> Result<(), ManifestError> 
         }
     }
 
+    if let Some(defaults) = &manifest.defaults {
+        validate_defaults_path(defaults)?;
+    }
+
     let has_compiled = !manifest.plugins.is_empty() || !manifest.bins.is_empty();
     match &manifest.source {
         Some(url) if !is_valid_https_url(url) => {
@@ -462,6 +470,15 @@ fn validate_config_path(raw: &str) -> Result<(), ManifestError> {
         ));
     }
     Ok(())
+}
+
+fn validate_defaults_path(raw: &str) -> Result<(), ManifestError> {
+    validate_config_path(raw).map_err(|err| match err {
+        ManifestError::InvalidConfigPath(path, reason) => {
+            ManifestError::InvalidDefaultsPath(path, reason)
+        }
+        other => other,
+    })
 }
 
 fn validate_theme_path(raw: &str) -> Result<(), ManifestError> {
@@ -771,6 +788,7 @@ sha256 = "{VALID_SHA}"
                 source: None,
                 configs: vec!["ok.toml".into()],
                 themes: vec![],
+                defaults: None,
                 plugins: vec![],
                 bins: vec![],
                 moved_to: None,
@@ -804,6 +822,7 @@ sha256 = "{VALID_SHA}"
                 source: None,
                 configs: vec![bad.to_string()],
                 themes: vec![],
+                defaults: None,
                 plugins: vec![],
                 bins: vec![],
                 moved_to: None,
@@ -846,6 +865,7 @@ sha256 = "{VALID_SHA}"
                 source: Some("https://github.com/alice/demo".into()),
                 configs: vec![],
                 themes: vec![],
+                defaults: None,
                 plugins: vec![],
                 bins: vec![BinSpec {
                     name: bad.to_string(),
@@ -881,6 +901,7 @@ sha256 = "{VALID_SHA}"
             source: None,
             configs: vec![],
             themes: vec![],
+            defaults: None,
             plugins: vec![PluginSpec {
                 name: "demo".into(),
                 targets: BTreeMap::from([(
@@ -1208,5 +1229,55 @@ themes = ["themes/monokai.toml", "themes/tokyo-night.tmTheme", "alt/nord.tmtheme
             validate_manifest(&dup),
             Err(ManifestError::DuplicateThemePath(_))
         ));
+    }
+
+    #[test]
+    fn defaults_manifest_validates_relative_toml_path() {
+        let valid = parse_manifest(
+            r#"
+name = "tail"
+version = "0.1.0"
+description = "Live log tailing"
+author = "https://github.com/NavistAu"
+defaults = "tail.toml"
+"#,
+        )
+        .unwrap();
+        validate_manifest(&valid).unwrap();
+        validate_manifest_for_origin(&valid, &ManifestOrigin::official_cove()).unwrap();
+        assert_eq!(valid.defaults.as_deref(), Some("tail.toml"));
+
+        let nested = parse_manifest(
+            r#"
+name = "tail"
+version = "0.1.0"
+description = "Live log tailing"
+author = "https://github.com/NavistAu"
+defaults = "defaults/tail.toml"
+"#,
+        )
+        .unwrap();
+        validate_manifest(&nested).unwrap();
+
+        for bad in [
+            "",
+            "../escape.toml",
+            "sub/../../escape.toml",
+            "/etc/tail.toml",
+            "./tail.toml",
+            "a\\b.toml",
+            "tail.yaml",
+            "tail/",
+        ] {
+            let mut m = valid.clone();
+            m.defaults = Some(bad.to_string());
+            assert!(
+                matches!(
+                    validate_manifest(&m),
+                    Err(ManifestError::InvalidDefaultsPath(_, _))
+                ),
+                "expected InvalidDefaultsPath for {bad:?}"
+            );
+        }
     }
 }

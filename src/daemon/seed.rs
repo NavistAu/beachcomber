@@ -208,6 +208,7 @@ pub fn reload_providers(
     let planned = loaded.seed.writes;
     apply_reseed(cache, &next, planned);
     crate::self_provider::refresh_themes(cache, config_path.as_deref());
+    crate::self_provider::refresh_ditty_defaults(cache, config_path.as_deref());
     scheduler.send_blocking(SchedulerMessage::Reload {
         next: Arc::clone(&next),
         registry: registry.clone(),

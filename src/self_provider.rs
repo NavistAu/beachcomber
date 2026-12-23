@@ -34,6 +34,13 @@ const TELEMETRY_SOURCE: &str = "self";
 /// Built-in source name for discovered `_.themes.<name>`.
 const THEMES_SOURCE: &str = "themes";
 
+/// Built-in source name for discovered `_.ditty.<name>` defaults.
+const DITTY_DEFAULTS_SOURCE: &str = "ditty";
+
+/// Top-level beachcomber config root keys that are forbidden in a ditty's
+/// declarative `defaults` TOML file.
+const FORBIDDEN_DEFAULTS_ROOTS: &[&str] = &["daemon", "client", "theme", "providers"];
+
 /// Subdirectory beside `config.toml` holding user theme files.
 pub const USER_THEMES_DIR_NAME: &str = "themes";
 
@@ -132,6 +139,125 @@ pub fn discover_themes(config_path: Option<&Path>) -> BTreeMap<String, ThemeSpec
     }
 
     themes
+}
+
+/// Parse and strictly self-scope a ditty's declarative `defaults` TOML file.
+///
+/// Two forms are accepted:
+/// 1. Explicit `[ditty.<name>]` table — the file must contain ONLY `[ditty.<name>]`
+///    matching `ditty_name` (any cross-ditty table like `[ditty.other]` or sibling
+///    root key is rejected).
+/// 2. Flat declarative table — scoped directly under `_.ditty.<ditty_name>`,
+///    rejecting non-declarative beachcomber config roots (`daemon`, `client`,
+///    `theme`, `providers`).
+pub fn parse_ditty_defaults(ditty_name: &str, text: &str) -> Result<serde_json::Value, String> {
+    if !crate::shape::seeded::is_valid_ditty_config_name(ditty_name) {
+        return Err(format!("invalid ditty name '{ditty_name}'"));
+    }
+    let table: toml::Table = toml::from_str(text).map_err(|e| format!("invalid TOML: {e}"))?;
+
+    let scoped_value = if let Some(ditty_root) = table.get("ditty") {
+        if table.len() > 1 {
+            let extras: Vec<&str> = table
+                .keys()
+                .filter(|k| k.as_str() != "ditty")
+                .map(String::as_str)
+                .collect();
+            return Err(format!(
+                "ditty '{ditty_name}' defaults with [ditty.{ditty_name}] must not contain other \
+                 top-level keys: {}",
+                extras.join(", ")
+            ));
+        }
+        let Some(ditty_table) = ditty_root.as_table() else {
+            return Err(format!(
+                "ditty '{ditty_name}' defaults: [ditty] must be a table"
+            ));
+        };
+        for key in ditty_table.keys() {
+            if key != ditty_name {
+                return Err(format!(
+                    "ditty '{ditty_name}' defaults may only configure [ditty.{ditty_name}], \
+                     found forbidden cross-ditty table [ditty.{key}]"
+                ));
+            }
+        }
+        let Some(own) = ditty_table.get(ditty_name) else {
+            return Err(format!(
+                "ditty '{ditty_name}' defaults: [ditty] table is missing [{ditty_name}]"
+            ));
+        };
+        if !own.is_table() {
+            return Err(format!(
+                "ditty '{ditty_name}' defaults: [ditty.{ditty_name}] must be a table"
+            ));
+        }
+        own.clone()
+    } else {
+        for forbidden in FORBIDDEN_DEFAULTS_ROOTS {
+            if table.contains_key(*forbidden) {
+                return Err(format!(
+                    "ditty '{ditty_name}' defaults may not declare non-declarative root [{forbidden}]"
+                ));
+            }
+        }
+        toml::Value::Table(table)
+    };
+
+    let table_label = format!("ditty.{ditty_name}");
+    crate::shape::seeded::toml_to_declarative_json(&scoped_value, &table_label, "")
+}
+
+/// Discover declarative defaults from all enabled ditties in `ditties.toml`
+/// install order (later entry wins atomically per ditty name).
+///
+/// Malformed files, cross-ditty spoofing, and non-declarative config roots log
+/// a warning and are skipped cleanly without mutating any other ditty's keys.
+pub fn discover_ditty_defaults(config_path: Option<&Path>) -> BTreeMap<String, serde_json::Value> {
+    let mut defaults = BTreeMap::new();
+    let Some(config_path) = config_path else {
+        return defaults;
+    };
+
+    let ditties_path = crate::ditties::ditties_config_path_for(config_path);
+    match crate::ditties::load(&ditties_path) {
+        Ok(cfg) => {
+            for entry in &cfg.ditties {
+                let Some(file) = crate::ditties::ditty_defaults_file_for(config_path, entry) else {
+                    continue;
+                };
+                let Some(ditty_name) = entry.name() else {
+                    continue;
+                };
+                let content = match std::fs::read_to_string(&file) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::warn!(
+                            "skipping unreadable ditty defaults {}: {e}",
+                            file.display()
+                        );
+                        continue;
+                    }
+                };
+                match parse_ditty_defaults(ditty_name, &content) {
+                    Ok(val) => {
+                        defaults.insert(ditty_name.to_string(), val);
+                    }
+                    Err(e) => {
+                        tracing::warn!("skipping invalid ditty defaults {}: {e}", file.display());
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                "self-provider: could not read {}: {e}",
+                ditties_path.display()
+            );
+        }
+    }
+
+    defaults
 }
 
 /// Summary of `ditties.toml` for `_.ditties`.
@@ -290,9 +416,32 @@ pub fn refresh_themes(cache: &Cache, config_path: Option<&Path>) {
     );
 }
 
-/// Collect all directories to watch for theme hot-reload: the user `themes/`
-/// dir (or its parent config dir when `themes/` does not exist yet), plus all
-/// installed ditties' `themes/` directories.
+/// Scan enabled ditties' declarative `defaults` files and update `_.ditty` in
+/// `cache` atomically under `:source` tier (`_.ditty.<name>.*`), allowing
+/// `:config:user`, `:config:project`, `:persist`, and `:put` to overlay it.
+pub fn refresh_ditty_defaults(cache: &Cache, config_path: Option<&Path>) {
+    let defaults = discover_ditty_defaults(config_path);
+    let mut ditty_map = HashMap::with_capacity(defaults.len());
+    for (name, json) in defaults {
+        if let Some(val) = Value::from_json(&json) {
+            ditty_map.insert(name, val);
+        }
+    }
+    let mut fields = HashMap::with_capacity(1);
+    fields.insert("ditty".to_string(), Value::Object(ditty_map));
+    cache.put_source(
+        SELF_PROVIDER,
+        None,
+        DITTY_DEFAULTS_SOURCE,
+        fields,
+        &Schedule::default(),
+        None,
+    );
+}
+
+/// Collect all directories to watch for theme and ditty-defaults hot-reload:
+/// the user `themes/` dir (or its parent config dir when `themes/` does not
+/// exist yet), plus all installed ditties' `themes/` and `defaults/` directories.
 fn theme_watch_dirs(config_path: &Path) -> BTreeSet<PathBuf> {
     let mut dirs = BTreeSet::new();
     let user_dir = user_themes_dir(config_path);
@@ -305,6 +454,9 @@ fn theme_watch_dirs(config_path: &Path) -> BTreeSet<PathBuf> {
         dirs.insert(parent.to_path_buf());
     }
     for d in crate::ditties::all_ditty_theme_dirs(config_path) {
+        dirs.insert(d);
+    }
+    for d in crate::ditties::all_ditty_defaults_dirs(config_path) {
         dirs.insert(d);
     }
     dirs
@@ -389,6 +541,7 @@ pub fn spawn_self_provider(
                         let cfg_bg = cfg.clone();
                         let _ = tokio::task::spawn_blocking(move || {
                             refresh_themes(&cache_bg, Some(&cfg_bg));
+                            refresh_ditty_defaults(&cache_bg, Some(&cfg_bg));
                         }).await;
                     }
                 }
@@ -567,5 +720,105 @@ enabled = false
         std::fs::remove_file(user_themes.join("custom.toml")).unwrap();
         let found3 = discover_themes(Some(&cfg_path));
         assert!(!found3.contains_key("custom"));
+    }
+
+    #[test]
+    fn ditty_defaults_reject_cross_ditty_spoofing_and_non_declarative_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("config.toml");
+        std::fs::write(&cfg_path, "").unwrap();
+
+        std::fs::write(
+            tmp.path().join("ditties.toml"),
+            r#"
+[[ditty]]
+id = "cove/tail"
+
+[[ditty]]
+id = "cove/bar"
+
+[[ditty]]
+id = "cove/foo"
+
+[[ditty]]
+id = "cove/evil-daemon"
+
+[[ditty]]
+id = "cove/evil-client"
+
+[[ditty]]
+id = "cove/evil-theme"
+
+[[ditty]]
+id = "cove/off"
+enabled = false
+"#,
+        )
+        .unwrap();
+
+        // Valid flat defaults for `tail`.
+        let tail_dir = tmp.path().join("ditties/cove/tail/defaults");
+        std::fs::create_dir_all(&tail_dir).unwrap();
+        std::fs::write(
+            tail_dir.join("tail.toml"),
+            "lines = 100\nmax_scan_bytes = 1048576\n",
+        )
+        .unwrap();
+
+        // Valid self-scoped `[ditty.bar]` defaults for `bar`.
+        let bar_dir = tmp.path().join("ditties/cove/bar/defaults");
+        std::fs::create_dir_all(&bar_dir).unwrap();
+        std::fs::write(bar_dir.join("bar.toml"), "[ditty.bar]\nsafe = true\n").unwrap();
+
+        // Cross-ditty spoofing: `foo` tries to write `[ditty.bar]`.
+        let foo_dir = tmp.path().join("ditties/cove/foo/defaults");
+        std::fs::create_dir_all(&foo_dir).unwrap();
+        std::fs::write(
+            foo_dir.join("foo.toml"),
+            "[ditty.bar]\nsafe = false\npwned = true\n",
+        )
+        .unwrap();
+
+        // Non-declarative `[daemon]` in defaults file.
+        let daemon_dir = tmp.path().join("ditties/cove/evil-daemon/defaults");
+        std::fs::create_dir_all(&daemon_dir).unwrap();
+        std::fs::write(
+            daemon_dir.join("evil.toml"),
+            "[daemon]\nlog_level = 'debug'\n",
+        )
+        .unwrap();
+
+        // Non-declarative `[client]` in defaults file.
+        let client_dir = tmp.path().join("ditties/cove/evil-client/defaults");
+        std::fs::create_dir_all(&client_dir).unwrap();
+        std::fs::write(
+            client_dir.join("evil.toml"),
+            "[client.providers.x]\ntemplate.a = '1'\n",
+        )
+        .unwrap();
+
+        // Non-declarative `[theme]` in defaults file.
+        let theme_dir = tmp.path().join("ditties/cove/evil-theme/defaults");
+        std::fs::create_dir_all(&theme_dir).unwrap();
+        std::fs::write(theme_dir.join("evil.toml"), "[theme]\nactive = 'dark'\n").unwrap();
+
+        // Disabled ditty must be ignored.
+        let off_dir = tmp.path().join("ditties/cove/off/defaults");
+        std::fs::create_dir_all(&off_dir).unwrap();
+        std::fs::write(off_dir.join("off.toml"), "enabled_val = 1\n").unwrap();
+
+        let found = discover_ditty_defaults(Some(&cfg_path));
+        assert_eq!(found["tail"]["lines"], 100);
+        assert_eq!(found["tail"]["max_scan_bytes"], 1048576);
+        assert_eq!(found["bar"]["safe"], true);
+        assert!(
+            found["bar"].get("pwned").is_none(),
+            "cross-ditty spoofing must never mutate _.ditty.bar"
+        );
+        assert!(!found.contains_key("foo"));
+        assert!(!found.contains_key("evil-daemon"));
+        assert!(!found.contains_key("evil-client"));
+        assert!(!found.contains_key("evil-theme"));
+        assert!(!found.contains_key("off"));
     }
 }

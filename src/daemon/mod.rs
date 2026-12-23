@@ -395,6 +395,7 @@ async fn run_daemon_with_cancel(
             &instances,
         );
         crate::self_provider::refresh_themes(&cache, config_path.as_deref());
+        crate::self_provider::refresh_ditty_defaults(&cache, config_path.as_deref());
     }
     let self_provider_task = crate::self_provider::spawn_self_provider(
         cache.clone(),
