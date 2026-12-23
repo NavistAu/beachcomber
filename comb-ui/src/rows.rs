@@ -727,6 +727,26 @@ pub fn filter_rows(
                 }
             }
         }
+
+        // Hide the built-in `_` self-data provider by default unless `all` is
+        // enabled or an active positive filter explicitly targets `provider=_`.
+        let targets_self_provider = matchers.iter().any(|m| {
+            matches!(
+                m,
+                Matcher::Predicate {
+                    predicate: Predicate::Provider(pat),
+                    negate: false,
+                    ..
+                } if simple_glob_match(pat, "_")
+            )
+        });
+        if !targets_self_provider {
+            matchers.push(Matcher::Predicate {
+                key: "provider",
+                predicate: Predicate::Provider("_".to_string()),
+                negate: true,
+            });
+        }
     }
 
     let home = Home::from_env();
@@ -1906,6 +1926,42 @@ mod tests {
                 (":source", false),
                 (":source:cache", true),
             ]
+        );
+    }
+
+    #[test]
+    fn default_filter_hides_self_provider_unless_all_or_explicit_provider_filter() {
+        let git_row = make_row("git", Some("/repo"), "branch", json!("main"));
+        let self_theme = make_row("_", None, "theme", json!("monokai"));
+        let self_ver = make_row("_", None, "version", json!("0.15.0"));
+        let self_facet = make_row("_:template", None, "theme", json!("{{ 'monokai' }}"));
+        let rows = vec![git_row, self_theme, self_ver, self_facet];
+
+        // Default (all = false, no filter): `_` rows are hidden.
+        assert_eq!(filter_rows(&rows, "", &[], &[], false, None), vec![0]);
+
+        // Negative provider filter (`provider!=aws`) must NOT accidentally unhide `_`.
+        assert_eq!(
+            filter_rows(&rows, "provider!=aws", &[], &[], false, None),
+            vec![0]
+        );
+
+        // `all = true` (`a` toggle) shows `_` rows (including facets).
+        assert_eq!(
+            filter_rows(&rows, "", &[], &[], true, None),
+            vec![0, 1, 2, 3]
+        );
+
+        // Explicit `provider=_` in live filter bar shows non-facet `_` rows.
+        assert_eq!(
+            filter_rows(&rows, "provider=_", &[], &[], false, None),
+            vec![1, 2]
+        );
+
+        // Explicit `-i provider=_` include filter also shows `_` rows.
+        assert_eq!(
+            filter_rows(&rows, "", &["provider=_".into()], &[], false, None),
+            vec![1, 2]
         );
     }
 }

@@ -6,7 +6,7 @@ use crate::rows::{
     FacetNode, LayerRecord, SortCol, address_chain, build_facet_tree, filter_rows,
     needs_expanded_value, row_base, shown_value, sort_rows,
 };
-use crate::theme::Palette;
+use crate::theme::{Palette, TerminalCaps, ThemeMode};
 use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
 use ratatui::layout::Rect;
 use std::borrow::Cow;
@@ -265,6 +265,8 @@ pub struct AppState {
     pub ascii: bool,
     pub color: bool,
     pub palette: Palette,
+    pub theme_caps: TerminalCaps,
+    pub theme_override: Option<ThemeMode>,
 
     pub paused: bool,
     pub pending_snapshot: Option<Snapshot>,
@@ -287,6 +289,28 @@ impl AppState {
             last_table_wide: true,
             ..Self::default()
         }
+    }
+
+    /// Configure startup-detected terminal capabilities and optional CLI /
+    /// `COMB_THEME` override, immediately resolving the initial palette.
+    pub fn set_theme_config(&mut self, caps: TerminalCaps, mode_override: Option<ThemeMode>) {
+        self.theme_caps = caps;
+        self.theme_override = mode_override;
+        self.refresh_palette();
+    }
+
+    /// Recompute `self.palette` and `self.color` from the current daemon `_`
+    /// rows, cached startup [`TerminalCaps`], and CLI/`COMB_THEME` override.
+    /// Never re-queries the terminal.
+    pub fn refresh_palette(&mut self) {
+        let palette = Palette::resolve_from_rows(
+            self.theme_caps,
+            self.theme_override.as_ref(),
+            &self.rows,
+            self.cwd.as_deref(),
+        );
+        self.palette = palette;
+        self.color = palette.has_color();
     }
 
     /// Returns whether `col` is currently visible for a table of width mode `wide`.
@@ -455,6 +479,7 @@ impl AppState {
         self.health = snapshot.health;
         self.config_errors = snapshot.config_errors;
         self.rebuild_view();
+        self.refresh_palette();
 
         self.collect_expanded_refetches(&prev_expanded)
     }
@@ -482,6 +507,7 @@ impl AppState {
         };
         self.rendered_rows = rendered;
         self.rebuild_view();
+        self.refresh_palette();
         self.collect_expanded_refetches(&prev_expanded)
     }
 
@@ -2055,5 +2081,87 @@ mod tests {
         assert_eq!(app.time_mode, TimeMode::Seconds);
         app.toggle_time_mode();
         assert_eq!(app.time_mode, TimeMode::Smart);
+    }
+
+    #[test]
+    fn apply_snapshot_live_reskins_palette_from_self_provider_rows() {
+        use crate::rows::flatten_rows;
+        use crate::theme::{ColorDepth, TermBg};
+        use ratatui::style::Color;
+
+        let mut app = AppState::new();
+        app.set_theme_config(
+            TerminalCaps {
+                depth: ColorDepth::TrueColor,
+                light_bg: false,
+                osc_rgb: None,
+                mono: false,
+            },
+            None,
+        );
+
+        let raw_themes = CacheRow {
+            provider: "_".into(),
+            field: "themes".into(),
+            value: json!({
+                "monokai": {
+                    "meta": { "name": "monokai", "appearance": "dark" },
+                    "fg": { "accent": "#66d9ef", "active": "#a6e22e", "error": "#f92672" },
+                    "surface": { "header": "#1e1f1c" }
+                },
+                "latte": {
+                    "meta": { "name": "latte", "appearance": "light" },
+                    "fg": { "accent": "#1e66f5", "active": "#40a02b", "error": "#d20f39" },
+                    "surface": { "header": "#e6e9ef" }
+                }
+            }),
+            ..CacheRow::default()
+        };
+        let git_row = sample_row("git", Some("/repo"), "branch", 1_000, 30);
+
+        // Snapshot 1: flattened (depth 0, matching worker.rs) with _.theme = "monokai"
+        let mut snap1_rows = flatten_rows(vec![raw_themes.clone()], 0);
+        snap1_rows.push(CacheRow {
+            provider: "_".into(),
+            field: "theme".into(),
+            value: json!("monokai"),
+            ..CacheRow::default()
+        });
+        snap1_rows.push(git_row.clone());
+
+        app.apply_snapshot(Snapshot {
+            rows: snap1_rows,
+            ..Snapshot::default()
+        });
+        // `_` rows are hidden from visible table by default, yet palette is live-skinned!
+        assert_eq!(app.visible.len(), 1);
+        assert_eq!(app.rows[app.visible[0]].provider, "git");
+        assert_eq!(app.palette.bg, TermBg::Dark);
+        assert_eq!(app.palette.accent().fg, Some(Color::Rgb(0x66, 0xd9, 0xef)));
+        assert_eq!(app.palette.header_bg, Some(Color::Rgb(0x1e, 0x1f, 0x1c)));
+
+        // Snapshot 2: daemon _.theme switches live to "latte"
+        let mut snap2_rows = flatten_rows(vec![raw_themes], 0);
+        snap2_rows.push(CacheRow {
+            provider: "_".into(),
+            field: "theme".into(),
+            value: json!("latte"),
+            ..CacheRow::default()
+        });
+        snap2_rows.push(git_row);
+
+        app.apply_snapshot(Snapshot {
+            rows: snap2_rows,
+            ..Snapshot::default()
+        });
+        assert_eq!(app.palette.bg, TermBg::Light);
+        assert_eq!(app.palette.accent().fg, Some(Color::Rgb(0x1e, 0x66, 0xf5)));
+        assert_eq!(app.palette.header_bg, Some(Color::Rgb(0xe6, 0xe9, 0xef)));
+
+        // Snapshot 3: explicit CLI override pins "dark" even when daemon says "latte"
+        app.theme_override = Some(ThemeMode::Dark);
+        app.refresh_palette();
+        assert_eq!(app.palette.bg, TermBg::Dark);
+        assert_eq!(app.palette.accent().fg, Some(Color::Cyan));
     }
 }

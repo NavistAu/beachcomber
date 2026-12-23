@@ -3,7 +3,7 @@
 use clap::{Parser, ValueEnum};
 use comb_ui::app::{AppState, OptionalCol, WorkerCmd};
 use comb_ui::rows::SortCol;
-use comb_ui::theme::{Palette, ThemeMode};
+use comb_ui::theme::{TerminalCaps, ThemeMode, resolve_theme_override};
 use comb_ui::ui::render;
 use comb_ui::worker::{WorkerConfig, spawn_worker};
 use crossterm::event::{
@@ -85,9 +85,9 @@ struct Cli {
     #[arg(short = 'c', long = "color", value_enum, default_value_t = ColorChoice::Auto)]
     color: ColorChoice,
 
-    /// Color theme mode: auto (detects depth & dark/light), dark, light, ansi, or mono.
-    #[arg(long = "theme", value_enum, default_value_t = ThemeMode::Auto)]
-    theme: ThemeMode,
+    /// Color theme: auto, dark, light, ansi, mono, or a named theme (e.g. monokai).
+    #[arg(long = "theme", value_name = "THEME")]
+    theme: Option<ThemeMode>,
 }
 
 fn parse_duration_any(s: &str) -> Result<Duration, String> {
@@ -201,9 +201,12 @@ fn run(cli: Cli) -> io::Result<()> {
             && clicolor_force
                 .as_deref()
                 .is_some_and(|v| !v.is_empty() && v != "0"));
-    // Query terminal background / resolve palette BEFORE entering alternate screen
-    // so OSC 11 never races with crossterm's event reader.
-    let palette = Palette::detect(cli.theme, color, force_color, is_tty);
+    let comb_theme = std::env::var("COMB_THEME").ok();
+    let theme_override = resolve_theme_override(cli.theme, comb_theme.as_deref());
+    // Query terminal background / detect capabilities BEFORE entering alternate
+    // screen so OSC 11 never races with crossterm's event reader, and cache
+    // them so live daemon `_` theme updates never re-query the terminal.
+    let theme_caps = TerminalCaps::detect(theme_override.as_ref(), color, force_color, is_tty);
 
     let mut app = AppState::new();
     app.all = cli.all;
@@ -213,8 +216,7 @@ fn run(cli: Cli) -> io::Result<()> {
     app.cwd = cwd.clone();
     app.scope_to_cwd = scope_to_cwd;
     app.ascii = cli.ascii;
-    app.color = palette.has_color();
-    app.palette = palette;
+    app.set_theme_config(theme_caps, theme_override);
 
     let worker_cfg = WorkerConfig {
         socket_path: cli.socket,
@@ -641,7 +643,20 @@ mod tests {
         assert!(cli.no_exec);
         assert!(cli.ascii);
         assert_eq!(cli.color, ColorChoice::Never);
-        assert_eq!(cli.theme, ThemeMode::Light);
+        assert_eq!(cli.theme, Some(ThemeMode::Light));
+    }
+
+    #[test]
+    fn cli_theme_accepts_named_themes_and_defaults_to_none() {
+        let default_cli = Cli::try_parse_from(["comb-ui"]).expect("parse defaults");
+        assert_eq!(default_cli.theme, None);
+
+        let named_cli =
+            Cli::try_parse_from(["comb-ui", "--theme", "catppuccin-mocha"]).expect("parse named");
+        assert_eq!(
+            named_cli.theme,
+            Some(ThemeMode::Named("catppuccin-mocha".into()))
+        );
     }
 
     #[test]

@@ -1,13 +1,21 @@
-//! Adaptive terminal colour palette for `comb-ui` (`combtop`).
+//! Adaptive terminal colour palette for `comb-ui` (`combtop`), unified on
+//! [`libbeachcomber::theme::ResolvedTheme`].
 //!
 //! Detects terminal colour depth (`TrueColor`, `Ansi256`, `Ansi16`, `Mono`) and
 //! background polarity (via OSC 11 terminal query with `COLORFGBG` fallback and
-//! `--theme` override), blends subtle background tints against the detected
-//! terminal RGB when TrueColor + OSC 11 are available, and degrades gracefully
-//! across all four tiers without ever emitting `Color::DarkGray`.
+//! `--theme` / `COMB_THEME` / daemon `_.theme` overrides), caches startup
+//! terminal capabilities so live daemon `_` theme updates never re-query the
+//! terminal, and degrades gracefully across all four tiers without ever
+//! emitting `Color::DarkGray`.
 
-use clap::ValueEnum;
+use crate::rows::address_chain;
+use libbeachcomber::protocol::{CacheRow, RowKind};
+use libbeachcomber::term::Depth;
+use libbeachcomber::theme::{
+    Appearance, ResolvedColor, ResolvedPill, ResolvedTheme, ThemeSpec, is_reserved_theme_name,
+};
 use ratatui::style::{Color, Modifier, Style};
+use std::str::FromStr;
 use std::time::Duration;
 
 /// Default timeout for the OSC 11 terminal background query.
@@ -31,8 +39,8 @@ pub enum TermBg {
     Light,
 }
 
-/// User-selectable `--theme` CLI override.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+/// User-selectable `--theme` / `COMB_THEME` / `_.theme` selector.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ThemeMode {
     /// Detect colour depth and dark/light background automatically.
     #[default]
@@ -45,6 +53,129 @@ pub enum ThemeMode {
     Ansi,
     /// Force monochrome (BOLD / DIM / REVERSED only, no colours).
     Mono,
+    /// Named theme loaded from daemon `_.themes.<name>` (falls back to `Auto`
+    /// if the theme is unavailable or the daemon is offline).
+    Named(String),
+}
+
+impl FromStr for ThemeMode {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let lower = s.trim().to_ascii_lowercase();
+        Ok(match lower.as_str() {
+            "" | "auto" => Self::Auto,
+            "dark" => Self::Dark,
+            "light" => Self::Light,
+            "ansi" => Self::Ansi,
+            "mono" => Self::Mono,
+            _ => Self::Named(lower),
+        })
+    }
+}
+
+/// Resolve the explicit theme override from `--theme` and `COMB_THEME`.
+///
+/// Precedence: explicit `--theme` > non-empty `COMB_THEME` > `None` (defer to
+/// daemon `_.theme`, falling back to `"auto"`).
+pub fn resolve_theme_override(
+    cli_theme: Option<ThemeMode>,
+    comb_theme_env: Option<&str>,
+) -> Option<ThemeMode> {
+    if cli_theme.is_some() {
+        return cli_theme;
+    }
+    comb_theme_env
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<ThemeMode>().ok())
+}
+
+/// Startup-detected terminal colour capabilities, cached so live theme
+/// re-resolution on daemon `_` invalidations never re-queries the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalCaps {
+    pub depth: ColorDepth,
+    pub light_bg: bool,
+    pub osc_rgb: Option<(u8, u8, u8)>,
+    pub mono: bool,
+}
+
+impl Default for TerminalCaps {
+    fn default() -> Self {
+        Self {
+            depth: ColorDepth::TrueColor,
+            light_bg: false,
+            osc_rgb: None,
+            mono: false,
+        }
+    }
+}
+
+impl TerminalCaps {
+    /// Detect terminal colour capabilities once at startup (before entering
+    /// alternate screen so OSC 11 never races with crossterm's event reader).
+    ///
+    /// - `mode_override`: explicit `--theme` or `COMB_THEME` selection, if any.
+    /// - `color_enabled`: resolved from `--color`, `NO_COLOR`, `CLICOLOR_FORCE`, and TTY.
+    /// - `force_color`: `true` when `--color always` or `CLICOLOR_FORCE` forces colour.
+    /// - `is_tty`: whether stdout (and stdin for OSC 11) is a terminal.
+    pub fn detect(
+        mode_override: Option<&ThemeMode>,
+        color_enabled: bool,
+        force_color: bool,
+        is_tty: bool,
+    ) -> Self {
+        if !color_enabled || matches!(mode_override, Some(ThemeMode::Mono)) {
+            return Self {
+                depth: ColorDepth::Mono,
+                light_bg: false,
+                osc_rgb: None,
+                mono: true,
+            };
+        }
+
+        let depth = ColorDepth::detect_with(|k| std::env::var(k).ok(), force_color);
+        let effective_depth = if depth == ColorDepth::Mono && force_color {
+            ColorDepth::Ansi16
+        } else {
+            depth
+        };
+        if effective_depth == ColorDepth::Mono {
+            return Self {
+                depth: ColorDepth::Mono,
+                light_bg: false,
+                osc_rgb: None,
+                mono: true,
+            };
+        }
+
+        let should_query_osc11 = is_tty
+            && matches!(effective_depth, ColorDepth::TrueColor | ColorDepth::Ansi256)
+            && !matches!(
+                mode_override,
+                Some(ThemeMode::Ansi | ThemeMode::Dark | ThemeMode::Light)
+            );
+        let osc_rgb = if should_query_osc11 {
+            query_osc11_bg(OSC11_TIMEOUT)
+        } else {
+            None
+        };
+
+        let colorfgbg = std::env::var("COLORFGBG").ok();
+        let light_bg = osc_rgb
+            .map(|(r, g, b)| is_light_rgb(r, g, b))
+            .unwrap_or_else(|| {
+                colorfgbg.as_deref().and_then(parse_colorfgbg) == Some(TermBg::Light)
+            });
+
+        Self {
+            depth: effective_depth,
+            light_bg,
+            osc_rgb,
+            mono: false,
+        }
+    }
 }
 
 const TRUECOLOR_ENV_HINTS: [&str; 5] = [
@@ -56,6 +187,15 @@ const TRUECOLOR_ENV_HINTS: [&str; 5] = [
 ];
 
 impl ColorDepth {
+    /// Map to [`libbeachcomber::term::Depth`].
+    pub fn to_term_depth(self) -> Depth {
+        match self {
+            Self::TrueColor => Depth::TrueColor,
+            Self::Ansi256 => Depth::Palette,
+            Self::Ansi16 | Self::Mono => Depth::Basic,
+        }
+    }
+
     /// Detect colour depth from the current process environment.
     pub fn detect_from_env() -> Self {
         Self::detect_with(|k| std::env::var(k).ok(), false)
@@ -284,7 +424,76 @@ pub fn blend_rgb(base: (u8, u8, u8), tint: (u8, u8, u8), alpha: f32) -> Color {
     Color::Rgb(mix(base.0, tint.0), mix(base.1, tint.1), mix(base.2, tint.2))
 }
 
+fn ansi_to_color(n: u8) -> Color {
+    match n {
+        0 => Color::Black,
+        1 => Color::Red,
+        2 => Color::Green,
+        3 => Color::Yellow,
+        4 => Color::Blue,
+        5 => Color::Magenta,
+        6 => Color::Cyan,
+        7 => Color::Gray,
+        8 => Color::Reset, // Never emit Color::DarkGray.
+        9 => Color::LightRed,
+        10 => Color::LightGreen,
+        11 => Color::LightYellow,
+        12 => Color::LightBlue,
+        13 => Color::LightMagenta,
+        14 => Color::LightCyan,
+        15 => Color::White,
+        other => Color::Indexed(other),
+    }
+}
+
+fn resolved_color_to_fg(c: ResolvedColor, mono: bool) -> Style {
+    if mono {
+        return match c {
+            ResolvedColor::Dim => Style::default().add_modifier(Modifier::DIM),
+            _ => Style::default(),
+        };
+    }
+    match c {
+        ResolvedColor::Reset => Style::default(),
+        ResolvedColor::Dim | ResolvedColor::Ansi(8) => Style::default().add_modifier(Modifier::DIM),
+        ResolvedColor::Ansi(n) => Style::default().fg(ansi_to_color(n)),
+        ResolvedColor::Index(n) => Style::default().fg(Color::Indexed(n)),
+        ResolvedColor::Rgb(r, g, b) => Style::default().fg(Color::Rgb(r, g, b)),
+    }
+}
+
+fn resolved_color_to_bg(c: ResolvedColor, mono: bool) -> Option<Color> {
+    if mono {
+        return None;
+    }
+    match c {
+        ResolvedColor::Reset | ResolvedColor::Dim | ResolvedColor::Ansi(8) => None,
+        ResolvedColor::Ansi(n) => Some(ansi_to_color(n)),
+        ResolvedColor::Index(n) => Some(Color::Indexed(n)),
+        ResolvedColor::Rgb(r, g, b) => Some(Color::Rgb(r, g, b)),
+    }
+}
+
+fn resolved_pill_to_style(pill: ResolvedPill, mono: bool) -> Style {
+    let mut s = resolved_color_to_fg(pill.fg, mono);
+    if let Some(bg) = pill.bg.and_then(|c| resolved_color_to_bg(c, mono)) {
+        s = s.bg(bg);
+    }
+    if pill.bold {
+        s = s.add_modifier(Modifier::BOLD);
+    }
+    if pill.reversed {
+        s = s.add_modifier(Modifier::REVERSED);
+    }
+    if pill.underlined {
+        s = s.add_modifier(Modifier::UNDERLINED);
+    }
+    s
+}
+
 /// Semantic terminal colour palette covering all four colour capability tiers.
+///
+/// Built from [`libbeachcomber::theme::ResolvedTheme`].
 ///
 /// Guarantees:
 /// - `Color::DarkGray` is never emitted anywhere (dim text uses `Modifier::DIM`).
@@ -307,6 +516,18 @@ pub struct Palette {
     pub pill_err: Style,
     pub pill_scope: Style,
     pub pill_filter: Style,
+
+    // Semantic foreground styles resolved from `ResolvedTheme`.
+    fg_text: Style,
+    fg_muted: Style,
+    fg_accent: Style,
+    fg_product: Style,
+    fg_facet: Style,
+    fg_template: Style,
+    fg_active: Style,
+    fg_warn: Style,
+    fg_error: Style,
+    fg_tainted: Style,
 }
 
 impl Default for Palette {
@@ -316,38 +537,72 @@ impl Default for Palette {
 }
 
 impl Palette {
+    /// Convert a [`ResolvedTheme`] from `libbeachcomber::theme` into a `ratatui`
+    /// [`Palette`], guaranteeing `Color::DarkGray` is never emitted and `Mono`
+    /// emits zero colours.
+    pub fn from_resolved(resolved: &ResolvedTheme) -> Self {
+        let mono = resolved.mono;
+        let depth = if mono {
+            ColorDepth::Mono
+        } else {
+            match resolved.depth {
+                Depth::TrueColor => ColorDepth::TrueColor,
+                Depth::Palette => ColorDepth::Ansi256,
+                Depth::Basic => ColorDepth::Ansi16,
+            }
+        };
+        let bg = if resolved.appearance == Appearance::Light {
+            TermBg::Light
+        } else {
+            TermBg::Dark
+        };
+
+        Self {
+            depth,
+            bg,
+            header_bg: resolved
+                .surface
+                .header
+                .and_then(|c| resolved_color_to_bg(c, mono)),
+            selected_bg: resolved
+                .surface
+                .selected
+                .and_then(|c| resolved_color_to_bg(c, mono)),
+            subtree_bg: resolved
+                .surface
+                .subtree
+                .and_then(|c| resolved_color_to_bg(c, mono)),
+            error_bg: resolved
+                .surface
+                .error
+                .and_then(|c| resolved_color_to_bg(c, mono)),
+            pill_live: resolved_pill_to_style(resolved.pill.live, mono),
+            pill_paused: resolved_pill_to_style(resolved.pill.paused, mono),
+            pill_err: resolved_pill_to_style(resolved.pill.error, mono),
+            pill_scope: resolved_pill_to_style(resolved.pill.scope, mono),
+            pill_filter: resolved_pill_to_style(resolved.pill.filter, mono),
+            fg_text: resolved_color_to_fg(resolved.fg.text, mono),
+            fg_muted: resolved_color_to_fg(resolved.fg.muted, mono),
+            fg_accent: resolved_color_to_fg(resolved.fg.accent, mono),
+            fg_product: resolved_color_to_fg(resolved.fg.product, mono),
+            fg_facet: resolved_color_to_fg(resolved.fg.facet, mono),
+            fg_template: resolved_color_to_fg(resolved.fg.template, mono),
+            fg_active: resolved_color_to_fg(resolved.fg.active, mono),
+            fg_warn: resolved_color_to_fg(resolved.fg.warn, mono),
+            fg_error: resolved_color_to_fg(resolved.fg.error, mono),
+            fg_tainted: resolved_color_to_fg(resolved.fg.tainted, mono),
+        }
+    }
+
     /// Detect and construct a `Palette` for the current terminal environment.
     ///
-    /// - `mode`: `--theme` CLI flag (`Auto`, `Dark`, `Light`, `Ansi`, `Mono`).
+    /// - `mode`: `--theme` CLI flag (`Auto`, `Dark`, `Light`, `Ansi`, `Mono`, or `Named`).
     /// - `color_enabled`: resolved from `--color`, `NO_COLOR`, `CLICOLOR_FORCE`, and TTY.
     /// - `force_color`: `true` when `--color always` or `CLICOLOR_FORCE` forces colour.
     /// - `is_tty`: whether stdout (and stdin for OSC 11) is a terminal.
     pub fn detect(mode: ThemeMode, color_enabled: bool, force_color: bool, is_tty: bool) -> Self {
-        if !color_enabled || mode == ThemeMode::Mono {
-            return Self::mono();
-        }
-        if mode == ThemeMode::Ansi {
-            return Self::ansi16();
-        }
-
-        let depth = ColorDepth::detect_with(|k| std::env::var(k).ok(), force_color);
-        let effective_depth = if depth == ColorDepth::Mono && force_color {
-            ColorDepth::Ansi16
-        } else {
-            depth
-        };
-
-        let osc_rgb = if mode == ThemeMode::Auto
-            && is_tty
-            && matches!(effective_depth, ColorDepth::TrueColor | ColorDepth::Ansi256)
-        {
-            query_osc11_bg(OSC11_TIMEOUT)
-        } else {
-            None
-        };
-
-        let colorfgbg = std::env::var("COLORFGBG").ok();
-        Self::resolve(mode, effective_depth, osc_rgb, colorfgbg.as_deref())
+        let caps = TerminalCaps::detect(Some(&mode), color_enabled, force_color, is_tty);
+        Self::resolve_from_rows(caps, Some(&mode), &[], None)
     }
 
     /// Pure deterministic palette resolution from explicit inputs (ideal for tests).
@@ -357,201 +612,124 @@ impl Palette {
         osc_rgb: Option<(u8, u8, u8)>,
         colorfgbg: Option<&str>,
     ) -> Self {
-        match mode {
-            ThemeMode::Mono => return Self::mono(),
-            ThemeMode::Ansi => return Self::ansi16(),
-            ThemeMode::Dark => return Self::for_depth_and_bg(depth, TermBg::Dark, None),
-            ThemeMode::Light => return Self::for_depth_and_bg(depth, TermBg::Light, None),
-            ThemeMode::Auto => {}
-        }
-
-        match depth {
-            ColorDepth::Mono => Self::mono(),
-            ColorDepth::Ansi16 => Self::ansi16(),
-            ColorDepth::Ansi256 | ColorDepth::TrueColor => {
-                if let Some(rgb) = osc_rgb {
-                    let bg = if is_light_rgb(rgb.0, rgb.1, rgb.2) {
-                        TermBg::Light
-                    } else {
-                        TermBg::Dark
-                    };
-                    Self::for_depth_and_bg(depth, bg, Some(rgb))
-                } else {
-                    let bg = colorfgbg.and_then(parse_colorfgbg).unwrap_or(TermBg::Dark);
-                    Self::for_depth_and_bg(depth, bg, None)
-                }
-            }
-        }
+        let light_bg = osc_rgb
+            .map(|(r, g, b)| is_light_rgb(r, g, b))
+            .unwrap_or_else(|| colorfgbg.and_then(parse_colorfgbg) == Some(TermBg::Light));
+        let caps = TerminalCaps {
+            depth,
+            light_bg,
+            osc_rgb,
+            mono: depth == ColorDepth::Mono,
+        };
+        Self::resolve_from_rows(caps, Some(&mode), &[], None)
     }
 
-    fn for_depth_and_bg(depth: ColorDepth, bg: TermBg, detected_rgb: Option<(u8, u8, u8)>) -> Self {
-        match depth {
-            ColorDepth::Mono => Self::mono(),
-            ColorDepth::Ansi16 => Self::ansi16(),
-            ColorDepth::Ansi256 => Self::ansi256(bg),
-            ColorDepth::TrueColor => Self::truecolor(bg, detected_rgb),
+    /// Resolve the active `Palette` from startup-detected [`TerminalCaps`], an
+    /// optional CLI/`COMB_THEME` override, and the daemon's current snapshot
+    /// rows (reading `provider == "_"` for `_.theme`, `_.themes.<name>`, and
+    /// optional `_.theme_overrides` / `_.palette` overrides).
+    ///
+    /// Precedence:
+    /// 1. `caps.mono` (`--color never` / `NO_COLOR`) always wins -> `Mono`.
+    /// 2. Explicit `mode_override` (`--theme` or `COMB_THEME`).
+    /// 3. Daemon `_.theme` row.
+    /// 4. Fallback `"auto"`.
+    pub fn resolve_from_rows(
+        caps: TerminalCaps,
+        mode_override: Option<&ThemeMode>,
+        rows: &[CacheRow],
+        cwd: Option<&str>,
+    ) -> Self {
+        if caps.mono || caps.depth == ColorDepth::Mono {
+            return Self::mono();
+        }
+
+        let effective_mode = match mode_override {
+            Some(m) => m.clone(),
+            None => extract_active_theme_mode(rows, cwd).unwrap_or(ThemeMode::Auto),
+        };
+
+        let depth = caps.depth.to_term_depth();
+        match effective_mode {
+            ThemeMode::Mono => Self::mono(),
+            ThemeMode::Ansi => Self::ansi16(),
+            ThemeMode::Dark => {
+                Self::from_resolved(&ResolvedTheme::resolve(None, depth, false, false, None))
+            }
+            ThemeMode::Light => {
+                Self::from_resolved(&ResolvedTheme::resolve(None, depth, false, true, None))
+            }
+            ThemeMode::Auto => {
+                let overrides = extract_theme_overrides(rows);
+                Self::from_resolved(&ResolvedTheme::resolve(
+                    overrides.as_ref(),
+                    depth,
+                    false,
+                    caps.light_bg,
+                    caps.osc_rgb,
+                ))
+            }
+            ThemeMode::Named(ref name) => {
+                let overrides = extract_theme_overrides(rows);
+                let spec = extract_named_theme_spec(rows, name).map(|base| match &overrides {
+                    Some(over) => base.apply_overrides(over),
+                    None => base,
+                });
+                let effective_spec = spec.as_ref().or(overrides.as_ref());
+                Self::from_resolved(&ResolvedTheme::resolve(
+                    effective_spec,
+                    depth,
+                    false,
+                    caps.light_bg,
+                    caps.osc_rgb,
+                ))
+            }
         }
     }
 
     /// TrueColor palette with subtle tints blended against `detected_rgb` (or a
     /// tuned dark/light baseline when OSC 11 is unavailable).
     pub fn truecolor(bg: TermBg, detected_rgb: Option<(u8, u8, u8)>) -> Self {
-        match bg {
-            TermBg::Dark => {
-                let base = detected_rgb.unwrap_or((22, 25, 34));
-                Self {
-                    depth: ColorDepth::TrueColor,
-                    bg: TermBg::Dark,
-                    header_bg: Some(blend_rgb(base, (140, 160, 200), 0.12)),
-                    selected_bg: Some(blend_rgb(base, (90, 150, 235), 0.28)),
-                    subtree_bg: Some(blend_rgb(base, (140, 160, 200), 0.06)),
-                    error_bg: Some(blend_rgb(base, (220, 60, 60), 0.14)),
-                    pill_live: Style::default()
-                        .fg(Color::Green)
-                        .bg(blend_rgb(base, (46, 204, 113), 0.20))
-                        .add_modifier(Modifier::BOLD),
-                    pill_paused: Style::default()
-                        .fg(Color::Yellow)
-                        .bg(blend_rgb(base, (241, 196, 15), 0.20))
-                        .add_modifier(Modifier::BOLD),
-                    pill_err: Style::default()
-                        .fg(Color::LightRed)
-                        .bg(blend_rgb(base, (231, 76, 60), 0.24))
-                        .add_modifier(Modifier::BOLD),
-                    pill_scope: Style::default()
-                        .fg(Color::Cyan)
-                        .bg(blend_rgb(base, (52, 172, 224), 0.18))
-                        .add_modifier(Modifier::BOLD),
-                    pill_filter: Style::default().bg(blend_rgb(base, (160, 175, 205), 0.16)),
-                }
-            }
-            TermBg::Light => {
-                let base = detected_rgb.unwrap_or((246, 247, 249));
-                Self {
-                    depth: ColorDepth::TrueColor,
-                    bg: TermBg::Light,
-                    header_bg: Some(blend_rgb(base, (30, 50, 80), 0.08)),
-                    selected_bg: Some(blend_rgb(base, (40, 110, 210), 0.22)),
-                    subtree_bg: Some(blend_rgb(base, (40, 60, 90), 0.04)),
-                    error_bg: Some(blend_rgb(base, (210, 45, 45), 0.12)),
-                    pill_live: Style::default()
-                        .fg(Color::Green)
-                        .bg(blend_rgb(base, (34, 150, 80), 0.16))
-                        .add_modifier(Modifier::BOLD),
-                    pill_paused: Style::default()
-                        .fg(Color::Yellow)
-                        .bg(blend_rgb(base, (190, 135, 10), 0.18))
-                        .add_modifier(Modifier::BOLD),
-                    pill_err: Style::default()
-                        .fg(Color::Red)
-                        .bg(blend_rgb(base, (205, 45, 45), 0.18))
-                        .add_modifier(Modifier::BOLD),
-                    pill_scope: Style::default()
-                        .fg(Color::Cyan)
-                        .bg(blend_rgb(base, (25, 125, 180), 0.14))
-                        .add_modifier(Modifier::BOLD),
-                    pill_filter: Style::default().bg(blend_rgb(base, (60, 80, 110), 0.12)),
-                }
-            }
-        }
+        Self::from_resolved(&ResolvedTheme::resolve(
+            None,
+            Depth::TrueColor,
+            false,
+            bg == TermBg::Light,
+            detected_rgb,
+        ))
     }
 
     /// 256-colour palette using xterm-256 grayscale and 6×6×6 cube indices.
     pub fn ansi256(bg: TermBg) -> Self {
-        match bg {
-            TermBg::Dark => Self {
-                depth: ColorDepth::Ansi256,
-                bg: TermBg::Dark,
-                header_bg: Some(Color::Indexed(236)),
-                selected_bg: Some(Color::Indexed(24)),
-                subtree_bg: Some(Color::Indexed(234)),
-                error_bg: Some(Color::Indexed(52)),
-                pill_live: Style::default()
-                    .fg(Color::Green)
-                    .bg(Color::Indexed(22))
-                    .add_modifier(Modifier::BOLD),
-                pill_paused: Style::default()
-                    .fg(Color::Yellow)
-                    .bg(Color::Indexed(58))
-                    .add_modifier(Modifier::BOLD),
-                pill_err: Style::default()
-                    .fg(Color::LightRed)
-                    .bg(Color::Indexed(52))
-                    .add_modifier(Modifier::BOLD),
-                pill_scope: Style::default()
-                    .fg(Color::Cyan)
-                    .bg(Color::Indexed(23))
-                    .add_modifier(Modifier::BOLD),
-                pill_filter: Style::default().bg(Color::Indexed(237)),
-            },
-            TermBg::Light => Self {
-                depth: ColorDepth::Ansi256,
-                bg: TermBg::Light,
-                header_bg: Some(Color::Indexed(254)),
-                selected_bg: Some(Color::Indexed(153)),
-                subtree_bg: Some(Color::Indexed(255)),
-                error_bg: Some(Color::Indexed(224)),
-                pill_live: Style::default()
-                    .fg(Color::Green)
-                    .bg(Color::Indexed(194))
-                    .add_modifier(Modifier::BOLD),
-                pill_paused: Style::default()
-                    .fg(Color::Yellow)
-                    .bg(Color::Indexed(229))
-                    .add_modifier(Modifier::BOLD),
-                pill_err: Style::default()
-                    .fg(Color::Red)
-                    .bg(Color::Indexed(224))
-                    .add_modifier(Modifier::BOLD),
-                pill_scope: Style::default()
-                    .fg(Color::Cyan)
-                    .bg(Color::Indexed(195))
-                    .add_modifier(Modifier::BOLD),
-                pill_filter: Style::default().bg(Color::Indexed(253)),
-            },
-        }
+        Self::from_resolved(&ResolvedTheme::resolve(
+            None,
+            Depth::Palette,
+            false,
+            bg == TermBg::Light,
+            None,
+        ))
     }
 
     /// 16-colour ANSI palette using safe minimal backgrounds and `REVERSED`.
     pub fn ansi16() -> Self {
-        Self {
-            depth: ColorDepth::Ansi16,
-            bg: TermBg::Dark,
-            header_bg: None,
-            selected_bg: None,
-            subtree_bg: None,
-            error_bg: None,
-            pill_live: Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::REVERSED | Modifier::BOLD),
-            pill_paused: Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::REVERSED | Modifier::BOLD),
-            pill_err: Style::default()
-                .fg(Color::Red)
-                .add_modifier(Modifier::REVERSED | Modifier::BOLD),
-            pill_scope: Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            pill_filter: Style::default().add_modifier(Modifier::UNDERLINED),
-        }
+        Self::from_resolved(&ResolvedTheme::resolve(
+            None,
+            Depth::Basic,
+            false,
+            false,
+            None,
+        ))
     }
 
     /// Monochrome palette (`NO_COLOR` / `--theme mono`): modifiers only, zero colours.
     pub fn mono() -> Self {
-        Self {
-            depth: ColorDepth::Mono,
-            bg: TermBg::Dark,
-            header_bg: None,
-            selected_bg: None,
-            subtree_bg: None,
-            error_bg: None,
-            pill_live: Style::default().add_modifier(Modifier::BOLD),
-            pill_paused: Style::default().add_modifier(Modifier::BOLD),
-            pill_err: Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
-            pill_scope: Style::default().add_modifier(Modifier::BOLD),
-            pill_filter: Style::default().add_modifier(Modifier::UNDERLINED),
-        }
+        Self::from_resolved(&ResolvedTheme::resolve(
+            None,
+            Depth::Basic,
+            true,
+            false,
+            None,
+        ))
     }
 
     /// Whether this palette emits any ANSI colours.
@@ -564,7 +742,7 @@ impl Palette {
     }
 
     pub fn dim(&self) -> Style {
-        Style::default().add_modifier(Modifier::DIM)
+        self.fg_muted
     }
 
     pub fn facet(&self, facet: &str) -> Style {
@@ -572,82 +750,51 @@ impl Palette {
             return self.bold();
         }
         if facet == "template" {
-            Style::default().fg(Color::Magenta)
+            self.fg_template
         } else {
-            Style::default().fg(Color::Cyan)
+            self.fg_facet
         }
     }
 
     pub fn title(&self) -> Style {
         if self.has_color() {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+            self.fg_accent.add_modifier(Modifier::BOLD)
         } else {
             self.bold()
         }
     }
 
     pub fn header_style(&self) -> Style {
-        match self.header_bg {
-            Some(bg) => Style::default().bg(bg),
-            None => Style::default(),
+        let mut s = self.fg_text;
+        if let Some(bg) = self.header_bg {
+            s = s.bg(bg);
         }
+        s
     }
 
     pub fn warn(&self) -> Style {
-        if self.has_color() {
-            Style::default().fg(Color::Yellow)
-        } else {
-            Style::default()
-        }
+        self.fg_warn
     }
 
     pub fn error(&self) -> Style {
-        if self.has_color() {
-            Style::default().fg(Color::Red)
-        } else {
-            Style::default()
-        }
+        self.fg_error
     }
 
     pub fn accent(&self) -> Style {
-        if self.has_color() {
-            Style::default().fg(Color::Cyan)
-        } else {
-            Style::default()
-        }
+        self.fg_accent
     }
 
     pub fn active(&self) -> Style {
-        if self.has_color() {
-            match self.bg {
-                TermBg::Dark => Style::default().fg(Color::LightGreen),
-                TermBg::Light => Style::default().fg(Color::Green),
-            }
-        } else {
-            Style::default()
-        }
+        self.fg_active
     }
 
     pub fn decay_warn(&self) -> Style {
-        if self.has_color() {
-            match self.bg {
-                TermBg::Dark => Style::default().fg(Color::LightYellow),
-                TermBg::Light => Style::default().fg(Color::Yellow),
-            }
-        } else {
-            Style::default()
-        }
+        self.fg_tainted
     }
 
     pub fn value_flash(&self) -> Style {
         if self.has_color() {
-            let fg = match self.bg {
-                TermBg::Dark => Color::LightCyan,
-                TermBg::Light => Color::Cyan,
-            };
-            Style::default().fg(fg).add_modifier(Modifier::BOLD)
+            self.fg_product.add_modifier(Modifier::BOLD)
         } else {
             self.bold()
         }
@@ -670,6 +817,144 @@ impl Palette {
         } else {
             Style::default().add_modifier(Modifier::BOLD)
         }
+    }
+}
+
+fn extract_active_theme_mode(rows: &[CacheRow], cwd: Option<&str>) -> Option<ThemeMode> {
+    let chain = cwd.map(|dir| {
+        let canonical = std::fs::canonicalize(dir)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| dir.to_string());
+        address_chain(&canonical)
+    });
+
+    let mut best: Option<(usize, bool, &str)> = None;
+    for row in rows {
+        if row.provider != "_" || row.field != "theme" || row.shadowed {
+            continue;
+        }
+        let Some(name) = row.value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let rank = match &chain {
+            Some(c) => match c.iter().position(|p| p == &row.path) {
+                Some(pos) => pos,
+                None => continue,
+            },
+            None => {
+                if row.path.is_none() {
+                    0
+                } else {
+                    1
+                }
+            }
+        };
+        let is_rendered = matches!(row.kind, Some(RowKind::Rendered));
+        let better = match best {
+            None => true,
+            Some((best_rank, best_rendered, _)) => {
+                rank < best_rank || (rank == best_rank && is_rendered && !best_rendered)
+            }
+        };
+        if better {
+            best = Some((rank, is_rendered, name));
+        }
+    }
+
+    best.and_then(|(_, _, name)| name.parse::<ThemeMode>().ok())
+}
+
+fn extract_named_theme_spec(rows: &[CacheRow], name: &str) -> Option<ThemeSpec> {
+    let target = name.trim().to_ascii_lowercase();
+    if target.is_empty() || is_reserved_theme_name(&target) {
+        return None;
+    }
+
+    let exact_field = format!("themes.{target}");
+    let prefix = format!("themes.{target}.");
+    let mut reconstructed = serde_json::Map::new();
+
+    for row in rows {
+        if row.provider != "_" || row.shadowed {
+            continue;
+        }
+        if row.field == exact_field {
+            if let Ok(spec) = serde_json::from_value::<ThemeSpec>(row.value.clone()) {
+                return Some(spec);
+            }
+        } else if row.field == "themes" {
+            if let Some(val) = row.value.as_object().and_then(|m| m.get(&target))
+                && let Ok(spec) = serde_json::from_value::<ThemeSpec>(val.clone())
+            {
+                return Some(spec);
+            }
+        } else if let Some(rest) = row.field.strip_prefix(&prefix) {
+            let segs: Vec<String> = libbeachcomber::key::segments(rest)
+                .into_iter()
+                .map(|s| s.into_owned())
+                .collect();
+            insert_json_path(&mut reconstructed, &segs, row.value.clone());
+        }
+    }
+
+    if !reconstructed.is_empty() {
+        return serde_json::from_value::<ThemeSpec>(serde_json::Value::Object(reconstructed)).ok();
+    }
+    None
+}
+
+fn extract_theme_overrides(rows: &[CacheRow]) -> Option<ThemeSpec> {
+    extract_spec_from_field(rows, "theme_overrides")
+        .or_else(|| extract_spec_from_field(rows, "palette"))
+}
+
+fn extract_spec_from_field(rows: &[CacheRow], root_field: &str) -> Option<ThemeSpec> {
+    let prefix = format!("{root_field}.");
+    let mut reconstructed = serde_json::Map::new();
+
+    for row in rows {
+        if row.provider != "_" || row.shadowed {
+            continue;
+        }
+        if row.field == root_field {
+            if let Ok(spec) = serde_json::from_value::<ThemeSpec>(row.value.clone()) {
+                return Some(spec);
+            }
+        } else if let Some(rest) = row.field.strip_prefix(&prefix) {
+            let segs: Vec<String> = libbeachcomber::key::segments(rest)
+                .into_iter()
+                .map(|s| s.into_owned())
+                .collect();
+            insert_json_path(&mut reconstructed, &segs, row.value.clone());
+        }
+    }
+
+    if !reconstructed.is_empty() {
+        return serde_json::from_value::<ThemeSpec>(serde_json::Value::Object(reconstructed)).ok();
+    }
+    None
+}
+
+fn insert_json_path(
+    root: &mut serde_json::Map<String, serde_json::Value>,
+    segs: &[String],
+    value: serde_json::Value,
+) {
+    let Some((head, tail)) = segs.split_first() else {
+        return;
+    };
+    if tail.is_empty() {
+        root.insert(head.clone(), value);
+        return;
+    }
+    let entry = root
+        .entry(head.clone())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !entry.is_object() {
+        *entry = serde_json::Value::Object(serde_json::Map::new());
+    }
+    if let Some(map) = entry.as_object_mut() {
+        insert_json_path(map, tail, value);
     }
 }
 
@@ -1001,12 +1286,12 @@ mod tests {
             let mut app = AppState::new();
             app.connection = ConnectionMode::Live;
             app.all = true;
-            app.palette = palette;
-            app.color = palette.has_color();
             app.apply_snapshot(Snapshot {
                 rows: vec![ok_row.clone(), failing_row.clone()],
                 ..Snapshot::default()
             });
+            app.palette = palette;
+            app.color = palette.has_color();
             app.paused = true;
             app.filter_expr = "path=/ws/repo".into();
             app.rebuild_view();
@@ -1100,5 +1385,254 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn from_resolved_handles_named_dark_light_partial_and_mono_without_dark_gray() {
+        use libbeachcomber::theme::{
+            ColorToken, PillToken, ThemeFg, ThemeMeta, ThemePills, ThemeSurface,
+        };
+
+        let monokai = ThemeSpec {
+            meta: ThemeMeta {
+                name: Some("monokai".into()),
+                appearance: Some(Appearance::Dark),
+                ..ThemeMeta::default()
+            },
+            fg: ThemeFg {
+                text: Some(ColorToken::parse("#f8f8f2").unwrap()),
+                muted: Some(ColorToken::parse("bright_black").unwrap()), // must never emit DarkGray!
+                accent: Some(ColorToken::parse("#66d9ef").unwrap()),
+                template: Some(ColorToken::parse("#ae81ff").unwrap()),
+                active: Some(ColorToken::parse("#a6e22e").unwrap()),
+                warn: Some(ColorToken::parse("#e6db74").unwrap()),
+                error: Some(ColorToken::parse("#f92672").unwrap()),
+                ..ThemeFg::default()
+            },
+            surface: ThemeSurface {
+                header: Some(ColorToken::parse("#1e1f1c").unwrap()),
+                selected: Some(ColorToken::parse("#49483e").unwrap()),
+                ..ThemeSurface::default()
+            },
+            pill: ThemePills {
+                live: Some(PillToken {
+                    fg: Some(ColorToken::parse("#a6e22e").unwrap()),
+                    bg: Some(ColorToken::parse("#2a351e").unwrap()),
+                    bold: true,
+                }),
+                ..ThemePills::default()
+            },
+            ..ThemeSpec::default()
+        };
+
+        let light = ThemeSpec {
+            meta: ThemeMeta {
+                name: Some("catppuccin-latte".into()),
+                appearance: Some(Appearance::Light),
+                ..ThemeMeta::default()
+            },
+            fg: ThemeFg {
+                accent: Some(ColorToken::parse("#1e66f5").unwrap()),
+                error: Some(ColorToken::parse("#d20f39").unwrap()),
+                ..ThemeFg::default()
+            },
+            surface: ThemeSurface {
+                header: Some(ColorToken::parse("#e6e9ef").unwrap()),
+                ..ThemeSurface::default()
+            },
+            ..ThemeSpec::default()
+        };
+
+        let partial = ThemeSpec {
+            fg: ThemeFg {
+                accent: Some(ColorToken::parse("#ff79c6").unwrap()),
+                ..ThemeFg::default()
+            },
+            ..ThemeSpec::default()
+        };
+
+        // TrueColor Monokai
+        let p_mono_tc = Palette::from_resolved(&ResolvedTheme::resolve(
+            Some(&monokai),
+            Depth::TrueColor,
+            false,
+            false,
+            None,
+        ));
+        assert_eq!(p_mono_tc.depth, ColorDepth::TrueColor);
+        assert_eq!(p_mono_tc.bg, TermBg::Dark);
+        assert_eq!(p_mono_tc.accent().fg, Some(Color::Rgb(0x66, 0xd9, 0xef)));
+        assert_eq!(
+            p_mono_tc.facet("template").fg,
+            Some(Color::Rgb(0xae, 0x81, 0xff))
+        );
+        assert_eq!(p_mono_tc.active().fg, Some(Color::Rgb(0xa6, 0xe2, 0x2e)));
+        assert_eq!(p_mono_tc.error().fg, Some(Color::Rgb(0xf9, 0x26, 0x72)));
+        assert_eq!(p_mono_tc.header_bg, Some(Color::Rgb(0x1e, 0x1f, 0x1c)));
+        assert_eq!(p_mono_tc.selected_bg, Some(Color::Rgb(0x49, 0x48, 0x3e)));
+        assert_eq!(p_mono_tc.pill_live.fg, Some(Color::Rgb(0xa6, 0xe2, 0x2e)));
+        assert_eq!(p_mono_tc.pill_live.bg, Some(Color::Rgb(0x2a, 0x35, 0x1e)));
+        assert!(p_mono_tc.dim().add_modifier.contains(Modifier::DIM));
+        assert_no_dark_gray(&p_mono_tc);
+
+        // Ansi256 & Ansi16 degradation of Monokai
+        for depth in [Depth::Palette, Depth::Basic] {
+            let p = Palette::from_resolved(&ResolvedTheme::resolve(
+                Some(&monokai),
+                depth,
+                false,
+                false,
+                None,
+            ));
+            assert_no_dark_gray(&p);
+        }
+
+        // Light theme
+        let p_light = Palette::from_resolved(&ResolvedTheme::resolve(
+            Some(&light),
+            Depth::TrueColor,
+            false,
+            false,
+            None,
+        ));
+        assert_eq!(p_light.bg, TermBg::Light);
+        assert_eq!(p_light.accent().fg, Some(Color::Rgb(0x1e, 0x66, 0xf5)));
+        assert_eq!(p_light.header_bg, Some(Color::Rgb(0xe6, 0xe9, 0xef)));
+        assert_no_dark_gray(&p_light);
+
+        // Partial spec inherits derived/auto defaults without panicking
+        let p_partial = Palette::from_resolved(&ResolvedTheme::resolve(
+            Some(&partial),
+            Depth::TrueColor,
+            false,
+            false,
+            None,
+        ));
+        assert_eq!(p_partial.accent().fg, Some(Color::Rgb(0xff, 0x79, 0xc6)));
+        assert_eq!(
+            p_partial.value_flash().fg,
+            Some(Color::Rgb(0xff, 0x79, 0xc6))
+        );
+        assert_no_dark_gray(&p_partial);
+
+        // Mono mode strips all colours even with a rich ThemeSpec
+        let p_mono = Palette::from_resolved(&ResolvedTheme::resolve(
+            Some(&monokai),
+            Depth::TrueColor,
+            true,
+            false,
+            None,
+        ));
+        assert_eq!(p_mono.depth, ColorDepth::Mono);
+        assert!(!p_mono.has_color());
+        assert_eq!(p_mono.header_bg, None);
+        assert_eq!(p_mono.selected_bg, None);
+        assert_eq!(p_mono.subtree_bg, None);
+        assert_eq!(p_mono.error_bg, None);
+        for s in [
+            p_mono.pill_live,
+            p_mono.pill_paused,
+            p_mono.pill_err,
+            p_mono.pill_scope,
+            p_mono.pill_filter,
+            p_mono.title(),
+            p_mono.facet("template"),
+            p_mono.dim(),
+            p_mono.warn(),
+            p_mono.error(),
+            p_mono.accent(),
+            p_mono.active(),
+            p_mono.decay_warn(),
+            p_mono.value_flash(),
+            p_mono.selected(),
+            p_mono.table_header(),
+        ] {
+            assert_eq!(s.fg, None, "mono emitted fg");
+            assert_eq!(s.bg, None, "mono emitted bg");
+        }
+    }
+
+    #[test]
+    fn precedence_no_color_cli_env_daemon_and_auto_fallback() {
+        use serde_json::json;
+
+        let monokai_row = CacheRow {
+            provider: "_".into(),
+            field: "themes.monokai".into(),
+            value: json!({
+                "meta": { "name": "monokai", "appearance": "dark" },
+                "fg": { "accent": "#66d9ef", "error": "#f92672" }
+            }),
+            ..CacheRow::default()
+        };
+        let dracula_row = CacheRow {
+            provider: "_".into(),
+            field: "themes".into(),
+            value: json!({
+                "dracula": {
+                    "meta": { "name": "dracula", "appearance": "dark" },
+                    "fg": { "accent": "#bd93f9", "error": "#ff5555" }
+                }
+            }),
+            ..CacheRow::default()
+        };
+        let daemon_active = CacheRow {
+            provider: "_".into(),
+            field: "theme".into(),
+            value: json!("dracula"),
+            ..CacheRow::default()
+        };
+        let rows = vec![monokai_row, dracula_row, daemon_active];
+        let tc_caps = TerminalCaps {
+            depth: ColorDepth::TrueColor,
+            light_bg: false,
+            osc_rgb: None,
+            mono: false,
+        };
+        let mono_caps = TerminalCaps {
+            depth: ColorDepth::Mono,
+            light_bg: false,
+            osc_rgb: None,
+            mono: true,
+        };
+
+        // 1. NO_COLOR (mono_caps) always wins even over explicit --theme monokai.
+        let cli_monokai = resolve_theme_override(Some(ThemeMode::Named("monokai".into())), Some("dracula"));
+        assert_eq!(cli_monokai, Some(ThemeMode::Named("monokai".into())));
+        let p = Palette::resolve_from_rows(mono_caps, cli_monokai.as_ref(), &rows, None);
+        assert_eq!(p.depth, ColorDepth::Mono);
+        assert!(!p.has_color());
+
+        // 2. Explicit --theme wins over COMB_THEME and daemon _.theme.
+        let p = Palette::resolve_from_rows(tc_caps, cli_monokai.as_ref(), &rows, None);
+        assert_eq!(p.accent().fg, Some(Color::Rgb(0x66, 0xd9, 0xef)));
+
+        // 3. COMB_THEME wins over daemon _.theme when --theme is omitted.
+        let env_monokai = resolve_theme_override(None, Some("monokai"));
+        assert_eq!(env_monokai, Some(ThemeMode::Named("monokai".into())));
+        let p = Palette::resolve_from_rows(tc_caps, env_monokai.as_ref(), &rows, None);
+        assert_eq!(p.accent().fg, Some(Color::Rgb(0x66, 0xd9, 0xef)));
+
+        // 4. Empty COMB_THEME defers to daemon _.theme (dracula nested under `themes`).
+        let no_override = resolve_theme_override(None, Some(""));
+        assert_eq!(no_override, None);
+        let p = Palette::resolve_from_rows(tc_caps, no_override.as_ref(), &rows, None);
+        assert_eq!(p.accent().fg, Some(Color::Rgb(0xbd, 0x93, 0xf9)));
+
+        // 5. Missing theme / offline daemon falls back cleanly to "auto".
+        let p_offline = Palette::resolve_from_rows(tc_caps, cli_monokai.as_ref(), &[], None);
+        assert_eq!(p_offline, Palette::truecolor(TermBg::Dark, None));
+
+        // 6. Theme overrides (`_.theme_overrides`) layer cleanly on top of base theme.
+        let mut with_override = rows.clone();
+        with_override.push(CacheRow {
+            provider: "_".into(),
+            field: "theme_overrides".into(),
+            value: json!({ "fg": { "error": "#112233" } }),
+            ..CacheRow::default()
+        });
+        let p_over = Palette::resolve_from_rows(tc_caps, None, &with_override, None);
+        assert_eq!(p_over.accent().fg, Some(Color::Rgb(0xbd, 0x93, 0xf9)));
+        assert_eq!(p_over.error().fg, Some(Color::Rgb(0x11, 0x22, 0x33)));
     }
 }
