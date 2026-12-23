@@ -131,6 +131,12 @@ impl WatcherRegistry {
             kind: EventKind::Write,
             provider: Some(provider.to_string()),
             path: path.map(str::to_string),
+            at_ms: None,
+            daemon_id: None,
+            watermark: None,
+            oldest_retained_gen: None,
+            changes: None,
+            summary: None,
         });
     }
 
@@ -156,6 +162,12 @@ impl WatcherRegistry {
             kind: EventKind::Stats,
             provider: Some(provider.to_string()),
             path: path.map(str::to_string),
+            at_ms: None,
+            daemon_id: None,
+            watermark: None,
+            oldest_retained_gen: None,
+            changes: None,
+            summary: None,
         });
     }
 
@@ -171,6 +183,12 @@ impl WatcherRegistry {
             kind: EventKind::Lifecycle,
             provider: Some(provider.to_string()),
             path: path.map(str::to_string),
+            at_ms: None,
+            daemon_id: None,
+            watermark: None,
+            oldest_retained_gen: None,
+            changes: None,
+            summary: None,
         });
     }
 
@@ -186,6 +204,12 @@ impl WatcherRegistry {
             kind: EventKind::Reload,
             provider: None,
             path: None,
+            at_ms: None,
+            daemon_id: None,
+            watermark: None,
+            oldest_retained_gen: None,
+            changes: None,
+            summary: None,
         });
     }
 

@@ -79,7 +79,11 @@ fn requests() -> Vec<Request> {
             duration_secs: Some(1),
         },
         Request::Hello {},
-        Request::Events {},
+        Request::Events {
+            detail: true,
+            recent: Some(50),
+            since_generation: Some(1),
+        },
         Request::Layers {
             key: "p".into(),
             path: Some("/p".into()),
@@ -110,7 +114,7 @@ fn op(request: &Request) -> &'static str {
         Request::Memo { .. } => "memo",
         Request::Introspect { .. } => "introspect",
         Request::Hello {} => "hello",
-        Request::Events {} => "events",
+        Request::Events { .. } => "events",
         Request::Layers { .. } => "layers",
         Request::History { .. } => "history",
     }
@@ -164,6 +168,7 @@ fn event_kinds() -> Vec<EventKind> {
         EventKind::Lifecycle,
         EventKind::Reload,
         EventKind::Resync,
+        EventKind::ReplayDone,
     ];
     for kind in &all {
         match kind {
@@ -172,7 +177,8 @@ fn event_kinds() -> Vec<EventKind> {
             | EventKind::Stats
             | EventKind::Lifecycle
             | EventKind::Reload
-            | EventKind::Resync => {}
+            | EventKind::Resync
+            | EventKind::ReplayDone => {}
         }
     }
     all
@@ -258,6 +264,19 @@ fn shape() -> Value {
         kind: EventKind::Write,
         provider: Some("p".into()),
         path: Some("/p".into()),
+        at_ms: Some(1_700_000_000_000),
+        daemon_id: Some("d".into()),
+        watermark: Some(1),
+        oldest_retained_gen: Some(1),
+        changes: Some(vec![FieldChange {
+            field: "f".into(),
+            facet: Some("cache".into()),
+            source: Some("source(s)".into()),
+            old: Some(json!("a")),
+            new: Some(json!("b")),
+            truncated: true,
+        }]),
+        summary: Some("s".into()),
     };
     let names = |values: Vec<Value>| -> Value { values.into() };
     json!({

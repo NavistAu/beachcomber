@@ -32,6 +32,12 @@ where
         kind: EventKind::Connected,
         provider: None,
         path: None,
+        at_ms: None,
+        daemon_id: None,
+        watermark: None,
+        oldest_retained_gen: None,
+        changes: None,
+        summary: None,
     };
     if write_event_line(writer, &connected).await.is_err() {
         return;
@@ -50,6 +56,12 @@ where
                             kind: EventKind::Resync,
                             provider: None,
                             path: None,
+                            at_ms: None,
+                            daemon_id: None,
+                            watermark: None,
+                            oldest_retained_gen: None,
+                            changes: None,
+                            summary: None,
                         }
                     }
                     Err(RecvError::Closed) => break,

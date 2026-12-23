@@ -91,7 +91,7 @@ pub(super) async fn handle_connection(
                 handle_watch(&ctx, key, path, &mut reader, &mut writer).await;
                 return Ok(());
             }
-            Ok(Request::Events {}) => {
+            Ok(Request::Events { .. }) => {
                 ctx.requests_total.fetch_add(1, Ordering::Relaxed);
                 // Events takes over the connection — enter passive streaming mode
                 handle_events(&ctx, &mut reader, &mut writer).await;
@@ -240,7 +240,7 @@ async fn handle_request(ctx: &Ctx, request: &Request) -> Response {
         }
         // Watch and Events are intercepted in handle_connection before reaching here
         Request::Watch { .. } => unreachable!("Watch handled before handle_request"),
-        Request::Events {} => unreachable!("Events handled before handle_request"),
+        Request::Events { .. } => unreachable!("Events handled before handle_request"),
     }
 }
 

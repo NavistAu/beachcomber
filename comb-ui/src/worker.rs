@@ -866,6 +866,12 @@ mod tests {
             kind: EventKind::Connected,
             provider: None,
             path: None,
+            at_ms: None,
+            daemon_id: None,
+            watermark: None,
+            oldest_retained_gen: None,
+            changes: None,
+            summary: None,
         };
         let live = negotiate_mode_from_events_result(Ok(&connected)).unwrap();
         assert_eq!(
@@ -1120,6 +1126,12 @@ mod tests {
             kind: EventKind::Write,
             provider: Some("git".into()),
             path: Some("/repo".into()),
+            at_ms: None,
+            daemon_id: None,
+            watermark: None,
+            oldest_retained_gen: None,
+            changes: None,
+            summary: None,
         };
 
         // Stale event and stream-closed wakes from conn_id 1 must be ignored on conn_id 2.
