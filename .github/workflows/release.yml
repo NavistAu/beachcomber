@@ -725,7 +725,20 @@ jobs:
           import os, pathlib, re
 
           def parse_semver(v: str):
-              return tuple(int(p) for p in v.strip().split("."))
+              core_pre = v.strip().split("+", 1)[0]
+              if "-" in core_pre:
+                  core, pre_str = core_pre.split("-", 1)
+                  pre_parts = tuple(
+                      (0, int(p)) if p.isdigit() else (1, p)
+                      for p in pre_str.split(".")
+                  )
+                  is_release = 0
+              else:
+                  core = core_pre
+                  pre_parts = ()
+                  is_release = 1
+              major, minor, patch = (int(p) for p in core.split("."))
+              return (major, minor, patch, is_release, pre_parts)
 
           release_ver = os.environ["RELEASE_VERSION"]
           release_tuple = parse_semver(release_ver)
@@ -858,9 +871,10 @@ jobs:
 
           comb_ditty = os.environ["COMB_DITTY"]
           for ditty_path in ("cove/comb/tail", "cove/comb/ui"):
+              abs_path = os.path.abspath(ditty_path)
               master, slave = pty.openpty()
               proc = subprocess.Popen(
-                  [comb_ditty, "add", "--allow-bin", ditty_path],
+                  [comb_ditty, "add", "--allow-bin", abs_path],
                   stdin=slave,
                   stdout=slave,
                   stderr=slave,
