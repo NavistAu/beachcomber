@@ -157,14 +157,14 @@ impl Args {
         self.ascii || truthy_env(env, "BEACHCOMBER_ASCII") || truthy_env(env, "COMB_ASCII")
     }
 
-    /// Resolve whether ANSI color should be enabled.
-    pub fn resolve_color(&self, is_tty: bool) -> bool {
-        self.resolve_color_with(is_tty, &|k| std::env::var(k).ok())
+    /// Resolve the effective [`ColorChoice`] from `--color` and `COMB_COLOR`.
+    pub fn resolve_color_choice(&self) -> ColorChoice {
+        self.resolve_color_choice_with(&|k| std::env::var(k).ok())
     }
 
-    /// Resolve whether ANSI color should be enabled using a custom environment lookup.
-    pub fn resolve_color_with(&self, is_tty: bool, env: &dyn Fn(&str) -> Option<String>) -> bool {
-        let choice = self.color.unwrap_or_else(|| {
+    /// Resolve the effective [`ColorChoice`] using a custom environment lookup.
+    pub fn resolve_color_choice_with(&self, env: &dyn Fn(&str) -> Option<String>) -> ColorChoice {
+        self.color.unwrap_or_else(|| {
             match non_empty_env(env, "COMB_COLOR")
                 .as_deref()
                 .map(str::to_ascii_lowercase)
@@ -174,8 +174,17 @@ impl Args {
                 Some("never") => ColorChoice::Never,
                 _ => ColorChoice::Auto,
             }
-        });
-        match choice {
+        })
+    }
+
+    /// Resolve whether ANSI color should be enabled.
+    pub fn resolve_color(&self, is_tty: bool) -> bool {
+        self.resolve_color_with(is_tty, &|k| std::env::var(k).ok())
+    }
+
+    /// Resolve whether ANSI color should be enabled using a custom environment lookup.
+    pub fn resolve_color_with(&self, is_tty: bool, env: &dyn Fn(&str) -> Option<String>) -> bool {
+        match self.resolve_color_choice_with(env) {
             ColorChoice::Always => true,
             ColorChoice::Never => false,
             ColorChoice::Auto => {
@@ -187,6 +196,20 @@ impl Args {
                 }
                 is_tty
             }
+        }
+    }
+
+    /// Resolve whether `NO_COLOR` should be ignored when detecting terminal color depth.
+    pub fn resolve_force_color(&self) -> bool {
+        self.resolve_force_color_with(&|k| std::env::var(k).ok())
+    }
+
+    /// Resolve whether `NO_COLOR` should be ignored using a custom environment lookup.
+    pub fn resolve_force_color_with(&self, env: &dyn Fn(&str) -> Option<String>) -> bool {
+        match self.resolve_color_choice_with(env) {
+            ColorChoice::Always => true,
+            ColorChoice::Never => false,
+            ColorChoice::Auto => non_empty_env(env, "CLICOLOR_FORCE").is_some_and(|v| v != "0"),
         }
     }
 
@@ -272,7 +295,21 @@ mod tests {
             PathBuf::from("/tmp/flag.sock")
         );
         assert!(cli_args.resolve_color_with(false, &env));
+        assert!(cli_args.resolve_force_color_with(&env));
         assert_eq!(cli_args.resolve_theme_with(&env).as_deref(), Some("dark"));
+
+        // COMB_COLOR=always overrides NO_COLOR=1 for both color enablement and force_color.
+        let comb_always_env = env_map(&[("COMB_COLOR", "always"), ("NO_COLOR", "1")]);
+        assert!(args.resolve_color_with(false, &comb_always_env));
+        assert!(args.resolve_force_color_with(&comb_always_env));
+        assert_eq!(
+            args.resolve_color_choice_with(&comb_always_env),
+            ColorChoice::Always
+        );
+
+        let comb_never_env = env_map(&[("COMB_COLOR", "never"), ("CLICOLOR_FORCE", "1")]);
+        assert!(!args.resolve_color_with(true, &comb_never_env));
+        assert!(!args.resolve_force_color_with(&comb_never_env));
     }
 
     #[test]

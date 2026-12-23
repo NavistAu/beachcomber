@@ -893,7 +893,7 @@ jobs:
                       if not chunk:
                           break
                       output.extend(chunk)
-                      if not sent_yes and b"?" in output:
+                      if not sent_yes and (b"Trust ditty" in output or b"[y/N]" in output):
                           os.write(master, b"y\n")
                           sent_yes = True
                   elif proc.poll() is not None:

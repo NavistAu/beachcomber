@@ -503,21 +503,20 @@ impl Reader {
             return self.err("[daemon.events] must be a table".into());
         };
         for (key, value) in table {
-            let min = match key.as_str() {
-                "state_ring_capacity"
-                | "stats_ring_capacity"
-                | "max_changes_per_event"
-                | "max_value_bytes"
-                | "max_event_bytes" => 1,
+            let max = match key.as_str() {
+                "state_ring_capacity" | "stats_ring_capacity" => 65_536,
+                "max_changes_per_event" => 1_024,
+                "max_value_bytes" => 1_048_576,
+                "max_event_bytes" => 4_194_304,
                 _ => {
                     self.err(format!("unknown key '{key}' in [daemon.events]"));
                     continue;
                 }
             };
             match value.as_integer() {
-                Some(n) if n >= min => {}
+                Some(n) if (1..=max).contains(&n) => {}
                 Some(n) => self.err(format!(
-                    "[daemon.events] {key} must be at least {min}, got {n}"
+                    "[daemon.events] {key} must be between 1 and {max}, got {n}"
                 )),
                 None => self.err(format!(
                     "[daemon.events] {key} must be an integer, not {}",
@@ -1387,6 +1386,65 @@ prefix = ">>"
             !read_text("[ditty.tail]\nwhen = 2026-01-01T00:00:00Z\n")
                 .errors
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn daemon_events_validates_bounds_types_and_unknown_keys() {
+        let ok = read_text(
+            "[daemon.events]\n\
+             state_ring_capacity = 65536\n\
+             stats_ring_capacity = 65536\n\
+             max_changes_per_event = 1024\n\
+             max_value_bytes = 1048576\n\
+             max_event_bytes = 4194304\n",
+        );
+        assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+
+        let min_ok = read_text(
+            "[daemon.events]\n\
+             state_ring_capacity = 1\n\
+             stats_ring_capacity = 1\n\
+             max_changes_per_event = 1\n\
+             max_value_bytes = 1\n\
+             max_event_bytes = 1\n",
+        );
+        assert!(min_ok.errors.is_empty(), "{:?}", min_ok.errors);
+
+        let zero = read_text(
+            "[daemon.events]\n\
+             state_ring_capacity = 0\n\
+             stats_ring_capacity = 0\n\
+             max_changes_per_event = 0\n\
+             max_value_bytes = 0\n\
+             max_event_bytes = 0\n",
+        );
+        assert_eq!(zero.errors.len(), 5, "{:?}", zero.errors);
+        assert!(zero.errors.iter().all(|e| e.contains("between 1 and")));
+
+        let over = read_text(
+            "[daemon.events]\n\
+             state_ring_capacity = 65537\n\
+             stats_ring_capacity = 65537\n\
+             max_changes_per_event = 1025\n\
+             max_value_bytes = 1048577\n\
+             max_event_bytes = 4194305\n",
+        );
+        assert_eq!(over.errors.len(), 5, "{:?}", over.errors);
+        assert!(over.errors.iter().all(|e| e.contains("between 1 and")));
+
+        let bad_type = read_text("[daemon.events]\nstate_ring_capacity = 'big'\n");
+        assert_eq!(bad_type.errors.len(), 1, "{:?}", bad_type.errors);
+        assert!(bad_type.errors[0].contains("must be an integer"));
+
+        let not_table = read_text("[daemon]\nevents = true\n");
+        assert_eq!(not_table.errors.len(), 1, "{:?}", not_table.errors);
+        assert!(not_table.errors[0].contains("must be a table"));
+
+        let unknown = read_text("[daemon.events]\nbogus = 10\n");
+        assert_eq!(
+            unknown.errors,
+            ["config(/f.toml): unknown key 'bogus' in [daemon.events]"]
         );
     }
 }

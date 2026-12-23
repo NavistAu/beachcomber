@@ -427,6 +427,10 @@ pub fn refresh_ditty_defaults(cache: &Cache, config_path: Option<&Path>) {
             ditty_map.insert(name, val);
         }
     }
+    if ditty_map.is_empty() {
+        cache.remove_source(SELF_PROVIDER, None, DITTY_DEFAULTS_SOURCE);
+        return;
+    }
     let mut fields = HashMap::with_capacity(1);
     fields.insert("ditty".to_string(), Value::Object(ditty_map));
     cache.put_source(

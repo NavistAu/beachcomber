@@ -406,6 +406,23 @@ impl std::os::fd::AsRawFd for WatchStream {
     }
 }
 
+/// Handle that shuts down an [`EventStream`]'s underlying socket from another
+/// thread, unblocking [`EventStream::next_event`] so its reader thread exits
+/// promptly.
+#[derive(Debug)]
+pub struct EventStreamShutdown {
+    socket: UnixStream,
+}
+
+impl EventStreamShutdown {
+    /// Shut down both directions of the underlying socket.
+    ///
+    /// Safe to call more than once; peer-already-closed errors are ignored.
+    pub fn shutdown(&self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 /// Streaming iterator over daemon-wide passive events (`{"op":"events"}`).
 /// Each `next_event` call blocks until the daemon emits the next
 /// [`DaemonEvent`] (or the connection closes).
@@ -427,6 +444,14 @@ impl EventStream {
             buffer: Vec::new(),
             closed: false,
             skew_probe,
+        })
+    }
+
+    /// Return a shutdown handle that unblocks [`Self::next_event`] from
+    /// another thread.
+    pub fn shutdown_handle(&self) -> std::io::Result<EventStreamShutdown> {
+        Ok(EventStreamShutdown {
+            socket: self.socket.try_clone()?,
         })
     }
 
@@ -2457,5 +2482,36 @@ mod tests {
 
         let ops = fake.join().unwrap();
         assert_eq!(ops, vec!["get", "get", "get", "memo"]);
+    }
+
+    #[test]
+    fn event_stream_shutdown_handle_unblocks_next_event() {
+        let (ours, _daemon) = UnixStream::pair().expect("a pair");
+        let mut stream = EventStream::new(ours, None).expect("event stream");
+        let shutdown = stream.shutdown_handle().expect("shutdown handle");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let reader = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            let res = stream.next_event();
+            let _ = done_tx.send(res);
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            matches!(
+                done_rx.recv_timeout(Duration::from_millis(25)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ),
+            "next_event must block while the stream is open"
+        );
+        shutdown.shutdown();
+
+        let res = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("shutdown must unblock EventStream::next_event");
+        assert_eq!(res.unwrap(), None);
+        reader.join().unwrap();
     }
 }

@@ -242,14 +242,7 @@ impl FilterSet {
         }
         for raw in &args.exclude {
             let rule = FilterRule::parse(raw)?;
-            if rule.negated {
-                includes.push(FilterRule {
-                    negated: false,
-                    ..rule
-                });
-            } else {
-                excludes.push(rule);
-            }
+            excludes.push(rule);
         }
 
         let since_ms = match &args.since {
@@ -503,5 +496,30 @@ mod tests {
         fs.include_global_logs = false;
         assert!(!fs.matches(&truly_global_log));
         assert!(fs.matches(&matching_path_log));
+    }
+
+    #[test]
+    fn negated_exclude_stays_in_excludes_for_same_key_conjunction() {
+        let args = Args {
+            include: vec!["provider=mise".into()],
+            exclude: vec!["provider!=git".into()],
+            ..Default::default()
+        };
+        let cfg = TailConfig {
+            lines: 100,
+            max_scan_bytes: 1024,
+            max_tui_entries: 1000,
+            level: None,
+            global_logs: true,
+            socket: Path::new("/tmp/unused.sock").to_path_buf(),
+            log_file: Path::new("/tmp/unused.log").to_path_buf(),
+        };
+        let fs = FilterSet::from_args_and_config(&args, &cfg, 1000).unwrap();
+
+        assert_eq!(fs.excludes.len(), 1);
+        assert!(fs.excludes[0].negated);
+        assert!(!fs.matches(&make_entry(EntryKind::Write, Some("mise"))));
+        assert!(!fs.matches(&make_entry(EntryKind::Write, Some("git"))));
+        assert!(!fs.matches(&make_entry(EntryKind::Write, Some("other"))));
     }
 }

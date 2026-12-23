@@ -106,9 +106,10 @@ pub fn format_entry_pretty(entry: &TailEntry, opts: &FormatOptions) -> String {
     let badge_col = wrap(badge_color, badge_text);
 
     let scope_raw = format_scope_col(entry, opts.home.as_deref());
+    let scope_segs = sanitize_control_chars(&scope_raw);
     let scope_sanitized =
-        render_sanitized(&scope_raw, resolved.fg.product, resolved.fg.tainted, color);
-    let scope_width = visible_width(&scope_raw);
+        render_sanitized_segments(&scope_segs, resolved.fg.product, resolved.fg.tainted, color);
+    let scope_width = segments_width(&scope_segs);
     let scope_pad = 22usize.saturating_sub(scope_width);
 
     let arrow = if opts.ascii { "->" } else { "→" };
@@ -245,14 +246,24 @@ fn format_scope_col(entry: &TailEntry, home: Option<&str>) -> String {
     }
 }
 
-fn render_sanitized(
-    input: &str,
+fn segments_width(segs: &[SanitizedSegment]) -> usize {
+    segs.iter()
+        .map(|seg| {
+            seg.text
+                .chars()
+                .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
+                .sum::<usize>()
+        })
+        .sum()
+}
+
+fn render_sanitized_segments(
+    segs: &[SanitizedSegment],
     normal: ResolvedColor,
     tainted: ResolvedColor,
     color: bool,
 ) -> String {
-    let segs = sanitize_control_chars(input);
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::new();
     for seg in segs {
         if !color {
             out.push_str(&seg.text);
@@ -263,6 +274,16 @@ fn render_sanitized(
         }
     }
     out
+}
+
+fn render_sanitized(
+    input: &str,
+    normal: ResolvedColor,
+    tainted: ResolvedColor,
+    color: bool,
+) -> String {
+    let segs = sanitize_control_chars(input);
+    render_sanitized_segments(&segs, normal, tainted, color)
 }
 
 fn format_json_sanitized(
@@ -634,6 +655,45 @@ mod tests {
         assert!(
             dup_out.contains("showcase:cache.spark.persist "),
             "duplicate facet suffix must not repeat: {dup_out}"
+        );
+    }
+
+    #[test]
+    fn format_entry_pretty_aligns_scope_column_using_sanitized_width() {
+        let mono = FormatOptions {
+            theme: TailTheme::mono(),
+            ascii: true,
+            width: None,
+            home: None,
+        };
+        let tainted_entry = TailEntry {
+            at_ms: 1_700_000_000_000,
+            generation: None,
+            kind: EntryKind::Log,
+            level: Some(LogLevel::Info),
+            provider: Some("a\x1b[31mb".into()),
+            facet: None,
+            source: None,
+            field: None,
+            path: None,
+            target: None,
+            old: None,
+            new: None,
+            truncated: false,
+            message: Some("msg".into()),
+            raw_json: None,
+        };
+        // Sanitized scope is `a\x1b[31mb` (10 visible columns), matching `0123456789`.
+        let clean_entry = TailEntry {
+            provider: Some("0123456789".into()),
+            ..tainted_entry.clone()
+        };
+        let tainted_line = format_entry_pretty(&tainted_entry, &mono);
+        let clean_line = format_entry_pretty(&clean_entry, &mono);
+        assert_eq!(
+            tainted_line.find("msg"),
+            clean_line.find("msg"),
+            "control chars in scope must not shift the detail column:\n{tainted_line:?}\n{clean_line:?}"
         );
     }
 }

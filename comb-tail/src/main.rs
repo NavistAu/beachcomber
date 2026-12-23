@@ -2,7 +2,7 @@
 
 use clap::Parser;
 use comb_tail::app::AppState;
-use comb_tail::cli::{Args, ColorChoice};
+use comb_tail::cli::Args;
 use comb_tail::config::{TailConfig, load_tail_config};
 use comb_tail::entry::EntryKind;
 use comb_tail::filter::FilterSet;
@@ -89,7 +89,51 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Handle one key press in `--ui` mode. Returns `true` when the TUI should exit.
+/// Decide whether a crossterm key event should be dispatched to [`handle_key`].
+///
+/// Navigation, detail scrolling, and filter text-editing keys accept
+/// `Press | Repeat`; toggles (`Space`, `1-4`, `a`, `l`, `d`, `Enter`, `?`, `q`, etc.)
+/// remain press-only.
+fn accepts_key_event(app: &AppState, key: KeyEvent) -> bool {
+    match key.kind {
+        KeyEventKind::Press => true,
+        KeyEventKind::Release => false,
+        KeyEventKind::Repeat => {
+            if app.help_open {
+                return false;
+            }
+            if app.filter_editing {
+                return matches!(
+                    key.code,
+                    KeyCode::Left
+                        | KeyCode::Right
+                        | KeyCode::Home
+                        | KeyCode::End
+                        | KeyCode::Backspace
+                        | KeyCode::Delete
+                        | KeyCode::Char(_)
+                ) && !key.modifiers.contains(KeyModifiers::CONTROL);
+            }
+            matches!(
+                key.code,
+                KeyCode::Down
+                    | KeyCode::Up
+                    | KeyCode::Char('j')
+                    | KeyCode::Char('k')
+                    | KeyCode::Char('J')
+                    | KeyCode::Char('K')
+                    | KeyCode::PageDown
+                    | KeyCode::PageUp
+                    | KeyCode::Char('g')
+                    | KeyCode::Char('G')
+                    | KeyCode::Home
+                    | KeyCode::End
+            )
+        }
+    }
+}
+
+/// Handle one key press (or allowed repeat) in `--ui` mode. Returns `true` when the TUI should exit.
 fn handle_key(app: &mut AppState, key: KeyEvent, page_size: usize) -> bool {
     if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
         return true;
@@ -140,6 +184,10 @@ fn handle_key(app: &mut AppState, key: KeyEvent, page_size: usize) -> bool {
             app.filter_move_end();
             app.filter_editing = true;
         }
+        KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => app.scroll_detail_down(1),
+        KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => app.scroll_detail_up(1),
+        KeyCode::Char('J') => app.scroll_detail_down(1),
+        KeyCode::Char('K') => app.scroll_detail_up(1),
         KeyCode::Down | KeyCode::Char('j') => app.select_next(),
         KeyCode::Up | KeyCode::Char('k') => app.select_prev(),
         KeyCode::PageDown => app.page_down(page_size),
@@ -289,7 +337,7 @@ fn run_ui(
         if event::poll(Duration::from_millis(50))? {
             match event::read()? {
                 Event::Key(key)
-                    if key.kind == KeyEventKind::Press && handle_key(&mut app, key, page_size) =>
+                    if accepts_key_event(&app, key) && handle_key(&mut app, key, page_size) =>
                 {
                     break;
                 }
@@ -322,9 +370,7 @@ fn main() -> ExitCode {
     let home = std::env::var("HOME").ok();
     let is_tty = io::stdout().is_terminal();
     let color_enabled = !args.json && args.resolve_color(is_tty);
-    let force_color = !args.json
-        && (matches!(args.color, Some(ColorChoice::Always))
-            || std::env::var("CLICOLOR_FORCE").is_ok_and(|v| !v.is_empty() && v != "0"));
+    let force_color = !args.json && args.resolve_force_color();
     let ascii = args.resolve_ascii();
 
     let cli_or_env_theme = args
@@ -460,4 +506,141 @@ fn main() -> ExitCode {
 
     handle.join();
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> KeyEvent {
+        KeyEvent::new_with_kind(code, modifiers, kind)
+    }
+
+    #[test]
+    fn detail_scroll_keys_scroll_only_when_drawer_is_open() {
+        let mut app = AppState::new(100, TailTheme::default());
+        assert!(!app.detail_open);
+        assert_eq!(app.detail_scroll, 0);
+
+        handle_key(
+            &mut app,
+            key(KeyCode::Char('J'), KeyModifiers::SHIFT, KeyEventKind::Press),
+            10,
+        );
+        handle_key(
+            &mut app,
+            key(KeyCode::Down, KeyModifiers::SHIFT, KeyEventKind::Press),
+            10,
+        );
+        assert_eq!(app.detail_scroll, 0);
+
+        app.detail_open = true;
+        handle_key(
+            &mut app,
+            key(KeyCode::Char('J'), KeyModifiers::SHIFT, KeyEventKind::Press),
+            10,
+        );
+        handle_key(
+            &mut app,
+            key(KeyCode::Down, KeyModifiers::SHIFT, KeyEventKind::Press),
+            10,
+        );
+        assert_eq!(app.detail_scroll, 2);
+
+        handle_key(
+            &mut app,
+            key(KeyCode::Char('K'), KeyModifiers::SHIFT, KeyEventKind::Press),
+            10,
+        );
+        assert_eq!(app.detail_scroll, 1);
+
+        handle_key(
+            &mut app,
+            key(KeyCode::Up, KeyModifiers::SHIFT, KeyEventKind::Press),
+            10,
+        );
+        handle_key(
+            &mut app,
+            key(KeyCode::Up, KeyModifiers::SHIFT, KeyEventKind::Press),
+            10,
+        );
+        assert_eq!(app.detail_scroll, 0);
+    }
+
+    #[test]
+    fn accepts_key_event_allows_repeat_for_nav_scroll_and_filter_editing_only() {
+        let mut app = AppState::new(100, TailTheme::default());
+        for code in [
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Char('J'),
+            KeyCode::Char('K'),
+            KeyCode::PageDown,
+            KeyCode::PageUp,
+            KeyCode::Char('g'),
+            KeyCode::Char('G'),
+            KeyCode::Home,
+            KeyCode::End,
+        ] {
+            assert!(
+                accepts_key_event(&app, key(code, KeyModifiers::NONE, KeyEventKind::Repeat)),
+                "expected {code:?} repeat to be accepted"
+            );
+            assert!(!accepts_key_event(
+                &app,
+                key(code, KeyModifiers::NONE, KeyEventKind::Release)
+            ));
+        }
+
+        for code in [
+            KeyCode::Char(' '),
+            KeyCode::Char('1'),
+            KeyCode::Char('2'),
+            KeyCode::Char('3'),
+            KeyCode::Char('4'),
+            KeyCode::Char('a'),
+            KeyCode::Char('l'),
+            KeyCode::Char('d'),
+            KeyCode::Char('?'),
+            KeyCode::Char('q'),
+            KeyCode::Enter,
+        ] {
+            assert!(
+                !accepts_key_event(&app, key(code, KeyModifiers::NONE, KeyEventKind::Repeat)),
+                "expected toggle {code:?} repeat to be rejected"
+            );
+            assert!(accepts_key_event(
+                &app,
+                key(code, KeyModifiers::NONE, KeyEventKind::Press)
+            ));
+        }
+
+        app.filter_editing = true;
+        assert!(accepts_key_event(
+            &app,
+            key(KeyCode::Char('x'), KeyModifiers::NONE, KeyEventKind::Repeat)
+        ));
+        assert!(accepts_key_event(
+            &app,
+            key(KeyCode::Backspace, KeyModifiers::NONE, KeyEventKind::Repeat)
+        ));
+        assert!(accepts_key_event(
+            &app,
+            key(KeyCode::Left, KeyModifiers::NONE, KeyEventKind::Repeat)
+        ));
+        assert!(!accepts_key_event(
+            &app,
+            key(
+                KeyCode::Char('u'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Repeat
+            )
+        ));
+        assert!(!accepts_key_event(
+            &app,
+            key(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat)
+        ));
+    }
 }

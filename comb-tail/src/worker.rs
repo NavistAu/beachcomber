@@ -6,10 +6,12 @@ use crate::filter::FilterSet;
 use crate::tailer::{LogCursor, LogTailer, backfill_log, spawn_log_watcher};
 use crate::theme::{TailTheme, TerminalCaps, ThemeMode, load_passive_theme};
 use libbeachcomber::protocol::{DaemonEvent, EventKind};
-use libbeachcomber::{Client, ClientConfig, CombError, EventStream, EventsOptions};
+use libbeachcomber::{
+    Client, ClientConfig, CombError, EventStream, EventStreamShutdown, EventsOptions,
+};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -71,9 +73,48 @@ pub struct SnapshotBundle {
     pub truncated_by_scan_cap: bool,
 }
 
+type ActiveStream = Arc<Mutex<Option<EventStreamShutdown>>>;
+
+fn clear_active_stream(active: &ActiveStream) {
+    let prev = active.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(handle) = prev {
+        handle.shutdown();
+    }
+}
+
+fn install_active_stream(
+    active: &ActiveStream,
+    stop: &AtomicBool,
+    handle: Option<EventStreamShutdown>,
+) -> bool {
+    let mut guard = active.lock().unwrap_or_else(|e| e.into_inner());
+    if stop.load(Ordering::Relaxed) {
+        drop(guard);
+        if let Some(handle) = handle {
+            handle.shutdown();
+        }
+        return false;
+    }
+    let prev = std::mem::replace(&mut *guard, handle);
+    drop(guard);
+    if let Some(handle) = prev {
+        handle.shutdown();
+    }
+    true
+}
+
+struct ActiveStreamGuard(ActiveStream);
+
+impl Drop for ActiveStreamGuard {
+    fn drop(&mut self) {
+        clear_active_stream(&self.0);
+    }
+}
+
 /// Handle controlling a spawned worker thread.
 pub struct WorkerHandle {
     stop: Arc<AtomicBool>,
+    active_stream: ActiveStream,
     wake_tx: mpsc::Sender<Wake>,
     join: Option<JoinHandle<()>>,
 }
@@ -82,6 +123,7 @@ impl WorkerHandle {
     /// Request cooperative shutdown of the worker thread.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        clear_active_stream(&self.active_stream);
         let _ = self.wake_tx.send(Wake::Stop);
     }
 
@@ -315,18 +357,30 @@ pub fn spawn_worker(cfg: WorkerConfig) -> (mpsc::Receiver<WorkerEvent>, WorkerHa
     let (ev_tx, ev_rx) = mpsc::channel::<WorkerEvent>();
     let (wake_tx, wake_rx) = mpsc::channel::<Wake>();
     let stop = Arc::new(AtomicBool::new(false));
+    let active_stream: ActiveStream = Arc::new(Mutex::new(None));
     let stop_worker = Arc::clone(&stop);
+    let active_worker = Arc::clone(&active_stream);
     let wake_tx_worker = wake_tx.clone();
 
     let join = thread::Builder::new()
         .name("comb-tail-worker".into())
-        .spawn(move || worker_main(cfg, stop_worker, wake_tx_worker, wake_rx, ev_tx))
+        .spawn(move || {
+            worker_main(
+                cfg,
+                stop_worker,
+                active_worker,
+                wake_tx_worker,
+                wake_rx,
+                ev_tx,
+            );
+        })
         .expect("spawn comb-tail worker");
 
     (
         ev_rx,
         WorkerHandle {
             stop,
+            active_stream,
             wake_tx,
             join: Some(join),
         },
@@ -453,10 +507,12 @@ fn emit_eviction_gap(
 fn worker_main(
     cfg: WorkerConfig,
     stop: Arc<AtomicBool>,
+    active_stream: ActiveStream,
     wake_tx: mpsc::Sender<Wake>,
     wake_rx: mpsc::Receiver<Wake>,
     ev_tx: mpsc::Sender<WorkerEvent>,
 ) {
+    let _active_guard = ActiveStreamGuard(Arc::clone(&active_stream));
     let recv_ts = now_ms();
     let client = build_passive_client(&cfg);
 
@@ -557,9 +613,14 @@ fn worker_main(
     let mut next_reconnect_at: Option<Instant> = None;
 
     if let Some(stream) = initial_stream {
-        current_conn_id = current_conn_id.wrapping_add(1);
-        connected = true;
-        spawn_event_reader(stream, current_conn_id, wake_tx.clone());
+        let shutdown = stream.shutdown_handle().ok();
+        if install_active_stream(&active_stream, &stop, shutdown) {
+            current_conn_id = current_conn_id.wrapping_add(1);
+            connected = true;
+            spawn_event_reader(stream, current_conn_id, wake_tx.clone());
+        } else {
+            return;
+        }
     } else if !cfg.filter.events_only || need_events {
         next_reconnect_at = Some(Instant::now() + backoff);
     }
@@ -627,6 +688,7 @@ fn worker_main(
                                 last_generation = None;
                                 dedup_floor = None;
                                 emitted_gap = true;
+                                clear_active_stream(&active_stream);
                                 if !cfg.filter.logs_only
                                     && !send_filtered_status(
                                         &ev_tx,
@@ -728,6 +790,7 @@ fn worker_main(
             }
 
             Ok(Wake::StreamClosed { conn_id, reason }) if conn_id == current_conn_id => {
+                clear_active_stream(&active_stream);
                 if connected {
                     connected = false;
                     let state = if cfg.log_file.exists() && !cfg.filter.events_only {
@@ -777,12 +840,17 @@ fn worker_main(
             let since = last_generation;
             match open_reconnect_stream(&client, since) {
                 Ok(stream) => {
-                    current_conn_id = current_conn_id.wrapping_add(1);
-                    connected = true;
-                    is_reconnect = true;
-                    dedup_floor = since;
-                    emitted_gap = false;
-                    spawn_event_reader(stream, current_conn_id, wake_tx.clone());
+                    let shutdown = stream.shutdown_handle().ok();
+                    if install_active_stream(&active_stream, &stop, shutdown) {
+                        current_conn_id = current_conn_id.wrapping_add(1);
+                        connected = true;
+                        is_reconnect = true;
+                        dedup_floor = since;
+                        emitted_gap = false;
+                        spawn_event_reader(stream, current_conn_id, wake_tx.clone());
+                    } else {
+                        return;
+                    }
                 }
                 Err(_) => {
                     next_reconnect_at = Some(Instant::now() + backoff);

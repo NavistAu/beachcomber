@@ -33,9 +33,9 @@ comb tail --json -f               # normalized NDJSON stream for scripting
 comb tail -a                      # include hidden noise (provider=_ and kind=stats)
 ```
 
-In `--ui` mode, use `/` to search, `l` to cycle log levels, `e`/`g` to toggle events and logs, `p` to pause/resume live updates, `Enter` to inspect the full JSON payload, and `q` to quit.
+In `--ui` mode, use `/` to edit the live filter, `1`/`2`/`3`/`4` to toggle Logs/Writes/Lifecycle/Stats, `a` to toggle all kinds plus `_`, `Space`/`G` to pause/resume live updates, `g` to jump to top, `Enter`/`d` to toggle the detail drawer, `J`/`K` (or `Shift+Down`/`Shift+Up`) to scroll detail, `l` to cycle the minimum log level, `c` to clear, `?` for help, and `q` to quit.
 
-Defaults can be configured passively under `[_.ditty.tail]` (without auto-starting the daemon) or via `COMB_TAIL_*` environment variables (`COMB_TAIL_LINES`, `COMB_TAIL_LEVEL`, `COMB_TAIL_MAX_SCAN_BYTES`, `COMB_TAIL_MAX_TUI_ENTRIES`, `COMB_TAIL_GLOBAL_LOGS`).
+Defaults can be configured passively under `[ditty.tail]` (surfaced at runtime as `_.ditty.tail`, without auto-starting the daemon) or via `COMB_TAIL_*` environment variables (`COMB_TAIL_LINES`, `COMB_TAIL_LEVEL`, `COMB_TAIL_MAX_SCAN_BYTES`, `COMB_TAIL_MAX_TUI_ENTRIES`, `COMB_TAIL_GLOBAL_LOGS`).
 
 ## Changing the log level
 

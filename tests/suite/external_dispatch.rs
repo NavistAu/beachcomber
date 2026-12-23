@@ -98,7 +98,7 @@ impl TestEnv {
         fs::create_dir_all(dir.join("bin")).unwrap();
         fs::write(
             dir.join("ditty.toml"),
-            format!("name = \"{ditty}\"\nversion = \"0.1.0\"\nauthor = \"NavistAu\"\n"),
+            format!("name = \"{ditty}\"\nversion = \"0.1.0\"\nauthor = \"https://github.com/NavistAu\"\n"),
         )
         .unwrap();
         fs::write(

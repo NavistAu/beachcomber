@@ -887,6 +887,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Tail
         ("a", "Toggle all kinds + internal `_` provider"),
         ("l", "Cycle minimum log level"),
         ("Enter / d", "Toggle detail drawer (JSON diff / log fields)"),
+        ("J / K, S-Down/Up", "Scroll detail drawer when open"),
         ("c", "Clear timeline buffer"),
         ("? / q / Ctrl-c", "Toggle help / quit"),
     ];
@@ -1054,6 +1055,10 @@ mod tests {
         assert!(
             help_text.contains("comb tail --ui Help"),
             "help modal must render:\n{help_text}"
+        );
+        assert!(
+            help_text.contains("J / K, S-Down/Up"),
+            "help modal must document detail scroll keys:\n{help_text}"
         );
     }
 

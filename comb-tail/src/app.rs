@@ -483,6 +483,18 @@ impl AppState {
         self.detail_scroll = 0;
     }
 
+    pub fn scroll_detail_down(&mut self, lines: u16) {
+        if self.detail_open {
+            self.detail_scroll = self.detail_scroll.saturating_add(lines);
+        }
+    }
+
+    pub fn scroll_detail_up(&mut self, lines: u16) {
+        if self.detail_open {
+            self.detail_scroll = self.detail_scroll.saturating_sub(lines);
+        }
+    }
+
     pub fn selected_entry(&self) -> Option<&TailEntry> {
         self.visible
             .get(self.selected)
