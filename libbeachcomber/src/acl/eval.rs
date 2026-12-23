@@ -167,7 +167,7 @@ impl Object for AclUnderscore {
                     return Err(acl_err("_.now(): takes no arguments"));
                 }
                 let ts = jiff::Timestamp::now();
-                let utc = ts.to_zoned(jiff::tz::TimeZone::UTC);
+                let utc = ts.to_zoned_datetime(jiff::tz::TimeZone::UTC);
                 let weekday = format!("{:?}", utc.weekday()).to_lowercase();
                 Ok(minijinja::context! {
                     unix => ts.as_second(),

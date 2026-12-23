@@ -4,6 +4,37 @@ All notable changes to beachcomber will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-24
+
+### Added
+
+- **Interactive terminal UI (`comb-ui` / `combtop`, official ditty `comb/ui`).**
+  - Three-view `v` cycle: `tree` (default expandable provider hierarchy), `sourced` (grouped by provider/field with nested facet sub-trees), and `flat` (fully flattened `provider:facet.field` paths).
+  - Tabular column alignment across `:stats`, `:history`, `:cache`, warnings, and errors, with a shared-unit `CYCLE` column (`<next>/<poll>  <curr>/<total>/<decay>`), dimmed leading zeros, and a column picker.
+  - Untrusted item visibility across all three views (`!N untrusted` header pill, `U` quick filter, inline extracted payloads and capability badges) and a native **Trust Review Modal** (`T`) reusing `comb trust` staging and hash-pinned disclosure (`a`/`d`/`u`/`A`/`D`, `e`/`Space`, `Enter`).
+  - Live theme re-skinning on `_` daemon events and adaptive `bg` surface tints via OSC 11 (with `tmux` DCS passthrough) and `COLORFGBG` detection.
+- **Chronological log & state-change tailer (`comb-tail`, official ditty `comb/tail`).**
+  - Streams daemon logs and live state changes in CLI and interactive TUI modes with `@<path>` subject filtering, persisted ditty defaults (`_.ditty.*`), and standalone release binaries published to `beachcomber-cove`.
+- **Ditty extension manager (`comb-ditty` / `comb ditty`) & Cove ecosystem.**
+  - Manages provider configs, declarative themes (`themes = [...]` installed trust-free into `<ditty-dir>/themes/`), native C-ABI plugins, and external git-style subcommands (`comb <name>` → `comb-<name>`), with `:ditty` / `:config:ditty:<id>` inspection facets, `ditties.toml` ordering, and first-run handoff for official ditties.
+  - Canonical HTTPS profile/org URLs for `author` (e.g. `https://github.com/NavistAu`) with scoped author trust (`comb ditty trust/untrust --repo --path`).
+  - Automated `publish-cove` release job in CI publishing `comb/tail` and `comb/ui` manifests and SHA-256 checksums to `NavistAu/beachcomber-cove`.
+- **Built-in `_` self-data provider & unified theme system (`libbeachcomber::theme`).**
+  - Isolated in-process `_` provider exposing `_.version`, `_.pid`, `_.uptime_secs`, `_.ditties`, `_.cache`, `_.stats`, `_.theme`, `_.themes.<name>` (hot-reloaded via `fswatch`), and `_.theme_overrides`; hidden by default unless `-a` or `provider=_` is passed, and readable in templates via `comb._.*`.
+  - Unified semantic theme engine across `comb status`, `comb inspect`, `comb get -v`, themed stderr diagnostics (`warning:` / `error:`), and `comb-ui`, with `--theme` / `COMB_THEME`, trust-free `[theme]` overrides in `.comb.toml`, native TOML + pure-Rust `.tmTheme` XML plist importers, and 4-tier degradation (`TrueColor` → `Ansi256` → `Ansi16` → `Mono`, never emitting `DarkGray`).
+- **`:acl` policy engine (`v1`) & `_.self()`.**
+  - Read-only `:acl` facet (`*:acl`, `_:acl`, `<p>:acl`) with fail-closed `version = 1` rules, grouped `_` prototypes, explicit-deny-wins evaluation, segment-aware resource globs (`{a,b}`, `*`, `**`, `!`, `@<path>`), Unix peer credential inspection, and sandboxed MiniJinja `conditions` (`_.self()`, `_.peer()`, `_.user()`, `_.now()`, `_.acl(id)`).
+  - Ships built-in `acl.self.readonly` (protecting `_` except `_.theme`, `_:template.theme`, and `_.ditty.*`) and `acl.self.protect_acl`.
+  - Added generic `_.self()` (`{key, provider, facet, field, path}`) to the template library.
+- **Full per-facet `:cache` model.**
+  - `:cache` now attaches as a suffix to any specific layer facet (`:source:cache`, `:memo:cache`, `:put:cache`, `:persist:cache`, `:template:put:cache`, etc.) in addition to bare `<p>:cache` for the winning layer.
+
+### Changed
+
+- **Opt-in `deps` and `github` providers migrated to Cove ditties:** Removed `defaults/deps.toml` and `defaults/github.toml` from the shipped defaults (34 built-in providers); install them directly via `comb ditty add dev/deps` and `comb ditty add github/stars`.
+- **CLI width enforcement & quieter `comb put`:** `comb status` (table + `--tree`) and `comb inspect` now strictly enforce terminal width / `COLUMNS` (with `--max-width` and `--no-trunc` on `comb inspect`), and `comb put` `"the put hides ..."` warnings moved behind `-v`.
+- **CI & release pipeline speedups:** Added PR concurrency cancellation, prebuilt `taiki-e/install-action` tools, parallel coverage, workspace-wide clippy/fmt checks, and SDK dependency caches.
+
 ## [0.14.0] - 2026-12-19
 
 ### Added

@@ -113,7 +113,7 @@ pub(super) fn add_strftime(jinja: &mut Environment<'_>) {
             if is_absent(&value) {
                 return Ok(UNDEFINED);
             }
-            let at = timestamp("strftime", &value)?.to_zoned(zone);
+            let at = timestamp("strftime", &value)?.to_zoned_datetime(zone);
             jiff::fmt::strtime::format(&fmt, &at)
                 .map(MjValue::from)
                 .map_err(|e| op_error(format!("strftime(): {e}")))
@@ -143,7 +143,10 @@ pub(super) fn add_fromiso(jinja: &mut Environment<'_>) {
                     })
                     .map_err(|_| bad())?;
                 let zone = zone("fromiso", &ctx(), None)?;
-                civil.to_zoned(zone).map_err(|_| bad())?.timestamp()
+                civil
+                    .to_zoned_datetime(zone)
+                    .map_err(|_| bad())?
+                    .timestamp()
             }
         };
         let (secs, nanos) = (at.as_second(), at.subsec_nanosecond());

@@ -13,14 +13,14 @@ The SDK consists of `beachcomber.h` (a `cbindgen`-generated header) and build gl
 ### Debian/Ubuntu
 
 ```sh
-curl -L -o libbeachcomber-dev.deb https://github.com/NavistAu/beachcomber/releases/download/v0.14.0/libbeachcomber-dev_0.14.0_amd64.deb
+curl -L -o libbeachcomber-dev.deb https://github.com/NavistAu/beachcomber/releases/download/v0.15.0/libbeachcomber-dev_0.15.0_amd64.deb
 sudo dpkg -i libbeachcomber-dev.deb
 ```
 
 ### Fedora/RHEL
 
 ```sh
-curl -L -o libbeachcomber-devel.rpm https://github.com/NavistAu/beachcomber/releases/download/v0.14.0/libbeachcomber-devel-0.14.0-1.x86_64.rpm
+curl -L -o libbeachcomber-devel.rpm https://github.com/NavistAu/beachcomber/releases/download/v0.15.0/libbeachcomber-devel-0.15.0-1.x86_64.rpm
 sudo dnf install ./libbeachcomber-devel.rpm
 ```
 

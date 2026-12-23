@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  # Pushing a `release/*` branch (e.g. `release/v0.14.0`, cut from green `main`
+  # Pushing a `release/*` branch (e.g. `release/vX.Y.Z`, cut from green `main`
   # after the version-bump PR lands) is the release trigger. This workflow reads
   # the version from Cargo.toml and releases it unless that tag already exists.
   # There is no tag-push trigger, so no PAT / App token is needed — the
@@ -410,7 +410,7 @@ jobs:
             | sed 's| \./.*\/| |; s| \./| |' > SHA256SUMS
           cat SHA256SUMS
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           # Triggered on push to release/* (not a tag), so name the tag explicitly;
           # the action creates `vX.Y.Z` on this commit with GITHUB_TOKEN.
@@ -547,7 +547,7 @@ jobs:
       - name: Install JSON library
         run: luarocks install dkjson
       - name: Publish
-        run: ${{ github.workspace }}/ci/publish-once.sh https://luarocks.org/manifests/navistau/libbeachcomber-${{ needs.gate.outputs.version }}-1.rockspec luarocks upload --skip-pack rockspec/libbeachcomber-0.14.0-1.rockspec --api-key=${{ secrets.LUAROCKS_API_KEY }}
+        run: ${{ github.workspace }}/ci/publish-once.sh https://luarocks.org/manifests/navistau/libbeachcomber-${{ needs.gate.outputs.version }}-1.rockspec luarocks upload --skip-pack rockspec/libbeachcomber-0.15.0-1.rockspec --api-key=${{ secrets.LUAROCKS_API_KEY }}
 
   publish-go:
     name: Tag Go module

@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 beachcomber = { path = ".." }
-libbeachcomber = { path = "../libbeachcomber", version = "0.14.0" }
+libbeachcomber = { path = "../libbeachcomber", version = "0.15.0" }
 ratatui = "0.29"
 crossterm = "0.28"
 clap = { version = "4", features = ["derive", "env"] }
