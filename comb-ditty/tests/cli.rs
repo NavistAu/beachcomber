@@ -147,7 +147,7 @@ fn shell_script(marker: &str) -> Vec<u8> {
 }
 
 fn plugin_file_for_host(name: &str) -> String {
-    if cfg!(target_os = "macos") {
+    if HOST.contains("apple-darwin") {
         format!("lib{name}.dylib")
     } else {
         format!("lib{name}.so")
