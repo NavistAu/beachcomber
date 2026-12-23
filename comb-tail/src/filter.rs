@@ -335,7 +335,8 @@ impl FilterSet {
 
         // Positional `<scope>` filters (OR-ed across multiple scopes).
         if !self.scopes.is_empty() {
-            let is_global_log = entry.kind == EntryKind::Log && entry.provider.is_none();
+            let is_global_log =
+                entry.kind == EntryKind::Log && entry.provider.is_none() && entry.path.is_none();
             if is_global_log {
                 if !self.include_global_logs {
                     return false;
@@ -478,5 +479,29 @@ mod tests {
         git_log.message = Some("branch updated".into());
         git_log.level = Some(LogLevel::Error);
         assert!(!fs.matches(&git_log));
+    }
+
+    #[test]
+    fn path_scoped_log_without_provider_does_not_bypass_path_scope() {
+        let mut fs = FilterSet {
+            scopes: vec![parse_scope_with("/Users/me/proj", Some("/Users/me"), None).unwrap()],
+            include_global_logs: true,
+            ..Default::default()
+        };
+
+        let mut unrelated_path_log = make_entry(EntryKind::Log, None);
+        unrelated_path_log.path = Some("/Users/me/other".into());
+        assert!(!fs.matches(&unrelated_path_log));
+
+        let mut matching_path_log = make_entry(EntryKind::Log, None);
+        matching_path_log.path = Some("/Users/me/proj/sub".into());
+        assert!(fs.matches(&matching_path_log));
+
+        let truly_global_log = make_entry(EntryKind::Log, None);
+        assert!(fs.matches(&truly_global_log));
+
+        fs.include_global_logs = false;
+        assert!(!fs.matches(&truly_global_log));
+        assert!(fs.matches(&matching_path_log));
     }
 }
