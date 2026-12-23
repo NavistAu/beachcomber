@@ -580,3 +580,596 @@ async fn passive_get_skips_project_ensure_and_reload() {
     server_handle.abort();
     sched_task.abort();
 }
+
+async fn read_event_line(
+    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    timeout: Duration,
+) -> (String, DaemonEvent) {
+    let mut line = String::new();
+    let n = tokio::time::timeout(timeout, reader.read_line(&mut line))
+        .await
+        .expect("timed out waiting for event line")
+        .expect("failed to read event line");
+    assert!(n > 0, "unexpected EOF on events stream");
+    let ev = EventStream::parse_line(&line).expect("failed to parse DaemonEvent frame");
+    (line, ev)
+}
+
+async fn open_events_raw(
+    sock: &std::path::Path,
+    req: serde_json::Value,
+) -> (
+    BufReader<tokio::net::unix::OwnedReadHalf>,
+    tokio::net::unix::OwnedWriteHalf,
+) {
+    let stream = UnixStream::connect(sock).await.unwrap();
+    let (reader, mut writer) = stream.into_split();
+    writer
+        .write_all(format!("{req}\n").as_bytes())
+        .await
+        .unwrap();
+    (BufReader::new(reader), writer)
+}
+
+#[tokio::test]
+async fn concurrent_a_b_a_writes_never_drop_or_reorder_across_watermark() {
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("aba.sock");
+    let watchers = Arc::new(WatcherRegistry::new());
+    let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    let registry = Arc::new(ProviderRegistry::new());
+
+    let server =
+        crate::common::scheduler::idle_server(sock.clone(), cache.clone(), registry, watchers);
+    let server_handle = server.spawn().unwrap();
+
+    // Prime a few writes before connecting.
+    for i in 0..20u64 {
+        let v = if i % 2 == 0 { "A" } else { "B" };
+        cache
+            .write_static(
+                "aba",
+                None,
+                &beachcomber::cache::Origin::Put,
+                "k",
+                Value::String(format!("{v}-{i}")),
+                None,
+            )
+            .unwrap();
+    }
+
+    // Spawn concurrent OS threads hammering A -> B -> A on a shared key while
+    // a client connects with detail + recent: 512. Distinct per-write values
+    // ensure no equal-value renewal collapses a transition.
+    let writer_tasks: Vec<_> = (0..4)
+        .map(|worker| {
+            let cache = cache.clone();
+            tokio::task::spawn_blocking(move || {
+                for step in 0..40u64 {
+                    let phase = match step % 3 {
+                        0 => "A",
+                        1 => "B",
+                        _ => "A",
+                    };
+                    cache
+                        .write_static(
+                            "aba",
+                            None,
+                            &beachcomber::cache::Origin::Put,
+                            "shared",
+                            Value::String(format!("w{worker}-{phase}-{step}")),
+                            None,
+                        )
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+
+    let (mut reader, writer) = open_events_raw(
+        &sock,
+        serde_json::json!({
+            "op": "events",
+            "detail": true,
+            "recent": 512,
+        }),
+    )
+    .await;
+
+    let connected = read_event(&mut reader, Duration::from_secs(2)).await;
+    assert_eq!(connected.kind, EventKind::Connected);
+    let watermark = connected.watermark.expect("Connected watermark");
+    let daemon_id = connected.daemon_id.clone().expect("Connected daemon_id");
+
+    let mut replayed = Vec::new();
+    let replay_done = loop {
+        let ev = read_event(&mut reader, Duration::from_secs(2)).await;
+        if ev.kind == EventKind::ReplayDone {
+            break ev;
+        }
+        replayed.push(ev);
+    };
+    assert_eq!(replay_done.watermark, Some(watermark));
+    assert_eq!(replay_done.daemon_id.as_deref(), Some(daemon_id.as_str()));
+
+    for task in writer_tasks {
+        task.await.unwrap();
+    }
+
+    // Total writes = 20 initial + 4 * 40 concurrent = 180.
+    let total_expected = 180usize;
+    let mut all_events = replayed;
+    while all_events.len() < total_expected {
+        let ev = read_event(&mut reader, Duration::from_secs(2)).await;
+        assert_ne!(ev.kind, EventKind::Resync, "unexpected Resync during test");
+        assert!(
+            ev.generation > watermark,
+            "live event generation {} must exceed watermark {watermark}",
+            ev.generation
+        );
+        all_events.push(ev);
+    }
+
+    assert_eq!(all_events.len(), total_expected);
+    for pair in all_events.windows(2) {
+        assert_eq!(
+            pair[0].generation + 1,
+            pair[1].generation,
+            "generations must be strictly contiguous with no drop or reorder: {} -> {}",
+            pair[0].generation,
+            pair[1].generation
+        );
+    }
+
+    // Verify per-key `old == prev.new` continuity across all replay + live events.
+    let mut prev_by_field: HashMap<String, Option<serde_json::Value>> = HashMap::new();
+    for ev in &all_events {
+        let changes = ev.changes.as_ref().expect("detail event changes");
+        for change in changes {
+            let expected_old = prev_by_field.get(&change.field).cloned().flatten();
+            assert_eq!(
+                change.old, expected_old,
+                "inverted or dropped transition at gen {} for field {}: expected old {expected_old:?}, got {:?}",
+                ev.generation, change.field, change.old
+            );
+            prev_by_field.insert(change.field.clone(), change.new.clone());
+        }
+    }
+
+    drop(writer);
+    drop(reader);
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn replay_done_emitted_for_empty_partial_and_zero_recent() {
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("replay.sock");
+    let watchers = Arc::new(WatcherRegistry::new());
+    let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    let registry = Arc::new(ProviderRegistry::new());
+
+    let server =
+        crate::common::scheduler::idle_server(sock.clone(), cache.clone(), registry, watchers);
+    let server_handle = server.spawn().unwrap();
+
+    // 1. Empty ring with recent: 100.
+    {
+        let (mut reader, writer) = open_events_raw(
+            &sock,
+            serde_json::json!({"op": "events", "detail": true, "recent": 100}),
+        )
+        .await;
+        let connected = read_event(&mut reader, Duration::from_secs(2)).await;
+        assert_eq!(connected.kind, EventKind::Connected);
+        let daemon_id = connected.daemon_id.clone().expect("daemon_id");
+        let done = read_event(&mut reader, Duration::from_secs(2)).await;
+        assert_eq!(done.kind, EventKind::ReplayDone);
+        assert_eq!(done.watermark, Some(0));
+        assert_eq!(done.oldest_retained_gen, None);
+        assert_eq!(done.daemon_id.as_deref(), Some(daemon_id.as_str()));
+        drop(writer);
+    }
+
+    // Populate 17 write events.
+    for i in 0..17 {
+        cache
+            .write_static(
+                "part",
+                None,
+                &beachcomber::cache::Origin::Put,
+                "n",
+                Value::Int(i),
+                None,
+            )
+            .unwrap();
+    }
+
+    // 2. Partial ring (17 < 100).
+    {
+        let (mut reader, writer) = open_events_raw(
+            &sock,
+            serde_json::json!({"op": "events", "detail": true, "recent": 100}),
+        )
+        .await;
+        let connected = read_event(&mut reader, Duration::from_secs(2)).await;
+        assert_eq!(connected.kind, EventKind::Connected);
+        let daemon_id = connected.daemon_id.clone().expect("daemon_id");
+        let mut seen = Vec::new();
+        let done = loop {
+            let ev = read_event(&mut reader, Duration::from_secs(2)).await;
+            if ev.kind == EventKind::ReplayDone {
+                break ev;
+            }
+            seen.push(ev);
+        };
+        assert_eq!(seen.len(), 17);
+        assert_eq!(done.watermark, Some(17));
+        assert_eq!(done.oldest_retained_gen, Some(1));
+        assert_eq!(done.daemon_id.as_deref(), Some(daemon_id.as_str()));
+        drop(writer);
+    }
+
+    // 3. Zero recent (recent: Some(0)).
+    {
+        let (mut reader, writer) = open_events_raw(
+            &sock,
+            serde_json::json!({"op": "events", "detail": true, "recent": 0}),
+        )
+        .await;
+        let connected = read_event(&mut reader, Duration::from_secs(2)).await;
+        assert_eq!(connected.kind, EventKind::Connected);
+        let daemon_id = connected.daemon_id.clone().expect("daemon_id");
+        let done = read_event(&mut reader, Duration::from_secs(2)).await;
+        assert_eq!(done.kind, EventKind::ReplayDone);
+        assert_eq!(done.watermark, Some(17));
+        assert_eq!(done.oldest_retained_gen, Some(1));
+        assert_eq!(done.daemon_id.as_deref(), Some(daemon_id.as_str()));
+        drop(writer);
+    }
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn stats_flood_never_evicts_state_ring() {
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("stats-flood.sock");
+    let watchers = Arc::new(WatcherRegistry::new());
+    let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    let registry = Arc::new(ProviderRegistry::new());
+
+    let server = crate::common::scheduler::idle_server(
+        sock.clone(),
+        cache.clone(),
+        registry,
+        watchers.clone(),
+    );
+    let server_handle = server.spawn().unwrap();
+
+    // Keep one live subscriber open so stats events are actively recorded.
+    let _sub = watchers.subscribe_events();
+
+    for i in 0..5 {
+        cache
+            .write_static(
+                "important",
+                None,
+                &beachcomber::cache::Origin::Put,
+                "seq",
+                Value::Int(i),
+                None,
+            )
+            .unwrap();
+    }
+    for i in 0..400 {
+        watchers.notify_stats("noisy", Some(&format!("/p/{i}")));
+    }
+
+    let (mut reader, writer) = open_events_raw(
+        &sock,
+        serde_json::json!({"op": "events", "detail": true, "recent": 512}),
+    )
+    .await;
+    let connected = read_event(&mut reader, Duration::from_secs(2)).await;
+    assert_eq!(connected.kind, EventKind::Connected);
+
+    let mut writes = Vec::new();
+    let mut stats = 0usize;
+    loop {
+        let ev = read_event(&mut reader, Duration::from_secs(2)).await;
+        if ev.kind == EventKind::ReplayDone {
+            break;
+        }
+        match ev.kind {
+            EventKind::Write => writes.push(ev),
+            EventKind::Stats => stats += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        writes.len(),
+        5,
+        "all 5 Write events must remain in state_ring"
+    );
+    assert_eq!(
+        stats, 256,
+        "stats_ring should retain capped 256 Stats events"
+    );
+
+    drop(writer);
+    drop(reader);
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn since_generation_resumes_without_duplicates_and_reports_gap() {
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("since.sock");
+    let watchers = Arc::new(WatcherRegistry::new());
+    let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    let registry = Arc::new(ProviderRegistry::new());
+
+    let server = crate::common::scheduler::idle_server(
+        sock.clone(),
+        cache.clone(),
+        registry,
+        watchers.clone(),
+    );
+    let server_handle = server.spawn().unwrap();
+
+    for i in 0..10 {
+        cache
+            .write_static(
+                "resume",
+                None,
+                &beachcomber::cache::Origin::Put,
+                "n",
+                Value::Int(i),
+                None,
+            )
+            .unwrap();
+    }
+
+    // Reconnect within ring at generation 6 -> expect 7, 8, 9, 10 with no Resync and no duplicates.
+    {
+        let (mut reader, writer) = open_events_raw(
+            &sock,
+            serde_json::json!({
+                "op": "events",
+                "detail": true,
+                "since_generation": 6,
+            }),
+        )
+        .await;
+        let connected = read_event(&mut reader, Duration::from_secs(2)).await;
+        assert_eq!(connected.kind, EventKind::Connected);
+        let mut gens = Vec::new();
+        let done = loop {
+            let ev = read_event(&mut reader, Duration::from_secs(2)).await;
+            assert_ne!(ev.kind, EventKind::Resync, "unexpected gap inside ring");
+            if ev.kind == EventKind::ReplayDone {
+                break ev;
+            }
+            gens.push(ev.generation);
+        };
+        assert_eq!(gens, vec![7, 8, 9, 10]);
+        assert_eq!(done.watermark, Some(10));
+        drop(writer);
+    }
+
+    // Evict past generation 10 (overflow 512-slot state_ring).
+    for i in 10..600 {
+        watchers.notify(&format!("evict_{i}"), None);
+    }
+
+    // Reconnect older than oldest_retained_gen -> expect Resync reporting gap cleanly, then ReplayDone.
+    {
+        let (mut reader, writer) = open_events_raw(
+            &sock,
+            serde_json::json!({
+                "op": "events",
+                "detail": true,
+                "since_generation": 10,
+            }),
+        )
+        .await;
+        let connected = read_event(&mut reader, Duration::from_secs(2)).await;
+        assert_eq!(connected.kind, EventKind::Connected);
+        let mut saw_gap_resync = false;
+        let done = loop {
+            let ev = read_event(&mut reader, Duration::from_secs(2)).await;
+            if ev.kind == EventKind::Resync {
+                saw_gap_resync = true;
+            } else if ev.kind == EventKind::ReplayDone {
+                break ev;
+            }
+        };
+        assert!(saw_gap_resync, "expected Resync reporting gap");
+        assert_eq!(done.watermark, Some(600));
+        assert!(
+            done.oldest_retained_gen.unwrap() > 10,
+            "oldest_retained_gen should exceed 10: {done:?}"
+        );
+        drop(writer);
+    }
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn multi_facet_put_memo_and_shadowed_writes_preserve_facet_and_source() {
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("facets.sock");
+    let watchers = Arc::new(WatcherRegistry::new());
+    let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    let registry = Arc::new(ProviderRegistry::new());
+
+    let server =
+        crate::common::scheduler::idle_server(sock.clone(), cache.clone(), registry, watchers);
+    let server_handle = server.spawn().unwrap();
+
+    let (mut reader, writer) = open_events_raw(
+        &sock,
+        serde_json::json!({"op": "events", "detail": true, "recent": 0}),
+    )
+    .await;
+    let connected = read_event(&mut reader, Duration::from_secs(2)).await;
+    assert_eq!(connected.kind, EventKind::Connected);
+    let done = read_event(&mut reader, Duration::from_secs(2)).await;
+    assert_eq!(done.kind, EventKind::ReplayDone);
+
+    // 1. write_memo updates both <p>:memo (eval:memo) and <p>:cache (cache).
+    cache.write_memo(
+        "demo",
+        None,
+        "ctx",
+        beachcomber::cache::MemoWrite {
+            data: Some(Value::String("prod".into())),
+            hash: "0123456789abcdef".into(),
+            watch: Vec::new(),
+            ttl_secs: Some(60),
+            log: Vec::new(),
+        },
+    );
+    let memo_ev = read_event(&mut reader, Duration::from_secs(2)).await;
+    assert_eq!(memo_ev.kind, EventKind::Write);
+    let memo_changes = memo_ev.changes.expect("memo changes");
+    assert!(
+        memo_changes
+            .iter()
+            .any(|c| c.facet.as_deref() == Some("eval:memo")
+                && c.source.as_deref() == Some("memo")
+                && c.field == "ctx"),
+        "expected eval:memo change in {memo_changes:?}"
+    );
+    assert!(
+        memo_changes
+            .iter()
+            .any(|c| c.facet.as_deref() == Some("cache")
+                && c.source.as_deref() == Some("memo")
+                && c.field.starts_with("ctx.")),
+        "expected cache change in {memo_changes:?}"
+    );
+
+    // 2. Shadowed :comb:source write still reports facet comb:source and source(head).
+    cache
+        .write_static(
+            "git",
+            Some("/repo"),
+            &beachcomber::cache::Origin::Put,
+            "branch",
+            Value::String("pinned".into()),
+            None,
+        )
+        .unwrap();
+    let put_ev = read_event(&mut reader, Duration::from_secs(2)).await;
+    let put_changes = put_ev.changes.expect("put changes");
+    assert_eq!(put_changes[0].facet.as_deref(), Some("comb:put"));
+    assert_eq!(put_changes[0].source.as_deref(), Some("put"));
+
+    let mut fields = HashMap::new();
+    fields.insert("branch".to_string(), Value::String("dev".into()));
+    cache.put_source(
+        "git",
+        Some("/repo"),
+        "head",
+        fields,
+        &Schedule::default(),
+        None,
+    );
+    let src_ev = read_event(&mut reader, Duration::from_secs(2)).await;
+    let src_changes = src_ev.changes.expect("source changes");
+    assert!(
+        src_changes.iter().any(|c| c.field == "branch"
+            && c.facet.as_deref() == Some("comb:source")
+            && c.source.as_deref() == Some("source(head)")
+            && c.new == Some(serde_json::json!("dev"))),
+        "expected shadowed comb:source change in {src_changes:?}"
+    );
+
+    drop(writer);
+    drop(reader);
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn plain_events_stream_omits_detail_and_replay_done() {
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("plain.sock");
+    let watchers = Arc::new(WatcherRegistry::new());
+    let cache = Arc::new(Cache::with_watchers(watchers.clone()));
+    let registry = Arc::new(ProviderRegistry::new());
+
+    let server = crate::common::scheduler::idle_server(
+        sock.clone(),
+        cache.clone(),
+        registry,
+        watchers.clone(),
+    );
+    let server_handle = server.spawn().unwrap();
+
+    // Seed an existing write so replay would fire if plain mode accidentally triggered it.
+    cache
+        .write_static(
+            "seed",
+            None,
+            &beachcomber::cache::Origin::Put,
+            "k",
+            Value::String("v".into()),
+            None,
+        )
+        .unwrap();
+
+    let (mut reader, writer) = open_events_raw(&sock, serde_json::json!({"op": "events"})).await;
+    let (conn_line, connected) = read_event_line(&mut reader, Duration::from_secs(2)).await;
+    assert_eq!(connected.kind, EventKind::Connected);
+    let conn_json: serde_json::Value = serde_json::from_str(&conn_line).unwrap();
+    let conn_data = conn_json["data"].as_object().unwrap();
+    for forbidden in [
+        "at_ms",
+        "daemon_id",
+        "watermark",
+        "oldest_retained_gen",
+        "changes",
+        "summary",
+    ] {
+        assert!(
+            !conn_data.contains_key(forbidden),
+            "plain Connected must omit {forbidden}: {conn_line}"
+        );
+    }
+
+    cache
+        .write_static(
+            "live",
+            None,
+            &beachcomber::cache::Origin::Put,
+            "x",
+            Value::Int(42),
+            None,
+        )
+        .unwrap();
+    let (write_line, write_ev) = read_event_line(&mut reader, Duration::from_secs(2)).await;
+    assert_eq!(write_ev.kind, EventKind::Write);
+    assert_ne!(write_ev.kind, EventKind::ReplayDone);
+    let write_json: serde_json::Value = serde_json::from_str(&write_line).unwrap();
+    let write_data = write_json["data"].as_object().unwrap();
+    for forbidden in [
+        "at_ms",
+        "daemon_id",
+        "watermark",
+        "oldest_retained_gen",
+        "changes",
+        "summary",
+    ] {
+        assert!(
+            !write_data.contains_key(forbidden),
+            "plain Write must omit {forbidden}: {write_line}"
+        );
+    }
+
+    drop(writer);
+    drop(reader);
+    server_handle.abort();
+}

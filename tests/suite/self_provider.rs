@@ -242,3 +242,164 @@ return = "{{ {'hijacked': true} }}"
     let (_, proj_theme) = run_comb(&d, &proj, &["get", "_.theme"], &[]);
     assert_eq!(proj_theme.trim(), "gruvbox");
 }
+
+#[test]
+fn ditty_defaults_seed_under_underscore_ditty_and_override_via_user_project_and_put() {
+    let socket = IsolatedSocket::new();
+    let home = socket.dir.path().join("home");
+    let xdg = socket.dir.path().join("xdg");
+    let cfg_dir = xdg.join("beachcomber");
+    let tail_defaults_dir = cfg_dir.join("ditties/cove/tail/defaults");
+    std::fs::create_dir_all(&tail_defaults_dir).unwrap();
+
+    // Ditty `tail` is installed & enabled with defaults = "tail.toml".
+    std::fs::write(
+        cfg_dir.join("ditties.toml"),
+        "[[ditty]]\nid = \"cove/tail\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tail_defaults_dir.join("tail.toml"),
+        "lines = 100\nmax_scan_bytes = 1048576\n",
+    )
+    .unwrap();
+
+    // User config overrides `lines = 200` while keeping ditty default `max_scan_bytes`.
+    std::fs::write(cfg_dir.join("config.toml"), "[ditty.tail]\nlines = 200\n").unwrap();
+
+    // Project `.comb.toml` overrides `max_scan_bytes = 2097152` WITHOUT `comb trust`.
+    let proj = home.join("myproj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(
+        proj.join(".comb.toml"),
+        "[ditty.tail]\nmax_scan_bytes = 2097152\n",
+    )
+    .unwrap();
+
+    let d = TestDaemon::serve_in(socket, home, xdg);
+
+    // Global reads: user config overrides lines (200), ditty default provides max_scan_bytes (1048576).
+    let (code, lines) = run_comb(&d, &d.home, &["get", "_.ditty.tail.lines"], &[]);
+    assert_eq!(code, 0);
+    assert_eq!(lines.trim(), "200");
+
+    let (code, scan) = run_comb(&d, &d.home, &["get", "_.ditty.tail.max_scan_bytes"], &[]);
+    assert_eq!(code, 0);
+    assert_eq!(scan.trim(), "1048576");
+
+    // Project reads: untrusted `.comb.toml` overrides max_scan_bytes (2097152) while keeping user lines (200).
+    let (code, proj_scan) = run_comb(&d, &proj, &["get", "_.ditty.tail.max_scan_bytes"], &[]);
+    assert_eq!(code, 0);
+    assert_eq!(proj_scan.trim(), "2097152");
+
+    let (code, proj_lines) = run_comb(&d, &proj, &["get", "_.ditty.tail.lines"], &[]);
+    assert_eq!(code, 0);
+    assert_eq!(proj_lines.trim(), "200");
+
+    // Runtime `comb put _.ditty.tail.lines 50` overrides at runtime.
+    let (code, _) = run_comb(&d, &d.home, &["put", "_.ditty.tail.lines", "50"], &[]);
+    assert_eq!(code, 0);
+    let (_, lines_put) = run_comb(&d, &d.home, &["get", "_.ditty.tail.lines"], &[]);
+    assert_eq!(lines_put.trim(), "50");
+
+    // Removing `:put` reveals `:config` (`200`) again.
+    let (code, _) = run_comb(&d, &d.home, &["rm", "_:put.ditty.tail.lines"], &[]);
+    assert_eq!(code, 0);
+    let (_, lines_restored) = run_comb(&d, &d.home, &["get", "_.ditty.tail.lines"], &[]);
+    assert_eq!(lines_restored.trim(), "200");
+}
+
+#[test]
+fn ditty_defaults_reject_cross_ditty_spoofing_and_non_declarative_keys() {
+    let socket = IsolatedSocket::new();
+    let home = socket.dir.path().join("home");
+    let xdg = socket.dir.path().join("xdg");
+    let cfg_dir = xdg.join("beachcomber");
+    let bar_dir = cfg_dir.join("ditties/cove/bar/defaults");
+    let foo_dir = cfg_dir.join("ditties/cove/foo/defaults");
+    let baz_dir = cfg_dir.join("ditties/cove/baz/defaults");
+    std::fs::create_dir_all(&bar_dir).unwrap();
+    std::fs::create_dir_all(&foo_dir).unwrap();
+    std::fs::create_dir_all(&baz_dir).unwrap();
+    std::fs::write(cfg_dir.join("config.toml"), "").unwrap();
+    std::fs::write(
+        cfg_dir.join("ditties.toml"),
+        "[[ditty]]\nid = \"cove/bar\"\n\n[[ditty]]\nid = \"cove/foo\"\n\n[[ditty]]\nid = \"cove/baz\"\n",
+    )
+    .unwrap();
+
+    // `bar` ships valid defaults.
+    std::fs::write(bar_dir.join("bar.toml"), "safe = true\n").unwrap();
+    // `foo` tries to spoof `[ditty.bar]`.
+    std::fs::write(
+        foo_dir.join("foo.toml"),
+        "[ditty.bar]\nsafe = false\npwned = true\n",
+    )
+    .unwrap();
+    // `baz` tries to inject `[daemon]`.
+    std::fs::write(
+        baz_dir.join("baz.toml"),
+        "[daemon]\nlog_level = \"debug\"\n",
+    )
+    .unwrap();
+
+    let d = TestDaemon::serve_in(socket, home, xdg);
+
+    let (_, safe) = run_comb(&d, &d.home, &["get", "_.ditty.bar.safe"], &[]);
+    assert_eq!(safe.trim(), "true");
+
+    let (_, pwned) = run_comb(&d, &d.home, &["get", "_.ditty.bar.pwned"], &[]);
+    assert!(
+        pwned.trim().is_empty(),
+        "spoofed key must not exist: {pwned:?}"
+    );
+
+    let (_, foo_val) = run_comb(&d, &d.home, &["get", "_.ditty.foo"], &[]);
+    assert!(
+        foo_val.trim().is_empty(),
+        "rejected ditty foo must not populate: {foo_val:?}"
+    );
+
+    let (_, baz_val) = run_comb(&d, &d.home, &["get", "_.ditty.baz"], &[]);
+    assert!(
+        baz_val.trim().is_empty(),
+        "rejected ditty baz must not populate: {baz_val:?}"
+    );
+}
+
+#[test]
+fn ditty_namespace_does_not_collide_with_underscore_ditties_metadata() {
+    let socket = IsolatedSocket::new();
+    let home = socket.dir.path().join("home");
+    let xdg = socket.dir.path().join("xdg");
+    let cfg_dir = xdg.join("beachcomber");
+    let count_dir = cfg_dir.join("ditties/cove/count/defaults");
+    std::fs::create_dir_all(&count_dir).unwrap();
+    std::fs::write(cfg_dir.join("config.toml"), "").unwrap();
+    std::fs::write(
+        cfg_dir.join("ditties.toml"),
+        "[[ditty]]\nid = \"cove/count\"\n",
+    )
+    .unwrap();
+    std::fs::write(count_dir.join("count.toml"), "limit = 42\n").unwrap();
+
+    let d = TestDaemon::serve_in(socket, home, xdg);
+
+    // `_.ditties.count` reports installed ditty count (1).
+    let (code, meta_count) = run_comb(&d, &d.home, &["get", "_.ditties.count"], &[]);
+    assert_eq!(code, 0);
+    assert_eq!(meta_count.trim(), "1");
+
+    // `_.ditty.count.limit` holds ditty `count`'s declarative config (42).
+    let (code, ditty_count) = run_comb(&d, &d.home, &["get", "_.ditty.count.limit"], &[]);
+    assert_eq!(code, 0);
+    assert_eq!(ditty_count.trim(), "42");
+
+    // Putting to `_.ditty.count.limit` does not disturb `_.ditties.count`.
+    let (code, _) = run_comb(&d, &d.home, &["put", "_.ditty.count.limit", "99"], &[]);
+    assert_eq!(code, 0);
+    let (_, meta_after) = run_comb(&d, &d.home, &["get", "_.ditties.count"], &[]);
+    assert_eq!(meta_after.trim(), "1");
+    let (_, ditty_after) = run_comb(&d, &d.home, &["get", "_.ditty.count.limit"], &[]);
+    assert_eq!(ditty_after.trim(), "99");
+}

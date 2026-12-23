@@ -610,6 +610,13 @@ impl Cache {
         self.barrier.get()
     }
 
+    pub(super) fn diff_budget(&self) -> Option<diff::DiffBudget> {
+        self.watchers
+            .as_ref()
+            .filter(|w| w.should_capture_diff())
+            .map(|w| diff::DiffBudget::new(w.diff_limits()))
+    }
+
     /// Write a single source's result into the cache entry for (provider, path).
     /// Other sources at the same (provider, path) are not touched.
     /// Creates the entry if absent; updates only `source_name`'s record if present.
@@ -628,8 +635,10 @@ impl Cache {
         validity: Option<Validity>,
     ) {
         let now = Instant::now();
+        let mut budget = self.diff_budget();
         let stored = schedule.stored_keys(validity.as_ref());
         let mut schedule_same = true;
+        let mut cache_diff: Option<(HashMap<String, Value>, HashMap<String, Value>)> = None;
         if !stored.is_empty() {
             let facet_key = make_cache_key(&facet_of(provider, Facet::Cache), path);
             // A record rewritten with the schedule it already carries only has
@@ -651,21 +660,30 @@ impl Cache {
                 .unwrap_or(false);
             schedule_same = unchanged;
             if !unchanged {
-                let per_field = fields
+                let per_field: HashMap<String, Value> = fields
                     .keys()
                     .map(|f| (f.clone(), Value::Object(stored.clone())))
                     .collect();
-                self.insert_source_map(
-                    facet_key,
-                    source_name,
-                    CacheSourceEntry {
-                        fields: per_field,
-                        last_refreshed: now,
-                        expected_interval_secs: None,
-                        validity: None,
-                        ditty: None,
-                    },
-                );
+                let next_cache = budget.is_some().then(|| per_field.clone());
+                let prev_cache = self
+                    .entries
+                    .entry(facet_key)
+                    .or_insert_with(|| CacheEntry::empty(now))
+                    .sources
+                    .insert(
+                        Arc::from(source_name),
+                        CacheSourceEntry {
+                            fields: per_field,
+                            last_refreshed: now,
+                            expected_interval_secs: None,
+                            validity: None,
+                            ditty: None,
+                        },
+                    )
+                    .map(|e| e.fields);
+                if let Some(next_cache) = next_cache {
+                    cache_diff = Some((prev_cache.unwrap_or_default(), next_cache));
+                }
             }
         }
         let written: Vec<String> = if self.memo_paths.contains_key(provider) {
@@ -677,56 +695,132 @@ impl Cache {
             Vec::new()
         };
         let key = make_cache_key(provider, path);
-        let same = self
-            .entries
-            .get(&key)
-            .and_then(|entry| {
-                entry
-                    .sources
-                    .get(source_name)
-                    .map(|held| held.fields == fields)
-            })
-            .unwrap_or(false);
+        let origin = Origin::source(source_name);
+        let facet_label = diff::stored_facet(provider, &origin);
+        let source_label = origin.presented_label();
+        let (same, renewal) = match self.entries.entry(key.clone()) {
+            dashmap::Entry::Occupied(mut occupied) => {
+                let entry = occupied.get_mut();
+                if let Some(held) = entry.sources.get_mut(source_name) {
+                    let same = held.fields == fields;
+                    let renewal = same && schedule_same;
+                    if !renewal {
+                        if let Some(ref mut b) = budget {
+                            diff::diff_maps_into(
+                                &held.fields,
+                                &fields,
+                                facet_label,
+                                Some(&source_label),
+                                b,
+                            );
+                            if let Some((old_cache, new_cache)) = cache_diff.take() {
+                                diff::diff_maps_into(
+                                    &old_cache,
+                                    &new_cache,
+                                    Facet::Cache.canonical_name(),
+                                    Some(&source_label),
+                                    b,
+                                );
+                            }
+                        }
+                        if let Some(ref watchers) = self.watchers {
+                            let changes = budget
+                                .take()
+                                .map(diff::DiffBudget::finish)
+                                .unwrap_or_default();
+                            watchers.record_write(provider, path, changes);
+                        }
+                    }
+                    held.fields = fields;
+                    held.last_refreshed = now;
+                    held.expected_interval_secs = schedule.expected_interval_secs();
+                    held.validity = validity;
+                    held.ditty = None;
+                    (same, renewal)
+                } else {
+                    if let Some(ref mut b) = budget {
+                        let empty = HashMap::new();
+                        diff::diff_maps_into(&empty, &fields, facet_label, Some(&source_label), b);
+                        if let Some((old_cache, new_cache)) = cache_diff.take() {
+                            diff::diff_maps_into(
+                                &old_cache,
+                                &new_cache,
+                                Facet::Cache.canonical_name(),
+                                Some(&source_label),
+                                b,
+                            );
+                        }
+                    }
+                    if let Some(ref watchers) = self.watchers {
+                        let changes = budget
+                            .take()
+                            .map(diff::DiffBudget::finish)
+                            .unwrap_or_default();
+                        watchers.record_write(provider, path, changes);
+                    }
+                    entry.sources.insert(
+                        Arc::from(source_name),
+                        CacheSourceEntry {
+                            fields,
+                            last_refreshed: now,
+                            expected_interval_secs: schedule.expected_interval_secs(),
+                            validity,
+                            ditty: None,
+                        },
+                    );
+                    (false, false)
+                }
+            }
+            dashmap::Entry::Vacant(vacant) => {
+                if let Some(ref mut b) = budget {
+                    let empty = HashMap::new();
+                    diff::diff_maps_into(&empty, &fields, facet_label, Some(&source_label), b);
+                    if let Some((old_cache, new_cache)) = cache_diff.take() {
+                        diff::diff_maps_into(
+                            &old_cache,
+                            &new_cache,
+                            Facet::Cache.canonical_name(),
+                            Some(&source_label),
+                            b,
+                        );
+                    }
+                }
+                if let Some(ref watchers) = self.watchers {
+                    let changes = budget
+                        .take()
+                        .map(diff::DiffBudget::finish)
+                        .unwrap_or_default();
+                    watchers.record_write(provider, path, changes);
+                }
+                let mut entry = CacheEntry::empty(now);
+                entry.sources.insert(
+                    Arc::from(source_name),
+                    CacheSourceEntry {
+                        fields,
+                        last_refreshed: now,
+                        expected_interval_secs: schedule.expected_interval_secs(),
+                        validity,
+                        ditty: None,
+                    },
+                );
+                vacant.insert(entry);
+                (false, false)
+            }
+        };
         if !same {
-            self.changed
-                .insert((key.clone(), source_name.to_string()), now);
+            self.changed.insert((key, source_name.to_string()), now);
         }
         // A result equal to the stored one, under the same schedule, only moves
         // its clock: nothing to wake a watcher for or to drop a memo of.
-        let renewal = same && schedule_same;
-        self.insert_source_map(
-            key,
-            source_name,
-            CacheSourceEntry {
-                fields,
-                last_refreshed: now,
-                expected_interval_secs: schedule.expected_interval_secs(),
-                validity,
-                ditty: None,
-            },
-        );
         if renewal {
             return;
         }
         if let Some(ref watchers) = self.watchers {
-            watchers.notify(provider, path);
+            watchers.wake_write(provider, path);
         }
         for field in written {
             self.drop_memo_hashes_under(provider, &field);
         }
-    }
-
-    pub(super) fn insert_source_map(
-        &self,
-        key: CacheKey,
-        source_name: &str,
-        src: CacheSourceEntry,
-    ) {
-        self.entries
-            .entry(key)
-            .or_insert_with(|| CacheEntry::empty(Instant::now()))
-            .sources
-            .insert(Arc::from(source_name), src);
     }
 
     /// Return a clone of a specific source's entry, or `None` if the (provider, path) key
@@ -1001,11 +1095,14 @@ impl Cache {
     /// entry or the named source is absent — in which case no watcher
     /// notification is emitted (nothing changed).
     pub fn remove_source(&self, provider: &str, path: Option<&str>, source: &str) {
+        let mut budget = self.diff_budget();
         // Its stored `:cache` keys go with it; they describe nothing else.
         let facet_key = make_cache_key(&facet_of(provider, Facet::Cache), path);
-        if let Some(mut entry) = self.entries.get_mut(&facet_key) {
-            entry.sources.remove(source);
-        }
+        let removed_cache = if let Some(mut entry) = self.entries.get_mut(&facet_key) {
+            entry.sources.remove(source).map(|e| e.fields)
+        } else {
+            None
+        };
         self.entries
             .remove_if(&facet_key, |_, entry| entry.holds_no_map());
 
@@ -1014,13 +1111,40 @@ impl Cache {
         self.run_stats
             .remove(&(provider, path, source) as &dyn RunKeyParts);
         // Drop the source under the shard lock, recording whether anything
-        // actually changed. The `get_mut` guard must be released before the
-        // `remove_if` below or DashMap deadlocks on the same shard.
-        let mut changed = false;
-        if let Some(mut entry) = self.entries.get_mut(&key) {
-            changed = entry.sources.remove(source).is_some();
+        // actually changed and publishing into EventHub before releasing the
+        // guard so concurrent same-key writes cannot invert diff order.
+        let mut removed = false;
+        if let Some(mut entry) = self.entries.get_mut(&key)
+            && let Some(old_data) = entry.sources.remove(source).map(|e| e.fields)
+        {
+            removed = true;
+            if let Some(ref mut b) = budget {
+                let origin = Origin::source(source);
+                let source_label = origin.presented_label();
+                let empty = HashMap::new();
+                diff::diff_maps_into(
+                    &old_data,
+                    &empty,
+                    diff::stored_facet(provider, &origin),
+                    Some(&source_label),
+                    b,
+                );
+                if let Some(old_cache) = removed_cache {
+                    diff::diff_maps_into(
+                        &old_cache,
+                        &empty,
+                        Facet::Cache.canonical_name(),
+                        Some(&source_label),
+                        b,
+                    );
+                }
+            }
+            if let Some(ref watchers) = self.watchers {
+                let changes = budget.map(diff::DiffBudget::finish).unwrap_or_default();
+                watchers.record_write(provider, path, changes);
+            }
         }
-        if changed {
+        if removed {
             // Drop the entry only if it is *still* empty when re-checked under
             // the shard lock — `remove_if` guards against a concurrent
             // `put_source` repopulating it in the window after the guard above
@@ -1028,7 +1152,7 @@ impl Cache {
             self.entries
                 .remove_if(&key, |_, entry| entry.holds_no_map());
             if let Some(ref watchers) = self.watchers {
-                watchers.notify(provider, path);
+                watchers.wake_write(provider, path);
             }
         }
     }
@@ -1190,8 +1314,25 @@ impl Cache {
     /// A run of a Source at `(provider, root)` was counted: wake the `:stats`
     /// watches there, whether or not its value changed.
     pub fn stats_ran(&self, provider: &str, root: Option<&str>) {
+        self.stats_ran_with(provider, root, String::new);
+    }
+
+    /// [`Self::stats_ran`], carrying a human-readable summary for detailed
+    /// `events` streams.
+    pub fn stats_ran_detail(&self, provider: &str, root: Option<&str>, summary: String) {
+        self.stats_ran_with(provider, root, move || summary);
+    }
+
+    /// [`Self::stats_ran`], evaluating `summary` only when a `:stats` watch or
+    /// `events` subscriber needs the detail payload.
+    pub fn stats_ran_with(
+        &self,
+        provider: &str,
+        root: Option<&str>,
+        summary: impl FnOnce() -> String,
+    ) {
         if let Some(watchers) = &self.watchers {
-            watchers.notify_stats(provider, root);
+            watchers.notify_stats_with(provider, root, summary);
         }
     }
 

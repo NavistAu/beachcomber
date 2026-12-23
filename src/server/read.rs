@@ -654,7 +654,7 @@ pub(super) async fn handle_get(
         && plan.layers.includes_sources()
         && !matches!(
             plan.target.path.first().map(String::as_str),
-            Some("theme" | "themes" | "theme_overrides")
+            Some("theme" | "themes" | "theme_overrides" | "ditty")
         )
     {
         let instances = scheduler.get_instances().await;
@@ -673,7 +673,11 @@ pub(super) async fn handle_get(
         let instances = match all_instances(registry, &plan).await {
             Ok(instances) => instances,
             Err(msg) => {
-                warn!("get {key}: {msg}");
+                warn!(
+                    provider = %provider_name,
+                    path = plan.requested_path.address(),
+                    "get {key}: {msg}"
+                );
                 return Response::error(msg);
             }
         };
@@ -692,7 +696,11 @@ pub(super) async fn handle_get(
         let instances = match all_instances(registry, &plan).await {
             Ok(instances) => instances,
             Err(msg) => {
-                warn!("get {key}: {msg}");
+                warn!(
+                    provider = %provider_name,
+                    path = plan.requested_path.address(),
+                    "get {key}: {msg}"
+                );
                 return Response::error(msg);
             }
         };
@@ -799,7 +807,11 @@ pub(super) async fn handle_get(
     {
         Ok(climbed) => climbed,
         Err(msg) => {
-            warn!("get {key}: {msg}");
+            warn!(
+                provider = %provider_name,
+                path = plan.requested_path.address(),
+                "get {key}: {msg}"
+            );
             return Response::error(msg);
         }
     };
@@ -823,7 +835,11 @@ pub(super) async fn handle_get(
                 called
             }
             Err(msg) => {
-                warn!("get {key}: {msg}");
+                warn!(
+                    provider = %provider_name,
+                    path = plan.requested_path.address(),
+                    "get {key}: {msg}"
+                );
                 return Response::error(msg);
             }
         }

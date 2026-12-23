@@ -2,9 +2,10 @@
 
 use crate::fetch::{
     FetchError, SourceBase, StagedDitty, Transport, config_basename, fetch_config_digests,
-    fetch_manifest, fetch_manifest_for_update, fetch_theme_digests, join_safe_relative, parse_spec,
-    plugin_file_name, resolve_index_url, resolve_index_url_for_origin, resolve_origin,
-    resolve_subpath, stage_from_manifest, theme_basename,
+    fetch_defaults_digest, fetch_manifest, fetch_manifest_for_update, fetch_theme_digests,
+    join_safe_relative, parse_spec, plugin_file_name, resolve_index_url,
+    resolve_index_url_for_origin, resolve_origin, resolve_subpath, stage_from_manifest,
+    theme_basename,
 };
 use crate::manifest::{
     DittyManifest, ManifestOrigin, display_author, is_official_auto_trusted, parse_manifest,
@@ -121,6 +122,7 @@ struct InstallPlan {
     manifest_dest: PathBuf,
     configs: Vec<(PathBuf, usize)>,
     themes: Vec<(PathBuf, usize)>,
+    defaults: Option<PathBuf>,
     plugins: Vec<(PathBuf, usize)>,
     bins: Vec<(PathBuf, usize)>,
     /// `(symlink_path, target_path)` for top-level bins this ditty should expose.
@@ -214,6 +216,9 @@ pub fn cmd_rm(
     for theme in &record.themes {
         remove_if_exists(&theme.path)?;
     }
+    if let Some(def) = &record.defaults {
+        remove_if_exists(&def.path)?;
+    }
     for plug in &record.plugins {
         remove_if_exists(&plug.path)?;
         revoke_paths.push(plug.path.clone());
@@ -265,6 +270,7 @@ pub fn cmd_rm(
     // Remove directories only when empty so unmanaged user files are never deleted.
     let cfg_root = env.store.config_dir().join(beachcomber::ditties::DIR_NAME);
     prune_empty_dir(&env.store.ditty_themes_dir(&record.repo_slug, rel_path));
+    prune_empty_dir(&env.store.ditty_defaults_dir(&record.repo_slug, rel_path));
     prune_empty_ancestors(
         &env.store.ditty_config_dir(&record.repo_slug, rel_path),
         &cfg_root,
@@ -311,6 +317,9 @@ pub fn cmd_list(env: &Env<'_>, out: &mut dyn Write) -> Result<(), CommandError> 
         }
         if !rec.themes.is_empty() {
             kinds.push("theme");
+        }
+        if rec.defaults.is_some() {
+            kinds.push("defaults");
         }
         if !rec.plugins.is_empty() {
             kinds.push("plugin");
@@ -1325,6 +1334,31 @@ fn validate_single_ditty_dir(dir: &Path, official: bool) -> Result<DittyManifest
         }
     }
 
+    if let Some(rel) = &manifest.defaults {
+        let joined = join_safe_relative(&canonical_dir, rel)?;
+        let canonical_defaults = joined.canonicalize().map_err(|source| {
+            CommandError::InvalidInput(format!(
+                "defaults '{rel}' is missing or unreadable: {source}"
+            ))
+        })?;
+        if !canonical_defaults.starts_with(&canonical_dir) {
+            return Err(CommandError::InvalidInput(format!(
+                "defaults '{rel}' escapes ditty directory '{}'",
+                canonical_dir.display()
+            )));
+        }
+        if !canonical_defaults.is_file() {
+            return Err(CommandError::InvalidInput(format!(
+                "defaults '{rel}' is not a regular file"
+            )));
+        }
+        let defaults_text = fs::read_to_string(&canonical_defaults).map_err(|source| {
+            CommandError::InvalidInput(format!("defaults '{rel}' is not valid UTF-8: {source}"))
+        })?;
+        beachcomber::self_provider::parse_ditty_defaults(&manifest.name, &defaults_text)
+            .map_err(|e| CommandError::InvalidInput(format!("defaults '{rel}' is invalid: {e}")))?;
+    }
+
     Ok(manifest)
 }
 
@@ -1428,6 +1462,9 @@ fn manifest_asset_kinds(manifest: &DittyManifest) -> Vec<String> {
     if !manifest.themes.is_empty() {
         kinds.push("theme".to_string());
     }
+    if manifest.defaults.is_some() {
+        kinds.push("defaults".to_string());
+    }
     if !manifest.plugins.is_empty() {
         kinds.push("plugin".to_string());
     }
@@ -1526,6 +1563,17 @@ fn install_staged(
         })?;
         validate_ditty_config_toml(&cfg.rel_path, cfg_text)?;
     }
+    if let Some(def) = &staged.defaults {
+        let def_text = std::str::from_utf8(&def.bytes).map_err(|e| {
+            CommandError::InvalidInput(format!(
+                "defaults '{}' is not valid UTF-8: {e}",
+                def.rel_path
+            ))
+        })?;
+        beachcomber::self_provider::parse_ditty_defaults(&staged.manifest.name, def_text).map_err(
+            |e| CommandError::InvalidInput(format!("defaults '{}' is invalid: {e}", def.rel_path)),
+        )?;
+    }
 
     let all_records = env.store.list_records()?;
     let rel_path = subpath.unwrap_or(&staged.manifest.name);
@@ -1546,7 +1594,8 @@ fn install_staged(
 
     let has_exec_assets =
         !plan.configs.is_empty() || !plan.plugins.is_empty() || !plan.bins.is_empty();
-    let is_pure_theme = !has_exec_assets && !plan.themes.is_empty();
+    let is_pure_declarative =
+        !has_exec_assets && (!plan.themes.is_empty() || plan.defaults.is_some());
     let all_already_approved =
         has_exec_assets
             && plan.configs.iter().all(|(p, i)| {
@@ -1560,7 +1609,7 @@ fn install_staged(
                 .iter()
                 .all(|(p, i)| reg.lookup(p, &staged.bins[*i].sha256, None) == Standing::Approved);
 
-    let how_opt: Option<How> = if is_pure_theme {
+    let how_opt: Option<How> = if is_pure_declarative {
         None
     } else if official {
         Some(How::Api {
@@ -1646,6 +1695,13 @@ fn install_staged(
             all_new_paths.insert(dest.clone());
         }
 
+        // 2c. Install declarative defaults into <ditty-dir>/defaults/<filename>.
+        if let (Some(dest), Some(def)) = (&plan.defaults, &staged.defaults) {
+            backup_path(&mut backups, dest)?;
+            atomic_write_file(dest, &def.bytes, false)?;
+            all_new_paths.insert(dest.clone());
+        }
+
         // 3. Install plugins into <config_dir>/plugins/.
         for (dest, idx) in &plan.plugins {
             let bytes =
@@ -1714,6 +1770,13 @@ fn install_staged(
                     target: None,
                 })
                 .collect(),
+            defaults: plan.defaults.as_ref().and_then(|p| {
+                staged.defaults.as_ref().map(|def| InstalledFile {
+                    path: p.clone(),
+                    sha256: def.sha256.clone(),
+                    target: None,
+                })
+            }),
             plugins: plan
                 .plugins
                 .iter()
@@ -1772,6 +1835,7 @@ fn install_staged(
                 .configs
                 .iter()
                 .chain(&old.themes)
+                .chain(&old.defaults)
                 .chain(&old.plugins)
                 .chain(&old.bins)
                 .map(|f| f.path.clone())
@@ -1838,6 +1902,12 @@ fn install_staged(
             if plan.themes.is_empty() && !old.themes.is_empty() {
                 prune_empty_dir(&env.store.ditty_themes_dir(&plan.repo_slug, &plan.rel_path));
             }
+            if plan.defaults.is_none() && old.defaults.is_some() {
+                prune_empty_dir(
+                    &env.store
+                        .ditty_defaults_dir(&plan.repo_slug, &plan.rel_path),
+                );
+            }
         }
 
         Ok(())
@@ -1875,6 +1945,9 @@ fn build_install_plan(
         .into_iter()
         .flat_map(|r| r.themes.iter().map(|f| f.path.as_path()))
         .collect();
+    let own_defaults: Option<&Path> = existing
+        .and_then(|r| r.defaults.as_ref())
+        .map(|f| f.path.as_path());
     let own_plugins: BTreeSet<&Path> = existing
         .into_iter()
         .flat_map(|r| r.plugins.iter().map(|f| f.path.as_path()))
@@ -1925,6 +1998,22 @@ fn build_install_plan(
         }
         themes.push((dest, idx));
     }
+
+    // Declarative defaults destination (inside ditties/<repo>/<rel_path>/defaults/<filename>).
+    let defaults = if let Some(def) = &staged.defaults {
+        let dest = store
+            .ditty_defaults_dir(&repo_slug, rel_path)
+            .join(&def.file_name);
+        if path_exists_any(&dest) && own_defaults != Some(dest.as_path()) {
+            return Err(CommandError::Refused(format!(
+                "refusing to overwrite unmanaged file {}",
+                dest.display()
+            )));
+        }
+        Some(dest)
+    } else {
+        None
+    };
 
     // Plugin destinations (<config_dir>/plugins/lib<name>.<ext>).
     let plugins_dir = store.plugins_dir();
@@ -2028,6 +2117,7 @@ fn build_install_plan(
         manifest_dest: store.ditty_manifest_path(&staged.origin.repo_slug(), rel_path),
         configs,
         themes,
+        defaults,
         plugins,
         bins,
         symlinks,
@@ -2163,6 +2253,14 @@ fn render_unified_review(
         ));
     }
 
+    if let (Some(dest), Some(def)) = (&plan.defaults, &staged.defaults) {
+        out.push_str(&format!(
+            "defaults  {}  sha256 {}\n\n",
+            dest.display(),
+            def.sha256
+        ));
+    }
+
     for (dest, idx) in &plan.plugins {
         let plug = &staged.plugins[*idx];
         out.push_str(&format!(
@@ -2271,6 +2369,7 @@ fn manifest_matches_existing(
     if existing.version != manifest.version
         || existing.configs.len() != manifest.configs.len()
         || existing.themes.len() != manifest.themes.len()
+        || existing.defaults.is_some() != manifest.defaults.is_some()
         || existing.plugins.len() != manifest.plugins.len()
         || existing.bins.len() != manifest.bins.len()
     {
@@ -2317,14 +2416,26 @@ fn manifest_matches_existing(
         return Ok(false);
     }
     let theme_digests = fetch_theme_digests(manifest, base, transport)?;
-    Ok(existing
+    if !existing
         .themes
         .iter()
         .zip(&theme_digests)
         .all(|(old, (file_name, sha256))| {
             old.path.file_name().and_then(|s| s.to_str()) == Some(file_name.as_str())
                 && old.sha256 == *sha256
-        }))
+        })
+    {
+        return Ok(false);
+    }
+    let defaults_digest = fetch_defaults_digest(manifest, base, transport)?;
+    Ok(match (&existing.defaults, &defaults_digest) {
+        (None, None) => true,
+        (Some(old), Some((file_name, sha256))) => {
+            old.path.file_name().and_then(|s| s.to_str()) == Some(file_name.as_str())
+                && old.sha256 == *sha256
+        }
+        _ => false,
+    })
 }
 
 fn is_unchanged(existing: &InstalledRecord, staged: &StagedDitty) -> bool {
@@ -2365,6 +2476,19 @@ fn is_unchanged(existing: &InstalledRecord, staged: &StagedDitty) -> bool {
         .map(|f| (Some(f.file_name.as_str()), f.sha256.as_str()))
         .collect();
     if theme_key != new_theme_key {
+        return false;
+    }
+    let def_key = existing.defaults.as_ref().map(|f| {
+        (
+            f.path.file_name().and_then(|s| s.to_str()),
+            f.sha256.as_str(),
+        )
+    });
+    let new_def_key = staged
+        .defaults
+        .as_ref()
+        .map(|f| (Some(f.file_name.as_str()), f.sha256.as_str()));
+    if def_key != new_def_key {
         return false;
     }
     let plug_key: Vec<(Option<&str>, &str, Option<&str>)> = existing
@@ -2765,5 +2889,89 @@ mod tests {
             "okred!"
         );
         assert_eq!(sanitize_terminal_text("plain text 1.0"), "plain text 1.0");
+    }
+
+    struct PanicTransport;
+    impl Transport for PanicTransport {
+        fn get_bytes(&self, url: &str) -> Result<Vec<u8>, FetchError> {
+            panic!("unexpected network fetch for local ditty: {url}");
+        }
+    }
+
+    #[test]
+    fn defaults_only_ditty_installs_updates_and_removes_without_trust_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("src/tail");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(
+            src_dir.join("ditty.toml"),
+            r#"
+name = "tail"
+version = "0.1.0"
+description = "Log tail defaults"
+author = "https://github.com/alice"
+defaults = "tail.toml"
+"#,
+        )
+        .unwrap();
+        fs::write(src_dir.join("tail.toml"), "lines = 100\n").unwrap();
+
+        let env = Env {
+            store: DittyStore::new(tmp.path().join("config"), tmp.path().join("data")),
+            trust_path: tmp.path().join("config/trust.json"),
+            transport: &PanicTransport,
+            host_target: "aarch64-apple-darwin".to_string(),
+            is_terminal: false,
+            repo_override: None,
+            ascii: true,
+            color: false,
+            confirm: &|prompt| panic!("declarative defaults must not prompt for trust: {prompt}"),
+        };
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        // cmd_check passes for valid defaults.
+        cmd_check(Some(&src_dir), false, &mut out, &mut err).unwrap();
+
+        // cmd_add installs without terminal/trust prompt into <ditty-dir>/defaults/tail.toml.
+        cmd_add(
+            &env,
+            src_dir.to_str().unwrap(),
+            false,
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let installed_defaults = env
+            .store
+            .ditty_defaults_dir("local", "tail")
+            .join("tail.toml");
+        assert_eq!(
+            fs::read_to_string(&installed_defaults).unwrap(),
+            "lines = 100\n"
+        );
+        assert!(
+            !env.trust_path.exists(),
+            "pure declarative defaults must not touch trust.json"
+        );
+
+        // Updating defaults file updates installed copy on cmd_update.
+        fs::write(src_dir.join("tail.toml"), "lines = 250\n").unwrap();
+        cmd_update(&env, Some("tail"), false, &mut out, &mut err).unwrap();
+        assert_eq!(
+            fs::read_to_string(&installed_defaults).unwrap(),
+            "lines = 250\n"
+        );
+
+        // Cross-ditty spoofing in defaults is rejected on cmd_check and cmd_update.
+        fs::write(src_dir.join("tail.toml"), "[ditty.other]\npwned = true\n").unwrap();
+        assert!(cmd_check(Some(&src_dir), false, &mut out, &mut err).is_err());
+        assert!(cmd_update(&env, Some("tail"), false, &mut out, &mut err).is_err());
+
+        // cmd_rm removes the defaults file and prunes the empty defaults dir.
+        cmd_rm(&env, "tail", &mut out, &mut err).unwrap();
+        assert!(!installed_defaults.exists());
+        assert!(!env.store.ditty_defaults_dir("local", "tail").exists());
     }
 }

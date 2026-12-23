@@ -421,6 +421,33 @@ pub struct DaemonConfig {
     /// ([`DaemonConfig::stats_settings`]).
     #[serde(default)]
     pub stats: StatsConfig,
+    /// `[daemon.events]`: ring-buffer capacities and diff budgets for `events`.
+    #[serde(default)]
+    pub events: EventsConfig,
+}
+
+/// `[daemon.events]`: ring-buffer capacities and bounded diff budgets for the
+/// daemon `events` stream.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct EventsConfig {
+    pub state_ring_capacity: usize,
+    pub stats_ring_capacity: usize,
+    pub max_changes_per_event: usize,
+    pub max_value_bytes: usize,
+    pub max_event_bytes: usize,
+}
+
+impl Default for EventsConfig {
+    fn default() -> Self {
+        Self {
+            state_ring_capacity: 512,
+            stats_ring_capacity: 256,
+            max_changes_per_event: 32,
+            max_value_bytes: 4096,
+            max_event_bytes: 16384,
+        }
+    }
 }
 
 /// Configuration for `[daemon.secrets]`.
@@ -663,6 +690,7 @@ impl Default for DaemonConfig {
             persist: PersistConfig::default(),
             secrets: SecretsConfig::default(),
             stats: StatsConfig::default(),
+            events: EventsConfig::default(),
         }
     }
 }

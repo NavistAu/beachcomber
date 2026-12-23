@@ -93,8 +93,11 @@ pub fn run_daemon(
                     .with_writer(std::io::stderr)
             });
             let file_layer = fmt::layer()
+                .json()
                 .with_target(true)
                 .with_ansi(false)
+                .with_current_span(false)
+                .with_span_list(false)
                 .with_writer(std::sync::Mutex::new(file));
 
             tracing_subscriber::registry()

@@ -323,7 +323,7 @@ async fn run_daemon_with_cancel(
     polling_watch: Option<std::time::Duration>,
     procs: Option<Arc<dyn crate::boundaries::proc_snap::ProcessSnapshotter>>,
 ) {
-    let watchers = Arc::new(WatcherRegistry::new());
+    let watchers = Arc::new(WatcherRegistry::with_config(config.daemon().events.clone()));
     let cache = Arc::new(Cache::with_watchers(watchers.clone()));
     cache.set_overlay_dir(crate::cache::overlay_dir_for_socket(&socket_path));
     // The daemon's own environment: what every config Source's lines see as
@@ -429,6 +429,7 @@ async fn run_daemon_with_cancel(
             &instances,
         );
         crate::self_provider::refresh_themes(&cache, config_path.as_deref());
+        crate::self_provider::refresh_ditty_defaults(&cache, config_path.as_deref());
     }
     let self_provider_task = crate::self_provider::spawn_self_provider(
         cache.clone(),

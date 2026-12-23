@@ -141,6 +141,72 @@ pub fn provider_name_error(root: &str, name: &str, client: bool) -> Option<Strin
     ))
 }
 
+/// Validate and convert a pure declarative TOML value (`bool`, `int`, finite
+/// `float`, `string`, arrays/tables of declarative values) to JSON.
+///
+/// Rejects TOML `Datetime` values, non-finite floats, and invalid table field
+/// names so every error points to `[table] key: ...`.
+pub fn toml_to_declarative_json(
+    value: &toml::Value,
+    table_label: &str,
+    path: &str,
+) -> Result<serde_json::Value, String> {
+    let loc = |suffix: &str| {
+        if path.is_empty() {
+            format!("[{table_label}] {suffix}")
+        } else {
+            format!("[{table_label}] {path}: {suffix}")
+        }
+    };
+    match value {
+        toml::Value::Boolean(b) => Ok(serde_json::Value::Bool(*b)),
+        toml::Value::Integer(n) => Ok(serde_json::Value::Number((*n).into())),
+        toml::Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map(serde_json::Value::Number)
+            .ok_or_else(|| loc("non-finite float is not allowed")),
+        toml::Value::String(s) => Ok(serde_json::Value::String(s.clone())),
+        toml::Value::Datetime(_) => {
+            Err(loc("datetime values are not allowed in declarative config"))
+        }
+        toml::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(toml_to_declarative_json(item, table_label, path)?);
+            }
+            Ok(serde_json::Value::Array(out))
+        }
+        toml::Value::Table(tbl) => {
+            let mut out = serde_json::Map::with_capacity(tbl.len());
+            for (k, v) in tbl {
+                let child_path = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                if let Some(reason) = libbeachcomber::key::field_error(k) {
+                    return Err(format!("[{table_label}] {child_path}: {reason}"));
+                }
+                out.insert(
+                    k.clone(),
+                    toml_to_declarative_json(v, table_label, &child_path)?,
+                );
+            }
+            Ok(serde_json::Value::Object(out))
+        }
+    }
+}
+
+/// Whether `name` is a valid ditty config namespace (`[ditty.<name>]`):
+/// lowercase ASCII alphanumeric with `-` or `_`, starting with a lowercase
+/// ASCII letter or digit.
+pub fn is_valid_ditty_config_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
 struct Reader {
     label: String,
     out: Seeded,
@@ -366,6 +432,7 @@ impl Reader {
             match key.as_str() {
                 "providers" | "plugin" | "persist" | "secrets" => {}
                 "stats" => self.stats("[daemon] stats", "[daemon.stats] ", "[daemon.stats]", value),
+                "events" => self.daemon_events(value),
                 "limits" => self.daemon_limits(value),
                 "http" => self.daemon_http(value),
                 "socket_path" | "env_file" => match value.as_str() {
@@ -426,6 +493,35 @@ impl Reader {
                     }
                 }
                 _ => self.err(format!("unknown key '{key}' in [daemon]")),
+            }
+        }
+    }
+
+    /// `[daemon.events]`: ring-buffer capacities and bounded diff budgets.
+    fn daemon_events(&mut self, events: &toml::Value) {
+        let Some(table) = events.as_table() else {
+            return self.err("[daemon.events] must be a table".into());
+        };
+        for (key, value) in table {
+            let max = match key.as_str() {
+                "state_ring_capacity" | "stats_ring_capacity" => 65_536,
+                "max_changes_per_event" => 1_024,
+                "max_value_bytes" => 1_048_576,
+                "max_event_bytes" => 4_194_304,
+                _ => {
+                    self.err(format!("unknown key '{key}' in [daemon.events]"));
+                    continue;
+                }
+            };
+            match value.as_integer() {
+                Some(n) if (1..=max).contains(&n) => {}
+                Some(n) => self.err(format!(
+                    "[daemon.events] {key} must be between 1 and {max}, got {n}"
+                )),
+                None => self.err(format!(
+                    "[daemon.events] {key} must be an integer, not {}",
+                    value.type_str()
+                )),
             }
         }
     }
@@ -569,7 +665,47 @@ impl Reader {
         }
     }
 
-    /// A top-level table other than `client`, `daemon`, and `theme`: removed
+    /// `[ditty.<name>]`: pure declarative per-ditty configuration table,
+    /// seeded under `_.ditty.<name>` at this config layer's tier without
+    /// requiring `comb trust`.
+    fn ditty(&mut self, value: &toml::Value) {
+        let Some(table) = value.as_table() else {
+            return self.err(format!("[ditty] must be a table, not {}", value.type_str()));
+        };
+        let mut ditties = serde_json::Map::new();
+        for (name, sub) in table {
+            if !is_valid_ditty_config_name(name) {
+                self.err(format!(
+                    "[ditty.{name}] is not a valid ditty name: must be lowercase ASCII \
+                     alphanumeric with '-' or '_'"
+                ));
+                continue;
+            }
+            if !sub.is_table() {
+                self.err(format!(
+                    "[ditty.{name}] must be a table, not {}",
+                    sub.type_str()
+                ));
+                continue;
+            }
+            let table_label = format!("ditty.{name}");
+            match toml_to_declarative_json(sub, &table_label, "") {
+                Ok(json_val) => {
+                    ditties.insert(name.clone(), json_val);
+                }
+                Err(msg) => self.err(msg),
+            }
+        }
+        if !ditties.is_empty() {
+            let mut root = serde_json::Map::new();
+            root.insert("ditty".into(), serde_json::Value::Object(ditties));
+            self.out
+                .writes
+                .push(("_".to_string(), serde_json::Value::Object(root)));
+        }
+    }
+
+    /// A top-level table other than `client`, `daemon`, `theme`, and `ditty`: removed
     /// or never existed. The ones that held something say where it went.
     fn top_level(&mut self, key: &str, value: &toml::Value) {
         let moved = match key {
@@ -1042,6 +1178,7 @@ pub fn read_labelled(label: String, layer: &toml::Value) -> Seeded {
                 }
             }
             "theme" => r.theme(value),
+            "ditty" => r.ditty(value),
             other => r.top_level(other, value),
         }
     }
@@ -1215,5 +1352,99 @@ stripe = "#272822"
         let bad_bg = read_text("[theme.surface]\nstripe = 'dim'\n");
         assert!(!bad_bg.errors.is_empty());
         assert!(bad_bg.writes.is_empty());
+    }
+
+    #[test]
+    fn ditty_root_table_validates_and_seeds_under_self_provider() {
+        let ok = read_text(
+            r#"
+[ditty.tail]
+lines = 200
+max_scan_bytes = 2097152
+follow = true
+ratio = 0.5
+tags = ["app", "err"]
+
+[ditty.tail.format]
+prefix = ">>"
+"#,
+        );
+        assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+        assert_eq!(ok.writes.len(), 1);
+        assert_eq!(ok.writes[0].0, "_");
+        assert_eq!(ok.writes[0].1["ditty"]["tail"]["lines"], 200);
+        assert_eq!(ok.writes[0].1["ditty"]["tail"]["max_scan_bytes"], 2097152);
+        assert_eq!(ok.writes[0].1["ditty"]["tail"]["follow"], true);
+        assert_eq!(ok.writes[0].1["ditty"]["tail"]["format"]["prefix"], ">>");
+
+        // Rejects non-table [ditty], invalid ditty name, non-table [ditty.<name>], and datetime.
+        assert!(!read_text("ditty = 1\n").errors.is_empty());
+        assert!(!read_text("[ditty._evil]\nx = 1\n").errors.is_empty());
+        assert!(!read_text("[ditty.BadName]\nx = 1\n").errors.is_empty());
+        assert!(!read_text("[ditty]\ntail = 123\n").errors.is_empty());
+        assert!(
+            !read_text("[ditty.tail]\nwhen = 2026-01-01T00:00:00Z\n")
+                .errors
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn daemon_events_validates_bounds_types_and_unknown_keys() {
+        let ok = read_text(
+            "[daemon.events]\n\
+             state_ring_capacity = 65536\n\
+             stats_ring_capacity = 65536\n\
+             max_changes_per_event = 1024\n\
+             max_value_bytes = 1048576\n\
+             max_event_bytes = 4194304\n",
+        );
+        assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+
+        let min_ok = read_text(
+            "[daemon.events]\n\
+             state_ring_capacity = 1\n\
+             stats_ring_capacity = 1\n\
+             max_changes_per_event = 1\n\
+             max_value_bytes = 1\n\
+             max_event_bytes = 1\n",
+        );
+        assert!(min_ok.errors.is_empty(), "{:?}", min_ok.errors);
+
+        let zero = read_text(
+            "[daemon.events]\n\
+             state_ring_capacity = 0\n\
+             stats_ring_capacity = 0\n\
+             max_changes_per_event = 0\n\
+             max_value_bytes = 0\n\
+             max_event_bytes = 0\n",
+        );
+        assert_eq!(zero.errors.len(), 5, "{:?}", zero.errors);
+        assert!(zero.errors.iter().all(|e| e.contains("between 1 and")));
+
+        let over = read_text(
+            "[daemon.events]\n\
+             state_ring_capacity = 65537\n\
+             stats_ring_capacity = 65537\n\
+             max_changes_per_event = 1025\n\
+             max_value_bytes = 1048577\n\
+             max_event_bytes = 4194305\n",
+        );
+        assert_eq!(over.errors.len(), 5, "{:?}", over.errors);
+        assert!(over.errors.iter().all(|e| e.contains("between 1 and")));
+
+        let bad_type = read_text("[daemon.events]\nstate_ring_capacity = 'big'\n");
+        assert_eq!(bad_type.errors.len(), 1, "{:?}", bad_type.errors);
+        assert!(bad_type.errors[0].contains("must be an integer"));
+
+        let not_table = read_text("[daemon]\nevents = true\n");
+        assert_eq!(not_table.errors.len(), 1, "{:?}", not_table.errors);
+        assert!(not_table.errors[0].contains("must be a table"));
+
+        let unknown = read_text("[daemon.events]\nbogus = 10\n");
+        assert_eq!(
+            unknown.errors,
+            ["config(/f.toml): unknown key 'bogus' in [daemon.events]"]
+        );
     }
 }

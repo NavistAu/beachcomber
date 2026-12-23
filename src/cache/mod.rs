@@ -4,6 +4,7 @@
 
 use libbeachcomber::key::Facet;
 
+pub mod diff;
 mod memo;
 mod merge;
 mod origin;

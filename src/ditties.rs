@@ -20,6 +20,11 @@ pub const DIR_NAME: &str = "ditties";
 /// provider configs.
 pub const THEMES_DIR_NAME: &str = "themes";
 
+/// Subdirectory inside an installed ditty directory holding its declarative
+/// defaults TOML file (`<ditty-dir>/defaults/*.toml`), kept separate from
+/// `<ditty-dir>/*.toml` provider configs.
+pub const DEFAULTS_DIR_NAME: &str = "defaults";
+
 /// Default official/community ditty repository (`owner/repo`).
 pub const DEFAULT_REPO: &str = "NavistAu/beachcomber-cove";
 
@@ -350,6 +355,21 @@ pub fn ditty_themes_dir_for(config_path: &Path, id: &str) -> Option<PathBuf> {
     ditty_dir_for(config_path, id).map(|d| d.join(THEMES_DIR_NAME))
 }
 
+/// Directory holding declarative defaults for `id` (`<ditty-dir>/defaults`).
+pub fn ditty_defaults_dir_for(config_path: &Path, id: &str) -> Option<PathBuf> {
+    ditty_dir_for(config_path, id).map(|d| d.join(DEFAULTS_DIR_NAME))
+}
+
+/// Declarative defaults TOML file inside `<ditty-dir>/defaults/` when
+/// `entry.enabled` is `true`. Returns `None` if disabled or absent.
+pub fn ditty_defaults_file_for(config_path: &Path, entry: &InstalledDittyEntry) -> Option<PathBuf> {
+    if !entry.enabled {
+        return None;
+    }
+    let dir = ditty_defaults_dir_for(config_path, &entry.id)?;
+    crate::config::Config::conf_d_files(&dir).into_iter().next()
+}
+
 fn is_theme_file_name(name: &str) -> bool {
     if name.starts_with('.') {
         return false;
@@ -411,9 +431,10 @@ fn walk_ditty_dirs(dir: &Path, depth: usize, out: &mut Vec<(usize, PathBuf)>) {
             continue;
         }
         let next_depth = depth + 1;
-        // `<ditty-dir>/themes` (depth >= 3, i.e. under `<repo>/<ditty...>/themes`)
-        // holds declarative theme files, never daemon provider configs.
-        if next_depth >= 3 && name_str == THEMES_DIR_NAME {
+        // `<ditty-dir>/themes` and `<ditty-dir>/defaults` (depth >= 3, i.e. under
+        // `<repo>/<ditty...>/{themes,defaults}`) hold declarative data files,
+        // never daemon provider configs.
+        if next_depth >= 3 && (name_str == THEMES_DIR_NAME || name_str == DEFAULTS_DIR_NAME) {
             continue;
         }
         let path = entry.path();
@@ -460,6 +481,30 @@ pub fn all_ditty_theme_dirs(config_path: &Path) -> Vec<PathBuf> {
     found.into_iter().collect()
 }
 
+/// All `<ditty-dir>/defaults` directories under `<config-dir>/ditties/` for watching.
+pub fn all_ditty_defaults_dirs(config_path: &Path) -> Vec<PathBuf> {
+    let mut found = BTreeSet::new();
+    if let Ok(cfg) = load(&ditties_config_path_for(config_path)) {
+        for entry in &cfg.ditties {
+            if let Some(defaults_dir) = ditty_defaults_dir_for(config_path, &entry.id)
+                && defaults_dir.is_dir()
+            {
+                found.insert(defaults_dir);
+            }
+        }
+    }
+    for dir in all_ditty_subdirs(config_path) {
+        let defaults_dir = dir.join(DEFAULTS_DIR_NAME);
+        if defaults_dir.is_dir()
+            && let Ok(rel) = dir.strip_prefix(ditties_dir_for(config_path))
+            && rel.components().count() >= 2
+        {
+            found.insert(defaults_dir);
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// All `*.toml` files under `<config-dir>/ditties/<repo>/<path...>/*.toml`
 /// (depth `2..=MAX_ID_SEGMENTS`), excluding `<ditty-dir>/themes/*.toml`.
 pub fn all_ditty_toml_files(config_path: &Path) -> Vec<PathBuf> {
@@ -491,7 +536,10 @@ pub fn ditty_id_of_path(config_path: &Path, file: &Path) -> Option<String> {
     if parts.len() < 3 || parts.len() > MAX_ID_SEGMENTS + 1 {
         return None;
     }
-    if parts.len() >= 4 && parts[parts.len() - 2] == THEMES_DIR_NAME {
+    if parts.len() >= 4
+        && (parts[parts.len() - 2] == THEMES_DIR_NAME
+            || parts[parts.len() - 2] == DEFAULTS_DIR_NAME)
+    {
         return None;
     }
     let id = parts[..parts.len() - 1].join("/");

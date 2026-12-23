@@ -49,8 +49,8 @@ pub mod watch;
 pub const VERSION: &str = env!("BEACHCOMBER_VERSION");
 
 pub use protocol::{
-    CacheRow, DaemonEvent, DaemonHealth, EventKind, FailureSnapshot, HelloInfo, HistoryEntry,
-    IntrospectSubject, ReaperStatus, RowKind, Verdict, Wait,
+    CacheRow, DaemonEvent, DaemonHealth, EventKind, FailureSnapshot, FieldChange, HelloInfo,
+    HistoryEntry, IntrospectSubject, ReaperStatus, RowKind, Verdict, Wait,
 };
 use protocol::{Request, Response};
 
@@ -407,6 +407,23 @@ impl std::os::fd::AsRawFd for WatchStream {
     }
 }
 
+/// Handle that shuts down an [`EventStream`]'s underlying socket from another
+/// thread, unblocking [`EventStream::next_event`] so its reader thread exits
+/// promptly.
+#[derive(Debug)]
+pub struct EventStreamShutdown {
+    socket: UnixStream,
+}
+
+impl EventStreamShutdown {
+    /// Shut down both directions of the underlying socket.
+    ///
+    /// Safe to call more than once; peer-already-closed errors are ignored.
+    pub fn shutdown(&self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 /// Streaming iterator over daemon-wide passive events (`{"op":"events"}`).
 /// Each `next_event` call blocks until the daemon emits the next
 /// [`DaemonEvent`] (or the connection closes).
@@ -428,6 +445,14 @@ impl EventStream {
             buffer: Vec::new(),
             closed: false,
             skew_probe,
+        })
+    }
+
+    /// Return a shutdown handle that unblocks [`Self::next_event`] from
+    /// another thread.
+    pub fn shutdown_handle(&self) -> std::io::Result<EventStreamShutdown> {
+        Ok(EventStreamShutdown {
+            socket: self.socket.try_clone()?,
         })
     }
 
@@ -462,6 +487,31 @@ impl EventStream {
     fn send(&self, request: &Request) -> Result<(), CombError> {
         (&self.socket).write_all(&request_line(request))?;
         Ok(())
+    }
+
+    /// Wait until at least one complete newline-delimited frame is buffered
+    /// without consuming it, or fail with [`CombError::Timeout`] / EOF.
+    fn peek_first_frame(&mut self, timeout: Duration) -> Result<String, CombError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(end) = self.buffer.iter().position(|&b| b == b'\n') {
+                return std::str::from_utf8(&self.buffer[..=end])
+                    .map(str::to_string)
+                    .map_err(|e| {
+                        CombError::IoError(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                    });
+            }
+            if self.closed {
+                return Err(CombError::IoError(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "the daemon closed the connection before answering",
+                )));
+            }
+            match watch::wait_readable(&[self.socket.as_raw_fd()], None, Some(deadline))? {
+                watch::Ready::TimedOut => return Err(CombError::Timeout),
+                _ => self.read_ready(),
+            }
+        }
     }
 
     pub(crate) fn take_frame(&mut self) -> Option<std::io::Result<String>> {
@@ -603,6 +653,32 @@ pub struct HistoryOptions<'a> {
     pub limit: Option<u64>,
     pub since_ms: Option<u64>,
     pub until_ms: Option<u64>,
+}
+
+/// Optional parameters for [`Client::events_with_options`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventsOptions {
+    pub detail: bool,
+    pub recent: Option<usize>,
+    pub since_generation: Option<u64>,
+}
+
+impl EventsOptions {
+    fn is_plain(self) -> bool {
+        !self.detail && self.recent.is_none() && self.since_generation.is_none()
+    }
+
+    fn to_request(self) -> Request {
+        Request::Events {
+            detail: self.detail,
+            recent: self.recent,
+            since_generation: self.since_generation,
+        }
+    }
+}
+
+fn is_unknown_field_error(msg: &str) -> bool {
+    msg.to_ascii_lowercase().contains("unknown field")
 }
 
 /// Configuration for the client.
@@ -891,20 +967,47 @@ impl Client {
     /// Not available on [`Session`] because the daemon puts the connection
     /// into streaming mode once `events` is issued.
     pub fn events(&self) -> Result<EventStream, CombError> {
-        let socket = self.find_or_start_socket()?;
-        let probe = SkewProbe {
-            socket,
-            connect_timeout: self.connect_timeout,
-            timeout: self.config.timeout,
+        self.events_with_options(EventsOptions::default())
+    }
+
+    /// Subscribe to the daemon's passive event stream with opt-in `detail`,
+    /// `recent`, and `since_generation` options.
+    ///
+    /// When optional fields are set and an older daemon rejects the request
+    /// with an `unknown field` error, transparently opens a fresh stream and
+    /// retries plain `{"op":"events"}`.
+    pub fn events_with_options(&self, opts: EventsOptions) -> Result<EventStream, CombError> {
+        let open_stream = |request: &Request| -> Result<EventStream, CombError> {
+            let socket = self.find_or_start_socket()?;
+            let probe = SkewProbe {
+                socket,
+                connect_timeout: self.connect_timeout,
+                timeout: self.config.timeout,
+            };
+            let mut conn = self.open()?;
+            if self.version_mismatch.get().is_none() && !self.probe(&mut conn) {
+                conn = self.open()?;
+            }
+            self.refuse()?;
+            let stream = EventStream::new(conn.reader.into_inner(), Some(probe))?;
+            stream.send(request)?;
+            Ok(stream)
         };
-        let mut conn = self.open()?;
-        if self.version_mismatch.get().is_none() && !self.probe(&mut conn) {
-            conn = self.open()?;
+
+        if opts.is_plain() {
+            return open_stream(&opts.to_request());
         }
-        self.refuse()?;
-        let stream = EventStream::new(conn.reader.into_inner(), Some(probe))?;
-        stream.send(&Request::Events {})?;
-        Ok(stream)
+
+        let mut stream = open_stream(&opts.to_request())?;
+        let first_line = stream.peek_first_frame(self.config.timeout)?;
+        match envelope(&first_line, self.skew_ref()) {
+            Ok(_) => Ok(stream),
+            Err(CombError::ServerError(msg)) if is_unknown_field_error(&msg) => {
+                drop(stream);
+                open_stream(&EventsOptions::default().to_request())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Subscribe to changes in the *value* of `key` — what [`resolve`] makes
@@ -2017,6 +2120,12 @@ mod tests {
                 kind: EventKind::Connected,
                 provider: None,
                 path: None,
+                at_ms: None,
+                daemon_id: None,
+                watermark: None,
+                oldest_retained_gen: None,
+                changes: None,
+                summary: None,
             })
         );
         assert_eq!(
@@ -2026,9 +2135,192 @@ mod tests {
                 kind: EventKind::Write,
                 provider: Some("git".into()),
                 path: Some("/repo".into()),
+                at_ms: None,
+                daemon_id: None,
+                watermark: None,
+                oldest_retained_gen: None,
+                changes: None,
+                summary: None,
             })
         );
         assert_eq!(stream.next_event().unwrap(), None);
+    }
+
+    #[test]
+    fn events_with_options_preserves_connected_and_subsequent_buffered_frames() {
+        use std::os::unix::net::UnixListener;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let sock_path = std::env::temp_dir().join(format!(
+            "comb-events-detail-{}-{}.sock",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).expect("bind mock socket");
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 {
+                let val: serde_json::Value = serde_json::from_str(&line).unwrap();
+                match val["op"].as_str().unwrap_or("") {
+                    "hello" => {
+                        let answer = serde_json::json!({
+                            "ok": true,
+                            "data": {
+                                "protocol_version": protocol::PROTOCOL_VERSION,
+                                "daemon_version": VERSION
+                            }
+                        });
+                        writeln!(reader.get_mut(), "{answer}").unwrap();
+                    }
+                    "events" => {
+                        reader
+                            .get_mut()
+                            .write_all(
+                                concat!(
+                                    r#"{"ok":true,"data":{"generation":5,"kind":"connected","daemon_id":"d1"},"age_ms":0}"#,
+                                    "\n",
+                                    r#"{"ok":true,"data":{"generation":5,"kind":"replay_done","daemon_id":"d1","watermark":5,"oldest_retained_gen":1},"age_ms":0}"#,
+                                    "\n",
+                                )
+                                .as_bytes(),
+                            )
+                            .unwrap();
+                        break;
+                    }
+                    _ => {}
+                }
+                line.clear();
+            }
+        });
+
+        let client = Client::with_config(ClientConfig {
+            timeout: Duration::from_secs(5),
+            auto_start: false,
+            exec: false,
+        })
+        .with_socket_path(sock_path.clone());
+
+        let mut stream = client
+            .events_with_options(EventsOptions {
+                detail: true,
+                recent: Some(10),
+                since_generation: Some(1),
+            })
+            .expect("detailed events should succeed");
+
+        let first = stream.next_event().unwrap().unwrap();
+        assert_eq!(first.kind, EventKind::Connected);
+        assert_eq!(first.daemon_id.as_deref(), Some("d1"));
+
+        let second = stream.next_event().unwrap().unwrap();
+        assert_eq!(second.kind, EventKind::ReplayDone);
+        assert_eq!(second.watermark, Some(5));
+        assert_eq!(second.oldest_retained_gen, Some(1));
+
+        assert_eq!(stream.next_event().unwrap(), None);
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&sock_path);
+    }
+
+    #[test]
+    fn events_with_options_falls_back_on_unknown_field_error() {
+        use std::os::unix::net::UnixListener;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let sock_path = std::env::temp_dir().join(format!(
+            "comb-events-fallback-{}-{}.sock",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).expect("bind mock socket");
+
+        let server = std::thread::spawn(move || {
+            let mut seen_requests = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 0 {
+                    let val: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let op = val["op"].as_str().unwrap_or("");
+                    if op == "hello" {
+                        let answer = serde_json::json!({
+                            "ok": true,
+                            "data": {
+                                "protocol_version": "2.3",
+                                "daemon_version": VERSION
+                            }
+                        });
+                        writeln!(reader.get_mut(), "{answer}").unwrap();
+                    } else if op == "events" {
+                        seen_requests.push(val.clone());
+                        if val.get("detail").is_some()
+                            || val.get("recent").is_some()
+                            || val.get("since_generation").is_some()
+                        {
+                            writeln!(
+                                reader.get_mut(),
+                                r#"{{"ok":false,"error":"invalid request: unknown field `detail`, expected `op`"}}"#
+                            )
+                            .unwrap();
+                            break;
+                        } else {
+                            writeln!(
+                                reader.get_mut(),
+                                r#"{{"ok":true,"data":{{"generation":9,"kind":"connected"}},"age_ms":0}}"#
+                            )
+                            .unwrap();
+                            break;
+                        }
+                    }
+                    line.clear();
+                }
+            }
+            seen_requests
+        });
+
+        let client = Client::with_config(ClientConfig {
+            timeout: Duration::from_secs(5),
+            auto_start: false,
+            exec: false,
+        })
+        .with_socket_path(sock_path.clone());
+
+        let mut stream = client
+            .events_with_options(EventsOptions {
+                detail: true,
+                recent: Some(50),
+                since_generation: None,
+            })
+            .expect("fallback to plain events should succeed");
+
+        let first = stream
+            .next_event()
+            .expect("read connected")
+            .expect("connected event");
+        assert_eq!(first.kind, EventKind::Connected);
+        assert_eq!(first.generation, 9);
+        assert_eq!(stream.next_event().unwrap(), None);
+
+        let seen = server.join().unwrap();
+        let _ = std::fs::remove_file(&sock_path);
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            seen[0],
+            serde_json::json!({"op": "events", "detail": true, "recent": 50})
+        );
+        assert_eq!(seen[1], serde_json::json!({"op": "events"}));
     }
 
     #[test]
@@ -2191,5 +2483,36 @@ mod tests {
 
         let ops = fake.join().unwrap();
         assert_eq!(ops, vec!["get", "get", "get", "memo"]);
+    }
+
+    #[test]
+    fn event_stream_shutdown_handle_unblocks_next_event() {
+        let (ours, _daemon) = UnixStream::pair().expect("a pair");
+        let mut stream = EventStream::new(ours, None).expect("event stream");
+        let shutdown = stream.shutdown_handle().expect("shutdown handle");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let reader = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            let res = stream.next_event();
+            let _ = done_tx.send(res);
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            matches!(
+                done_rx.recv_timeout(Duration::from_millis(25)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ),
+            "next_event must block while the stream is open"
+        );
+        shutdown.shutdown();
+
+        let res = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("shutdown must unblock EventStream::next_event");
+        assert_eq!(res.unwrap(), None);
+        reader.join().unwrap();
     }
 }

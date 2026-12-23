@@ -1897,6 +1897,7 @@ fn search_and_list_sanitize_ansi_and_control_chars() {
         installed_at: 0,
         configs: vec![],
         themes: vec![],
+        defaults: None,
         plugins: vec![],
         bins: vec![],
     };

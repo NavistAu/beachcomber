@@ -205,6 +205,9 @@ pub struct StagedAsset {
 /// Staged theme file ready for installation into `<ditty-dir>/themes/`.
 pub type StagedTheme = StagedConfig;
 
+/// Staged declarative defaults file ready for installation into `<ditty-dir>/defaults/`.
+pub type StagedDefaults = StagedConfig;
+
 /// All files of a ditty downloaded and SHA-256 verified inside a temporary staging dir.
 /// Dropping this value cleans up the staging dir automatically.
 #[derive(Debug)]
@@ -215,6 +218,7 @@ pub struct StagedDitty {
     pub origin: ManifestOrigin,
     pub configs: Vec<StagedConfig>,
     pub themes: Vec<StagedTheme>,
+    pub defaults: Option<StagedDefaults>,
     pub plugins: Vec<StagedAsset>,
     pub bins: Vec<StagedAsset>,
 }
@@ -533,6 +537,20 @@ pub(crate) fn fetch_theme_digests(
     Ok(digests)
 }
 
+/// Fetch and SHA-256-hash the optional declarative `defaults` file declared in `manifest`.
+pub(crate) fn fetch_defaults_digest(
+    manifest: &DittyManifest,
+    base: &SourceBase,
+    transport: &dyn Transport,
+) -> Result<Option<(String, String)>, FetchError> {
+    let Some(rel) = &manifest.defaults else {
+        return Ok(None);
+    };
+    let file_name = config_basename(rel)?;
+    let bytes = read_relative(base, rel, transport)?;
+    Ok(Some((file_name, sha256_hex(&bytes))))
+}
+
 /// Fetch, parse, and validate `ditty.toml` for `origin`.
 pub fn fetch_manifest(
     base: &SourceBase,
@@ -594,6 +612,7 @@ pub fn stage_from_manifest(
         })?;
     let configs_dir = staging_dir.path().join("configs");
     let themes_dir = staging_dir.path().join("themes");
+    let defaults_dir = staging_dir.path().join("defaults");
     let plugins_dir = staging_dir.path().join("plugins");
     let bins_dir = staging_dir.path().join("bins");
 
@@ -640,6 +659,27 @@ pub fn stage_from_manifest(
             sha256,
         });
     }
+
+    let defaults = if let Some(rel) = &manifest.defaults {
+        fs::create_dir_all(&defaults_dir).map_err(|source| FetchError::Io {
+            path: defaults_dir.clone(),
+            source,
+        })?;
+        let file_name = config_basename(rel)?;
+        let bytes = read_relative(base, rel, transport)?;
+        let sha256 = sha256_hex(&bytes);
+        let staged_path = defaults_dir.join(&file_name);
+        write_staged(&staged_path, &bytes, false)?;
+        Some(StagedDefaults {
+            rel_path: rel.clone(),
+            file_name,
+            staged_path,
+            bytes,
+            sha256,
+        })
+    } else {
+        None
+    };
 
     let mut plugins = Vec::with_capacity(manifest.plugins.len());
     if !manifest.plugins.is_empty() {
@@ -718,6 +758,7 @@ pub fn stage_from_manifest(
         origin,
         configs,
         themes,
+        defaults,
         plugins,
         bins,
     })

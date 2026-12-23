@@ -208,6 +208,7 @@ pub fn reload_providers(
     let planned = loaded.seed.writes;
     apply_reseed(cache, &next, planned);
     crate::self_provider::refresh_themes(cache, config_path.as_deref());
+    crate::self_provider::refresh_ditty_defaults(cache, config_path.as_deref());
     scheduler.send_blocking(SchedulerMessage::Reload {
         next: Arc::clone(&next),
         registry: registry.clone(),
@@ -227,7 +228,10 @@ pub fn seed_facets(cache: &Cache, registry: &ProviderRegistry, seed: Seed) {
         for (label, ditty, value) in writes {
             if let Err(e) = cache.write_static_in(&namespace, None, &label, "", value, None, ditty)
             {
-                tracing::warn!("{label}: could not seed {namespace}: {e}");
+                let provider = libbeachcomber::key::split_facet(&namespace)
+                    .map(|(p, _)| p)
+                    .unwrap_or(namespace.as_str());
+                tracing::warn!(provider = %provider, "{label}: could not seed {namespace}: {e}");
             }
         }
     }
@@ -244,7 +248,10 @@ fn apply_reseed(cache: &Cache, registry: &ProviderRegistry, mut planned: HashMap
     for (namespace, writes) in planned {
         registry.register_static(&namespace);
         if let Err(e) = cache.reseed_static_in(&namespace, None, writes) {
-            tracing::warn!("could not re-seed {namespace}: {e}");
+            let provider = libbeachcomber::key::split_facet(&namespace)
+                .map(|(p, _)| p)
+                .unwrap_or(namespace.as_str());
+            tracing::warn!(provider = %provider, "could not re-seed {namespace}: {e}");
         }
     }
 }

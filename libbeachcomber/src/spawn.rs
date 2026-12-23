@@ -230,14 +230,41 @@ fn written_since(log: &Path, from: u64) -> Option<String> {
 }
 
 /// The first line of `text` that reads as an error — `error: …`, as a
-/// refusal and clap print, or a log line at `ERROR` — else its last line.
+/// refusal and clap print, a JSONL record at `ERROR`, or a legacy log line
+/// at `ERROR` — else its last line (extracting `fields.message` when JSONL).
 fn what_it_said(text: &str) -> Option<String> {
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    lines
-        .clone()
-        .find(|line| line.starts_with("error:") || line.contains(" ERROR "))
-        .or_else(|| lines.next_back())
-        .map(str::to_string)
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    for line in &lines {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
+            if val.get("level").and_then(|v| v.as_str()) == Some("ERROR") {
+                return Some(
+                    val.get("fields")
+                        .and_then(|f| f.get("message"))
+                        .and_then(|m| m.as_str())
+                        .unwrap_or(line)
+                        .to_string(),
+                );
+            }
+            continue;
+        }
+        if line.starts_with("error:") || line.contains(" ERROR ") {
+            return Some((*line).to_string());
+        }
+    }
+    let last = *lines.last()?;
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(last)
+        && let Some(msg) = val
+            .get("fields")
+            .and_then(|f| f.get("message"))
+            .and_then(|m| m.as_str())
+    {
+        return Some(msg.to_string());
+    }
+    Some(last.to_string())
 }
 
 /// The daemon's log: `$XDG_STATE_HOME/beachcomber/daemon.log`, with
@@ -290,6 +317,33 @@ mod tests {
         );
         assert_eq!(what_it_said("first\n  last  \n\n").as_deref(), Some("last"));
         assert_eq!(what_it_said("\n \n"), None);
+    }
+
+    #[test]
+    fn what_it_said_extracts_jsonl_error_before_trailing_info() {
+        let log = concat!(
+            r#"{"timestamp":"2026-12-23T08:00:00Z","level":"INFO","fields":{"message":"Starting beachcomber daemon"},"target":"beachcomber"}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-23T08:00:01Z","level":"ERROR","fields":{"message":"bind failed"},"target":"beachcomber"}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-23T08:00:02Z","level":"INFO","fields":{"message":"exiting"},"target":"beachcomber"}"#,
+            "\n",
+        );
+        assert_eq!(what_it_said(log).as_deref(), Some("bind failed"));
+    }
+
+    #[test]
+    fn what_it_said_falls_back_to_last_jsonl_message() {
+        let log = concat!(
+            r#"{"timestamp":"2026-12-23T08:00:00Z","level":"INFO","fields":{"message":"Starting beachcomber daemon"},"target":"beachcomber"}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-23T08:00:01Z","level":"INFO","fields":{"message":"another daemon already running"},"target":"beachcomber"}"#,
+            "\n",
+        );
+        assert_eq!(
+            what_it_said(log).as_deref(),
+            Some("another daemon already running")
+        );
     }
 
     #[test]
