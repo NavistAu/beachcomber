@@ -1292,6 +1292,7 @@ mod tests {
                     age_ms: 5_000,
                     answered: true,
                     tier: None,
+                    cache: None,
                 },
                 LayerRecord {
                     label: "source(fallback)".into(),
@@ -1301,6 +1302,7 @@ mod tests {
                     age_ms: 30_000,
                     answered: false,
                     tier: None,
+                    cache: None,
                 },
             ],
             vec![],

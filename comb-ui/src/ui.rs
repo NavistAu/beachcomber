@@ -1491,9 +1491,9 @@ fn render_facet_nodes(
                 (node.label.clone(), dim),
             ];
             writer.push_aligned_segments(
-                &sub,
+                sub.clone(),
                 false,
-                &key_segs,
+                key_segs,
                 "",
                 dim,
                 "",
@@ -3669,7 +3669,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn meta_and_error_rows_align_when_optional_columns_hidden_and_in_flat_mode() {
         let mut app = AppState::new();
         app.connection = ConnectionMode::Live;
@@ -3813,7 +3812,7 @@ mod tests {
         expanded_meta.insert((key.clone(), SubRowId::History));
         expanded_meta.insert((key.clone(), SubRowId::Cache));
 
-        let theme = Theme::new(true);
+        let theme = Theme::default();
         let home = Home::from_env();
 
         // Case 1: VALUE column omitted, trailing CYCLE column present.
