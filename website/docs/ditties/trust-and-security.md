@@ -41,32 +41,31 @@ $ comb ditty update some-tool --allow-bin
 
 Official first-party ditties (such as `comb/ui` and `comb/showcase`) install without `--allow-bin` or a manual trust prompt, under strict pinning rules:
 
-- `author` must be exactly `"NavistAu"`.
+- `author` must be exactly `"https://github.com/NavistAu"`.
 - The manifest must be fetched from the unmodified built-in `NavistAu/beachcomber-cove` (`main`) repository.
 - Every compiled asset URL (`[[plugins]]` and `[[bins]]`) must be under `https://github.com/NavistAu/beachcomber/releases/download/` with no path traversal.
 - SHA-256 verification still runs on every download and before `exec`.
 
-Overriding the repository via `ditties.toml` (`repo = "..."`) or `BEACHCOMBER_DITTY_REPO` **always** disables official auto-trust. Any non-official repository or local path claiming `author = "NavistAu"` is rejected.
+Overriding the repository via `ditties.toml` (`repo = "..."`) or `BEACHCOMBER_DITTY_REPO` **always** disables official auto-trust. Any non-official repository or local path claiming `author = "https://github.com/NavistAu"` is rejected.
 
 ## Author trust (`ditty-authors.json`)
 
-When you trust an author, future **config and plugin** updates from that author skip interactive re-approval (SHA-256 verification still runs). **Bins** still require `--allow-bin` and explicit review.
+When you trust an author, future **config and plugin** installs/updates from that author skip interactive re-approval (SHA-256 verification still runs). **Bins** still require `--allow-bin` and explicit review.
 
-Author approvals are stored in `${XDG_CONFIG_HOME:-~/.config}/beachcomber/ditty-authors.json` and scoped to `(author, repo)` pairs, so trusting an author in one repository never grants trust to the same author name in another repository. Manage them with `comb trust` and `comb untrust`:
+Author approvals are stored in `${XDG_CONFIG_HOME:-~/.config}/beachcomber/ditty-authors.json` using canonical HTTPS author URLs, optionally narrowed to a specific `--repo` and/or `--path` prefix (matched on whole path segments, so `--path comb` covers `comb/ui` but never `combo`). Manage them with `comb ditty trust` / `comb ditty untrust` (or `comb trust --author`):
 
 ```shell-session
-# Trust an author in the default NavistAu/beachcomber-cove repo (interactive terminal)
-$ comb trust --author alice
+# Trust an author across all repositories and paths (interactive terminal)
+$ comb ditty trust https://github.com/alice
 
-# Trust an author in a specific repository
-$ comb trust --author alice --repo owner/my-cove
+# Scope trust to a specific repository and/or subpath prefix
+$ comb ditty trust https://github.com/alice --repo NavistAu/beachcomber-cove --path themes
 
-# List all trusted files and trusted authors
-$ comb trust --list
+# List all trusted ditty authors
+$ comb ditty trust --list
 
-# Revoke author trust
-$ comb untrust --author alice
-$ comb untrust --author alice --repo owner/my-cove
+# Revoke author trust (must match the trusted --repo / --path scope)
+$ comb ditty untrust https://github.com/alice --repo NavistAu/beachcomber-cove --path themes
 ```
 
 ## Platform target rules & collisions

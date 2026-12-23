@@ -87,6 +87,31 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Trust a ditty author (optionally scoped to a repo and/or subpath) or list trusted authors
+    Trust {
+        /// Canonical HTTPS profile/org URL of the author (e.g. https://github.com/alice), or 'list'
+        author: Option<String>,
+        /// Scope trust to a specific repository (e.g. owner/repo or NavistAu/beachcomber-cove)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Scope trust to a relative subpath prefix (e.g. themes or comb/ui)
+        #[arg(long)]
+        path: Option<String>,
+        /// List all trusted ditty authors
+        #[arg(short, long)]
+        list: bool,
+    },
+    /// Revoke trust for a ditty author matching the given --repo / --path scope
+    Untrust {
+        /// Canonical HTTPS profile/org URL of the author
+        author: String,
+        /// Repository scope to untrust
+        #[arg(long)]
+        repo: Option<String>,
+        /// Relative subpath scope to untrust
+        #[arg(long)]
+        path: Option<String>,
+    },
 }
 
 fn color_enabled() -> bool {
@@ -159,6 +184,22 @@ fn main() -> ExitCode {
                     commands::cmd_search(&env, query.as_deref(), all, &mut out)
                 }
                 Command::Run { target, args } => commands::cmd_run(&env, &target, &args),
+                Command::Trust {
+                    author,
+                    repo,
+                    path,
+                    list,
+                } => commands::cmd_trust(
+                    &env,
+                    author.as_deref(),
+                    repo.as_deref(),
+                    path.as_deref(),
+                    list,
+                    &mut out,
+                ),
+                Command::Untrust { author, repo, path } => {
+                    commands::cmd_untrust(&env, &author, repo.as_deref(), path.as_deref(), &mut out)
+                }
                 Command::Init { .. } | Command::Check { .. } | Command::Index { .. } => {
                     unreachable!()
                 }

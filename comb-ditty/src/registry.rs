@@ -465,49 +465,95 @@ impl AuthorTrustStore {
         &self.path
     }
 
-    /// Whether `(author, repo)` is trusted. Both `author` and `repo` must match exactly.
-    pub fn is_trusted(&self, author: &str, repo: &str) -> bool {
+    /// Whether `(author, repo, rel_path)` is covered by any trusted author entry.
+    pub fn is_trusted(&self, author: &str, repo: &str, rel_path: &str) -> bool {
         self.authors
             .iter()
-            .any(|entry| entry.author == author && entry.repo == repo)
+            .any(|entry| entry.matches(author, repo, rel_path))
     }
 
-    /// Record trust for `(author, repo)` and persist atomically to `ditty-authors.json`.
-    pub fn trust(&mut self, author: &str, repo: &str) -> Result<(), RegistryError> {
+    /// Whether an exact `(author, repo, path)` scope entry already exists.
+    pub fn has_exact(&self, author: &str, repo: Option<&str>, path: Option<&str>) -> bool {
+        self.authors.iter().any(|entry| {
+            entry.author == author && entry.repo.as_deref() == repo && entry.path.as_deref() == path
+        })
+    }
+
+    /// Record trust for `author` (optionally scoped to `repo` and/or `path` prefix)
+    /// and persist atomically to `ditty-authors.json`.
+    pub fn trust(
+        &mut self,
+        author: &str,
+        repo: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<(), RegistryError> {
         if author.trim().is_empty() {
             return Err(RegistryError::InvalidInput(
                 "author must not be empty".to_string(),
             ));
         }
-        if repo.trim().is_empty() {
-            return Err(RegistryError::InvalidInput(
-                "repo must not be empty".to_string(),
-            ));
-        }
+        let repo = match repo {
+            Some(r) => {
+                let trimmed = r.trim();
+                if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                    return Err(RegistryError::InvalidInput(
+                        "repo must not be empty or contain control characters".to_string(),
+                    ));
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+        let path = match path {
+            Some(p) => {
+                let trimmed = p.trim();
+                if !beachcomber::ditties::is_valid_rel_path(trimmed) {
+                    return Err(RegistryError::InvalidInput(format!(
+                        "invalid path scope '{p}': expected a safe relative ditty path (1 to 4 slug segments)"
+                    )));
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+
         let now = unix_now();
         if let Some(existing) = self
             .authors
             .iter_mut()
-            .find(|e| e.author == author && e.repo == repo)
+            .find(|e| e.author == author && e.repo == repo && e.path == path)
         {
             existing.approved_at = now;
         } else {
             self.authors.push(TrustedAuthor {
                 author: author.to_string(),
-                repo: repo.to_string(),
+                repo,
+                path,
                 approved_at: now,
             });
-            self.authors
-                .sort_by(|a, b| a.repo.cmp(&b.repo).then_with(|| a.author.cmp(&b.author)));
+            self.authors.sort_by(|a, b| {
+                a.author
+                    .cmp(&b.author)
+                    .then_with(|| a.repo.cmp(&b.repo))
+                    .then_with(|| a.path.cmp(&b.path))
+            });
         }
         self.save()
     }
 
-    /// Remove trust for `(author, repo)` and persist atomically if it existed.
-    pub fn untrust(&mut self, author: &str, repo: &str) -> Result<bool, RegistryError> {
+    /// Remove trust for the exact `(author, repo, path)` entry and persist atomically if it existed.
+    pub fn untrust(
+        &mut self,
+        author: &str,
+        repo: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<bool, RegistryError> {
         let before = self.authors.len();
-        self.authors
-            .retain(|entry| !(entry.author == author && entry.repo == repo));
+        self.authors.retain(|entry| {
+            !(entry.author == author
+                && entry.repo.as_deref() == repo
+                && entry.path.as_deref() == path)
+        });
         if self.authors.len() == before {
             return Ok(false);
         }
@@ -676,32 +722,60 @@ mod tests {
     }
 
     #[test]
-    fn author_trust_store_scopes_to_author_and_repo_without_touching_trust_json() {
+    fn author_trust_store_scopes_to_author_repo_and_path_without_touching_trust_json() {
         let dir = tempfile::tempdir().unwrap();
         let trust_json_path = dir.path().join("trust.json");
         let original_trust_json = r#"{"version":1,"approvals":{},"merged":{}}"#;
         fs::write(&trust_json_path, original_trust_json).unwrap();
 
+        let alice = "https://github.com/alice";
+        let bob = "https://github.com/bob";
         let authors_path = AuthorTrustStore::default_path(dir.path());
         let mut store = AuthorTrustStore::load(&authors_path).unwrap();
-        assert!(!store.is_trusted("alice", DEFAULT_COVE_REPO));
+        assert!(!store.is_trusted(alice, DEFAULT_COVE_REPO, "themes/monokai"));
 
-        store.trust("alice", DEFAULT_COVE_REPO).unwrap();
-        assert!(store.is_trusted("alice", DEFAULT_COVE_REPO));
+        // Repo + path scoped trust.
+        store
+            .trust(alice, Some(DEFAULT_COVE_REPO), Some("themes"))
+            .unwrap();
+        assert!(store.is_trusted(alice, DEFAULT_COVE_REPO, "themes/monokai"));
+        assert!(store.is_trusted(alice, DEFAULT_COVE_REPO, "themes"));
+        assert!(!store.is_trusted(alice, DEFAULT_COVE_REPO, "themes2/monokai"));
+        assert!(!store.is_trusted(alice, DEFAULT_COVE_REPO, "comb/ui"));
         assert!(
-            !store.is_trusted("alice", "evil/cove"),
-            "author trust must be scoped to (author, repo)"
+            !store.is_trusted(alice, "evil/cove", "themes/monokai"),
+            "repo-scoped author trust must not leak to other repos"
         );
-        assert!(!store.is_trusted("bob", DEFAULT_COVE_REPO));
+        assert!(!store.is_trusted(bob, DEFAULT_COVE_REPO, "themes/monokai"));
+
+        // Global author trust (any repo, any path).
+        store.trust(bob, None, None).unwrap();
+        assert!(store.is_trusted(bob, DEFAULT_COVE_REPO, "comb/ui"));
+        assert!(store.is_trusted(bob, "bob/my-cove", "anything"));
 
         // Persists across reload.
         let mut reloaded = AuthorTrustStore::load(&authors_path).unwrap();
-        assert!(reloaded.is_trusted("alice", DEFAULT_COVE_REPO));
-        assert!(!reloaded.is_trusted("alice", "evil/cove"));
+        assert!(reloaded.is_trusted(alice, DEFAULT_COVE_REPO, "themes/monokai"));
+        assert!(!reloaded.is_trusted(alice, "evil/cove", "themes/monokai"));
+        assert!(reloaded.is_trusted(bob, "bob/my-cove", "anything"));
 
-        assert!(reloaded.untrust("alice", DEFAULT_COVE_REPO).unwrap());
-        assert!(!reloaded.is_trusted("alice", DEFAULT_COVE_REPO));
-        assert!(!reloaded.untrust("alice", DEFAULT_COVE_REPO).unwrap());
+        // Exact-scope untrust.
+        assert!(
+            !reloaded
+                .untrust(alice, Some(DEFAULT_COVE_REPO), None)
+                .unwrap()
+        );
+        assert!(
+            reloaded
+                .untrust(alice, Some(DEFAULT_COVE_REPO), Some("themes"))
+                .unwrap()
+        );
+        assert!(!reloaded.is_trusted(alice, DEFAULT_COVE_REPO, "themes/monokai"));
+        assert!(
+            !reloaded
+                .untrust(alice, Some(DEFAULT_COVE_REPO), Some("themes"))
+                .unwrap()
+        );
 
         // Sibling trust.json remains untouched at VERSION = 1.
         assert_eq!(

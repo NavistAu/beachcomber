@@ -5,6 +5,7 @@ import styles from './cove.module.css';
 
 const INDEX_URL =
   'https://raw.githubusercontent.com/NavistAu/beachcomber-cove/main/index.json';
+const OFFICIAL_AUTHOR = 'https://github.com/NavistAu';
 
 interface CoveEntry {
   path?: string;
@@ -31,7 +32,7 @@ const FALLBACK_ENTRIES: CoveEntry[] = [
     version: '0.15.0',
     description:
       'Official live TUI (combtop) for watching providers, Sources, cache tiers, and timing in real time.',
-    author: 'NavistAu',
+    author: 'https://github.com/NavistAu',
     source: 'https://github.com/NavistAu/beachcomber',
     assets: ['config', 'bin'],
   },
@@ -41,13 +42,17 @@ const FALLBACK_ENTRIES: CoveEntry[] = [
     version: '0.15.0',
     description:
       'Interactive showcase ditty with pure-MiniJinja sample Sources and templates to explore beachcomber features.',
-    author: 'NavistAu',
+    author: 'https://github.com/NavistAu',
     source: 'https://github.com/NavistAu/beachcomber',
     assets: ['config'],
   },
 ];
 
-const ASSET_TYPES = ['config', 'plugin', 'bin'] as const;
+const ASSET_TYPES = ['config', 'theme', 'plugin', 'bin'] as const;
+
+function displayAuthor(author: string): string {
+  return author.startsWith('https://') ? author.slice('https://'.length) : author;
+}
 
 function entryPath(entry: CoveEntry): string {
   return entry.path && entry.path.length > 0 ? entry.path : entry.name;
@@ -278,7 +283,11 @@ export default function CoveExplorer(): JSX.Element {
               const path = entryPath(entry);
               const installTarget = entry.moved_to ?? path;
               const command = `comb ditty add ${installTarget}`;
-              const isOfficial = entry.author === 'NavistAu';
+              const isOfficial = entry.author === OFFICIAL_AUTHOR;
+              const authorUrl =
+                entry.author && entry.author.startsWith('https://')
+                  ? safeHttpsUrl(entry.author)
+                  : null;
               const sourceUrl = safeHttpsUrl(entry.source);
               const copied = copiedPath === installTarget;
 
@@ -324,7 +333,23 @@ export default function CoveExplorer(): JSX.Element {
                       ))}
                     </div>
                     <div className={styles.authorMeta}>
-                      {entry.author && <span>by {entry.author}</span>}
+                      {entry.author && (
+                        <span>
+                          by{' '}
+                          {authorUrl ? (
+                            <a
+                              href={authorUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={styles.sourceLink}
+                            >
+                              {displayAuthor(entry.author)}
+                            </a>
+                          ) : (
+                            entry.author
+                          )}
+                        </span>
+                      )}
                       {sourceUrl && (
                         <a
                           href={sourceUrl}

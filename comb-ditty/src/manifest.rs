@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
 
-/// Official beachcomber author name reserved for first-party ditties.
-pub const OFFICIAL_AUTHOR: &str = "NavistAu";
+/// Official beachcomber author profile URL reserved for first-party ditties.
+pub const OFFICIAL_AUTHOR: &str = "https://github.com/NavistAu";
 
 /// Built-in default community repository (`owner/repo`).
 pub const DEFAULT_COVE_REPO: &str = beachcomber::ditties::DEFAULT_REPO;
@@ -147,7 +147,9 @@ pub enum ManifestError {
     InvalidName(String),
     #[error("invalid ditty version '{0}'")]
     InvalidVersion(String),
-    #[error("invalid ditty author '{0}'")]
+    #[error(
+        "invalid ditty author '{0}': expected a canonical HTTPS profile/org URL (e.g. https://github.com/<user>)"
+    )]
     InvalidAuthor(String),
     #[error("invalid config path '{0}': {1}")]
     InvalidConfigPath(String, String),
@@ -210,17 +212,69 @@ pub fn validate_ditty_name(name: &str) -> Result<(), ManifestError> {
     Ok(())
 }
 
-/// Validate a ditty author string.
+/// Validate a ditty author string as a canonical HTTPS profile/org URL
+/// (e.g. `https://github.com/NavistAu`, `https://codeberg.org/alice`,
+/// `https://gitlab.com/org/team`).
 pub fn validate_ditty_author(author: &str) -> Result<(), ManifestError> {
-    if author.trim().is_empty()
+    let invalid = || ManifestError::InvalidAuthor(author.to_string());
+    if author.is_empty()
         || author != author.trim()
         || author
             .chars()
-            .any(|c| c.is_control() || c == '/' || c == '\\')
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\' || c == '?' || c == '#')
     {
-        return Err(ManifestError::InvalidAuthor(author.to_string()));
+        return Err(invalid());
+    }
+    let Some(rest) = author.strip_prefix("https://") else {
+        return Err(invalid());
+    };
+    if rest.ends_with('/') {
+        return Err(invalid());
+    }
+    let Some((authority, path)) = rest.split_once('/') else {
+        return Err(invalid());
+    };
+    if !is_valid_author_host(authority) || path.is_empty() {
+        return Err(invalid());
+    }
+    if !path
+        .split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+    {
+        return Err(invalid());
     }
     Ok(())
+}
+
+/// Compact display form of a ditty author URL for CLI tables (strips `https://`).
+pub fn display_author(author: &str) -> &str {
+    author.strip_prefix("https://").unwrap_or(author)
+}
+
+fn is_valid_author_host(authority: &str) -> bool {
+    if authority.is_empty()
+        || authority == "."
+        || authority == ".."
+        || authority.contains('@')
+        || authority.starts_with('.')
+        || authority.ends_with('.')
+        || authority.contains("..")
+    {
+        return false;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        Some(_) => return false,
+        None => authority,
+    };
+    !host.is_empty()
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// Validate a [`DittyManifest`] against all schema, path, naming, URL, and SHA-256 rules.
@@ -299,7 +353,7 @@ pub fn validate_manifest(manifest: &DittyManifest) -> Result<(), ManifestError> 
 }
 
 /// Validate a [`DittyManifest`] together with its [`ManifestOrigin`], rejecting
-/// spoofed `author = "NavistAu"` claims and unofficial release URLs.
+/// spoofed `author = "https://github.com/NavistAu"` claims and unofficial release URLs.
 pub fn validate_manifest_for_origin(
     manifest: &DittyManifest,
     origin: &ManifestOrigin,
@@ -326,7 +380,7 @@ pub fn validate_manifest_for_origin(
 }
 
 /// Return `true` **only** when `manifest` qualifies for strict official auto-trust:
-/// - `author == "NavistAu"`
+/// - `author == "https://github.com/NavistAu"`
 /// - fetched from the unmodified built-in `NavistAu/beachcomber-cove` (`main`)
 /// - passes all manifest validation
 /// - all compiled asset URLs (`plugins` and `bins`) are under
@@ -630,7 +684,7 @@ mod tests {
 name = "ui"
 version = "0.15.0"
 description = "Live TUI for beachcomber"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 source = "https://github.com/NavistAu/beachcomber"
 configs = ["ui.toml"]
 
@@ -641,6 +695,56 @@ url = "https://github.com/NavistAu/beachcomber/releases/download/v0.15.0/comb-ui
 sha256 = "{VALID_SHA}"
 "#
         )
+    }
+
+    #[test]
+    fn validates_canonical_https_author_urls_and_display_helper() {
+        for ok in [
+            "https://github.com/NavistAu",
+            "https://codeberg.org/alice",
+            "https://gitlab.com/org/team",
+            "https://git.example.com:8443/user",
+        ] {
+            validate_ditty_author(ok).unwrap_or_else(|e| panic!("expected valid for {ok}: {e}"));
+        }
+        assert_eq!(
+            display_author("https://github.com/NavistAu"),
+            "github.com/NavistAu"
+        );
+        assert_eq!(display_author("plain"), "plain");
+
+        for bad in [
+            "",
+            "NavistAu",
+            "alice",
+            "http://github.com/alice",
+            "https://github.com",
+            "https://github.com/",
+            "https://github.com/alice/",
+            "https://github.com/alice?tab=repos",
+            "https://github.com/alice#bio",
+            " https://github.com/alice",
+            "https://github.com/alice ",
+            "https://github.com/alice bob",
+            "https://github.com/alice\n",
+            "https://github.com/alice\\bob",
+            "https://github.com/.",
+            "https://github.com/..",
+            "https://github.com/org/../alice",
+            "https://github.com/org//alice",
+            "https://localhost/alice",
+            "https://./alice",
+            "https://../alice",
+            "https://user@github.com/alice",
+        ] {
+            assert!(
+                matches!(
+                    validate_ditty_author(bad),
+                    Err(ManifestError::InvalidAuthor(_))
+                ),
+                "expected InvalidAuthor for {bad:?}"
+            );
+        }
     }
 
     #[test]
@@ -660,7 +764,7 @@ sha256 = "{VALID_SHA}"
                 name: bad.to_string(),
                 version: "1.0.0".into(),
                 description: String::new(),
-                author: "alice".into(),
+                author: "https://github.com/alice".into(),
                 source: None,
                 configs: vec!["ok.toml".into()],
                 themes: vec![],
@@ -693,7 +797,7 @@ sha256 = "{VALID_SHA}"
                 name: "demo".into(),
                 version: "1.0.0".into(),
                 description: String::new(),
-                author: "alice".into(),
+                author: "https://github.com/alice".into(),
                 source: None,
                 configs: vec![bad.to_string()],
                 themes: vec![],
@@ -735,7 +839,7 @@ sha256 = "{VALID_SHA}"
                 name: "demo".into(),
                 version: "1.0.0".into(),
                 description: String::new(),
-                author: "alice".into(),
+                author: "https://github.com/alice".into(),
                 source: Some("https://github.com/alice/demo".into()),
                 configs: vec![],
                 themes: vec![],
@@ -770,7 +874,7 @@ sha256 = "{VALID_SHA}"
             name: "demo".into(),
             version: "1.0.0".into(),
             description: String::new(),
-            author: "alice".into(),
+            author: "https://github.com/alice".into(),
             source: None,
             configs: vec![],
             themes: vec![],
@@ -844,8 +948,12 @@ sha256 = "{VALID_SHA}"
             Err(ManifestError::SpoofedOfficialAuthor { .. })
         ));
 
-        // Whitespace-padded NavistAu => rejected by validation and origin check.
-        for padded in [" NavistAu", "NavistAu ", " navistau "] {
+        // Whitespace-padded official URL => rejected by validation and origin check.
+        for padded in [
+            " https://github.com/NavistAu",
+            "https://github.com/NavistAu ",
+            " https://github.com/navistau ",
+        ] {
             let mut m = manifest.clone();
             m.author = padded.into();
             assert!(!is_official_auto_trusted(
@@ -861,17 +969,19 @@ sha256 = "{VALID_SHA}"
             );
         }
 
-        // Case-variant spoofing of NavistAu => rejected even in official cove.
-        let mut wrong_case = manifest.clone();
-        wrong_case.author = "navistau".into();
-        assert!(!is_official_auto_trusted(
-            &wrong_case,
-            &ManifestOrigin::official_cove()
-        ));
-        assert!(matches!(
-            validate_manifest_for_origin(&wrong_case, &ManifestOrigin::official_cove()),
-            Err(ManifestError::SpoofedOfficialAuthor { .. })
-        ));
+        // Case-variant spoofing of official URL => rejected even in official cove.
+        for wrong_case_url in ["https://github.com/navistau", "https://GITHUB.COM/NavistAu"] {
+            let mut wrong_case = manifest.clone();
+            wrong_case.author = wrong_case_url.into();
+            assert!(!is_official_auto_trusted(
+                &wrong_case,
+                &ManifestOrigin::official_cove()
+            ));
+            assert!(matches!(
+                validate_manifest_for_origin(&wrong_case, &ManifestOrigin::official_cove()),
+                Err(ManifestError::SpoofedOfficialAuthor { .. })
+            ));
+        }
 
         // Any custom or overridden repo (even if pointing at NavistAu/beachcomber-cove) =>
         // disables auto-trust and rejects spoofed author = "NavistAu".
@@ -940,7 +1050,7 @@ sha256 = "{VALID_SHA}"
 
         // Third-party author in official cove => valid, but NOT auto-trusted.
         let mut community = manifest;
-        community.author = "community-dev".into();
+        community.author = "https://github.com/community-dev".into();
         validate_manifest_for_origin(&community, &ManifestOrigin::official_cove())
             .expect("community author in cove is valid");
         assert!(!is_official_auto_trusted(
@@ -988,7 +1098,7 @@ sha256 = "{VALID_SHA}"
 name = "ui"
 version = "0.15.0"
 description = "Moved to comb/ui"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 moved_to = "comb/ui"
 "#,
         )
@@ -1000,7 +1110,7 @@ moved_to = "comb/ui"
             r#"
 name = "old"
 version = "0.1.0"
-author = "alice"
+author = "https://github.com/alice"
 deprecated = "Use comb/new instead"
 archived = true
 "#,
@@ -1045,7 +1155,7 @@ archived = true
 name = "monokai"
 version = "0.15.0"
 description = "Classic Monokai dark palette"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 themes = ["themes/monokai.toml", "themes/tokyo-night.tmTheme", "alt/nord.tmtheme"]
 "#,
         )

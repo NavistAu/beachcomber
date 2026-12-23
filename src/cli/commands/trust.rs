@@ -706,11 +706,9 @@ pub fn run_trust_author(author: &str, repo: Option<&str>) -> Outcome {
          explicit review)."
     );
     println!();
-    if data
-        .authors
-        .iter()
-        .any(|entry| entry.author == author && entry.repo == repo)
-    {
+    if data.authors.iter().any(|entry| {
+        entry.author == author && entry.repo.as_deref() == Some(repo) && entry.path.is_none()
+    }) {
         println!("{author} ({repo}): trusted");
         return Outcome::Done;
     }
@@ -786,13 +784,14 @@ fn trust_author_at(
     if let Some(existing) = data
         .authors
         .iter_mut()
-        .find(|e| e.author == author && e.repo == repo)
+        .find(|e| e.author == author && e.repo.as_deref() == Some(repo) && e.path.is_none())
     {
         existing.approved_at = approved_at;
     } else {
         data.authors.push(crate::ditties::TrustedAuthor {
             author: author.to_string(),
-            repo: repo.to_string(),
+            repo: Some(repo.to_string()),
+            path: None,
             approved_at,
         });
         data.authors
@@ -808,8 +807,9 @@ fn untrust_author_at(
     repo: &str,
 ) -> Result<bool, String> {
     let before = data.authors.len();
-    data.authors
-        .retain(|entry| !(entry.author == author && entry.repo == repo));
+    data.authors.retain(|entry| {
+        !(entry.author == author && entry.repo.as_deref() == Some(repo) && entry.path.is_none())
+    });
     if data.authors.len() == before {
         return Ok(false);
     }
@@ -901,9 +901,14 @@ fn run_list(registry: &Registry) -> Outcome {
                 u128::from(now_s.saturating_sub(entry.approved_at)) * 1000
             )
         );
+        let repo_label = entry.repo.as_deref().unwrap_or("*");
+        let scope = match &entry.path {
+            Some(p) => format!("{repo_label}:{p}"),
+            None => repo_label.to_string(),
+        };
         println!(
             "{:8} {} in {}  {at}  ditty author",
-            "author", entry.author, entry.repo
+            "author", entry.author, scope
         );
     }
     if !any {
