@@ -4,7 +4,13 @@ import styles from './ZoomableImage.module.css';
 
 type ImgProps = React.ImgHTMLAttributes<HTMLImageElement>;
 
-export default function ZoomableImage({ className, alt, ...rest }: ImgProps): React.JSX.Element {
+export default function ZoomableImage({
+  className,
+  alt,
+  width,
+  height,
+  ...rest
+}: ImgProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -34,6 +40,8 @@ export default function ZoomableImage({ className, alt, ...rest }: ImgProps): Re
     <>
       <img
         {...rest}
+        width={width}
+        height={height}
         alt={alt}
         className={className ? `${styles.trigger} ${className}` : styles.trigger}
         onClick={handleOpen}
