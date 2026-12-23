@@ -1,4 +1,4 @@
-//! `comb-ditty` CLI commands: `add`, `rm`, `list`, `update`, `search`, `run`, `init`, `check`, `index`.
+//! `comb-ditty` CLI commands: `add`, `rm`, `list`, `update`, `search`, `run`, `init`, `check`, `index`, `trust`, `untrust`.
 
 use crate::fetch::{
     FetchError, SourceBase, StagedDitty, Transport, config_basename, fetch_config_digests,
@@ -7,8 +7,8 @@ use crate::fetch::{
     resolve_subpath, stage_from_manifest, theme_basename,
 };
 use crate::manifest::{
-    DittyManifest, ManifestOrigin, is_official_auto_trusted, parse_manifest, validate_ditty_author,
-    validate_ditty_name, validate_manifest, validate_manifest_for_origin,
+    DittyManifest, ManifestOrigin, display_author, is_official_auto_trusted, parse_manifest,
+    validate_ditty_author, validate_ditty_name, validate_manifest, validate_manifest_for_origin,
 };
 use crate::registry::{
     AssetKind, AuthorTrustStore, DittyStore, InstalledFile, InstalledRecord, RegistryError,
@@ -258,10 +258,7 @@ pub fn cmd_rm(
     }
 
     let rel_path = record.rel_path();
-    remove_if_exists(
-        &env.store
-            .ditty_manifest_path(&record.repo_slug, rel_path),
-    )?;
+    remove_if_exists(&env.store.ditty_manifest_path(&record.repo_slug, rel_path))?;
     env.store.remove_record(&record.repo_slug, rel_path)?;
     env.store.unregister_ditty(&record.id)?;
 
@@ -340,7 +337,7 @@ pub fn cmd_list(env: &Env<'_>, out: &mut dyn Write) -> Result<(), CommandError> 
         rows.push([
             sanitize_terminal_text(&rec.id),
             sanitize_terminal_text(&rec.version),
-            sanitize_terminal_text(&rec.author),
+            sanitize_terminal_text(display_author(&rec.author)),
             assets,
             standing,
             sanitize_terminal_text(&rec.origin.repo_key()),
@@ -575,11 +572,7 @@ pub fn cmd_search(
                     .collect::<Vec<_>>()
                     .join(",")
             };
-            let display_path = if e.path.is_empty() {
-                &e.name
-            } else {
-                &e.path
-            };
+            let display_path = if e.path.is_empty() { &e.name } else { &e.path };
             let mut desc_tags = Vec::new();
             if let Some(target) = &e.moved_to {
                 desc_tags.push(format!("[moved -> {}]", sanitize_terminal_text(target)));
@@ -601,7 +594,7 @@ pub fn cmd_search(
             [
                 sanitize_terminal_text(display_path),
                 sanitize_terminal_text(&e.version),
-                sanitize_terminal_text(&e.author),
+                sanitize_terminal_text(display_author(&e.author)),
                 assets,
                 description,
             ]
@@ -662,7 +655,9 @@ pub fn cmd_run(env: &Env<'_>, target: &str, args: &[OsString]) -> Result<(), Com
         || cmd_name == "."
         || cmd_name == ".."
         || cmd_name.contains(['\\', '\0'])
-        || cmd_name.chars().any(|c| c.is_whitespace() || c.is_control())
+        || cmd_name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
     {
         return Err(invalid());
     }
@@ -752,7 +747,7 @@ pub fn cmd_init(
     out: &mut dyn Write,
 ) -> Result<(), CommandError> {
     validate_ditty_name(name).map_err(FetchError::from)?;
-    let author = author.unwrap_or("your-name");
+    let author = author.unwrap_or("https://github.com/your-name");
     validate_ditty_author(author).map_err(FetchError::from)?;
     let description = description
         .map(str::to_string)
@@ -915,6 +910,191 @@ pub fn cmd_check(
     };
     let _ = writeln!(out, "Checked {} {noun}: OK.", discovered.len());
     Ok(())
+}
+
+/// Trust a ditty author (optionally scoped to `--repo` and/or `--path`), or list trusted authors.
+pub fn cmd_trust(
+    env: &Env<'_>,
+    author: Option<&str>,
+    repo: Option<&str>,
+    path: Option<&str>,
+    list: bool,
+    out: &mut dyn Write,
+) -> Result<(), CommandError> {
+    if list || author.is_none() || (author == Some("list") && repo.is_none() && path.is_none()) {
+        return cmd_trust_list(env, out);
+    }
+
+    let author = author.expect("checked above").trim();
+    validate_ditty_author(author).map_err(FetchError::from)?;
+
+    let repo = match repo {
+        Some(r) => {
+            let trimmed = r.trim();
+            if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(CommandError::InvalidInput(format!(
+                    "invalid --repo '{r}': must be non-empty with no whitespace or control characters"
+                )));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+    let path = match path {
+        Some(p) => {
+            let trimmed = p.trim();
+            if !beachcomber::ditties::is_valid_rel_path(trimmed) {
+                return Err(CommandError::InvalidInput(format!(
+                    "invalid --path '{p}': expected a safe relative ditty path (1 to 4 slug segments)"
+                )));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+
+    let mut store = AuthorTrustStore::load(env.store.author_trust_path())?;
+    let scope_label = format_trust_scope(repo, path);
+
+    if store.has_exact(author, repo, path) {
+        let _ = writeln!(
+            out,
+            "{} ({scope_label}): already trusted.",
+            display_author(author)
+        );
+        return Ok(());
+    }
+
+    let _ = writeln!(out, "author  {author}");
+    let _ = writeln!(out, "repo    {}", repo.unwrap_or("* (any repository)"));
+    let _ = writeln!(out, "path    {}", path.unwrap_or("* (any subpath)"));
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Trusting this author skips interactive re-approval for matching config and plugin \
+         installs/updates (SHA-256 verification still runs; [[bins]] still require --allow-bin \
+         and explicit review)."
+    );
+    let _ = writeln!(out);
+    let _ = out.flush();
+
+    if !env.is_terminal {
+        return Err(CommandError::Refused(format!(
+            "refusing to trust author '{author}' without an interactive terminal"
+        )));
+    }
+
+    let approved =
+        (env.confirm)(&format!("Trust author '{author}' ({scope_label})?")).map_err(|source| {
+            CommandError::Io {
+                path: env.store.author_trust_path(),
+                source,
+            }
+        })?;
+    if !approved {
+        return Err(CommandError::Cancelled(format!(
+            "trusting author '{author}' cancelled"
+        )));
+    }
+
+    store.trust(author, repo, path)?;
+    let _ = writeln!(out, "Trusted {} ({scope_label}).", display_author(author));
+    Ok(())
+}
+
+/// Revoke trust for a ditty author matching the exact `(author, repo, path)` scope.
+pub fn cmd_untrust(
+    env: &Env<'_>,
+    author: &str,
+    repo: Option<&str>,
+    path: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(), CommandError> {
+    let author = author.trim();
+    if author.is_empty() {
+        return Err(CommandError::InvalidInput(
+            "author must not be empty".to_string(),
+        ));
+    }
+    let repo = repo.map(str::trim).filter(|s| !s.is_empty());
+    let path = path.map(str::trim).filter(|s| !s.is_empty());
+    let scope_label = format_trust_scope(repo, path);
+
+    let mut store = AuthorTrustStore::load(env.store.author_trust_path())?;
+    if store.untrust(author, repo, path)? {
+        let _ = writeln!(
+            out,
+            "Removed trust for {} ({scope_label}).",
+            display_author(author)
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{} ({scope_label}): was not trusted.",
+            display_author(author)
+        );
+    }
+    Ok(())
+}
+
+/// Print all trusted ditty authors from `ditty-authors.json`.
+pub fn cmd_trust_list(env: &Env<'_>, out: &mut dyn Write) -> Result<(), CommandError> {
+    let store = AuthorTrustStore::load(env.store.author_trust_path())?;
+    let entries = store.list();
+    if entries.is_empty() {
+        let _ = writeln!(out, "No trusted ditty authors.");
+        return Ok(());
+    }
+
+    let rows: Vec<[String; 3]> = entries
+        .iter()
+        .map(|entry| {
+            [
+                sanitize_terminal_text(display_author(&entry.author)),
+                sanitize_terminal_text(entry.repo.as_deref().unwrap_or("*")),
+                sanitize_terminal_text(entry.path.as_deref().unwrap_or("*")),
+            ]
+        })
+        .collect();
+
+    let headers = ["AUTHOR", "REPO", "PATH"];
+    let mut widths: [usize; 3] = headers.map(str::len);
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.len());
+        }
+    }
+
+    let _ = writeln!(
+        out,
+        "{:<w0$}  {:<w1$}  {}",
+        headers[0],
+        headers[1],
+        headers[2],
+        w0 = widths[0],
+        w1 = widths[1],
+    );
+    for row in &rows {
+        let _ = writeln!(
+            out,
+            "{:<w0$}  {:<w1$}  {}",
+            row[0],
+            row[1],
+            row[2],
+            w0 = widths[0],
+            w1 = widths[1],
+        );
+    }
+    Ok(())
+}
+
+fn format_trust_scope(repo: Option<&str>, path: Option<&str>) -> String {
+    match (repo, path) {
+        (None, None) => "any repo, any path".to_string(),
+        (Some(r), None) => format!("repo {r}"),
+        (None, Some(p)) => format!("any repo, path {p}"),
+        (Some(r), Some(p)) => format!("repo {r}, path {p}"),
+    }
 }
 
 /// Generate or verify `index.toml` and `index.json` for a multi-ditty repository directory.
@@ -1346,7 +1526,8 @@ fn install_staged(
 
     let mut reg = load_trust(&env.trust_path)?;
     let authors = AuthorTrustStore::load(env.store.author_trust_path())?;
-    let author_trusted = authors.is_trusted(&staged.manifest.author, &staged.origin.repo_key());
+    let author_trusted =
+        authors.is_trusted(&staged.manifest.author, &staged.origin.repo_key(), rel_path);
     let has_bins = !staged.bins.is_empty();
 
     let has_exec_assets =

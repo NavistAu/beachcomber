@@ -32,12 +32,56 @@ pub const AUTHOR_TRUST_FILE_NAME: &str = "ditty-authors.json";
 /// Schema version for `ditty-authors.json`.
 pub const AUTHOR_TRUST_VERSION: u32 = 1;
 
-/// One trusted `(author, repo)` entry in `ditty-authors.json`.
+/// One trusted author entry in `ditty-authors.json`, optionally scoped to a
+/// specific repository and/or relative subpath prefix.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedAuthor {
+    /// Canonical HTTPS profile/org URL (e.g. `"https://github.com/alice"`).
     pub author: String,
-    pub repo: String,
+    /// Optional repository scope (`None` = any repo for that author,
+    /// `Some("owner/repo")` = pinned to that repo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// Optional relative subpath scope (`None` = any subpath,
+    /// `Some("themes")` or `Some("comb/ui")` = exact subpath or `<path>/...` prefix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub approved_at: u64,
+}
+
+impl TrustedAuthor {
+    /// Whether this trust entry covers a ditty by `author` in `repo` at `rel_path`.
+    ///
+    /// - `author` must match exactly.
+    /// - When `self.repo` is `Some`, `repo` must match exactly.
+    /// - When `self.path` is `Some(prefix)`, `rel_path` must equal `prefix` or start
+    ///   with `<prefix>/` (preventing partial-segment false positives like `"comb"`
+    ///   matching `"combo"`).
+    pub fn matches(&self, author: &str, repo: &str, rel_path: &str) -> bool {
+        if self.author != author {
+            return false;
+        }
+        if let Some(ref scoped_repo) = self.repo
+            && scoped_repo != repo
+        {
+            return false;
+        }
+        if let Some(ref scoped_path) = self.path {
+            let prefix = scoped_path.trim_matches('/');
+            if prefix.is_empty() {
+                return false;
+            }
+            let rel = rel_path.trim_matches('/');
+            let path_ok = rel == prefix
+                || rel
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if !path_ok {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// On-disk schema for `ditty-authors.json`.
@@ -852,5 +896,93 @@ id = "cove/mixed"
         // all_ditty_theme_dirs returns <ditty-dir>/themes dirs (never topic dir cove/themes).
         let theme_dirs = all_ditty_theme_dirs(&cfg_path);
         assert_eq!(theme_dirs, vec![flat_themes, nested_themes]);
+    }
+
+    #[test]
+    fn trusted_author_matches_global_repo_and_path_scopes() {
+        let global = TrustedAuthor {
+            author: "https://github.com/alice".into(),
+            repo: None,
+            path: None,
+            approved_at: 1,
+        };
+        assert!(global.matches("https://github.com/alice", DEFAULT_REPO, "comb/ui"));
+        assert!(global.matches("https://github.com/alice", "alice/other", "themes/nord"));
+        assert!(!global.matches("https://github.com/Alice", DEFAULT_REPO, "comb/ui"));
+        assert!(!global.matches("https://github.com/bob", DEFAULT_REPO, "comb/ui"));
+
+        let repo_scoped = TrustedAuthor {
+            author: "https://github.com/alice".into(),
+            repo: Some(DEFAULT_REPO.into()),
+            path: None,
+            approved_at: 2,
+        };
+        assert!(repo_scoped.matches("https://github.com/alice", DEFAULT_REPO, "themes/monokai"));
+        assert!(!repo_scoped.matches("https://github.com/alice", "evil/cove", "themes/monokai"));
+
+        let path_scoped = TrustedAuthor {
+            author: "https://github.com/alice".into(),
+            repo: None,
+            path: Some("comb".into()),
+            approved_at: 3,
+        };
+        assert!(path_scoped.matches("https://github.com/alice", DEFAULT_REPO, "comb"));
+        assert!(path_scoped.matches("https://github.com/alice", DEFAULT_REPO, "comb/ui"));
+        assert!(path_scoped.matches("https://github.com/alice", "any/repo", "comb/ui/extra"));
+        // Partial-segment false positives must NOT match.
+        assert!(!path_scoped.matches("https://github.com/alice", DEFAULT_REPO, "combo"));
+        assert!(!path_scoped.matches("https://github.com/alice", DEFAULT_REPO, "combo/ui"));
+        assert!(!path_scoped.matches("https://github.com/alice", DEFAULT_REPO, "other/comb"));
+
+        let multi_seg_path = TrustedAuthor {
+            author: "https://github.com/alice".into(),
+            repo: Some("alice/cove".into()),
+            path: Some("comb/ui".into()),
+            approved_at: 4,
+        };
+        assert!(multi_seg_path.matches("https://github.com/alice", "alice/cove", "comb/ui"));
+        assert!(multi_seg_path.matches("https://github.com/alice", "alice/cove", "comb/ui/sub"));
+        assert!(!multi_seg_path.matches("https://github.com/alice", "alice/cove", "comb/ui2"));
+        assert!(!multi_seg_path.matches("https://github.com/alice", "alice/cove", "comb"));
+        assert!(!multi_seg_path.matches("https://github.com/alice", "other/cove", "comb/ui"));
+
+        // Empty path scope defensively matches nothing.
+        let empty_path = TrustedAuthor {
+            author: "https://github.com/alice".into(),
+            repo: None,
+            path: Some("".into()),
+            approved_at: 5,
+        };
+        assert!(!empty_path.matches("https://github.com/alice", DEFAULT_REPO, "comb/ui"));
+    }
+
+    #[test]
+    fn trusted_author_json_is_backward_compatible_and_omits_none_fields() {
+        // Legacy format with repo present and no path field.
+        let legacy = r#"{"version":1,"authors":[{"author":"https://github.com/alice","repo":"NavistAu/beachcomber-cove","approved_at":42}]}"#;
+        let parsed: AuthorTrustData = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.authors.len(), 1);
+        assert_eq!(
+            parsed.authors[0],
+            TrustedAuthor {
+                author: "https://github.com/alice".into(),
+                repo: Some(DEFAULT_REPO.into()),
+                path: None,
+                approved_at: 42,
+            }
+        );
+
+        // New format with global author omits repo and path when serialized.
+        let global = TrustedAuthor {
+            author: "https://github.com/alice".into(),
+            repo: None,
+            path: None,
+            approved_at: 100,
+        };
+        let v: serde_json::Value = serde_json::to_value(&global).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"author": "https://github.com/alice", "approved_at": 100})
+        );
     }
 }

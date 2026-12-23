@@ -8,6 +8,7 @@ title: Overview
 **Ditties** are lightweight extension bundles for beachcomber. A single ditty can ship any mix of:
 
 - **Provider configs** (`.toml`) — custom daemon Sources and client templates.
+- **Declarative themes** (`.toml` / `.tmTheme`) — colour palettes installed into `<ditty-dir>/themes/` (no trust prompt required for pure-theme ditties).
 - **Native plugins** (`.so` / `.dylib`) — C-ABI libraries loaded by the daemon.
 - **External commands** (`comb-<name>`) — standalone binaries dispatched git-style as `comb <name>`.
 
@@ -42,6 +43,11 @@ $ comb ditty update spotify
 
 # Remove a ditty, its installed files, and its trust entries
 $ comb ditty rm spotify
+
+# Manage trusted ditty authors (optionally scoped to a repo and/or subpath)
+$ comb ditty trust https://github.com/alice --repo NavistAu/beachcomber-cove --path themes
+$ comb ditty trust --list
+$ comb ditty untrust https://github.com/alice --repo NavistAu/beachcomber-cove --path themes
 
 # Authoring & CI: scaffold, validate, and index ditties
 $ comb ditty init my-ditty

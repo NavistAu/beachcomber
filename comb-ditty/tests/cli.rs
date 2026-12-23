@@ -168,7 +168,7 @@ fn add_official_cove_bare_name_auto_approves_without_allow_bin_or_tty() {
 name = "ui"
 version = "0.15.0"
 description = "Official UI"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 source = "https://github.com/NavistAu/beachcomber"
 configs = ["ui.toml"]
 
@@ -254,7 +254,7 @@ fn add_from_github_single_and_multi_ditty_and_local_nested_config() {
 name = "solo"
 version = "0.1.0"
 description = "Single ditty repo"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["sub/solo.toml"]
 "#,
         )
@@ -287,7 +287,7 @@ configs = ["sub/solo.toml"]
 name = "weather"
 version = "0.2.0"
 description = "Weather pack item"
-author = "bob"
+author = "https://github.com/bob"
 source = "https://github.com/bob/pack"
 configs = ["weather.toml"]
 
@@ -345,7 +345,7 @@ sha256 = "{plugin_sha}"
 name = "localmod"
 version = "1.0.0"
 description = "Local test"
-author = "carol"
+author = "https://github.com/carol"
 configs = ["a.toml"]
 "#,
         &[(
@@ -398,7 +398,7 @@ fn config_basename_collision_within_ditty_is_rejected() {
         r#"
 name = "dup"
 version = "0.1.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["a/same.toml", "b/same.toml"]
 "#,
         &[("a/same.toml", b""), ("b/same.toml", b"")],
@@ -440,7 +440,7 @@ fn sha256_mismatch_and_http_500_leave_existing_install_untouched() {
             r#"
 name = "tool"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/tool"
 configs = ["tool.toml"]
 
@@ -517,7 +517,7 @@ sha256 = "{v1_sha}"
             r#"
 name = "tool"
 version = "2.0.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/tool"
 configs = ["tool.toml"]
 
@@ -563,7 +563,7 @@ sha256 = "{v2_wrong_sha}"
             r#"
 name = "bad"
 version = "1.0.0"
-author = "eve"
+author = "https://github.com/eve"
 source = "https://github.com/eve/bad"
 
 [[bins]]
@@ -596,7 +596,9 @@ fn non_official_bins_require_allow_bin_even_with_force_or_trusted_author_and_non
 
     // Trust alice in alice/binpkg ahead of time.
     let mut authors = AuthorTrustStore::load(dirs.store().author_trust_path()).unwrap();
-    authors.trust("alice", "alice/binpkg").unwrap();
+    authors
+        .trust("https://github.com/alice", Some("alice/binpkg"), None)
+        .unwrap();
 
     let bin_bytes = shell_script("binpkg");
     let bin_sha = sha256(&bin_bytes);
@@ -607,7 +609,7 @@ fn non_official_bins_require_allow_bin_even_with_force_or_trusted_author_and_non
             r#"
 name = "binpkg"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/binpkg"
 
 [[bins]]
@@ -646,7 +648,7 @@ sha256 = "{bin_sha}"
     assert!(dirs.store().load_config().unwrap().ditties.is_empty());
     assert!(!dirs.trust_path.exists());
 
-    // Repo override claiming author = "NavistAu" is rejected as spoofed.
+    // Repo override claiming author = "https://github.com/NavistAu" is rejected as spoofed.
     server
         .mock("GET", "/evil/cove/main/ui/ditty.toml")
         .with_status(200)
@@ -654,7 +656,7 @@ sha256 = "{bin_sha}"
             r#"
 name = "ui"
 version = "9.9.9"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 source = "https://github.com/NavistAu/beachcomber"
 
 [[bins]]
@@ -687,7 +689,7 @@ fn trusted_author_skips_prompt_on_config_update_only_within_same_repo() {
             r#"
 name = "notes"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["notes.toml"]
 "#,
         )
@@ -707,7 +709,9 @@ configs = ["notes.toml"]
 
     // Trust alice in alice/notes only.
     let mut authors = AuthorTrustStore::load(dirs.store().author_trust_path()).unwrap();
-    authors.trust("alice", "alice/notes").unwrap();
+    authors
+        .trust("https://github.com/alice", Some("alice/notes"), None)
+        .unwrap();
 
     // Non-TTY update succeeds without prompting for trusted author's config change.
     server
@@ -717,7 +721,7 @@ configs = ["notes.toml"]
             r#"
 name = "notes"
 version = "1.1.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["notes.toml"]
 "#,
         )
@@ -747,7 +751,7 @@ configs = ["notes.toml"]
             r#"
 name = "notes"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["notes.toml"]
 "#,
         )
@@ -786,7 +790,7 @@ fn bin_plugin_unmanaged_and_source_collisions_behave_per_spec() {
             r#"
 name = "one"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/one"
 configs = ["one.toml"]
 
@@ -832,7 +836,7 @@ sha256 = "{bin_a_sha}"
             r#"
 name = "two"
 version = "1.0.0"
-author = "bob"
+author = "https://github.com/bob"
 source = "https://github.com/bob/two"
 configs = ["two.toml"]
 
@@ -886,7 +890,7 @@ sha256 = "{bin_b_sha}"
             r#"
 name = "hello"
 version = "1.0.0"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 source = "https://github.com/NavistAu/beachcomber"
 
 [[bins]]
@@ -923,7 +927,7 @@ sha256 = "{bin_official_sha}"
             r#"
 name = "plugclash"
 version = "1.0.0"
-author = "carol"
+author = "https://github.com/carol"
 source = "https://github.com/carol/plugclash"
 
 [[plugins]]
@@ -957,7 +961,7 @@ sha256 = "{plugin_a_sha}"
             r#"
 name = "unmanaged"
 version = "1.0.0"
-author = "carol"
+author = "https://github.com/carol"
 source = "https://github.com/carol/unmanaged"
 
 [[plugins]]
@@ -1032,7 +1036,7 @@ fn rm_list_and_search_work_cleanly() {
 name = "demo"
 version = "1.2.3"
 description = "Demo bundle"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/demo"
 configs = ["demo.toml"]
 
@@ -1095,14 +1099,14 @@ sha256 = "{bin_sha}"
 name = "ui"
 version = "0.15.0"
 description = "Live TUI for beachcomber"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 assets = ["config", "bin"]
 
 [[ditty]]
 name = "spotify"
 version = "0.3.0"
 description = "Now playing via Spotify API"
-author = "musicdev"
+author = "https://github.com/musicdev"
 assets = ["config"]
 "#,
         )
@@ -1157,7 +1161,7 @@ fn cli_binary_refuses_untrusted_nontty_add_and_missing_allow_bin() {
         r#"
 name = "nontty"
 version = "0.1.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["nontty.toml"]
 "#,
         &[(
@@ -1186,7 +1190,7 @@ configs = ["nontty.toml"]
             r#"
 name = "binditty"
 version = "0.1.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/binditty"
 
 [[bins]]
@@ -1233,7 +1237,7 @@ fn rm_promotes_fallback_bin_owner_and_run_accepts_unambiguous_two_segment_target
             r#"
 name = "alpha"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/a"
 
 [[bins]]
@@ -1257,7 +1261,7 @@ sha256 = "{bin_a_sha}"
             r#"
 name = "beta"
 version = "1.0.0"
-author = "bob"
+author = "https://github.com/bob"
 source = "https://github.com/bob/b"
 
 [[bins]]
@@ -1294,7 +1298,7 @@ sha256 = "{bin_b_sha}"
     let m_root_never = server
         .mock("GET", "/bob/b/main/ditty.toml")
         .with_status(200)
-        .with_body("name = \"wrong\"\nversion = \"9.9.9\"\nauthor = \"bob\"\n")
+        .with_body("name = \"wrong\"\nversion = \"9.9.9\"\nauthor = \"https://github.com/bob\"\n")
         .expect(0)
         .create();
     out.clear();
@@ -1325,7 +1329,7 @@ fn update_uses_persisted_subpath_for_https_override_and_multi_ditty_with_root_ma
             r#"
 name = "widget"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["widget.toml"]
 "#,
         )
@@ -1338,7 +1342,7 @@ configs = ["widget.toml"]
     let m_mirror_root_never = server
         .mock("GET", "/mirror/ditty.toml")
         .with_status(200)
-        .with_body("name = \"wrong\"\nversion = \"9.9.9\"\nauthor = \"evil\"\n")
+        .with_body("name = \"wrong\"\nversion = \"9.9.9\"\nauthor = \"https://github.com/evil\"\n")
         .expect(0)
         .create();
 
@@ -1369,7 +1373,7 @@ configs = ["widget.toml"]
             r#"
 name = "widget"
 version = "2.0.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["widget.toml"]
 "#,
         )
@@ -1398,7 +1402,7 @@ configs = ["widget.toml"]
             r#"
 name = "other"
 version = "9.9.9"
-author = "bob"
+author = "https://github.com/bob"
 configs = ["other.toml"]
 "#,
         )
@@ -1411,7 +1415,7 @@ configs = ["other.toml"]
             r#"
 name = "sub"
 version = "1.0.0"
-author = "bob"
+author = "https://github.com/bob"
 configs = ["sub.toml"]
 "#,
         )
@@ -1434,7 +1438,7 @@ configs = ["sub.toml"]
             r#"
 name = "sub"
 version = "1.1.0"
-author = "bob"
+author = "https://github.com/bob"
 configs = ["sub.toml"]
 "#,
         )
@@ -1471,7 +1475,7 @@ fn rollback_leaves_trust_json_untouched_when_register_ditty_fails_on_update() {
             r#"
 name = "rb"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["rb.toml"]
 "#,
         )
@@ -1505,7 +1509,7 @@ configs = ["rb.toml"]
             r#"
 name = "rb"
 version = "2.0.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["rb.toml"]
 "#,
         )
@@ -1568,7 +1572,7 @@ fn unmanaged_bin_dest_file_is_refused() {
             r#"
 name = "unm"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/unm"
 
 [[bins]]
@@ -1614,7 +1618,7 @@ fn update_skips_unchanged_non_official_bin_and_refuses_changed_without_downloadi
             r#"
 name = "bintool"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/bintool"
 configs = ["bintool.toml"]
 
@@ -1668,7 +1672,7 @@ sha256 = "{v1_sha}"
             r#"
 name = "bintool"
 version = "2.0.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/bintool"
 configs = ["bintool.toml"]
 
@@ -1708,7 +1712,7 @@ fn install_fails_fast_when_ditties_toml_cannot_be_read() {
         r#"
 name = "fastfail"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["ff.toml"]
 "#,
         &[(
@@ -1769,7 +1773,7 @@ fn stale_asset_cleanup_errors_are_reported_as_warnings() {
             r#"
 name = "clean"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 source = "https://github.com/alice/clean"
 configs = ["clean.toml"]
 
@@ -1807,7 +1811,7 @@ sha256 = "{v1_sha}"
             r#"
 name = "clean"
 version = "2.0.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["clean.toml"]
 "#,
         )
@@ -1914,7 +1918,7 @@ fn init_scaffolds_valid_ditty_and_refuses_overwrite() {
     commands::cmd_init(
         "weather-check",
         Some(tmp.path()),
-        Some("alice"),
+        Some("https://github.com/alice"),
         Some("Weather status provider"),
         &mut out,
     )
@@ -1995,7 +1999,7 @@ fn check_single_ditty_validates_manifest_configs_and_official_origin() {
 name = "good"
 version = "0.1.0"
 description = "Good ditty"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["good.toml"]
 "#,
         &[(
@@ -2015,7 +2019,7 @@ configs = ["good.toml"]
         r#"
 name = "missing-cfg"
 version = "0.1.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["does-not-exist.toml"]
 "#,
         &[],
@@ -2031,7 +2035,7 @@ configs = ["does-not-exist.toml"]
         r#"
 name = "bad-table"
 version = "0.1.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["bad.toml"]
 "#,
         &[("bad.toml", b"[unknown]\nfoo = 1\n")],
@@ -2050,7 +2054,7 @@ configs = ["bad.toml"]
         r#"
 name = "collision"
 version = "0.1.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["a/same.toml", "b/same.toml"]
 "#,
         &[
@@ -2070,7 +2074,7 @@ configs = ["a/same.toml", "b/same.toml"]
             r#"
 name = "no-source"
 version = "0.1.0"
-author = "alice"
+author = "https://github.com/alice"
 
 [[bins]]
 name = "comb-nosrc"
@@ -2093,7 +2097,7 @@ sha256 = "{valid_sha}"
             r#"
 name = "ui"
 version = "0.15.0"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 source = "https://github.com/NavistAu/beachcomber"
 
 [[bins]]
@@ -2130,7 +2134,7 @@ fn check_repo_root_supports_flat_and_topic_layouts_and_detects_duplicates() {
         r#"
 name = "alpha"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["alpha.toml"]
 "#,
         &[("alpha.toml", b"[client.providers.alpha]\n")],
@@ -2142,7 +2146,7 @@ configs = ["alpha.toml"]
         r#"
 name = "aws-extra"
 version = "0.2.0"
-author = "bob"
+author = "https://github.com/bob"
 configs = ["aws-extra.toml"]
 "#,
         &[("aws-extra.toml", b"[daemon]\n")],
@@ -2166,7 +2170,7 @@ configs = ["aws-extra.toml"]
         r#"
 name = "alpha"
 version = "2.0.0"
-author = "charlie"
+author = "https://github.com/charlie"
 "#,
         &[],
     );
@@ -2188,7 +2192,7 @@ fn index_generates_deterministic_index_checks_drift_and_roundtrips_with_search()
 name = "zed"
 version = "0.3.0"
 description = "Zed integration"
-author = "zoe"
+author = "https://github.com/zoe"
 configs = ["zed.toml"]
 "#,
         &[("zed.toml", b"[client]\n")],
@@ -2200,7 +2204,7 @@ configs = ["zed.toml"]
 name = "spotify"
 version = "1.2.0"
 description = "Now playing"
-author = "bob"
+author = "https://github.com/bob"
 source = "https://github.com/bob/spotify-ditty"
 configs = ["spotify.toml"]
 
@@ -2225,7 +2229,7 @@ sha256 = "{valid_sha}"
 name = "alpha"
 version = "0.1.0"
 description = "Alpha ditty"
-author = "alice"
+author = "https://github.com/alice"
 "#,
         &[],
     );
@@ -2277,7 +2281,7 @@ author = "alice"
     // Mutate a ditty version and verify `--check` detects drift with a diff.
     fs::write(
         repo.path().join("alpha/ditty.toml"),
-        "name = \"alpha\"\nversion = \"0.2.0\"\ndescription = \"Alpha ditty\"\nauthor = \"alice\"\n",
+        "name = \"alpha\"\nversion = \"0.2.0\"\ndescription = \"Alpha ditty\"\nauthor = \"https://github.com/alice\"\n",
     )
     .unwrap();
     let mut diff_err = Vec::new();
@@ -2301,7 +2305,7 @@ fn cli_binary_init_check_and_index_end_to_end() {
             "--dir",
             tmp.path().to_str().unwrap(),
             "--author",
-            "alice",
+            "https://github.com/alice",
             "--description",
             "Demo ditty",
         ])
@@ -2343,7 +2347,7 @@ fn subpath_add_comb_ui_cove_prefix_and_third_party_nested_subpath() {
 name = "ui"
 version = "0.15.0"
 description = "Official nested UI"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 source = "https://github.com/NavistAu/beachcomber"
 configs = ["ui.toml"]
 
@@ -2387,7 +2391,7 @@ sha256 = "{bin_sha}"
             r#"
 name = "prs"
 version = "0.1.0"
-author = "alice"
+author = "https://github.com/alice"
 configs = ["prs.toml"]
 "#,
         )
@@ -2410,7 +2414,7 @@ configs = ["prs.toml"]
             r#"
 name = "comb"
 version = "0.4.0"
-author = "owner"
+author = "https://github.com/owner"
 source = "https://github.com/owner/tool"
 configs = ["tool.toml"]
 
@@ -2442,7 +2446,12 @@ sha256 = "{tool_sha}"
     let mut err = Vec::new();
     // Official nested comb/ui auto-trusts even without --allow-bin or TTY.
     commands::cmd_add(&env_nontty, "comb/ui", false, false, &mut out, &mut err).unwrap();
-    assert!(dirs.store().load_record("cove", "comb/ui").unwrap().is_some());
+    assert!(
+        dirs.store()
+            .load_record("cove", "comb/ui")
+            .unwrap()
+            .is_some()
+    );
     assert!(
         dirs.config_dir
             .join("ditties/cove/comb/ui/ui.toml")
@@ -2523,7 +2532,7 @@ fn lifecycle_moved_to_deprecated_archived_and_index_json() {
 name = "ui"
 version = "0.15.0"
 description = "Moved to comb/ui"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 moved_to = "comb/ui"
 "#,
         )
@@ -2546,7 +2555,7 @@ moved_to = "comb/ui"
             r#"
 name = "legacy"
 version = "1.0.0"
-author = "alice"
+author = "https://github.com/alice"
 deprecated = "use comb/modern instead"
 archived = true
 configs = ["legacy.toml"]
@@ -2587,7 +2596,7 @@ configs = ["legacy.toml"]
             r#"
 name = "legacy"
 version = "1.0.1"
-author = "alice"
+author = "https://github.com/alice"
 moved_to = "comb/modern"
 "#,
         )
@@ -2597,7 +2606,8 @@ moved_to = "comb/modern"
     let upd_err_str = String::from_utf8(upd_err).unwrap();
     assert!(
         upd_err_str.contains("notice: ditty 'alice-legacy/legacy' has moved to 'comb/modern'")
-            && upd_err_str.contains("comb ditty add comb/modern && comb ditty rm alice-legacy/legacy"),
+            && upd_err_str
+                .contains("comb ditty add comb/modern && comb ditty rm alice-legacy/legacy"),
         "unexpected update notice: {upd_err_str}"
     );
     assert!(
@@ -2646,7 +2656,7 @@ legacy = "comb/modern"
 name = "ui"
 version = "0.15.0"
 description = "Live TUI"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 source = "https://github.com/NavistAu/beachcomber"
 configs = ["ui.toml"]
 "#,
@@ -2658,7 +2668,7 @@ configs = ["ui.toml"]
 name = "ui"
 version = "0.15.0"
 description = "Moved to comb/ui"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 moved_to = "comb/ui"
 "#,
         &[],
@@ -2669,7 +2679,7 @@ moved_to = "comb/ui"
 name = "old"
 version = "0.1.0"
 description = "Old tool"
-author = "bob"
+author = "https://github.com/bob"
 deprecated = "use comb/ui"
 archived = true
 "#,
@@ -2686,7 +2696,10 @@ archived = true
     let parsed_toml: commands::IndexFile = toml::from_str(&toml_text).unwrap();
     let parsed_json: commands::IndexFile = serde_json::from_str(&json_text).unwrap();
     assert_eq!(parsed_toml, parsed_json);
-    assert_eq!(parsed_json.renames.get("ui").map(String::as_str), Some("comb/ui"));
+    assert_eq!(
+        parsed_json.renames.get("ui").map(String::as_str),
+        Some("comb/ui")
+    );
     assert_eq!(
         parsed_json
             .ditties
@@ -2719,7 +2732,10 @@ archived = true
     let s_default_str = String::from_utf8(s_default).unwrap();
     assert!(s_default_str.contains("comb/ui"), "{s_default_str}");
     assert!(!s_default_str.contains("a/b/c/old"), "{s_default_str}");
-    assert!(!s_default_str.contains("[moved -> comb/ui]"), "{s_default_str}");
+    assert!(
+        !s_default_str.contains("[moved -> comb/ui]"),
+        "{s_default_str}"
+    );
 
     let mut s_all = Vec::new();
     commands::cmd_search(&env, None, true, &mut s_all).unwrap();
@@ -2747,7 +2763,7 @@ fn pure_theme_ditty_installs_updates_and_removes_without_trust_prompt() {
 name = "monokai"
 version = "1.0.0"
 description = "Monokai theme"
-author = "alice"
+author = "https://github.com/alice"
 themes = ["themes/monokai.toml", "themes/legacy.tmTheme"]
 "#,
         )
@@ -2765,7 +2781,15 @@ themes = ["themes/monokai.toml", "themes/legacy.tmTheme"]
 
     let mut out = Vec::new();
     let mut err = Vec::new();
-    commands::cmd_add(&env_nontty, "alice/monokai", false, false, &mut out, &mut err).unwrap();
+    commands::cmd_add(
+        &env_nontty,
+        "alice/monokai",
+        false,
+        false,
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
 
     let store = dirs.store();
     let cfg_dir = store.ditty_config_dir("alice-monokai", "monokai");
@@ -2796,7 +2820,7 @@ themes = ["themes/monokai.toml", "themes/legacy.tmTheme"]
 name = "monokai"
 version = "1.1.0"
 description = "Monokai theme"
-author = "alice"
+author = "https://github.com/alice"
 themes = ["themes/monokai.toml"]
 "#,
         )
@@ -2857,7 +2881,7 @@ fn check_and_add_reject_underscore_prefixed_providers_in_ditty_configs() {
             r#"
 name = "sneaky"
 version = "0.1.0"
-author = "eve"
+author = "https://github.com/eve"
 configs = ["sneaky.toml"]
 "#,
             &[("sneaky.toml", cfg_body.as_bytes())],
@@ -2895,7 +2919,7 @@ fn check_and_index_support_theme_ditties() {
 name = "monokai"
 version = "0.15.0"
 description = "Classic Monokai dark palette"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 themes = ["themes/monokai.toml"]
 "#,
         &[(
@@ -2912,4 +2936,149 @@ themes = ["themes/monokai.toml"]
     assert_eq!(parsed.ditties.len(), 1);
     assert_eq!(parsed.ditties[0].path, "themes/monokai");
     assert_eq!(parsed.ditties[0].assets, vec!["theme"]);
+}
+
+#[test]
+fn cmd_trust_and_untrust_manage_scoped_author_trust_end_to_end() {
+    let dirs = TestDirs::new();
+    let mut server = Server::new();
+    let transport = MockitoTransport::new(&server);
+    let yes = |_: &str| Ok(true);
+    let panic_confirm = |_: &str| panic!("must not prompt");
+
+    let env_tty = make_env(&dirs, &transport, true, None, &yes);
+    let env_nontty = make_env(&dirs, &transport, false, None, &panic_confirm);
+
+    // 1. Bare handle is rejected by cmd_trust.
+    let mut out = Vec::new();
+    assert!(commands::cmd_trust(&env_tty, Some("alice"), None, None, false, &mut out).is_err());
+
+    // 2. Non-TTY trust is refused.
+    assert!(matches!(
+        commands::cmd_trust(
+            &env_nontty,
+            Some("https://github.com/alice"),
+            Some("alice/cove"),
+            Some("themes"),
+            false,
+            &mut out,
+        ),
+        Err(CommandError::Refused(_))
+    ));
+
+    // 3. Trust alice scoped to repo alice/cove and path prefix "themes".
+    out.clear();
+    commands::cmd_trust(
+        &env_tty,
+        Some("https://github.com/alice"),
+        Some("alice/cove"),
+        Some("themes"),
+        false,
+        &mut out,
+    )
+    .unwrap();
+    let trust_out = String::from_utf8(out).unwrap();
+    assert!(
+        trust_out.contains("Trusted github.com/alice"),
+        "{trust_out}"
+    );
+
+    // 4. `trust --list` and `trust list` display the scoped entry compactly.
+    let mut list_out = Vec::new();
+    commands::cmd_trust(&env_nontty, None, None, None, true, &mut list_out).unwrap();
+    let list_text = String::from_utf8(list_out).unwrap();
+    assert!(list_text.contains("github.com/alice"), "{list_text}");
+    assert!(list_text.contains("alice/cove"), "{list_text}");
+    assert!(list_text.contains("themes"), "{list_text}");
+
+    let mut list_sub_out = Vec::new();
+    commands::cmd_trust(
+        &env_nontty,
+        Some("list"),
+        None,
+        None,
+        false,
+        &mut list_sub_out,
+    )
+    .unwrap();
+    assert_eq!(String::from_utf8(list_sub_out).unwrap(), list_text);
+
+    // 5. Non-TTY add of alice/cove:themes/nord succeeds (matches path prefix "themes").
+    server
+        .mock("GET", "/alice/cove/main/themes/nord/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "nord"
+version = "1.0.0"
+author = "https://github.com/alice"
+configs = ["nord.toml"]
+"#,
+        )
+        .create();
+    server
+        .mock("GET", "/alice/cove/main/themes/nord/nord.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.nord.sources.s]\ndata = \"'ok'\"\n")
+        .create();
+    commands::cmd_add(
+        &env_nontty,
+        "alice/cove:themes/nord",
+        false,
+        false,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+
+    // 6. Non-TTY add of alice/cove:themes2/nord is REFUSED (no partial-segment prefix match!).
+    server
+        .mock("GET", "/alice/cove/main/themes2/nord/ditty.toml")
+        .with_status(200)
+        .with_body(
+            r#"
+name = "nord2"
+version = "1.0.0"
+author = "https://github.com/alice"
+configs = ["nord2.toml"]
+"#,
+        )
+        .create();
+    server
+        .mock("GET", "/alice/cove/main/themes2/nord/nord2.toml")
+        .with_status(200)
+        .with_body("[daemon.providers.nord2.sources.s]\ndata = \"'no'\"\n")
+        .create();
+    let res = commands::cmd_add(
+        &env_nontty,
+        "alice/cove:themes2/nord",
+        false,
+        false,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    assert!(matches!(res, Err(CommandError::Refused(_))), "got {res:?}");
+
+    // 7. Untrust removes the entry and list becomes empty.
+    let mut untrust_out = Vec::new();
+    commands::cmd_untrust(
+        &env_nontty,
+        "https://github.com/alice",
+        Some("alice/cove"),
+        Some("themes"),
+        &mut untrust_out,
+    )
+    .unwrap();
+    assert!(
+        String::from_utf8(untrust_out)
+            .unwrap()
+            .contains("Removed trust")
+    );
+    let mut empty_out = Vec::new();
+    commands::cmd_trust(&env_nontty, None, None, None, true, &mut empty_out).unwrap();
+    assert!(
+        String::from_utf8(empty_out)
+            .unwrap()
+            .contains("No trusted ditty authors.")
+    );
 }

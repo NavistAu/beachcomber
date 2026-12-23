@@ -12,7 +12,7 @@ A ditty is a directory containing a `ditty.toml` manifest and any `.toml` config
 Use `comb ditty init` to scaffold a starter ditty directory with a valid `ditty.toml` and provider config:
 
 ```shell-session
-$ comb ditty init my-ditty --author your-name --description "My custom provider"
+$ comb ditty init my-ditty --author https://github.com/your-name --description "My custom provider"
 ```
 
 Pass `--dir <DIR>` to create `<DIR>/<name>` instead of `./<name>`. `comb ditty init` refuses to overwrite an existing `ditty.toml`, and the generated `<name>.toml` is a valid pure-MiniJinja Source that passes `comb check config` out of the box.
@@ -23,11 +23,14 @@ Pass `--dir <DIR>` to create `<DIR>/<name>` instead of `./<name>`. `comb ditty i
 name = "ui"
 version = "0.15.0"
 description = "Live TUI (combtop) for watching the beachcomber engine"
-author = "NavistAu"
+author = "https://github.com/NavistAu"
 source = "https://github.com/NavistAu/beachcomber"
 
 # Optional: config files relative to this ditty directory
 configs = ["ui.toml"]
+
+# Optional: declarative theme files (.toml or .tmTheme) relative to this ditty directory
+# themes = ["themes/monokai.toml"]
 
 # Optional: native C-ABI plugin libraries (requires `source` above)
 [[plugins]]
@@ -49,11 +52,13 @@ sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 `comb-ditty` validates every manifest before staging or installing:
 
 - **`name`:** lowercase ASCII alphanumeric with `-` or `_`, starting with a letter or digit. The directory path inside a multi-ditty repository may use 1–4 safe slug segments (for example `comb/ui` or `contrib/comb`; max 5 segments total in `<repo-slug>/<path...>`).
-- **`version` and `author`:** non-empty, no control characters (`version` cannot contain whitespace; `author` cannot contain `/` or `\`).
-- **`moved_to` (optional):** safe relative ditty path (1–4 slug segments) marking this manifest as a redirect stub. Redirect stubs may omit `configs`, `plugins`, and `bins`, are refused by `comb ditty add`, trigger a migration notice on `comb ditty update`, and are recorded in `[renames]`.
+- **`version`:** non-empty, no whitespace or control characters.
+- **`author`:** canonical HTTPS profile/org URL (for example `https://github.com/NavistAu`, `https://codeberg.org/alice`, or `https://gitlab.com/org/team`). Must start with `https://`, have a valid host and at least one path segment, and contain no whitespace, control characters, query string, fragment, trailing `/`, or `.`/`..` segments.
+- **`moved_to` (optional):** safe relative ditty path (1–4 slug segments) marking this manifest as a redirect stub. Redirect stubs may omit `configs`, `themes`, `plugins`, and `bins`, are refused by `comb ditty add`, trigger a migration notice on `comb ditty update`, and are recorded in `[renames]`.
 - **`deprecated` (optional):** non-empty deprecation notice (no control characters). Prints warnings on `add`/`update` and shows `[deprecated]` in `search`/`list`.
 - **`archived` (optional boolean):** marks a ditty as unmaintained. Hidden from `comb ditty search` and the [Cove Explorer](/cove) unless `--all` / "Show archived" is enabled.
 - **`configs`:** relative `.toml` file paths inside the ditty directory. Absolute paths, `.` / `..` traversal, backslashes, and duplicates are rejected.
+- **`themes`:** relative `.toml` or `.tmTheme` declarative theme files inside the ditty directory (installed under `<ditty-dir>/themes/`, separate from provider configs; reserved stems `auto`, `dark`, `light`, `ansi`, and `mono` are rejected). Pure-theme ditties install without trust prompts.
 - **`source`:** must be a valid `https://` URL when present, and is **required** whenever `[[plugins]]` or `[[bins]]` is non-empty.
 - **`[[plugins]]`:** lowercase identifier `name`; at least one target entry with a valid target triple, `https://` URL, and 64-character hex `sha256`.
 - **`[[bins]]`:** `name` must start with `comb-`, use a lowercase identifier suffix, and must not shadow any built-in `comb` subcommand, short alias, or `comb-ditty`. Every target entry requires an `https://` URL and 64-character hex `sha256`.
@@ -123,7 +128,7 @@ Both index files record `path`, `name`, `version`, `description`, `author`, `sou
 
 The default community repository is [`NavistAu/beachcomber-cove`](https://github.com/NavistAu/beachcomber-cove). Pull requests are welcome:
 
-1. Scaffold a ditty with `comb ditty init <name> --author <your-handle>` (or create `<name>/ditty.toml` and any `.toml` config files).
+1. Scaffold a ditty with `comb ditty init <name> --author https://github.com/<your-handle>` (or create `<name>/ditty.toml` and any `.toml` config or theme files).
 2. Do **not** commit compiled binaries or `.so`/`.dylib` libraries into the repository — host compiled artifacts on your own GitHub Releases (or HTTPS release host) and reference them by URL and `sha256` in `ditty.toml`.
 3. Include `source` pointing to the public source repository whenever you declare `[[plugins]]` or `[[bins]]`.
 4. Run `comb ditty check` and `comb ditty index --check` locally, then open a pull request. CI validates the manifest and verifies `index.toml` so `comb ditty search` picks it up automatically.
