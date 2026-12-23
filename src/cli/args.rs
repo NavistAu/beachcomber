@@ -89,6 +89,9 @@ pub struct Cli {
     /// Wins over NO_COLOR, for comb's own output and the template filters alike
     #[arg(short = 'c', long, global = true, value_enum, value_name = "WHEN", default_value_t = ColorChoice::Auto)]
     pub color: ColorChoice,
+    /// Colour theme: auto, dark, light, ansi, mono, or a loaded theme name
+    #[arg(long, global = true, env = "COMB_THEME", value_name = "THEME")]
+    pub theme: Option<String>,
     /// Render templates with `_.exec()` off: a template that calls it fails,
     /// naming why, and nothing is spawned
     #[arg(long, global = true)]

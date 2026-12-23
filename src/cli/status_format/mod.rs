@@ -27,11 +27,13 @@ pub use row::{
     row_facet, tree_branch, tree_display_rows,
 };
 pub use sort::apply_sort;
-pub use table::{STATUS_REVIEW, Shape, draw, read_shape, render_human, render_tree};
+pub use table::{
+    STATUS_REVIEW, Shape, draw, read_shape, render_human, render_tree, render_tree_themed,
+};
 pub use text::pad_cols;
 
 use machine::render_json;
-use table::render_table;
+use table::render_table_themed;
 
 /// Parse a `COLUMNS` environment variable value into a positive column count.
 fn parse_columns_env(value: Option<&str>) -> Option<usize> {
@@ -141,20 +143,30 @@ impl Default for RenderOpts {
 /// If the value starts with `table ` (with a space), the remainder is rendered
 /// as a tab-separated template with aligned columns and a derived header row.
 pub fn render_preset(format: &Format, rows: &[CacheRow], opts: &RenderOpts) -> String {
+    render_preset_themed(format, rows, opts, None)
+}
+
+/// [`render_preset`] with an explicit [`libbeachcomber::theme::ResolvedTheme`].
+pub fn render_preset_themed(
+    format: &Format,
+    rows: &[CacheRow],
+    opts: &RenderOpts,
+    theme: Option<&libbeachcomber::theme::ResolvedTheme>,
+) -> String {
     match format {
         Format::Preset(Preset::Json) => render_json(rows),
         Format::Preset(p @ (Preset::Csv | Preset::CsvHeader | Preset::Tsv | Preset::TsvHeader)) => {
             render_delimited(rows, p.value_format().expect("a value format"))
         }
         Format::Preset(Preset::Sh) => render_sh_env(rows),
-        Format::Preset(Preset::Table) => render_table(rows, &[], false, None, false),
+        Format::Preset(Preset::Table) => render_table_themed(rows, &[], false, None, false, None),
         Format::Preset(Preset::Human) => {
             let trunc = if opts.no_trunc { None } else { opts.max_width };
             // `no_color` is the resolved color decision from the caller (already
             // accounts for NO_COLOR, TTY and --color). Don't re-AND with is_tty
             // here — that would override an explicit `--color=always`.
             let color = !opts.no_color;
-            render_table(rows, &[], color, trunc, opts.ascii)
+            render_table_themed(rows, &[], color, trunc, opts.ascii, theme)
         }
         Format::Preset(other) => unreachable!("status's formats hold no {}", other.name()),
         Format::Template(_) => {

@@ -646,10 +646,21 @@ fn the_defaults_hide_facets_absent_values_and_shadowed_records_unless_their_key_
     let facets = effective_filters(&["facet=template".to_string()], false);
     assert_eq!(
         facets,
-        vec!["facet=template".to_string(), "value!=-".to_string()]
+        vec![
+            "facet=template".to_string(),
+            "provider!=_".to_string(),
+            "value!=-".to_string(),
+        ]
     );
     let absent = effective_filters(&["value!=x".to_string()], false);
-    assert_eq!(absent, vec!["value!=x".to_string(), "facet=-".to_string()]);
+    assert_eq!(
+        absent,
+        vec![
+            "value!=x".to_string(),
+            "provider!=_".to_string(),
+            "facet=-".to_string(),
+        ]
+    );
 
     // --all drops default facet/value filters.
     assert!(effective_filters(&[], true).is_empty());
@@ -864,8 +875,8 @@ async fn status_returns_rows_per_field() {
         "old 'cache_entries' key must not appear in status response"
     );
     assert!(
-        !data_str.contains("\"uptime_secs\""),
-        "old 'uptime_secs' key must not appear in status response"
+        !rows.iter().any(|r| r.get("uptime_secs").is_some()),
+        "old 'uptime_secs' key must not appear as a status row property"
     );
 
     handle.abort();

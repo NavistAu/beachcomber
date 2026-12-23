@@ -168,6 +168,173 @@ impl Style {
     }
 }
 
+/// Timeout for passive theme resolution from the daemon so CLI startup never stalls.
+const THEME_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Built-in CLI `"auto"` theme reproducing `comb status`'s ANSI-16 foregrounds,
+/// WCAG-AAA 256-colour log levels, and 256-colour grayscale zebra stripe.
+pub fn cli_auto_theme(light_bg: bool) -> libbeachcomber::theme::ResolvedTheme {
+    use libbeachcomber::term::Depth;
+    use libbeachcomber::theme::{ResolvedColor, ResolvedTheme};
+
+    let mut theme = ResolvedTheme::resolve(None, Depth::Palette, false, light_bg, None);
+    theme.fg.active = ResolvedColor::Ansi(10); // bright_green
+    theme.fg.tainted = ResolvedColor::Ansi(3); // yellow
+    theme.json.string = ResolvedColor::Ansi(10); // bright_green
+    theme.surface.stripe = Some(ResolvedColor::Index(if light_bg { 254 } else { 234 }));
+    theme
+}
+
+/// Resolve the active [`libbeachcomber::theme::ResolvedTheme`] for `comb` CLI.
+///
+/// Precedence:
+/// 1. `color_enabled == false` (`--color never` or `NO_COLOR` without `--color always`) -> `Mono`
+/// 2. `cli_theme` (`--theme` > `COMB_THEME`)
+/// 3. Passive, bounded daemon lookup of `_.theme` (evaluating `_:template.theme` if present),
+///    `_.themes.<active>`, and `_.theme_overrides` (`auto_start: false`, short timeout)
+/// 4. Compiled `"auto"` fallback
+pub fn resolve_cli_theme(
+    cli_theme: Option<&str>,
+    color_enabled: bool,
+    socket_path: Option<&std::path::Path>,
+    cwd: Option<&str>,
+) -> libbeachcomber::theme::ResolvedTheme {
+    use libbeachcomber::term::Depth;
+    use libbeachcomber::theme::{ResolvedTheme, ThemeSpec};
+
+    let light_bg = crate::cli::status_format::ansi::light_background();
+    if !color_enabled {
+        return ResolvedTheme::resolve(None, Depth::Basic, true, light_bg, None);
+    }
+
+    let env = crate::cli::shell_env();
+    let depth = Depth::of(libbeachcomber::env::Vars::vars(&env));
+
+    let explicit = cli_theme
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    // Fast paths for explicit mono / ansi selectors (zero IPC).
+    if explicit.as_deref() == Some("mono") {
+        return ResolvedTheme::resolve(None, depth, true, light_bg, None);
+    }
+    if explicit.as_deref() == Some("ansi") {
+        return ResolvedTheme::resolve(None, Depth::Basic, false, light_bg, None);
+    }
+
+    // Passive, bounded lookup on the daemon (never auto-starts, never stalls).
+    let mut daemon_active: Option<String> = None;
+    let mut daemon_spec: Option<ThemeSpec> = None;
+    let mut daemon_overrides: Option<ThemeSpec> = None;
+
+    if let Some(socket) = socket_path {
+        let cfg = libbeachcomber::ClientConfig {
+            timeout: THEME_FETCH_TIMEOUT,
+            auto_start: false,
+            ..libbeachcomber::ClientConfig::default()
+        };
+        if let Ok(mut session) = libbeachcomber::Client::with_config(cfg)
+            .with_socket_path(socket.to_path_buf())
+            .with_connect_timeout(THEME_FETCH_TIMEOUT)
+            .session()
+        {
+            let dir = cwd.unwrap_or("");
+            if explicit.is_none() {
+                let mut inputs = crate::cli::inputs(
+                    dir,
+                    &env,
+                    libbeachcomber::resolve::Slot::Cwd,
+                    false,
+                    libbeachcomber::Wait::For(std::time::Duration::from_millis(100)),
+                );
+                inputs.passive = true;
+                if let Ok(traced) =
+                    libbeachcomber::resolve::resolve_traced("_.theme", &inputs, &mut session)
+                    && let Some(name) = traced.value.as_ref().and_then(|v| v.as_str())
+                {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        daemon_active = Some(trimmed.to_ascii_lowercase());
+                    }
+                }
+            }
+
+            let active_selector = explicit
+                .as_deref()
+                .or(daemon_active.as_deref())
+                .unwrap_or("auto");
+
+            // Fetch `[theme]` token overrides (if any), scoped to `cwd`.
+            let path_opt = (!dir.is_empty()).then_some(dir);
+            if let Ok(Some(val)) = session.get("_.theme_overrides", path_opt) {
+                daemon_overrides = serde_json::from_value::<ThemeSpec>(val).ok();
+            }
+
+            // Fetch named theme spec if active selector is not a built-in keyword.
+            if !libbeachcomber::theme::is_reserved_theme_name(active_selector) {
+                let key = format!("_.themes.{active_selector}");
+                if let Ok(Some(val)) = session.get(&key, None) {
+                    daemon_spec = serde_json::from_value::<ThemeSpec>(val).ok();
+                }
+            }
+        }
+    }
+
+    let active = explicit
+        .as_deref()
+        .or(daemon_active.as_deref())
+        .unwrap_or("auto");
+
+    resolve_from_parts(
+        active,
+        daemon_spec.as_ref(),
+        daemon_overrides.as_ref(),
+        depth,
+        light_bg,
+    )
+}
+
+/// Pure helper resolving the final [`libbeachcomber::theme::ResolvedTheme`]
+/// from selector name, optional loaded spec, optional `[theme]` overrides,
+/// terminal depth, and background polarity.
+pub fn resolve_from_parts(
+    active: &str,
+    spec: Option<&libbeachcomber::theme::ThemeSpec>,
+    overrides: Option<&libbeachcomber::theme::ThemeSpec>,
+    depth: libbeachcomber::term::Depth,
+    light_bg: bool,
+) -> libbeachcomber::theme::ResolvedTheme {
+    use libbeachcomber::term::Depth;
+    use libbeachcomber::theme::ResolvedTheme;
+
+    match active {
+        "mono" => ResolvedTheme::resolve(None, depth, true, light_bg, None),
+        "ansi" => ResolvedTheme::resolve(overrides, Depth::Basic, false, light_bg, None),
+        "dark" => match overrides {
+            Some(ov) => ResolvedTheme::resolve(Some(ov), depth, false, false, None),
+            None => cli_auto_theme(false),
+        },
+        "light" => match overrides {
+            Some(ov) => ResolvedTheme::resolve(Some(ov), depth, false, true, None),
+            None => cli_auto_theme(true),
+        },
+        "auto" => match overrides {
+            Some(ov) => ResolvedTheme::resolve(Some(ov), depth, false, light_bg, None),
+            None => cli_auto_theme(light_bg),
+        },
+        _ => match (spec, overrides) {
+            (Some(base), Some(ov)) => {
+                let effective = base.apply_overrides(ov);
+                ResolvedTheme::resolve(Some(&effective), depth, false, light_bg, None)
+            }
+            (Some(base), None) => ResolvedTheme::resolve(Some(base), depth, false, light_bg, None),
+            (None, Some(ov)) => ResolvedTheme::resolve(Some(ov), depth, false, light_bg, None),
+            (None, None) => cli_auto_theme(light_bg),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +358,34 @@ mod tests {
         assert!(!no_color(Some(OsStr::new(""))));
         assert!(no_color(Some(OsStr::new("1"))));
         assert!(no_color(Some(OsStr::new("0"))));
+    }
+
+    #[test]
+    fn color_disabled_always_forces_mono_even_with_explicit_theme() {
+        let resolved = resolve_cli_theme(Some("monokai"), false, None, None);
+        assert!(resolved.mono);
+        assert_eq!(resolved.surface.stripe, None);
+    }
+
+    #[test]
+    fn named_theme_resolves_rgb_and_overrides_layer_cleanly() {
+        use libbeachcomber::term::{Colour, Depth};
+        use libbeachcomber::theme::{ColorToken, ResolvedColor, ThemeSpec};
+
+        let mut base = ThemeSpec::default();
+        base.fg.active = Some(ColorToken::Color(Colour::Rgb(0xa6, 0xe2, 0x2e)));
+        base.surface.stripe = Some(ColorToken::Color(Colour::Rgb(0x27, 0x28, 0x22)));
+
+        let mut ov = ThemeSpec::default();
+        ov.fg.error = Some(ColorToken::Color(Colour::Rgb(0xff, 0x00, 0x55)));
+
+        let resolved = resolve_from_parts("monokai", Some(&base), Some(&ov), Depth::TrueColor, false);
+        assert!(!resolved.mono);
+        assert_eq!(resolved.fg.active, ResolvedColor::Rgb(0xa6, 0xe2, 0x2e));
+        assert_eq!(resolved.fg.error, ResolvedColor::Rgb(0xff, 0x00, 0x55));
+        assert_eq!(
+            resolved.surface.stripe,
+            Some(ResolvedColor::Rgb(0x27, 0x28, 0x22))
+        );
     }
 }

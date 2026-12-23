@@ -647,6 +647,25 @@ pub(super) async fn handle_get(
     };
     let provider_name = plan.provider.as_str();
 
+    // Refresh in-process telemetry on non-passive reads of `_` (skipping when
+    // reading only theme keys so passive theme lookups stay lock-free/instant).
+    if provider_name == crate::self_provider::SELF_PROVIDER
+        && !passive
+        && plan.layers.includes_sources()
+        && !matches!(
+            plan.target.path.first().map(String::as_str),
+            Some("theme" | "themes" | "theme_overrides")
+        )
+    {
+        let instances = scheduler.get_instances().await;
+        crate::self_provider::refresh_telemetry(
+            cache,
+            ctx.start_instant,
+            ctx.config.config_file(),
+            &instances,
+        );
+    }
+
     // `p:cache` reports on what is cached: nothing is warmed, no demand
     // is signalled, and no template is attached. It reports the records
     // a read would find, so it follows every chain in full.

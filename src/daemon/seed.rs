@@ -202,10 +202,12 @@ pub fn reload_providers(
     last: &mut Arc<ProviderRegistry>,
     loaded: ConfigLoad,
 ) {
+    let config_path = loaded.config.config_file().map(std::path::PathBuf::from);
     let next = loaded.registry.adopt(last, cache);
     // The errors and warnings were the gate's to log, from the same load.
     let planned = loaded.seed.writes;
     apply_reseed(cache, &next, planned);
+    crate::self_provider::refresh_themes(cache, config_path.as_deref());
     scheduler.send_blocking(SchedulerMessage::Reload {
         next: Arc::clone(&next),
         registry: registry.clone(),

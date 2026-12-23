@@ -150,6 +150,7 @@ fn run(cli: Cli) -> Outcome {
     // write: only the daemon migrates config files (and `comb migrate`).
     let mut loaded = std::cell::OnceCell::new();
     let socket_flag = cli.socket.clone();
+    let cli_theme = cli.theme.clone();
     let (cli_verbose, cli_color, cli_ascii) = (cli.verbose, cli.color, cli.ascii);
     let migrates = matches!(cli.command, Commands::Daemon { .. });
     let load = || {
@@ -258,6 +259,7 @@ fn run(cli: Cli) -> Outcome {
                 no_trunc,
                 max_width.as_deref(),
                 style,
+                cli_theme.as_deref(),
                 depth,
                 tree,
             )
@@ -288,6 +290,7 @@ fn run(cli: Cli) -> Outcome {
                 no_trunc,
                 max_width.as_deref(),
                 style,
+                cli_theme.as_deref(),
             )
         }
         Commands::Put {

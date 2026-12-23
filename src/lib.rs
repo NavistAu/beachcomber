@@ -18,6 +18,7 @@ pub mod query;
 pub mod run;
 pub mod scheduler;
 pub mod secrets;
+pub mod self_provider;
 pub mod server;
 pub mod shape;
 pub mod singleton;

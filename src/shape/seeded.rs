@@ -119,12 +119,20 @@ pub fn library_error(name: &str, text: Option<&str>) -> Option<String> {
 
 /// A provider name as a config key, or the reason it is not one. `client`
 /// says which root: `_`, the prototype's name, is a provider only in the
-/// daemon root's `cache` prototype and never in the client's.
+/// daemon root's `cache` prototype and never in the client's. Any other
+/// `_`-prefixed name (`_foo`) is banned in all external configs (reserved for
+/// built-in internal providers).
 pub fn provider_name_error(root: &str, name: &str, client: bool) -> Option<String> {
     // `_` is the daemon root's prototype table; every other name follows the
     // one rule keys and `put` follow (`libbeachcomber::key`).
     if name == "_" && !client {
         return None;
+    }
+    if name.starts_with('_') && name != "_" {
+        return Some(format!(
+            "invalid provider name '{name}' in [{root}]: provider names starting with '_' are \
+             reserved for built-in internal providers"
+        ));
     }
     let reason = libbeachcomber::key::reserved(name)
         .or_else(|| libbeachcomber::key::name_error(name).map(str::to_string))?;
@@ -485,8 +493,82 @@ impl Reader {
         }
     }
 
-    /// A top-level table other than `client` and `daemon`: removed or never
-    /// existed. The ones that held something say where it went.
+    /// `[theme]`: declarative colour theme selector and token overrides.
+    ///
+    /// - `active = "<name>"`: maps to `_.theme` at this config layer's tier.
+    /// - `[theme.fg]`, `[theme.json]`, `[theme.log]`, `[theme.surface]`,
+    ///   `[theme.pill]`: validated via [`libbeachcomber::theme::ThemeSpec`] and
+    ///   seeded at `_.theme_overrides`.
+    fn theme(&mut self, value: &toml::Value) {
+        let Some(table) = value.as_table() else {
+            return self.err(format!("[theme] must be a table, not {}", value.type_str()));
+        };
+        let mut active: Option<String> = None;
+        let mut spec_table = toml::Table::new();
+        let before_errors = self.out.errors.len();
+        for (key, sub) in table {
+            match key.as_str() {
+                "active" => match sub.as_str() {
+                    Some(s) if !s.trim().is_empty() => active = Some(s.trim().to_string()),
+                    Some(_) => self.err("[theme] active must not be empty".into()),
+                    None => self.err(format!(
+                        "[theme] active must be a string, not {}",
+                        sub.type_str()
+                    )),
+                },
+                "fg" | "json" | "log" | "surface" | "pill" => {
+                    if sub.is_table() {
+                        spec_table.insert(key.clone(), sub.clone());
+                    } else {
+                        self.err(format!(
+                            "[theme.{key}] must be a table, not {}",
+                            sub.type_str()
+                        ));
+                    }
+                }
+                other => self.err(format!("unknown key '{other}' in [theme]")),
+            }
+        }
+        let validated_overrides: Option<serde_json::Value> = if spec_table.is_empty() {
+            None
+        } else {
+            match toml::Value::Table(spec_table).try_into::<libbeachcomber::theme::ThemeSpec>() {
+                Ok(spec) => match serde_json::to_value(&spec) {
+                    Ok(serde_json::Value::Object(mut obj)) => {
+                        obj.retain(|_, v| !matches!(v, serde_json::Value::Object(m) if m.is_empty()));
+                        (!obj.is_empty()).then_some(serde_json::Value::Object(obj))
+                    }
+                    Ok(_) => None,
+                    Err(e) => {
+                        self.err(format!("[theme]: failed to serialize theme overrides: {e}"));
+                        None
+                    }
+                },
+                Err(e) => {
+                    self.err(format!("[theme]: {e}"));
+                    None
+                }
+            }
+        };
+        if self.out.errors.len() > before_errors {
+            return;
+        }
+        let mut writes = serde_json::Map::new();
+        if let Some(name) = active {
+            writes.insert("theme".into(), serde_json::Value::String(name));
+        }
+        if let Some(overrides) = validated_overrides {
+            writes.insert("theme_overrides".into(), overrides);
+        }
+        if !writes.is_empty() {
+            self.out
+                .writes
+                .push(("_".to_string(), serde_json::Value::Object(writes)));
+        }
+    }
+
+    /// A top-level table other than `client`, `daemon`, and `theme`: removed
+    /// or never existed. The ones that held something say where it went.
     fn top_level(&mut self, key: &str, value: &toml::Value) {
         let moved = match key {
             "providers" => {
@@ -957,6 +1039,7 @@ pub fn read_labelled(label: String, layer: &toml::Value) -> Seeded {
                     r.daemon_plugin(plugin);
                 }
             }
+            "theme" => r.theme(value),
             other => r.top_level(other, value),
         }
     }
@@ -1063,5 +1146,72 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn underscore_prefixed_providers_are_banned_in_daemon_and_client() {
+        let d = read_text(
+            "[daemon.providers._evil.sources.s]\ndata = '{{ 1 }}'\nresult.x = '{{ data }}'\n",
+        );
+        assert_eq!(d.errors.len(), 1, "{:?}", d.errors);
+        assert!(
+            d.errors[0].contains("_evil") && d.errors[0].contains("reserved"),
+            "{:?}",
+            d.errors
+        );
+
+        let c = read_text("[client.providers._hidden]\ntemplate.x = '1'\n");
+        assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
+        assert!(
+            c.errors[0].contains("_hidden") && c.errors[0].contains("reserved"),
+            "{:?}",
+            c.errors
+        );
+
+        // Abstract prototype `[daemon.providers._]` and `[client.providers._]` remain allowed.
+        let proto = read_text(
+            "[daemon.providers._.cache._]\ndecay = 4\n[client.providers._.var]\nsep = ' '\n",
+        );
+        assert!(proto.errors.is_empty(), "{:?}", proto.errors);
+    }
+
+    #[test]
+    fn theme_root_table_validates_and_seeds_under_self_provider() {
+        let ok = read_text(
+            r##"
+[theme]
+active = "monokai"
+
+[theme.fg]
+accent = "#66d9ef"
+muted = "dim"
+
+[theme.surface]
+stripe = "#272822"
+"##,
+        );
+        assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+        assert_eq!(ok.writes.len(), 1);
+        assert_eq!(ok.writes[0].0, "_");
+        assert_eq!(ok.writes[0].1["theme"], "monokai");
+        assert_eq!(ok.writes[0].1["theme_overrides"]["fg"]["accent"], "#66d9ef");
+        assert_eq!(
+            ok.writes[0].1["theme_overrides"]["surface"]["stripe"],
+            "#272822"
+        );
+        assert!(ok.writes[0].1["theme_overrides"].get("json").is_none());
+
+        // Rejects unknown key, invalid color token, and `dim` background.
+        let bad_key = read_text("[theme]\nbogus = 1\n");
+        assert!(!bad_key.errors.is_empty());
+        assert!(bad_key.writes.is_empty());
+
+        let bad_color = read_text("[theme.fg]\naccent = 'not-a-color'\n");
+        assert!(!bad_color.errors.is_empty());
+        assert!(bad_color.writes.is_empty());
+
+        let bad_bg = read_text("[theme.surface]\nstripe = 'dim'\n");
+        assert!(!bad_bg.errors.is_empty());
+        assert!(bad_bg.writes.is_empty());
     }
 }

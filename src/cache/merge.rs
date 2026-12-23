@@ -560,6 +560,29 @@ impl Cache {
         called: &CalledRecords,
         out: &mut MergedRead,
     ) -> bool {
+        if namespace == "_" {
+            let Some(entry) = entry else {
+                return false;
+            };
+            let mut names: Vec<&Arc<str>> = entry.sources.keys().collect();
+            names.sort();
+            let mut any = false;
+            for name in names {
+                let src = &entry.sources[name];
+                if src.fields.is_empty() {
+                    continue;
+                }
+                let fresh = RecordFreshness {
+                    source: Origin::Source(name.clone()),
+                    entry: at.map(Arc::from),
+                    last_refreshed: src.last_refreshed,
+                    expected_interval_secs: src.expected_interval_secs,
+                };
+                merge_layer(&mut out.fields, &mut out.records, &src.fields, &fresh, "");
+                any = true;
+            }
+            return any;
+        }
         let Some(declared) = registry.provider_sources(namespace) else {
             return false;
         };
@@ -716,7 +739,9 @@ impl Cache {
                 || (layers.includes_persists() && !entry.persists.is_empty());
             let target = if !cuts { &mut out } else { &mut local };
             let mut hit = false;
-            if layers.includes_sources() && visited.iter().any(|i| i.root == *layer) {
+            if layers.includes_sources()
+                && (namespace == "_" || visited.iter().any(|i| i.root == *layer))
+            {
                 hit |= Self::merge_provider_records(
                     Some(&entry),
                     layer.address(),
@@ -806,17 +831,32 @@ impl Cache {
                 continue;
             };
             Self::static_layers(&entry, link.address(), None, &mut out);
-            for instance in visited.iter().filter(|i| i.root == link) {
-                let Some((name, src)) = entry.sources.get_key_value(instance.source.as_str())
-                else {
-                    continue;
-                };
-                let origin = Origin::Source(name.clone());
-                for (tail, value) in leaves_of(&src.fields) {
-                    out.push((
-                        tail,
-                        LayerRecord::new(&origin, None, link.address(), &value, src.age_ms()),
-                    ));
+            if namespace == "_" {
+                let mut names: Vec<&Arc<str>> = entry.sources.keys().collect();
+                names.sort();
+                for name in names {
+                    let src = &entry.sources[name];
+                    let origin = Origin::Source(name.clone());
+                    for (tail, value) in leaves_of(&src.fields) {
+                        out.push((
+                            tail,
+                            LayerRecord::new(&origin, None, link.address(), &value, src.age_ms()),
+                        ));
+                    }
+                }
+            } else {
+                for instance in visited.iter().filter(|i| i.root == link) {
+                    let Some((name, src)) = entry.sources.get_key_value(instance.source.as_str())
+                    else {
+                        continue;
+                    };
+                    let origin = Origin::Source(name.clone());
+                    for (tail, value) in leaves_of(&src.fields) {
+                        out.push((
+                            tail,
+                            LayerRecord::new(&origin, None, link.address(), &value, src.age_ms()),
+                        ));
+                    }
                 }
             }
         }
