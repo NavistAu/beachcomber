@@ -1421,7 +1421,7 @@ fn downsample_fg(token: ColorToken, depth: Depth) -> ResolvedColor {
     match token {
         ColorToken::Reset => ResolvedColor::Reset,
         ColorToken::Dim => ResolvedColor::Dim,
-        ColorToken::Color(Colour::Ansi(8)) => ResolvedColor::Dim,
+        ColorToken::Color(Colour::Ansi(8) | Colour::Index(8)) => ResolvedColor::Dim,
         ColorToken::Color(Colour::Ansi(n)) => ResolvedColor::Ansi(n),
         ColorToken::Color(Colour::Index(n)) => match depth {
             Depth::TrueColor | Depth::Palette => ResolvedColor::Index(n),
@@ -1453,7 +1453,7 @@ fn downsample_bg(token: ColorToken, depth: Depth) -> Option<ResolvedColor> {
     }
     match token {
         ColorToken::Reset | ColorToken::Dim => None,
-        ColorToken::Color(Colour::Ansi(8)) => None,
+        ColorToken::Color(Colour::Ansi(8) | Colour::Index(8)) => None,
         ColorToken::Color(Colour::Ansi(n)) => Some(ResolvedColor::Ansi(n)),
         ColorToken::Color(Colour::Index(n)) => Some(ResolvedColor::Index(n)),
         ColorToken::Color(Colour::Rgb(r, g, b)) => downsample_rgb_bg((r, g, b), depth),

@@ -223,7 +223,10 @@ pub fn build(
 
     let mut decls = Vec::new();
     for (provider, ptable) in providers {
-        if provider == "_" {
+        if provider == "_"
+            || crate::shape::seeded::provider_name_error("daemon.providers", provider, false)
+                .is_some()
+        {
             continue;
         }
         let Some(sources) = as_table(ptable.as_table().and_then(|p| p.get("sources"))) else {

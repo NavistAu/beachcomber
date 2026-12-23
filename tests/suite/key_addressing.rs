@@ -76,21 +76,17 @@ mod grammar {
         );
     }
 
-    /// `env`, `comb`, `_` and `*` mean something of their own, so no `put`
+    /// `env`, `comb` and `*` mean something of their own, so no `put`
     /// may take one as a namespace and no read may name one as a provider:
     /// one rule and one message on every op. `env.X` still reads the shell,
-    /// and `*:cache._.decay` is still the decay of every provider.
+    /// `*:cache._.decay` is still the decay of every provider, and `_` is the
+    /// built-in self-data provider (writable via normal `:put` layering).
     #[test]
     fn a_reserved_word_is_no_namespace() {
         let d = TestDaemon::serve();
         let cwd = project(&d);
 
-        for (key, word) in [
-            ("env.FOO", "env"),
-            ("comb.x", "comb"),
-            ("_", "_"),
-            ("*", "*"),
-        ] {
+        for (key, word) in [("env.FOO", "env"), ("comb.x", "comb"), ("*", "*")] {
             d.comb(&cwd)
                 .args(["put", key, r#"{"a":1}"#])
                 .assert()
@@ -103,10 +99,10 @@ mod grammar {
             .code(2)
             .stderr(predicates::str::contains("'comb' is reserved"));
         d.comb(&cwd)
-            .args(["refresh", "_"])
+            .args(["refresh", "*"])
             .assert()
             .code(2)
-            .stderr(predicates::str::contains("'_' is reserved"));
+            .stderr(predicates::str::contains("'*' is reserved"));
 
         let home = d.comb(&cwd).args(["get", "env.HOME"]).assert().success();
         assert!(

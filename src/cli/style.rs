@@ -215,12 +215,9 @@ pub fn resolve_cli_theme(
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
 
-    // Fast paths for explicit mono / ansi selectors (zero IPC).
+    // Fast path for explicit mono selector (zero IPC).
     if explicit.as_deref() == Some("mono") {
         return ResolvedTheme::resolve(None, depth, true, light_bg, None);
-    }
-    if explicit.as_deref() == Some("ansi") {
-        return ResolvedTheme::resolve(None, Depth::Basic, false, light_bg, None);
     }
 
     // Passive, bounded lookup on the daemon (never auto-starts, never stalls).

@@ -650,27 +650,38 @@ impl Palette {
         };
 
         let depth = caps.depth.to_term_depth();
+        let overrides = extract_theme_overrides(rows, cwd);
         match effective_mode {
             ThemeMode::Mono => Self::mono(),
-            ThemeMode::Ansi => Self::ansi16(),
-            ThemeMode::Dark => {
-                Self::from_resolved(&ResolvedTheme::resolve(None, depth, false, false, None))
-            }
-            ThemeMode::Light => {
-                Self::from_resolved(&ResolvedTheme::resolve(None, depth, false, true, None))
-            }
-            ThemeMode::Auto => {
-                let overrides = extract_theme_overrides(rows);
-                Self::from_resolved(&ResolvedTheme::resolve(
-                    overrides.as_ref(),
-                    depth,
-                    false,
-                    caps.light_bg,
-                    caps.osc_rgb,
-                ))
-            }
+            ThemeMode::Ansi => Self::from_resolved(&ResolvedTheme::resolve(
+                overrides.as_ref(),
+                Depth::Basic,
+                false,
+                caps.light_bg,
+                None,
+            )),
+            ThemeMode::Dark => Self::from_resolved(&ResolvedTheme::resolve(
+                overrides.as_ref(),
+                depth,
+                false,
+                false,
+                None,
+            )),
+            ThemeMode::Light => Self::from_resolved(&ResolvedTheme::resolve(
+                overrides.as_ref(),
+                depth,
+                false,
+                true,
+                None,
+            )),
+            ThemeMode::Auto => Self::from_resolved(&ResolvedTheme::resolve(
+                overrides.as_ref(),
+                depth,
+                false,
+                caps.light_bg,
+                caps.osc_rgb,
+            )),
             ThemeMode::Named(ref name) => {
-                let overrides = extract_theme_overrides(rows);
                 let spec = extract_named_theme_spec(rows, name).map(|base| match &overrides {
                     Some(over) => base.apply_overrides(over),
                     None => base,
@@ -903,36 +914,82 @@ fn extract_named_theme_spec(rows: &[CacheRow], name: &str) -> Option<ThemeSpec> 
     None
 }
 
-fn extract_theme_overrides(rows: &[CacheRow]) -> Option<ThemeSpec> {
-    extract_spec_from_field(rows, "theme_overrides")
-        .or_else(|| extract_spec_from_field(rows, "palette"))
+fn extract_theme_overrides(rows: &[CacheRow], cwd: Option<&str>) -> Option<ThemeSpec> {
+    extract_spec_from_field(rows, "theme_overrides", cwd)
+        .or_else(|| extract_spec_from_field(rows, "palette", cwd))
 }
 
-fn extract_spec_from_field(rows: &[CacheRow], root_field: &str) -> Option<ThemeSpec> {
+fn extract_spec_from_field(
+    rows: &[CacheRow],
+    root_field: &str,
+    cwd: Option<&str>,
+) -> Option<ThemeSpec> {
+    let chain = cwd.map(|dir| {
+        let canonical = std::fs::canonicalize(dir)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| dir.to_string());
+        address_chain(&canonical)
+    });
+
     let prefix = format!("{root_field}.");
-    let mut reconstructed = serde_json::Map::new();
+    // Group rows by address_chain rank (0 = nearest / cwd, highest = farthest / global None).
+    // Rows outside cwd's chain are ignored so unrelated directories never leak overrides.
+    let mut by_rank: std::collections::BTreeMap<
+        usize,
+        (Option<ThemeSpec>, serde_json::Map<String, serde_json::Value>),
+    > = std::collections::BTreeMap::new();
 
     for row in rows {
         if row.provider != "_" || row.shadowed {
             continue;
         }
+        let rank = match &chain {
+            Some(c) => match c.iter().position(|p| p == &row.path) {
+                Some(pos) => pos,
+                None => continue,
+            },
+            None => {
+                if row.path.is_none() {
+                    0
+                } else {
+                    continue;
+                }
+            }
+        };
+
         if row.field == root_field {
             if let Ok(spec) = serde_json::from_value::<ThemeSpec>(row.value.clone()) {
-                return Some(spec);
+                let entry = by_rank.entry(rank).or_default();
+                entry.0 = Some(spec);
             }
         } else if let Some(rest) = row.field.strip_prefix(&prefix) {
             let segs: Vec<String> = libbeachcomber::key::segments(rest)
                 .into_iter()
                 .map(|s| s.into_owned())
                 .collect();
-            insert_json_path(&mut reconstructed, &segs, row.value.clone());
+            let entry = by_rank.entry(rank).or_default();
+            insert_json_path(&mut entry.1, &segs, row.value.clone());
         }
     }
 
-    if !reconstructed.is_empty() {
-        return serde_json::from_value::<ThemeSpec>(serde_json::Value::Object(reconstructed)).ok();
+    // Merge from farthest (highest rank, global) to nearest (rank 0, cwd).
+    let mut merged: Option<ThemeSpec> = None;
+    for (_rank, (whole, reconstructed)) in by_rank.into_iter().rev() {
+        let layer_spec = whole.or_else(|| {
+            if reconstructed.is_empty() {
+                None
+            } else {
+                serde_json::from_value::<ThemeSpec>(serde_json::Value::Object(reconstructed)).ok()
+            }
+        });
+        if let Some(spec) = layer_spec {
+            merged = Some(match merged {
+                Some(base) => base.apply_overrides(&spec),
+                None => spec,
+            });
+        }
     }
-    None
+    merged
 }
 
 fn insert_json_path(
