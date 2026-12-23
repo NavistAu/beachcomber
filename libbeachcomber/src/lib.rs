@@ -35,6 +35,7 @@ pub mod resolve;
 pub mod socket;
 pub mod spawn;
 pub mod term;
+pub mod theme;
 pub mod toml_text;
 pub mod validity;
 pub mod virtual_fields;
