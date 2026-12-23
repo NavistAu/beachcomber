@@ -418,6 +418,38 @@ fn send_filtered_status(
     true
 }
 
+fn emit_eviction_gap(
+    ev_tx: &mpsc::Sender<WorkerEvent>,
+    filter: &FilterSet,
+    dedup_floor: Option<u64>,
+    event: &DaemonEvent,
+) -> Result<bool, ()> {
+    if filter.logs_only {
+        return Ok(false);
+    }
+    let Some(prev) = dedup_floor else {
+        return Ok(false);
+    };
+    let Some(oldest) = event.oldest_retained_gen else {
+        return Ok(false);
+    };
+    if oldest <= prev.saturating_add(1) {
+        return Ok(false);
+    }
+    if !send_filtered_status(
+        ev_tx,
+        filter,
+        event.at_ms.unwrap_or_else(now_ms),
+        format!(
+            "[gap: events {}..{oldest} evicted before reconnect]",
+            prev.saturating_add(1)
+        ),
+    ) {
+        return Err(());
+    }
+    Ok(true)
+}
+
 fn worker_main(
     cfg: WorkerConfig,
     stop: Arc<AtomicBool>,
@@ -612,9 +644,17 @@ fn worker_main(
                                 continue;
                             }
                             daemon_id = Some(new_id);
+                            if is_reconnect && !emitted_gap {
+                                match emit_eviction_gap(&ev_tx, &cfg.filter, dedup_floor, &event) {
+                                    Ok(true) => emitted_gap = true,
+                                    Ok(false) => {}
+                                    Err(()) => return,
+                                }
+                            }
                         } else if event.watermark.is_none() && is_reconnect {
                             // Older daemon plain stream emits no ReplayDone.
                             is_reconnect = false;
+                            emitted_gap = false;
                             backoff = cfg.reconnect_initial;
                             let _ = theme_trigger.try_send(());
                             let _ = ev_tx.send(WorkerEvent::Status {
@@ -625,8 +665,10 @@ fn worker_main(
                     }
 
                     EventKind::Resync => {
-                        if !cfg.filter.logs_only && !emitted_gap {
-                            emitted_gap = true;
+                        if !cfg.filter.logs_only && (!is_reconnect || !emitted_gap) {
+                            if is_reconnect {
+                                emitted_gap = true;
+                            }
                             let detail =
                                 event.summary.as_deref().unwrap_or("event stream resynced");
                             if !send_filtered_status(
@@ -643,19 +685,8 @@ fn worker_main(
                     EventKind::ReplayDone => {
                         if is_reconnect {
                             if !emitted_gap
-                                && !cfg.filter.logs_only
-                                && let (Some(prev), Some(oldest)) =
-                                    (dedup_floor, event.oldest_retained_gen)
-                                && oldest > prev.saturating_add(1)
-                                && !send_filtered_status(
-                                    &ev_tx,
-                                    &cfg.filter,
-                                    event.at_ms.unwrap_or_else(now_ms),
-                                    format!(
-                                        "[gap: events {}..{oldest} evicted before reconnect]",
-                                        prev.saturating_add(1)
-                                    ),
-                                )
+                                && emit_eviction_gap(&ev_tx, &cfg.filter, dedup_floor, &event)
+                                    .is_err()
                             {
                                 return;
                             }
@@ -1014,18 +1045,21 @@ mod tests {
 
         let mut messages = Vec::new();
         let mut values = Vec::new();
+        let mut timeline = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && !values.iter().any(|v| v == "\"after-restart\"") {
             if let Ok(WorkerEvent::Entry(e)) = rx.recv_timeout(Duration::from_millis(50)) {
                 if e.kind == EntryKind::Status
                     && let Some(m) = e.message
                 {
+                    timeline.push(m.clone());
                     messages.push(m);
                 } else if let Some(new_val) = e.new {
                     let s = new_val.to_string();
                     if s == "\"v5\"" {
                         let _ = v5_tx.send(());
                     }
+                    timeline.push(s.clone());
                     values.push(s);
                 }
             }
@@ -1035,11 +1069,17 @@ mod tests {
         let _ = std::os::unix::net::UnixStream::connect(&sock_path);
         let saw_clean_reset = srv.join().unwrap();
 
+        let eviction_gap_idx = timeline
+            .iter()
+            .position(|m| m.contains("[gap:") && m.contains("evicted"))
+            .unwrap_or_else(|| panic!("expected eviction gap marker, got {messages:?}"));
+        let v5_idx = timeline
+            .iter()
+            .position(|m| m == "\"v5\"")
+            .unwrap_or_else(|| panic!("expected post-gap v5 write, got {timeline:?}"));
         assert!(
-            messages
-                .iter()
-                .any(|m| m.contains("[gap:") && m.contains("evicted")),
-            "expected eviction gap marker, got {messages:?}"
+            eviction_gap_idx < v5_idx,
+            "eviction [gap: ...] marker must precede post-gap replayed write: {timeline:?}"
         );
         assert!(
             messages.iter().any(|m| m.contains("daemon restarted")),
@@ -1049,7 +1089,94 @@ mod tests {
             saw_clean_reset,
             "restart reconnect must omit since_generation"
         );
-        assert!(values.iter().any(|v| v == "\"v5\""));
         assert!(values.iter().any(|v| v == "\"after-restart\""));
+    }
+
+    #[test]
+    fn worker_emits_gap_marker_for_every_live_resync() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("live-resync.sock");
+        let log_path = dir.path().join("daemon.log");
+        std::fs::write(&log_path, "").unwrap();
+
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+
+        let srv = thread::spawn(move || {
+            let mut ev_conn = None;
+            while !stop_srv.load(Ordering::Relaxed) {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                if stop_srv.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut writer = stream;
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    match req.get("op").and_then(|v| v.as_str()) {
+                        Some("hello") => {
+                            writeln!(
+                                writer,
+                                r#"{{"ok":true,"data":{{"protocol_version":"2.4","daemon_version":"0.14.0"}}}}"#
+                            )
+                            .unwrap();
+                            writer.flush().unwrap();
+                        }
+                        Some("get") => {
+                            writeln!(writer, r#"{{"ok":true,"data":null}}"#).unwrap();
+                            writer.flush().unwrap();
+                            break;
+                        }
+                        Some("events") => {
+                            for f in [
+                                r#"{"ok":true,"data":{"generation":0,"kind":"connected","daemon_id":"d1","watermark":0}}"#,
+                                r#"{"ok":true,"data":{"generation":0,"kind":"replay_done","daemon_id":"d1","watermark":0}}"#,
+                                r#"{"ok":true,"data":{"generation":1,"kind":"resync","daemon_id":"d1","summary":"first lag"}}"#,
+                                r#"{"ok":true,"data":{"generation":2,"kind":"resync","daemon_id":"d1","summary":"second lag"}}"#,
+                            ] {
+                                writeln!(writer, "{f}").unwrap();
+                            }
+                            writer.flush().unwrap();
+                            ev_conn = Some(writer);
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            drop(ev_conn);
+        });
+
+        let cfg = test_config(sock_path.clone(), log_path, true);
+        let (rx, handle) = spawn_worker(cfg);
+
+        let mut gaps = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && gaps.len() < 2 {
+            if let Ok(WorkerEvent::Entry(e)) = rx.recv_timeout(Duration::from_millis(50))
+                && e.kind == EntryKind::Status
+                && let Some(m) = e.message
+            {
+                gaps.push(m);
+            }
+        }
+        handle.join();
+        stop.store(true, Ordering::Relaxed);
+        let _ = std::os::unix::net::UnixStream::connect(&sock_path);
+        let _ = srv.join();
+
+        assert_eq!(
+            gaps,
+            vec!["[gap: first lag]", "[gap: second lag]"],
+            "consecutive live Resync events must each emit a gap marker"
+        );
     }
 }

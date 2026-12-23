@@ -107,10 +107,11 @@ pub fn backfill_log(
         if file.seek(SeekFrom::Start(start)).is_err() {
             break;
         }
-        let mut buf = vec![0u8; want];
-        if read_exact_short(&mut file, &mut buf) == 0 {
+        let mut buf = read_chunk_truncated(&mut file, want);
+        if buf.is_empty() {
             break;
         }
+        let chunk_end = start + buf.len() as u64;
         bytes_scanned = bytes_scanned.saturating_add(buf.len() as u64);
         pos = start;
 
@@ -121,7 +122,7 @@ pub fn backfill_log(
 
         if handoff_offset.is_none() {
             if first_chunk && buf.ends_with(b"\n") {
-                handoff_offset = Some(eof_offset);
+                handoff_offset = Some(chunk_end);
             } else if let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') {
                 handoff_offset = Some(start + last_nl as u64 + 1);
                 buf.truncate(last_nl + 1);
@@ -220,6 +221,13 @@ pub fn backfill_log(
         last_ts,
         truncated_by_scan_cap,
     }
+}
+
+fn read_chunk_truncated(file: &mut File, want: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; want];
+    let n = read_exact_short(file, &mut buf);
+    buf.truncate(n);
+    buf
 }
 
 fn read_exact_short(file: &mut File, buf: &mut [u8]) -> usize {
@@ -613,5 +621,15 @@ mod tests {
             last.at_ms, prev.at_ms,
             "raw line must inherit previous timestamp"
         );
+    }
+
+    #[test]
+    fn read_chunk_truncated_drops_unfilled_trailing_nul_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("short.log");
+        fs::write(&path, "abc\n").unwrap();
+        let mut f = File::open(&path).unwrap();
+        let chunk = read_chunk_truncated(&mut f, 64);
+        assert_eq!(chunk, b"abc\n");
     }
 }
