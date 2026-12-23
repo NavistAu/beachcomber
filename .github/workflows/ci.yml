@@ -101,7 +101,7 @@ jobs:
     name: Test
     needs: rust-version
     if: needs.rust-version.outputs.code == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15
     # Cold builds take 3-4 min alone; 15 min gives enough headroom without
     # masking genuine hangs. Runs clippy + nextest on one macOS runner to avoid
     # queueing two separate macOS runners per PR.
@@ -140,11 +140,11 @@ jobs:
           name: junit-macos
           path: target/nextest/junit.xml
 
-  test-macos-15:
-    name: Test (macOS 15)
+  test-macos-latest:
+    name: Test (macOS latest)
     needs: rust-version
     if: needs.rust-version.outputs.code == 'true'
-    runs-on: macos-15
+    runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 20
     steps:
@@ -229,7 +229,7 @@ jobs:
   bench:
     name: Benchmark
     needs: rust-version
-    runs-on: macos-latest
+    runs-on: macos-15
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
