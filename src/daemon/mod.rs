@@ -74,12 +74,31 @@ async fn init_persistence(
         }
     }
 
-    // Replay persisted `:eval:memo` entries from all stores.
+    // Replay persisted `:eval:memo` entries from all stores (authorized against `:acl`).
     for memo in manager.load_all_memos() {
         let Ok((provider, field)) = libbeachcomber::key::split_key(&memo.key) else {
             continue;
         };
         if field.is_empty() {
+            continue;
+        }
+        let acl_req = libbeachcomber::acl::AclRequest {
+            principal: "tier:persist",
+            action: libbeachcomber::acl::Action::Write,
+            provider,
+            facet: Some("eval:memo"),
+            field: &field,
+            path: memo.path.as_deref(),
+            peer: None,
+            user: None,
+        };
+        if let libbeachcomber::acl::Decision::Deny { rule_id, reason } = acl.evaluate(&acl_req) {
+            tracing::warn!(
+                key = %memo.key,
+                rule = %rule_id,
+                reason = %reason,
+                "skipping persisted memo blocked by :acl"
+            );
             continue;
         }
         let hash = memo

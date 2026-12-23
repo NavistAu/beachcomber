@@ -466,11 +466,11 @@ impl AclStore {
                 principal: vec!["*".to_string()],
                 action: vec!["write".to_string(), "delete".to_string()],
                 resource: vec![
-                    "_:{put,persist,final:put,final:persist,template:put,template:persist}"
+                    "_:{put,persist,final:put,final:persist,template:put,template:persist,macro,cache,eval:memo}"
                         .to_string(),
-                    "_:{put,persist,final:put,final:persist,template:put,template:persist}.**"
+                    "_:{put,persist,final:put,final:persist,template:put,template:persist,macro,cache,eval:memo}.**"
                         .to_string(),
-                    "!_:{put,persist,template:put,template:persist}.theme".to_string(),
+                    "!_:{put,persist,template:put,template:persist,eval:memo}.theme".to_string(),
                     "!_:{put,persist}.theme_overrides".to_string(),
                     "!_:{put,persist}.theme_overrides.**".to_string(),
                 ],

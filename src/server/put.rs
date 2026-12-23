@@ -152,8 +152,9 @@ fn format_acl_deny(rule_id: &str, reason: &str) -> String {
     }
 }
 
-/// Collect all leaf field addresses under `at` for an incoming JSON value.
-fn collect_json_leaves(data: &serde_json::Value, at: &str, out: &mut Vec<String>) {
+/// Collect all leaf field addresses under `at` for an incoming JSON value,
+/// tagging whether each leaf is `null` (which deletes any existing value).
+fn collect_json_leaves(data: &serde_json::Value, at: &str, out: &mut Vec<(String, bool)>) {
     match data {
         serde_json::Value::Object(map) if !map.is_empty() => {
             for (k, v) in map {
@@ -163,7 +164,7 @@ fn collect_json_leaves(data: &serde_json::Value, at: &str, out: &mut Vec<String>
         }
         _ => {
             if !at.is_empty() {
-                out.push(at.to_string());
+                out.push((at.to_string(), data.is_null()));
             }
         }
     }
@@ -251,18 +252,24 @@ fn authorize_put_tree(
     )?;
 
     // 2. For incoming JSON objects, authorize every leaf address under `node`.
+    //    `null` members strip/delete existing leaves, so authorize them as `Action::Delete`.
     let mut incoming_leaves = Vec::new();
     if data.is_object() {
         collect_json_leaves(data, node, &mut incoming_leaves);
-        for leaf in &incoming_leaves {
+        for (leaf, is_null) in &incoming_leaves {
             if leaf == node {
                 continue;
             }
+            let leaf_action = if *is_null {
+                Action::Delete
+            } else {
+                Action::Write
+            };
             authorize_one(
                 acl,
                 principal,
                 peer,
-                Action::Write,
+                leaf_action,
                 provider,
                 canonical_facet,
                 leaf,
@@ -280,7 +287,11 @@ fn authorize_put_tree(
             if leaf == node {
                 continue;
             }
-            if !data.is_null() && incoming_leaves.iter().any(|inc| inc == leaf) {
+            if !data.is_null()
+                && incoming_leaves
+                    .iter()
+                    .any(|(inc, is_null)| inc == leaf && !*is_null)
+            {
                 continue;
             }
             authorize_one(

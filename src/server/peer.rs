@@ -41,7 +41,10 @@ fn peer_info_macos(stream: &UnixStream) -> Option<PeerInfo> {
                 &mut len,
             )
         };
-        if rc == 0 {
+        if rc == 0
+            && len as usize >= std::mem::size_of::<libc::xucred>()
+            && xu.cr_version == libc::XUCRED_VERSION
+        {
             let ngroups = usize::try_from(xu.cr_ngroups)
                 .unwrap_or(0)
                 .min(xu.cr_groups.len());
