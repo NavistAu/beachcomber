@@ -7,7 +7,13 @@ use crate::rows::{
     layer_is_expandable, needs_expanded_value, row_base, shown_value, sort_rows,
 };
 use crate::theme::{Palette, TerminalCaps, ThemeMode};
-use libbeachcomber::protocol::{CacheRow, DaemonHealth, HelloInfo, HistoryEntry, RowKind};
+use beachcomber::trust::{
+    Decision,
+    ui::{ReviewItem, Staged},
+};
+use libbeachcomber::protocol::{
+    CacheRow, DaemonHealth, HelloInfo, HistoryEntry, PendingTrustItem, RowKind,
+};
 use ratatui::layout::Rect;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -49,6 +55,14 @@ impl ViewMode {
     }
 }
 
+/// Stable identity of a pending untrusted item: `(scope, leaf)`.
+pub type UntrustedKey = (String, String);
+
+/// Compute the [`UntrustedKey`] for a [`PendingTrustItem`].
+pub fn untrusted_key(item: &PendingTrustItem) -> UntrustedKey {
+    (item.scope.clone(), item.leaf.clone())
+}
+
 /// Stable identity of a top-level or tree-hierarchy display entry across all views.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EntryId {
@@ -58,6 +72,8 @@ pub enum EntryId {
     Leaf(RowKey),
     /// A flattened value-bearing facet layer row in [`ViewMode::Flat`].
     FlatLayer(RowKey, usize),
+    /// A pending untrusted item from `IntrospectSubject::Trust`.
+    Untrusted(UntrustedKey),
 }
 
 /// One display row in the main table (before inline sub-rows of expanded leaves/layers).
@@ -86,6 +102,8 @@ pub enum DisplayEntry {
         leaf_count: usize,
         /// Number of descendant leaf rows with `failure.is_some()`.
         error_count: usize,
+        /// Number of descendant pending untrusted items under this group.
+        untrusted_count: usize,
         /// `Some(path)` when all descendants share the exact same `row.path`.
         uniform_path: Option<Option<String>>,
         /// Number of distinct `row.path` values among descendants.
@@ -113,6 +131,20 @@ pub enum DisplayEntry {
         /// Index into `AppState::effective_layers_for(row)`.
         layer_idx: usize,
     },
+    Untrusted {
+        /// Index into `AppState::pending_trust`.
+        trust_idx: usize,
+        /// Stable key `(scope, leaf)` of the untrusted item.
+        key: UntrustedKey,
+        /// Parent group ID when rendered inside [`ViewMode::Tree`].
+        parent_group_id: Option<String>,
+        /// Leaf segment label in [`ViewMode::Tree`], or `None` for full `display_key()`.
+        tree_label: Option<String>,
+        /// For each ancestor level (`1..depth`), `true` if that ancestor was the last sibling.
+        ancestors_is_last: Vec<bool>,
+        /// Whether this entry is the last sibling under its parent in [`ViewMode::Tree`].
+        is_last: bool,
+    },
 }
 
 impl DisplayEntry {
@@ -123,12 +155,13 @@ impl DisplayEntry {
             DisplayEntry::FlatLayer { key, layer_idx, .. } => {
                 EntryId::FlatLayer(key.clone(), *layer_idx)
             }
+            DisplayEntry::Untrusted { key, .. } => EntryId::Untrusted(key.clone()),
         }
     }
 
     pub fn vis_idx(&self) -> Option<usize> {
         match self {
-            DisplayEntry::TreeGroup { .. } => None,
+            DisplayEntry::TreeGroup { .. } | DisplayEntry::Untrusted { .. } => None,
             DisplayEntry::Leaf { vis_idx, .. } | DisplayEntry::FlatLayer { vis_idx, .. } => {
                 Some(*vis_idx)
             }
@@ -258,6 +291,7 @@ pub enum SubRowId {
     Cache,
     Warn,
     Error,
+    TrustDetail,
 }
 
 /// Metadata for one rendered body line in the custom table renderer.
@@ -288,6 +322,7 @@ pub struct Snapshot {
     pub layer_stacks: HashMap<RowKey, Vec<LayerRecord>>,
     pub health: Option<DaemonHealth>,
     pub config_errors: Vec<String>,
+    pub pending_trust: Vec<PendingTrustItem>,
     pub now_unix_ms: u64,
 }
 
@@ -326,8 +361,93 @@ pub enum WorkerCmd {
     },
     /// Update the worker's working directory for `layers()` and `:template` rendering.
     SetCwd(Option<String>),
+    /// Commit staged trust decisions to `trust.json` (hash-pinned to `sha256`),
+    /// then refresh and fetch a fresh snapshot.
+    ApplyTrustDecisions(Vec<(PendingTrustItem, Decision)>),
     /// Shut down the background worker thread cleanly.
     Shutdown,
+}
+
+/// Interactive Trust Review Modal state (`T`), mirroring `src/trust/ui.rs`.
+#[derive(Debug, Clone)]
+pub struct TrustModalState {
+    pub items: Vec<ReviewItem>,
+    pub raw_items: Vec<PendingTrustItem>,
+    pub cursor: usize,
+    pub scroll: u16,
+}
+
+impl TrustModalState {
+    pub fn current(&self) -> Option<&ReviewItem> {
+        self.items.get(self.cursor)
+    }
+
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let mut approve = 0;
+        let mut deny = 0;
+        let mut undecided = 0;
+        for it in &self.items {
+            match it.staged {
+                Staged::Approve => approve += 1,
+                Staged::Deny => deny += 1,
+                Staged::Undecided => undecided += 1,
+            }
+        }
+        (approve, deny, undecided)
+    }
+
+    pub fn stage_current(&mut self, staged: Staged) {
+        if let Some(it) = self.items.get_mut(self.cursor) {
+            it.staged = staged;
+        }
+    }
+
+    pub fn stage_all(&mut self, staged: Staged) {
+        for it in &mut self.items {
+            it.staged = staged;
+        }
+    }
+
+    pub fn cycle_expand(&mut self) {
+        if let Some(it) = self.items.get_mut(self.cursor) {
+            it.expand = it.expand.next();
+            self.scroll = 0;
+        }
+    }
+
+    pub fn next_item(&mut self) {
+        if !self.items.is_empty() {
+            self.cursor = (self.cursor + 1) % self.items.len();
+            self.scroll = 0;
+        }
+    }
+
+    pub fn prev_item(&mut self) {
+        if !self.items.is_empty() {
+            self.cursor = if self.cursor == 0 {
+                self.items.len() - 1
+            } else {
+                self.cursor - 1
+            };
+            self.scroll = 0;
+        }
+    }
+
+    pub fn scroll_down(&mut self, lines: u16) {
+        self.scroll = self.scroll.saturating_add(lines);
+    }
+
+    pub fn scroll_up(&mut self, lines: u16) {
+        self.scroll = self.scroll.saturating_sub(lines);
+    }
+
+    pub fn staged_decisions(&self) -> Vec<(PendingTrustItem, Decision)> {
+        self.raw_items
+            .iter()
+            .zip(self.items.iter())
+            .filter_map(|(raw, item)| item.staged.to_decision().map(|dec| (raw.clone(), dec)))
+            .collect()
+    }
 }
 
 /// Core UI application state.
@@ -346,6 +466,9 @@ pub struct AppState {
     pub rows: Vec<CacheRow>,
     pub visible: Vec<usize>,
     pub layer_stacks: HashMap<RowKey, Vec<LayerRecord>>,
+    pub pending_trust: Vec<PendingTrustItem>,
+    pub visible_trust: Vec<usize>,
+    pub filter_untrusted_only: bool,
 
     pub filter_expr: String,
     /// Character index of the caret inside `filter_expr` while `filter_editing` is true.
@@ -369,6 +492,7 @@ pub struct AppState {
     pub expanded_meta: HashSet<(RowKey, SubRowId)>,
     pub expanded_tree_nodes: HashSet<String>,
     pub expanded_flat: HashSet<(RowKey, usize)>,
+    pub expanded_untrusted: HashSet<UntrustedKey>,
     pub display_entries: Vec<DisplayEntry>,
     pub details: HashMap<RowKey, DetailData>,
 
@@ -377,6 +501,8 @@ pub struct AppState {
     pub table_area: Rect,
     pub help_area: Option<Rect>,
     pub columns_area: Option<Rect>,
+    pub trust_modal_area: Option<Rect>,
+    pub trust_modal: Option<TrustModalState>,
     pub column_bounds: Vec<(u16, u16, SortCol)>,
     pub rendered_visual_rows: Vec<RenderedRow>,
     pub last_source_width: usize,
@@ -511,18 +637,169 @@ impl AppState {
     }
 
     /// Returns `true` if a [`ViewMode::Tree`] group node `node_id` is expanded
-    /// (either manually or automatically because a live filter is active).
+    /// (either manually or automatically because a live filter or untrusted filter is active).
     pub fn is_tree_node_expanded(&self, node_id: &str) -> bool {
-        !self.filter_expr.is_empty() || self.expanded_tree_nodes.contains(node_id)
+        !self.filter_expr.is_empty()
+            || self.filter_untrusted_only
+            || self.expanded_tree_nodes.contains(node_id)
     }
 
-    /// Returns `true` if any tree group, leaf row, flat layer, or inline meta
-    /// node is currently expanded.
+    /// Returns `true` if any tree group, leaf row, flat layer, untrusted item,
+    /// or inline meta node is currently expanded.
     pub fn has_any_expanded(&self) -> bool {
         !self.expanded.is_empty()
             || !self.expanded_meta.is_empty()
             || !self.expanded_tree_nodes.is_empty()
             || !self.expanded_flat.is_empty()
+            || !self.expanded_untrusted.is_empty()
+    }
+
+    /// Returns `true` if the untrusted item `key` is expanded inline.
+    pub fn is_untrusted_expanded(&self, key: &UntrustedKey) -> bool {
+        self.expanded_untrusted.contains(key)
+    }
+
+    /// Toggle filtering/jumping to untrusted items (`U`).
+    pub fn toggle_untrusted_filter(&mut self) {
+        if self.pending_trust.is_empty() {
+            self.filter_untrusted_only = false;
+            self.notice = Some("no pending untrusted items".to_string());
+            return;
+        }
+        self.filter_untrusted_only = !self.filter_untrusted_only;
+        self.rebuild_display_entries();
+        if self.filter_untrusted_only
+            && let Some(pos) = self
+                .display_entries
+                .iter()
+                .position(|e| matches!(e, DisplayEntry::Untrusted { .. }))
+        {
+            self.selected = pos;
+            self.selected_sub = None;
+            self.pending_scroll_to_selected = true;
+            self.update_selected_ids();
+        }
+    }
+
+    /// Open the interactive Trust Review Modal (`T`).
+    ///
+    /// If the currently selected row is an untrusted item, focuses that item;
+    /// otherwise focuses the first pending item. Returns `false` if no items
+    /// are pending.
+    pub fn open_trust_modal(&mut self) -> bool {
+        if self.pending_trust.is_empty() {
+            self.notice = Some("no pending untrusted items".to_string());
+            return false;
+        }
+        let initial_cursor = match self.display_entries.get(self.selected) {
+            Some(DisplayEntry::Untrusted { trust_idx, .. })
+                if *trust_idx < self.pending_trust.len() =>
+            {
+                *trust_idx
+            }
+            _ => 0,
+        };
+        let raw_items = self.pending_trust.clone();
+        let items = raw_items
+            .iter()
+            .map(|p| {
+                let mut item = ReviewItem::from_pending(p);
+                item.cascade = Some(self.build_cascade_context(&item));
+                item
+            })
+            .collect();
+        self.trust_modal = Some(TrustModalState {
+            items,
+            raw_items,
+            cursor: initial_cursor,
+            scroll: 0,
+        });
+        true
+    }
+
+    /// Close the Trust Review Modal without applying any staged changes (`Esc`).
+    pub fn close_trust_modal(&mut self) {
+        self.trust_modal = None;
+    }
+
+    /// Commit staged decisions from the Trust Review Modal (`Enter`).
+    ///
+    /// Returns `Some(WorkerCmd::ApplyTrustDecisions(..))` if at least one item
+    /// has a staged decision, closing the modal. If nothing is staged, leaves
+    /// the modal open and sets a notice.
+    pub fn commit_trust_modal(&mut self) -> Option<WorkerCmd> {
+        let decisions = self.trust_modal.as_ref()?.staged_decisions();
+        if decisions.is_empty() {
+            self.notice = Some("no decisions staged (a approve, d deny, Esc close)".to_string());
+            return None;
+        }
+        self.trust_modal = None;
+        self.notice = Some("applying trust decisions...".to_string());
+        Some(WorkerCmd::ApplyTrustDecisions(decisions))
+    }
+
+    /// Build a cascade layer summary for a `ReviewItem` from currently loaded
+    /// rows / layer stacks / details.
+    pub fn build_cascade_context(&self, item: &ReviewItem) -> String {
+        if item.provider.is_empty() || item.leaf == "*" {
+            return format!(
+                "{} ({})\n  scope:  {}\n  sha256: {}",
+                item.kind.label(),
+                item.detail.as_deref().unwrap_or(""),
+                item.scope,
+                item.sha256
+            );
+        }
+        let display = item.display_key();
+        let field_tail = display
+            .strip_prefix(&format!("{}.", item.provider))
+            .unwrap_or(&item.leaf);
+        let mut out = format!(
+            "cascade for {} ({})\n",
+            display,
+            item.path.as_deref().unwrap_or("~")
+        );
+        out.push_str(&format!(
+            "  ▶ pending [{}] ({})\n",
+            item.kind.label(),
+            item.source_label()
+        ));
+
+        let matching: Vec<&CacheRow> = self
+            .rows
+            .iter()
+            .filter(|r| {
+                row_base(&r.provider) == item.provider
+                    && (r.field == field_tail
+                        || r.field == item.leaf
+                        || item.leaf.ends_with(&r.field))
+            })
+            .collect();
+
+        if matching.is_empty() {
+            out.push_str("  (no warm cache rows for this key yet)");
+            return out;
+        }
+
+        for row in matching.iter().take(6) {
+            let layers = self.effective_layers_for(row);
+            if !layers.is_empty() {
+                for l in layers.iter() {
+                    let mark = if l.answered { "●" } else { "○" };
+                    let dir = l.path.as_deref().unwrap_or("~");
+                    let val = libbeachcomber::render::csv_cell(Some(&l.value));
+                    out.push_str(&format!("  {mark} {} ({dir})  {val}\n", l.label));
+                }
+            } else {
+                let dir = row.path.as_deref().unwrap_or("~");
+                let val = shown_value(row).unwrap_or_else(|| "-".to_string());
+                out.push_str(&format!(
+                    "  ├─ {} ({})  {dir}  {val}\n",
+                    row.field, row.source
+                ));
+            }
+        }
+        out.trim_end().to_string()
     }
 
     /// Move the column-picker cursor down (wrapping around).
@@ -650,6 +927,15 @@ impl AppState {
         self.layer_stacks = snapshot.layer_stacks;
         self.health = snapshot.health;
         self.config_errors = snapshot.config_errors;
+        self.pending_trust = snapshot.pending_trust;
+        if self.pending_trust.is_empty() {
+            self.filter_untrusted_only = false;
+            self.expanded_untrusted.clear();
+        } else {
+            let valid_keys: HashSet<UntrustedKey> =
+                self.pending_trust.iter().map(untrusted_key).collect();
+            self.expanded_untrusted.retain(|k| valid_keys.contains(k));
+        }
         self.rebuild_view();
         self.refresh_palette();
 
@@ -810,11 +1096,17 @@ impl AppState {
             scope_chain.as_deref(),
         );
 
+        self.visible_trust = filter_pending_trust(
+            &self.pending_trust,
+            &self.filter_expr,
+            scope_chain.as_deref(),
+        );
+
         self.rebuild_display_entries();
     }
 
-    /// Rebuild `self.display_entries` from `self.visible` according to `self.view_mode`
-    /// and restore selection cleanly.
+    /// Rebuild `self.display_entries` from `self.visible` and `self.visible_trust`
+    /// according to `self.view_mode` and restore selection cleanly.
     pub fn rebuild_display_entries(&mut self) {
         let prev_entry = self
             .selected_entry
@@ -828,7 +1120,10 @@ impl AppState {
 
         self.display_entries.clear();
 
-        if self.visible.is_empty() {
+        let has_live = !self.filter_untrusted_only && !self.visible.is_empty();
+        let has_trust = !self.visible_trust.is_empty();
+
+        if !has_live && !has_trust {
             self.selected = 0;
             self.selected_entry = None;
             self.selected_key = None;
@@ -839,25 +1134,26 @@ impl AppState {
 
         match self.view_mode {
             ViewMode::Sourced => {
-                self.display_entries.reserve(self.visible.len());
-                for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
-                    let key = row_key(&self.rows[row_idx]);
-                    self.display_entries.push(DisplayEntry::Leaf {
-                        vis_idx,
-                        key,
-                        parent_group_id: None,
-                        tree_label: None,
-                        ancestors_is_last: Vec::new(),
-                        is_last: false,
-                    });
-                }
-            }
-            ViewMode::Flat => {
-                for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
-                    let row = &self.rows[row_idx];
-                    let key = row_key(row);
-                    let layer_count = self.effective_layers_for(row).len();
-                    if layer_count == 0 {
+                if self.filter_untrusted_only {
+                    for &trust_idx in &self.visible_trust {
+                        let key = untrusted_key(&self.pending_trust[trust_idx]);
+                        self.display_entries.push(DisplayEntry::Untrusted {
+                            trust_idx,
+                            key,
+                            parent_group_id: None,
+                            tree_label: None,
+                            ancestors_is_last: Vec::new(),
+                            is_last: false,
+                        });
+                    }
+                } else {
+                    self.display_entries
+                        .reserve(self.visible.len() + self.visible_trust.len());
+                    let mut emitted_trust = vec![false; self.visible_trust.len()];
+                    for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
+                        let row = &self.rows[row_idx];
+                        let key = row_key(row);
+                        let prov = row_base(&row.provider).to_string();
                         self.display_entries.push(DisplayEntry::Leaf {
                             vis_idx,
                             key,
@@ -866,12 +1162,117 @@ impl AppState {
                             ancestors_is_last: Vec::new(),
                             is_last: false,
                         });
-                    } else {
-                        for layer_idx in 0..layer_count {
-                            self.display_entries.push(DisplayEntry::FlatLayer {
+                        // Emit untrusted items belonging to this provider right after its last row.
+                        let next_same_prov = self
+                            .visible
+                            .get(vis_idx + 1)
+                            .is_some_and(|&next_i| row_base(&self.rows[next_i].provider) == prov);
+                        if !next_same_prov {
+                            for (ti_pos, &trust_idx) in self.visible_trust.iter().enumerate() {
+                                if !emitted_trust[ti_pos]
+                                    && self.pending_trust[trust_idx].provider == prov
+                                {
+                                    emitted_trust[ti_pos] = true;
+                                    let tkey = untrusted_key(&self.pending_trust[trust_idx]);
+                                    self.display_entries.push(DisplayEntry::Untrusted {
+                                        trust_idx,
+                                        key: tkey,
+                                        parent_group_id: None,
+                                        tree_label: None,
+                                        ancestors_is_last: Vec::new(),
+                                        is_last: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    // Emit any remaining untrusted items whose provider had no live rows.
+                    for (ti_pos, &trust_idx) in self.visible_trust.iter().enumerate() {
+                        if !emitted_trust[ti_pos] {
+                            let tkey = untrusted_key(&self.pending_trust[trust_idx]);
+                            self.display_entries.push(DisplayEntry::Untrusted {
+                                trust_idx,
+                                key: tkey,
+                                parent_group_id: None,
+                                tree_label: None,
+                                ancestors_is_last: Vec::new(),
+                                is_last: false,
+                            });
+                        }
+                    }
+                }
+            }
+            ViewMode::Flat => {
+                if self.filter_untrusted_only {
+                    for &trust_idx in &self.visible_trust {
+                        let key = untrusted_key(&self.pending_trust[trust_idx]);
+                        self.display_entries.push(DisplayEntry::Untrusted {
+                            trust_idx,
+                            key,
+                            parent_group_id: None,
+                            tree_label: None,
+                            ancestors_is_last: Vec::new(),
+                            is_last: false,
+                        });
+                    }
+                } else {
+                    let mut emitted_trust = vec![false; self.visible_trust.len()];
+                    for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
+                        let row = &self.rows[row_idx];
+                        let key = row_key(row);
+                        let prov = row_base(&row.provider).to_string();
+                        let layer_count = self.effective_layers_for(row).len();
+                        if layer_count == 0 {
+                            self.display_entries.push(DisplayEntry::Leaf {
                                 vis_idx,
-                                key: key.clone(),
-                                layer_idx,
+                                key,
+                                parent_group_id: None,
+                                tree_label: None,
+                                ancestors_is_last: Vec::new(),
+                                is_last: false,
+                            });
+                        } else {
+                            for layer_idx in 0..layer_count {
+                                self.display_entries.push(DisplayEntry::FlatLayer {
+                                    vis_idx,
+                                    key: key.clone(),
+                                    layer_idx,
+                                });
+                            }
+                        }
+                        let next_same_prov = self
+                            .visible
+                            .get(vis_idx + 1)
+                            .is_some_and(|&next_i| row_base(&self.rows[next_i].provider) == prov);
+                        if !next_same_prov {
+                            for (ti_pos, &trust_idx) in self.visible_trust.iter().enumerate() {
+                                if !emitted_trust[ti_pos]
+                                    && self.pending_trust[trust_idx].provider == prov
+                                {
+                                    emitted_trust[ti_pos] = true;
+                                    let tkey = untrusted_key(&self.pending_trust[trust_idx]);
+                                    self.display_entries.push(DisplayEntry::Untrusted {
+                                        trust_idx,
+                                        key: tkey,
+                                        parent_group_id: None,
+                                        tree_label: None,
+                                        ancestors_is_last: Vec::new(),
+                                        is_last: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    for (ti_pos, &trust_idx) in self.visible_trust.iter().enumerate() {
+                        if !emitted_trust[ti_pos] {
+                            let tkey = untrusted_key(&self.pending_trust[trust_idx]);
+                            self.display_entries.push(DisplayEntry::Untrusted {
+                                trust_idx,
+                                key: tkey,
+                                parent_group_id: None,
+                                tree_label: None,
+                                ancestors_is_last: Vec::new(),
+                                is_last: false,
                             });
                         }
                     }
@@ -900,7 +1301,7 @@ impl AppState {
                     self.display_entries.iter().position(|e| match e {
                         DisplayEntry::Leaf { key, .. } => key == k,
                         DisplayEntry::FlatLayer { key, .. } => key == k,
-                        DisplayEntry::TreeGroup { .. } => false,
+                        DisplayEntry::TreeGroup { .. } | DisplayEntry::Untrusted { .. } => false,
                     })
                 })
             })
@@ -926,26 +1327,51 @@ impl AppState {
     }
 
     fn build_tree_display_entries(&mut self) {
-        // Group visible rows by raw provider preserving first-seen (sorted) order.
+        // Group visible rows and visible untrusted items by provider, preserving first-seen order.
         let mut provider_order: Vec<String> = Vec::new();
-        let mut provider_rows: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut provider_entries: Vec<(String, Vec<usize>, Vec<usize>)> = Vec::new();
 
-        for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
-            let prov = &self.rows[row_idx].provider;
-            if let Some(pos) = provider_order.iter().position(|p| p == prov) {
-                provider_rows[pos].1.push(vis_idx);
-            } else {
-                provider_order.push(prov.clone());
-                provider_rows.push((prov.clone(), vec![vis_idx]));
+        if !self.filter_untrusted_only {
+            for (vis_idx, &row_idx) in self.visible.iter().enumerate() {
+                let prov = &self.rows[row_idx].provider;
+                if let Some(pos) = provider_order.iter().position(|p| p == prov) {
+                    provider_entries[pos].1.push(vis_idx);
+                } else {
+                    provider_order.push(prov.clone());
+                    provider_entries.push((prov.clone(), vec![vis_idx], Vec::new()));
+                }
             }
         }
 
-        let prov_count = provider_rows.len();
-        for (p_idx, (raw_provider, vis_indices)) in provider_rows.into_iter().enumerate() {
+        for &trust_idx in &self.visible_trust {
+            let item = &self.pending_trust[trust_idx];
+            let group_name = if item.provider.is_empty() {
+                item.kind.clone()
+            } else {
+                item.provider.clone()
+            };
+            if let Some(pos) = provider_order.iter().position(|p| p == &group_name) {
+                provider_entries[pos].2.push(trust_idx);
+            } else {
+                provider_order.push(group_name.clone());
+                provider_entries.push((group_name, Vec::new(), vec![trust_idx]));
+            }
+        }
+
+        let prov_count = provider_entries.len();
+        for (p_idx, (raw_provider, vis_indices, trust_indices)) in
+            provider_entries.into_iter().enumerate()
+        {
             let provider = row_base(&raw_provider).to_string();
             let id = raw_provider.clone();
             let expanded = self.is_tree_node_expanded(&id);
-            let stats = compute_group_stats(&vis_indices, &self.visible, &self.rows);
+            let stats = compute_group_stats(
+                &vis_indices,
+                &trust_indices,
+                &self.visible,
+                &self.rows,
+                &self.pending_trust,
+            );
             let is_last = p_idx + 1 == prov_count;
 
             self.display_entries.push(DisplayEntry::TreeGroup {
@@ -960,6 +1386,7 @@ impl AppState {
                 expanded,
                 leaf_count: stats.leaf_count,
                 error_count: stats.error_count,
+                untrusted_count: stats.untrusted_count,
                 uniform_path: stats.uniform_path,
                 distinct_paths: stats.distinct_paths,
             });
@@ -973,6 +1400,22 @@ impl AppState {
                         .map(|s| s.into_owned())
                         .collect();
                     root.insert(&segs, vis_idx);
+                }
+                for trust_idx in trust_indices {
+                    let item = &self.pending_trust[trust_idx];
+                    let display = ReviewItem::from_pending(item).display_key();
+                    let rel = if !item.provider.is_empty() {
+                        display
+                            .strip_prefix(&format!("{}.", item.provider))
+                            .unwrap_or(&display)
+                    } else {
+                        &display
+                    };
+                    let segs: Vec<String> = libbeachcomber::key::segments(rel)
+                        .into_iter()
+                        .map(|s| s.into_owned())
+                        .collect();
+                    root.insert_untrusted(&segs, trust_idx);
                 }
                 self.emit_trie_children(
                     &root,
@@ -1000,6 +1443,10 @@ impl AppState {
                 vis_idx: usize,
                 label: String,
             },
+            Untrusted {
+                trust_idx: usize,
+                label: String,
+            },
             Branch {
                 seg: &'a str,
                 child: &'a TreeTrieNode,
@@ -1015,11 +1462,21 @@ impl AppState {
             };
             items.push(Item::Leaf { vis_idx, label });
         }
+        for &trust_idx in &node.untrusted {
+            let label = ReviewItem::from_pending(&self.pending_trust[trust_idx]).display_key();
+            items.push(Item::Untrusted { trust_idx, label });
+        }
         for (seg, child) in &node.children {
             if child.children.is_empty() {
                 for &vis_idx in &child.leaves {
                     items.push(Item::Leaf {
                         vis_idx,
+                        label: seg.clone(),
+                    });
+                }
+                for &trust_idx in &child.untrusted {
+                    items.push(Item::Untrusted {
+                        trust_idx,
                         label: seg.clone(),
                     });
                 }
@@ -1043,12 +1500,30 @@ impl AppState {
                         is_last,
                     });
                 }
+                Item::Untrusted { trust_idx, label } => {
+                    let key = untrusted_key(&self.pending_trust[trust_idx]);
+                    self.display_entries.push(DisplayEntry::Untrusted {
+                        trust_idx,
+                        key,
+                        parent_group_id: Some(parent_id.to_string()),
+                        tree_label: Some(label),
+                        ancestors_is_last: ancestors_is_last.to_vec(),
+                        is_last,
+                    });
+                }
                 Item::Branch { seg, child } => {
                     let branch_id = format!("{parent_id}.{seg}");
                     let expanded = self.is_tree_node_expanded(&branch_id);
                     let mut all_leaves = Vec::new();
-                    child.collect_leaves(&mut all_leaves);
-                    let stats = compute_group_stats(&all_leaves, &self.visible, &self.rows);
+                    let mut all_untrusted = Vec::new();
+                    child.collect_all(&mut all_leaves, &mut all_untrusted);
+                    let stats = compute_group_stats(
+                        &all_leaves,
+                        &all_untrusted,
+                        &self.visible,
+                        &self.rows,
+                        &self.pending_trust,
+                    );
 
                     self.display_entries.push(DisplayEntry::TreeGroup {
                         id: branch_id.clone(),
@@ -1062,6 +1537,7 @@ impl AppState {
                         expanded,
                         leaf_count: stats.leaf_count,
                         error_count: stats.error_count,
+                        untrusted_count: stats.untrusted_count,
                         uniform_path: stats.uniform_path,
                         distinct_paths: stats.distinct_paths,
                     });
@@ -1236,7 +1712,7 @@ impl AppState {
                 find_facet_node(&tree, id)
                     .is_some_and(|n| n.is_expandable(self.last_source_width, self.last_value_width))
             }
-            SubRowId::Warn | SubRowId::Error => false,
+            SubRowId::Warn | SubRowId::Error | SubRowId::TrustDetail => false,
         }
     }
 
@@ -1306,7 +1782,7 @@ impl AppState {
             return Vec::new();
         };
         match entry {
-            DisplayEntry::TreeGroup { .. } => Vec::new(),
+            DisplayEntry::TreeGroup { .. } | DisplayEntry::Untrusted { .. } => Vec::new(),
             DisplayEntry::Leaf { vis_idx, key, .. } => {
                 if !self.expanded.contains(key) {
                     return Vec::new();
@@ -1682,13 +2158,23 @@ impl AppState {
                 self.pending_reveal_expanded = true;
                 Some(self.prepare_fetch_detail(&row))
             }
+            DisplayEntry::Untrusted { key, .. } => {
+                if !self.expanded_untrusted.remove(&key) {
+                    self.expanded_untrusted.insert(key);
+                    self.pending_reveal_expanded = true;
+                } else {
+                    self.pending_reveal_expanded = false;
+                }
+                self.pending_scroll_to_selected = true;
+                None
+            }
         }
     }
 
     /// Expand the currently selected entry (`l` / `Right`).
     ///
     /// Returns `Some(WorkerCmd::FetchDetail { .. })` if a leaf or flat-layer row
-    /// was newly expanded, or `None` for tree groups / already-expanded / empty.
+    /// was newly expanded, or `None` for tree groups / untrusted / already-expanded / empty.
     pub fn expand_selected(&mut self) -> Option<WorkerCmd> {
         let entry = self.display_entries.get(self.selected)?.clone();
         match entry {
@@ -1721,6 +2207,13 @@ impl AppState {
                 self.pending_scroll_to_selected = true;
                 self.pending_reveal_expanded = true;
                 Some(self.prepare_fetch_detail(&row))
+            }
+            DisplayEntry::Untrusted { key, .. } => {
+                if self.expanded_untrusted.insert(key) {
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = true;
+                }
+                None
             }
         }
     }
@@ -1820,16 +2313,42 @@ impl AppState {
                 self.pending_scroll_to_selected = true;
                 self.pending_reveal_expanded = false;
             }
+            DisplayEntry::Untrusted {
+                key,
+                parent_group_id,
+                ..
+            } => {
+                if self.expanded_untrusted.remove(&key) {
+                    self.selected_sub = None;
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                } else if let Some(pid) = parent_group_id
+                    && let Some(pos) = self
+                        .display_entries
+                        .iter()
+                        .position(|e| matches!(e, DisplayEntry::TreeGroup { id: gid, .. } if gid == &pid))
+                {
+                    self.selected = pos;
+                    self.selected_sub = None;
+                    self.pending_scroll_to_selected = true;
+                    self.pending_reveal_expanded = false;
+                    self.update_selected_ids();
+                } else {
+                    self.selected_sub = None;
+                }
+            }
         }
     }
 
-    /// Collapse all expanded tree groups, leaf rows, flat layers, and Level-2 meta nodes (`Esc`).
+    /// Collapse all expanded tree groups, leaf rows, flat layers, untrusted items,
+    /// and Level-2 meta nodes (`Esc`).
     pub fn collapse_all(&mut self) {
         let had_tree = !self.expanded_tree_nodes.is_empty();
         self.expanded.clear();
         self.expanded_meta.clear();
         self.expanded_tree_nodes.clear();
         self.expanded_flat.clear();
+        self.expanded_untrusted.clear();
         self.selected_sub = None;
         self.pending_scroll_to_selected = true;
         self.pending_reveal_expanded = false;
@@ -1925,6 +2444,15 @@ impl AppState {
                 };
                 row_base(&row.provider).to_string()
             }
+            DisplayEntry::Untrusted { trust_idx, .. } => {
+                let Some(item) = self.pending_trust.get(*trust_idx) else {
+                    return;
+                };
+                if item.provider.is_empty() {
+                    return;
+                }
+                item.provider.clone()
+            }
         };
         self.toggle_quick_filter("provider", &provider, exclude);
     }
@@ -1955,6 +2483,10 @@ impl AppState {
                         .map(|l| l.path.clone())
                         .unwrap_or_else(|| r.path.clone())
                 }),
+            DisplayEntry::Untrusted { trust_idx, .. } => self
+                .pending_trust
+                .get(*trust_idx)
+                .map(|item| item.path.clone()),
         };
         let Some(p) = path_opt else {
             return;
@@ -2088,6 +2620,7 @@ impl AppState {
 #[derive(Default)]
 struct TreeTrieNode {
     leaves: Vec<usize>,
+    untrusted: Vec<usize>,
     children: Vec<(String, TreeTrieNode)>,
 }
 
@@ -2106,10 +2639,25 @@ impl TreeTrieNode {
         }
     }
 
-    fn collect_leaves(&self, out: &mut Vec<usize>) {
-        out.extend_from_slice(&self.leaves);
+    fn insert_untrusted(&mut self, segs: &[String], trust_idx: usize) {
+        let Some((head, tail)) = segs.split_first() else {
+            self.untrusted.push(trust_idx);
+            return;
+        };
+        if let Some((_, child)) = self.children.iter_mut().find(|(s, _)| s == head) {
+            child.insert_untrusted(tail, trust_idx);
+        } else {
+            let mut child = TreeTrieNode::default();
+            child.insert_untrusted(tail, trust_idx);
+            self.children.push((head.clone(), child));
+        }
+    }
+
+    fn collect_all(&self, out_leaves: &mut Vec<usize>, out_untrusted: &mut Vec<usize>) {
+        out_leaves.extend_from_slice(&self.leaves);
+        out_untrusted.extend_from_slice(&self.untrusted);
         for (_, child) in &self.children {
-            child.collect_leaves(out);
+            child.collect_all(out_leaves, out_untrusted);
         }
     }
 }
@@ -2117,11 +2665,18 @@ impl TreeTrieNode {
 struct GroupStats {
     leaf_count: usize,
     error_count: usize,
+    untrusted_count: usize,
     uniform_path: Option<Option<String>>,
     distinct_paths: usize,
 }
 
-fn compute_group_stats(vis_indices: &[usize], visible: &[usize], rows: &[CacheRow]) -> GroupStats {
+fn compute_group_stats(
+    vis_indices: &[usize],
+    trust_indices: &[usize],
+    visible: &[usize],
+    rows: &[CacheRow],
+    pending_trust: &[PendingTrustItem],
+) -> GroupStats {
     let mut error_count = 0usize;
     let mut distinct: Vec<Option<String>> = Vec::new();
     for &vis_idx in vis_indices {
@@ -2134,6 +2689,13 @@ fn compute_group_stats(vis_indices: &[usize], visible: &[usize], rows: &[CacheRo
             }
         }
     }
+    for &trust_idx in trust_indices {
+        if let Some(item) = pending_trust.get(trust_idx)
+            && !distinct.contains(&item.path)
+        {
+            distinct.push(item.path.clone());
+        }
+    }
     let distinct_paths = distinct.len();
     let uniform_path = if distinct_paths == 1 {
         distinct.into_iter().next()
@@ -2143,9 +2705,76 @@ fn compute_group_stats(vis_indices: &[usize], visible: &[usize], rows: &[CacheRo
     GroupStats {
         leaf_count: vis_indices.len(),
         error_count,
+        untrusted_count: trust_indices.len(),
         uniform_path,
         distinct_paths,
     }
+}
+
+fn filter_pending_trust(
+    items: &[PendingTrustItem],
+    expr: &str,
+    scope_chain: Option<&[Option<String>]>,
+) -> Vec<usize> {
+    let tokens: Vec<String> = expr
+        .split_whitespace()
+        .map(|t| t.to_lowercase())
+        .collect();
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            if let Some(chain) = scope_chain
+                && !chain.iter().any(|p| p == &item.path)
+            {
+                return false;
+            }
+            if tokens.is_empty() {
+                return true;
+            }
+            let review = ReviewItem::from_pending(item);
+            let display = review.display_key().to_lowercase();
+            let src = review.source_label().to_lowercase();
+            let prov = item.provider.to_lowercase();
+            let kind = item.kind.to_lowercase();
+            let scope = item.scope.to_lowercase();
+            let text = item.text.to_lowercase();
+            let path_s = item
+                .path
+                .as_deref()
+                .unwrap_or("~")
+                .to_lowercase();
+            let calls_joined = item.calls.join(",").to_lowercase();
+            tokens.iter().all(|tok| {
+                if let Some((k, v)) = tok.split_once("!=") {
+                    match k {
+                        "provider" => prov != v,
+                        "source" => v != "untrusted" && !src.contains(v),
+                        "path" => path_s != v,
+                        _ => true,
+                    }
+                } else if let Some((k, v)) = tok.split_once('=') {
+                    match k {
+                        "provider" => prov == v,
+                        "source" => v == "untrusted" || src.contains(v),
+                        "path" => path_s.contains(v),
+                        "field" => display.contains(v),
+                        _ => false,
+                    }
+                } else {
+                    display.contains(tok)
+                        || src.contains(tok)
+                        || prov.contains(tok)
+                        || kind.contains(tok)
+                        || scope.contains(tok)
+                        || text.contains(tok)
+                        || calls_joined.contains(tok)
+                        || "untrusted".contains(tok)
+                }
+            })
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 fn collect_visible_facet_subrows(

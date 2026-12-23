@@ -8,7 +8,11 @@ use crate::rows::{
     LayerRecord, address_chain, extract_layer_stack, flatten_rows, mark_shadowed, row_base,
     row_facet,
 };
-use libbeachcomber::protocol::{CacheRow, EventKind, FailureSnapshot, RowKind};
+use beachcomber::trust::{
+    Decision, How, Registry,
+    ui::{ReviewItem, Staged, apply_review_decisions},
+};
+use libbeachcomber::protocol::{CacheRow, EventKind, FailureSnapshot, PendingTrustItem, RowKind};
 use libbeachcomber::resolve::{Inputs, Slot, resolve_traced};
 use libbeachcomber::{
     Client, ClientConfig, CombError, DaemonEvent, EventStream, HistoryOptions, IntrospectResponse,
@@ -380,6 +384,62 @@ fn worker_main(
                     }
                 }
 
+                Ok(Wake::Cmd(WorkerCmd::ApplyTrustDecisions(decisions))) => {
+                    let reg_path = beachcomber::trust::registry_path();
+                    match apply_trust_decisions_to_path(&reg_path, &decisions) {
+                        Ok((approved, denied)) => {
+                            let _ = msg_tx.send(WorkerMsg::StatusNotice(format!(
+                                "trust applied: {approved} approved, {denied} denied"
+                            )));
+                            // Best-effort refresh for providers with approved items so sources
+                            // re-evaluate promptly.
+                            let mut refreshed = std::collections::HashSet::new();
+                            for (item, dec) in &decisions {
+                                if *dec == Decision::Approve
+                                    && !item.provider.is_empty()
+                                    && refreshed.insert((item.provider.clone(), item.path.clone()))
+                                {
+                                    let _ =
+                                        session.refresh(&item.provider, item.path.as_deref());
+                                }
+                            }
+                            match fetch_snapshot(
+                                &mut session,
+                                &cfg,
+                                true,
+                                &mut cached_config_errors,
+                            ) {
+                                Ok((snap, raw_rows)) => {
+                                    last_raw_rows = raw_rows;
+                                    if msg_tx.send(WorkerMsg::Snapshot(snap)).is_err() {
+                                        return;
+                                    }
+                                    if negotiation.auto_templates {
+                                        let rendered = render_templates(
+                                            &mut session,
+                                            &last_raw_rows,
+                                            &cfg,
+                                            true,
+                                        );
+                                        if msg_tx
+                                            .send(WorkerMsg::RenderedTemplates(rendered))
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
+                                }
+                                Err(err) => break Some(err.to_string()),
+                            }
+                        }
+                        Err(err) => {
+                            let _ = msg_tx.send(WorkerMsg::StatusNotice(format!(
+                                "trust apply failed: {err}"
+                            )));
+                        }
+                    }
+                }
+
                 Ok(Wake::Event(_, ev)) => {
                     if ev.kind == EventKind::Reload {
                         pending_reload = true;
@@ -563,6 +623,8 @@ fn fetch_snapshot(
         }
     }
 
+    let pending_trust = fetch_pending_trust(session)?;
+
     let mut rows = flatten_rows(raw_rows.clone(), cfg.depth);
     let layer_stacks = apply_active_chain_layers(session, &mut rows, cfg.cwd.as_deref());
 
@@ -576,10 +638,43 @@ fn fetch_snapshot(
             layer_stacks,
             health,
             config_errors: cached_config_errors.clone(),
+            pending_trust,
             now_unix_ms,
         },
         raw_rows,
     ))
+}
+
+/// Passively query `IntrospectSubject::Trust`, gracefully returning an empty
+/// list on older daemons or non-transport errors.
+fn fetch_pending_trust(session: &mut Session) -> Result<Vec<PendingTrustItem>, CombError> {
+    match session.introspect(IntrospectSubject::Trust, None) {
+        Ok(IntrospectResponse::Other(val)) => Ok(val
+            .get("pending")
+            .and_then(|p| serde_json::from_value::<Vec<PendingTrustItem>>(p.clone()).ok())
+            .unwrap_or_default()),
+        Ok(IntrospectResponse::Daemon(_)) => Ok(Vec::new()),
+        Err(err) if is_transport_error(&err) => Err(err),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+/// Write hash-pinned trust decisions to `registry_path` using the shared
+/// `beachcomber::trust::Registry` and `apply_review_decisions` entrypoint.
+pub fn apply_trust_decisions_to_path(
+    registry_path: &std::path::Path,
+    decisions: &[(PendingTrustItem, Decision)],
+) -> std::io::Result<(usize, usize)> {
+    let mut registry = Registry::load(registry_path)?;
+    let review_items: Vec<ReviewItem> = decisions
+        .iter()
+        .map(|(pending, dec)| {
+            let mut item = ReviewItem::from_pending(pending);
+            item.staged = Staged::from_decision(Some(*dec));
+            item
+        })
+        .collect();
+    apply_review_decisions(&mut registry, &review_items, How::Terminal)
 }
 
 fn extract_config_errors(val: &serde_json::Value) -> Vec<String> {
@@ -1144,5 +1239,61 @@ mod tests {
             filter_stream_wake(2, Wake::Cmd(WorkerCmd::ForceSnapshot)),
             Some(Wake::Cmd(WorkerCmd::ForceSnapshot))
         ));
+    }
+
+    #[test]
+    fn apply_trust_decisions_writes_hash_pinned_entries_via_registry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let reg_path = dir.path().join("trust.json");
+
+        let sha_ok = beachcomber::trust::sha256_hex(b"{{ _.exec('echo hi') }}");
+        let sha_deny = beachcomber::trust::sha256_hex(b"{{ _.url('https://evil.example') }}");
+
+        let p_approve = PendingTrustItem {
+            kind: "put".into(),
+            scope: "put:tools:template@~".into(),
+            provider: "tools".into(),
+            leaf: "greet".into(),
+            path: None,
+            text: "{{ _.exec('echo hi') }}".into(),
+            was: None,
+            sha256: sha_ok.clone(),
+            calls: vec!["exec".into()],
+            detail: None,
+        };
+        let p_deny = PendingTrustItem {
+            kind: "persist".into(),
+            scope: "persist:net:template@~".into(),
+            provider: "net".into(),
+            leaf: "probe".into(),
+            path: None,
+            text: "{{ _.url('https://evil.example') }}".into(),
+            was: None,
+            sha256: sha_deny.clone(),
+            calls: vec!["url".into()],
+            detail: None,
+        };
+
+        let (approved, denied) = apply_trust_decisions_to_path(
+            &reg_path,
+            &[(p_approve, Decision::Approve), (p_deny, Decision::Deny)],
+        )
+        .expect("apply trust decisions");
+        assert_eq!((approved, denied), (1, 1));
+
+        let reg = Registry::load(&reg_path).expect("reload trust.json");
+        assert_eq!(
+            reg.leaf_decision_hash("put:tools:template@~", "greet", &sha_ok),
+            Some(Decision::Approve)
+        );
+        assert_eq!(
+            reg.leaf_decision_hash("put:tools:template@~", "greet", "0000"),
+            None,
+            "decision must be strictly pinned to exact sha256"
+        );
+        assert_eq!(
+            reg.leaf_decision_hash("persist:net:template@~", "probe", &sha_deny),
+            Some(Decision::Deny)
+        );
     }
 }

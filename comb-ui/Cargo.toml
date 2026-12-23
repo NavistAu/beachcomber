@@ -19,6 +19,7 @@ name = "comb-ui"
 path = "src/main.rs"
 
 [dependencies]
+beachcomber = { path = ".." }
 libbeachcomber = { path = "../libbeachcomber", version = "0.14.0" }
 ratatui = "0.29"
 crossterm = "0.28"
@@ -29,3 +30,6 @@ unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

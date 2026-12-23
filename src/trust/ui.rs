@@ -144,6 +144,25 @@ pub struct ReviewItem {
 }
 
 impl ReviewItem {
+    /// Construct a [`ReviewItem`] from the daemon's wire [`PendingTrustItem`].
+    pub fn from_pending(p: &libbeachcomber::protocol::PendingTrustItem) -> Self {
+        Self {
+            kind: ItemKind::from_str_kind(&p.kind),
+            scope: p.scope.clone(),
+            provider: p.provider.clone(),
+            leaf: p.leaf.clone(),
+            path: p.path.clone(),
+            text: p.text.clone(),
+            was: p.was.clone(),
+            sha256: p.sha256.clone(),
+            calls: p.calls.clone(),
+            detail: p.detail.clone(),
+            staged: Staged::Undecided,
+            expand: ExpandLevel::Compact,
+            cascade: None,
+        }
+    }
+
     /// Clean target label (`provider.field` without redundant TOML table prefixes).
     pub fn display_key(&self) -> String {
         if self.provider.is_empty() || self.leaf == "*" {
@@ -241,7 +260,9 @@ impl ReviewItem {
     }
 }
 
-fn badge_for_call(call: &str) -> &'static str {
+/// Map a raw acting call name (`"exec"`, `"url"`, `"secret"`, …) to its
+/// uppercase capability badge (`"EXEC"`, `"HTTP"`, `"SECRET"`, …).
+pub fn badge_for_call(call: &str) -> &'static str {
     match call {
         "exec" | "execa" => "EXEC",
         "url" => "HTTP",
@@ -926,6 +947,59 @@ where
             return Ok(outcome);
         }
     }
+}
+
+/// Apply staged `Approve` / `Deny` decisions from `items` to `registry`,
+/// pinned to each item's exact `sha256`:
+/// - Approved `Plugin` / `Bin` items write a normal `Closure` approval (and
+///   clear any `"*"` denial).
+/// - All other decisions write per-leaf entries atomically via
+///   [`super::Registry::apply_leaf_decisions`].
+///
+/// Returns `(approved_count, denied_count)`.
+pub fn apply_review_decisions(
+    registry: &mut super::Registry,
+    items: &[ReviewItem],
+    how: super::How,
+) -> io::Result<(usize, usize)> {
+    let mut approved_count = 0usize;
+    let mut denied_count = 0usize;
+    let mut leaf_updates: Vec<(String, String, String, Option<Decision>)> = Vec::new();
+    let mut binary_approvals: Vec<super::Closure> = Vec::new();
+
+    for item in items {
+        let Some(dec) = item.staged.to_decision() else {
+            continue;
+        };
+        match dec {
+            Decision::Approve => approved_count += 1,
+            Decision::Deny => denied_count += 1,
+        }
+        if matches!(item.kind, ItemKind::Plugin | ItemKind::Bin) && dec == Decision::Approve {
+            let closure = registry.closure(&item.scope)?;
+            binary_approvals.push(closure);
+        } else {
+            leaf_updates.push((
+                item.scope.clone(),
+                item.leaf.clone(),
+                item.sha256.clone(),
+                Some(dec),
+            ));
+        }
+    }
+
+    if !binary_approvals.is_empty() {
+        let pairs: Vec<(&super::Closure, super::How)> = binary_approvals
+            .iter()
+            .map(|c| (c, how.clone()))
+            .collect();
+        registry.approve_all(pairs, true)?;
+    }
+    if !leaf_updates.is_empty() {
+        registry.apply_leaf_decisions(&leaf_updates, how)?;
+    }
+
+    Ok((approved_count, denied_count))
 }
 
 /// Escape ASCII control characters (including ESC `\x1b` and `\r`) so untrusted

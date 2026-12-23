@@ -1,5 +1,6 @@
 //! `comb-ui` (`combtop`) — live interactive terminal UI for the beachcomber daemon.
 
+use beachcomber::trust::ui::Staged;
 use clap::{Parser, ValueEnum};
 use comb_ui::app::{AppState, OptionalCol, WorkerCmd};
 use comb_ui::rows::SortCol;
@@ -295,6 +296,81 @@ fn handle_key(
         return true;
     }
 
+    if app.trust_modal.is_some() {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                app.close_trust_modal();
+            }
+            KeyCode::Char('a') => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.stage_current(Staged::Approve);
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.stage_current(Staged::Deny);
+                }
+            }
+            KeyCode::Char('u') => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.stage_current(Staged::Undecided);
+                }
+            }
+            KeyCode::Char('A') => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.stage_all(Staged::Approve);
+                }
+            }
+            KeyCode::Char('D') => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.stage_all(Staged::Deny);
+                }
+            }
+            KeyCode::Char('e') | KeyCode::Char(' ') => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.cycle_expand();
+                }
+            }
+            KeyCode::Tab => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.next_item();
+                }
+            }
+            KeyCode::BackTab => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.prev_item();
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.scroll_down(1);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.scroll_up(1);
+                }
+            }
+            KeyCode::PageDown => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.scroll_down(8);
+                }
+            }
+            KeyCode::PageUp => {
+                if let Some(modal) = app.trust_modal.as_mut() {
+                    modal.scroll_up(8);
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(cmd) = app.commit_trust_modal() {
+                    let _ = cmd_tx.send(cmd);
+                }
+            }
+            _ => {}
+        }
+        return false;
+    }
+
     if app.help_open {
         match key.code {
             KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q') => {
@@ -484,6 +560,12 @@ fn handle_key(
             let _ = cmd_tx.send(WorkerCmd::RenderTemplates);
             app.notice = Some("rendering templates...".to_string());
         }
+        KeyCode::Char('T') => {
+            app.open_trust_modal();
+        }
+        KeyCode::Char('U') => {
+            app.toggle_untrusted_filter();
+        }
         _ => {}
     }
 
@@ -503,6 +585,16 @@ fn handle_mouse(
     };
 
     match mouse.kind {
+        MouseEventKind::ScrollUp if app.trust_modal.is_some() => {
+            if let Some(modal) = app.trust_modal.as_mut() {
+                modal.scroll_up(1);
+            }
+        }
+        MouseEventKind::ScrollDown if app.trust_modal.is_some() => {
+            if let Some(modal) = app.trust_modal.as_mut() {
+                modal.scroll_down(1);
+            }
+        }
         MouseEventKind::ScrollUp if !app.help_open && !app.columns_open => {
             app.scroll_view_up(1);
         }
@@ -510,6 +602,13 @@ fn handle_mouse(
             app.scroll_view_down(1);
         }
         MouseEventKind::Down(MouseButton::Left) => {
+            if app.trust_modal.is_some() {
+                if app.trust_modal_area.is_none_or(|r| !r.contains(pos)) {
+                    app.close_trust_modal();
+                }
+                return;
+            }
+
             if app.columns_open {
                 match app.columns_area {
                     Some(area) if area.contains(pos) => {
@@ -1246,5 +1345,213 @@ mod tests {
             &cmd_tx,
         );
         assert_eq!(app.view_mode, ViewMode::Tree);
+    }
+
+    #[test]
+    fn trust_review_modal_state_machine_stages_cycles_cancels_and_commits_pinned_sha() {
+        use beachcomber::trust::Decision;
+        use beachcomber::trust::ui::ExpandLevel;
+        use comb_ui::app::{DisplayEntry, Snapshot, ViewMode};
+        use libbeachcomber::protocol::{CacheRow, PendingTrustItem};
+
+        let p1 = PendingTrustItem {
+            kind: "put".into(),
+            scope: "put:tools:template@~".into(),
+            provider: "tools".into(),
+            leaf: "greet".into(),
+            path: None,
+            text: "{{ _.exec('echo hi') }}".into(),
+            was: None,
+            sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            calls: vec!["exec".into()],
+            detail: None,
+        };
+        let p2 = PendingTrustItem {
+            kind: "file".into(),
+            scope: "/proj/.comb.toml".into(),
+            provider: "git".into(),
+            leaf: "client.providers.git.template.url".into(),
+            path: Some("/proj".into()),
+            text: "{{ _.url('https://example.com') }}".into(),
+            was: None,
+            sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            calls: vec!["url".into()],
+            detail: Some("~/proj/.comb.toml".into()),
+        };
+
+        let mut app = AppState::new();
+        app.set_view_mode(ViewMode::Sourced);
+        app.apply_snapshot(Snapshot {
+            rows: vec![CacheRow {
+                provider: "git".into(),
+                field: "branch".into(),
+                value: serde_json::json!("main"),
+                ..CacheRow::default()
+            }],
+            pending_trust: vec![p1.clone(), p2.clone()],
+            ..Snapshot::default()
+        });
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let mut saved_filter = String::new();
+
+        // Pressing 'a' / 'd' in the main table must NEVER emit ApplyTrustDecisions.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(cmd_rx.try_recv().is_err());
+
+        // 'U' toggles untrusted-only filter and focuses the first untrusted row.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('U'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.filter_untrusted_only);
+        assert!(matches!(
+            app.selected_display_entry(),
+            Some(DisplayEntry::Untrusted { trust_idx: 0, .. })
+        ));
+
+        // 'T' opens the Trust Review Modal focused on item 0.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('T'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.trust_modal.is_some());
+        assert_eq!(app.trust_modal.as_ref().unwrap().cursor, 0);
+
+        // 'e' / 'Space' cycles Compact -> Full -> Cascade -> Compact.
+        assert_eq!(
+            app.trust_modal.as_ref().unwrap().current().unwrap().expand,
+            ExpandLevel::Compact
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(
+            app.trust_modal.as_ref().unwrap().current().unwrap().expand,
+            ExpandLevel::Full
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(
+            app.trust_modal.as_ref().unwrap().current().unwrap().expand,
+            ExpandLevel::Cascade
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(
+            app.trust_modal.as_ref().unwrap().current().unwrap().expand,
+            ExpandLevel::Compact
+        );
+
+        // 'a' stages approve without committing; 'u' clears; 'A'/'D' stage all; Esc cancels without emitting.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.trust_modal.as_ref().unwrap().counts(), (1, 0, 1));
+        assert!(cmd_rx.try_recv().is_err());
+
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.trust_modal.as_ref().unwrap().counts(), (0, 0, 2));
+
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.trust_modal.as_ref().unwrap().counts(), (2, 0, 0));
+
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.trust_modal.is_none());
+        assert!(cmd_rx.try_recv().is_err());
+
+        // Re-open, stage item 0 approve, Tab to item 1, stage deny, press Enter -> emits ApplyTrustDecisions.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('T'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert_eq!(app.trust_modal.as_ref().unwrap().cursor, 1);
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            10,
+            &mut saved_filter,
+            &cmd_tx,
+        );
+        assert!(app.trust_modal.is_none());
+        let cmd = cmd_rx
+            .try_recv()
+            .expect("Enter with staged decisions must emit ApplyTrustDecisions");
+        assert_eq!(
+            cmd,
+            WorkerCmd::ApplyTrustDecisions(vec![(p1, Decision::Approve), (p2, Decision::Deny)])
+        );
     }
 }

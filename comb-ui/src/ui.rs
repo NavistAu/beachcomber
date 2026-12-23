@@ -13,8 +13,9 @@ use crate::rows::{
     shown_value,
 };
 use crate::theme::Palette;
+use beachcomber::trust::ui::{ExpandLevel, ReviewItem, Staged, badge_for_call};
 use libbeachcomber::path::Home;
-use libbeachcomber::protocol::{CacheRow, RowKind};
+use libbeachcomber::protocol::{CacheRow, PendingTrustItem, RowKind};
 use libbeachcomber::render;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -90,6 +91,13 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
     } else {
         app.columns_area = None;
     }
+
+    if app.trust_modal.is_some() {
+        let trust_area = render_trust_modal(frame, area, app, &theme, &home);
+        app.trust_modal_area = Some(trust_area);
+    } else {
+        app.trust_modal_area = None;
+    }
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, home: &Home) {
@@ -138,6 +146,17 @@ fn render_header(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme, h
             format!(" cfg:{} err ", app.config_errors.len()),
             theme.pill_err,
         ));
+    }
+
+    if !app.pending_trust.is_empty() {
+        left_spans.push(Span::styled(
+            format!(" !{} untrusted ", app.pending_trust.len()),
+            theme.pill_warn,
+        ));
+    }
+
+    if app.filter_untrusted_only {
+        left_spans.push(Span::styled(" [untrusted] ", theme.pill_filter));
     }
 
     let row_count = if app.visible.len() == app.rows.len() {
@@ -799,6 +818,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                 expanded,
                 leaf_count,
                 error_count,
+                untrusted_count,
                 uniform_path,
                 distinct_paths,
                 ..
@@ -829,14 +849,28 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                     None if *distinct_paths > 1 => format!("{distinct_paths} paths"),
                     None => String::new(),
                 };
-                let field_word = if *leaf_count == 1 { "field" } else { "fields" };
-                let mut val_segs = vec![(format!("{leaf_count} {field_word}"), dim)];
+                let sep = if ascii { " | " } else { " · " };
+                let mut val_segs = Vec::new();
+                if *leaf_count > 0 || *untrusted_count == 0 {
+                    let field_word = if *leaf_count == 1 { "field" } else { "fields" };
+                    val_segs.push((format!("{leaf_count} {field_word}"), dim));
+                }
                 if *error_count > 0 {
-                    let sep = if ascii { " | " } else { " · " };
-                    val_segs.push((sep.to_string(), dim));
+                    if !val_segs.is_empty() {
+                        val_segs.push((sep.to_string(), dim));
+                    }
                     val_segs.push((
                         format!("{error_count} err"),
                         if disconnected { dim } else { theme.error() },
+                    ));
+                }
+                if *untrusted_count > 0 {
+                    if !val_segs.is_empty() {
+                        val_segs.push((sep.to_string(), dim));
+                    }
+                    val_segs.push((
+                        format!("{untrusted_count} untrusted"),
+                        if disconnected { dim } else { theme.warn() },
                     ));
                 }
 
@@ -1273,6 +1307,120 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                     }
                 }
             }
+
+            DisplayEntry::Untrusted {
+                trust_idx,
+                key,
+                tree_label,
+                ancestors_is_last,
+                is_last,
+                ..
+            } => {
+                let Some(item) = app.pending_trust.get(*trust_idx) else {
+                    continue;
+                };
+                let review = ReviewItem::from_pending(item);
+                let muted = disconnected;
+                let open = app.is_untrusted_expanded(key);
+                let dim = theme.dim();
+                let warn_s = if muted { dim } else { theme.warn() };
+                let src_s = if muted { dim } else { theme.pill_warn };
+
+                let (key_segs, subrow_lead) = if let Some(label) = tree_label {
+                    let prefix = tree_prefix_from_ancestors(ancestors_is_last, &glyphs);
+                    let conn = glyphs.conn_expandable(*is_last, open);
+                    let segs = vec![
+                        (format!("{prefix}{conn}"), dim),
+                        (sanitize_plain(label), warn_s),
+                    ];
+                    let lead = format!("{prefix}{}", glyphs.cont(*is_last));
+                    (segs, lead)
+                } else {
+                    (
+                        vec![(sanitize_plain(&review.display_key()), warn_s)],
+                        "  ".to_string(),
+                    )
+                };
+
+                let val_segs = untrusted_value_preview_segments(&review, layout.value_w, muted, ascii, theme);
+                let path_raw = shown_path(item.path.as_deref(), home);
+                let cycle_text = if ascii { "! trust" } else { "⚠ trust" };
+
+                let mut spans = Vec::with_capacity(cols.len() * 2);
+                for (col_idx, (&col, &w)) in cols.iter().zip(widths.iter()).enumerate() {
+                    if col_idx > 0 {
+                        spans.push(Span::raw(" "));
+                    }
+                    match col {
+                        TableCol::Key => {
+                            push_padded_segments(&mut spans, &key_segs, w, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Source) => {
+                            push_padded_cell(&mut spans, "untrusted", w, src_s, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Path) => {
+                            push_padded_cell(&mut spans, &path_raw, w, dim, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Cycle) => {
+                            push_padded_cell(&mut spans, cycle_text, w, warn_s, ascii);
+                        }
+                        TableCol::Optional(
+                            OptionalCol::Age | OptionalCol::Poll | OptionalCol::Run,
+                        ) => {
+                            push_right_padded_cell(&mut spans, "-", w, dim, ascii);
+                        }
+                        TableCol::Optional(OptionalCol::Ttl) => {
+                            push_padded_cell(&mut spans, cycle_text, w, warn_s, ascii);
+                        }
+                        TableCol::Value => {
+                            push_padded_segments(&mut spans, &val_segs, w, ascii);
+                        }
+                    }
+                }
+
+                visual_lines.push(finalize_body_line(
+                    spans,
+                    is_selected,
+                    None,
+                    total_w,
+                    highlight_sym,
+                    theme,
+                ));
+                rendered_rows.push(RenderedRow {
+                    vis_idx: entry_pos,
+                    sub: None,
+                    is_child: false,
+                });
+
+                if open {
+                    let sub_lines = build_untrusted_subrows(
+                        item,
+                        &review,
+                        &subrow_lead,
+                        &cols,
+                        &widths,
+                        full_body_w,
+                        muted,
+                        ascii,
+                        theme,
+                    );
+                    for (sub_spans, id, is_child) in sub_lines {
+                        visual_lines.push(finalize_body_line(
+                            sub_spans,
+                            false,
+                            theme.subtree_bg,
+                            total_w,
+                            highlight_sym,
+                            theme,
+                        ));
+                        rendered_rows.push(RenderedRow {
+                            vis_idx: entry_pos,
+                            sub: Some(id),
+                            is_child,
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -1303,7 +1451,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut AppState, theme: &Theme
                 let belongs = if let Some(g_depth) = selected_group_depth {
                     match app.display_entries.get(rr.vis_idx) {
                         Some(DisplayEntry::TreeGroup { depth, .. }) => *depth > g_depth,
-                        Some(DisplayEntry::Leaf { .. }) => true,
+                        Some(DisplayEntry::Leaf { .. } | DisplayEntry::Untrusted { .. }) => true,
                         _ => false,
                     }
                 } else {
@@ -2456,9 +2604,175 @@ fn render_meta_subrows(
                     );
                 }
             }
-            SubRowId::Value | SubRowId::Facet(_) => {}
+            SubRowId::Value | SubRowId::Facet(_) | SubRowId::TrustDetail => {}
         }
     }
+}
+
+fn capability_badge_style(badge: &str, muted: bool, theme: &Theme) -> Style {
+    if muted {
+        return theme.dim();
+    }
+    if !theme.has_color() {
+        return theme.bold();
+    }
+    match badge {
+        "EXEC" => theme.warn().add_modifier(Modifier::BOLD),
+        "HTTP" | "NET" => theme.accent().add_modifier(Modifier::BOLD),
+        "SECRET" => theme.facet("template").add_modifier(Modifier::BOLD),
+        "SQL" => theme.facet("config").add_modifier(Modifier::BOLD),
+        "PLUGIN" | "BIN" => theme.error().add_modifier(Modifier::BOLD),
+        "PERSIST" => theme.active().add_modifier(Modifier::BOLD),
+        _ => theme.bold(),
+    }
+}
+
+fn untrusted_value_preview_segments(
+    review: &ReviewItem,
+    value_w: usize,
+    muted: bool,
+    ascii: bool,
+    theme: &Theme,
+) -> Vec<(String, Style)> {
+    let dim = theme.dim();
+    let payloads = review.payloads();
+    let mut segs: Vec<(String, Style)> = Vec::new();
+    let mut used = 0usize;
+
+    for (idx, (badge, payload)) in payloads.iter().enumerate() {
+        if idx > 0 {
+            let sep = "  ";
+            segs.push((sep.to_string(), dim));
+            used += sep.len();
+        }
+        let b_str = format!("[{badge}]");
+        used += UnicodeWidthStr::width(b_str.as_str());
+        segs.push((b_str, capability_badge_style(badge, muted, theme)));
+        segs.push((" ".to_string(), dim));
+        used += 1;
+        let clean = sanitize_plain(payload);
+        used += UnicodeWidthStr::width(clean.as_str());
+        segs.push((clean, if muted { dim } else { Style::default() }));
+    }
+
+    let hint = if ascii { " | press T" } else { " · press T" };
+    let hint_w = UnicodeWidthStr::width(hint);
+    if used + hint_w <= value_w {
+        segs.push((hint.to_string(), dim));
+    }
+    segs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_untrusted_subrows(
+    item: &PendingTrustItem,
+    review: &ReviewItem,
+    lead_prefix: &str,
+    cols: &[TableCol],
+    widths: &[usize],
+    full_w: usize,
+    muted: bool,
+    ascii: bool,
+    theme: &Theme,
+) -> Vec<(Vec<Span<'static>>, SubRowId, bool)> {
+    let mut writer = SubRowWriter {
+        out: Vec::new(),
+        cols,
+        widths,
+        full_w,
+        glyphs: TreeGlyphs::new(ascii),
+        muted,
+        ascii,
+        theme,
+    };
+    let dim = theme.dim();
+    let val_style = if muted { dim } else { Style::default() };
+    let warn_style = if muted { dim } else { theme.warn() };
+    let id = SubRowId::TrustDetail;
+
+    enum TrustSubRow {
+        Segments(&'static str, Vec<(String, Style)>),
+        Wrapped(&'static str, String),
+    }
+
+    let mut rows_spec: Vec<TrustSubRow> = Vec::new();
+    rows_spec.push(TrustSubRow::Segments(
+        "source",
+        vec![(sanitize_plain(&review.source_label()), val_style)],
+    ));
+    rows_spec.push(TrustSubRow::Segments(
+        "kind",
+        vec![(sanitize_plain(&item.kind), val_style)],
+    ));
+    rows_spec.push(TrustSubRow::Wrapped("scope", item.scope.clone()));
+
+    if !item.calls.is_empty() {
+        let mut badge_segs = Vec::new();
+        for (i, c) in item.calls.iter().enumerate() {
+            if i > 0 {
+                badge_segs.push((" ".to_string(), dim));
+            }
+            let badge = badge_for_call(c);
+            badge_segs.push((
+                format!("[{badge}]"),
+                capability_badge_style(badge, muted, theme),
+            ));
+        }
+        rows_spec.push(TrustSubRow::Segments("calls", badge_segs));
+    }
+
+    rows_spec.push(TrustSubRow::Segments(
+        "sha256",
+        vec![(sanitize_plain(&item.sha256), dim)],
+    ));
+
+    for (badge, payload) in review.payloads() {
+        rows_spec.push(TrustSubRow::Segments(
+            "payload",
+            vec![
+                (
+                    format!("[{badge}] "),
+                    capability_badge_style(badge, muted, theme),
+                ),
+                (sanitize_plain(&payload), val_style),
+            ],
+        ));
+    }
+
+    rows_spec.push(TrustSubRow::Wrapped("text", item.text.clone()));
+    if let Some(was) = &item.was {
+        rows_spec.push(TrustSubRow::Wrapped("was", was.clone()));
+    }
+    rows_spec.push(TrustSubRow::Segments(
+        "action",
+        vec![("press T to review".to_string(), warn_style)],
+    ));
+
+    let total = rows_spec.len();
+    for (idx, spec) in rows_spec.into_iter().enumerate() {
+        let is_last = idx + 1 == total;
+        let cont_key = vec![(format!("{lead_prefix}{}", writer.glyphs.cont(is_last)), dim)];
+        match spec {
+            TrustSubRow::Wrapped(label, text) => {
+                let first_key = vec![
+                    (format!("{lead_prefix}{}", writer.glyphs.conn(is_last)), dim),
+                    (label.to_string(), dim),
+                ];
+                writer.push_aligned_wrapped_entry(
+                    &id, true, first_key, cont_key, "", dim, &text, val_style,
+                );
+            }
+            TrustSubRow::Segments(label, segs) => {
+                let first_key = vec![
+                    (format!("{lead_prefix}{}", writer.glyphs.conn(is_last)), dim),
+                    (label.to_string(), dim),
+                ];
+                writer.push_aligned_segments(id.clone(), true, first_key, "", dim, "", dim, &segs);
+            }
+        }
+    }
+
+    writer.out
 }
 
 fn facet_node_has_cache(node: &FacetNode<'_>) -> bool {
@@ -2713,16 +3027,218 @@ fn render_sparkline(values: &[f64], ascii: bool) -> String {
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
+    let trust_hint = if !app.pending_trust.is_empty() {
+        "  [T] trust  [U] untrusted"
+    } else {
+        ""
+    };
     let text = if let Some(notice) = app.notice.as_deref() {
         format!(" {notice}  |  [?] help  [q] quit")
     } else if app.ascii {
-        " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [v] view  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        format!(
+            " [j/k] nav  [Enter/l/h] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [v] view  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh{trust_hint}  [?] help  [q] quit"
+        )
     } else {
-        " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [v] view  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh  [?] help  [q] quit".to_string()
+        format!(
+            " [↑↓] nav  [Enter/→/←] expand  [Esc] collapse  [/] filter  [p/P] prov  [d/D] path  [c] clear  [C] cols  [v] view  [t] time  [s/S] sort  [a] all  [i] cwd  [r/R] refresh{trust_hint}  [?] help  [q] quit"
+        )
     };
     let footer =
         Paragraph::new(sanitize_cell(&text, area.width as usize, app.ascii)).style(theme.dim());
     frame.render_widget(footer, area);
+}
+
+fn render_trust_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    theme: &Theme,
+    home: &Home,
+) -> Rect {
+    let width = area.width.saturating_sub(6).clamp(36, 96).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(14, 34).min(area.height);
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + (area.height.saturating_sub(height)) / 2;
+    let modal_area = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+
+    let Some(modal) = app.trust_modal.as_ref() else {
+        return modal_area;
+    };
+    let Some(item) = modal.current() else {
+        return modal_area;
+    };
+
+    let glyph = item.staged.glyph(app.ascii);
+    let title = format!(
+        " Trust Review ({}/{}) [{}] — {} [{}] ",
+        modal.cursor + 1,
+        modal.items.len(),
+        glyph,
+        sanitize_plain(&item.display_key()),
+        item.expand.label(),
+    );
+
+    frame.render_widget(Clear, modal_area);
+    let block = bordered_block(app.ascii)
+        .title(sanitize_cell(&title, width.saturating_sub(2) as usize, app.ascii))
+        .border_style(theme.warn());
+    let inner = block.inner(modal_area);
+    frame.render_widget(block, modal_area);
+
+    if inner.height < 3 || inner.width < 4 {
+        return modal_area;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(5), // Metadata header
+            Constraint::Min(1),    // Scrollable body
+            Constraint::Length(1), // Footer controls
+        ])
+        .split(inner);
+
+    let dim = theme.dim();
+    let (approved, denied, undecided) = modal.counts();
+    let stage_style = match item.staged {
+        Staged::Approve => theme.active().add_modifier(Modifier::BOLD),
+        Staged::Deny => theme.error().add_modifier(Modifier::BOLD),
+        Staged::Undecided => dim,
+    };
+
+    let mut calls_spans = vec![Span::styled("  calls:  ", dim)];
+    for (idx, badge) in item.badges().into_iter().enumerate() {
+        if idx > 0 {
+            calls_spans.push(Span::raw(" "));
+        }
+        calls_spans.push(Span::styled(
+            format!("[{badge}]"),
+            capability_badge_style(badge, false, theme),
+        ));
+    }
+
+    let meta_lines = vec![
+        Line::from(vec![
+            Span::styled("  source: ", dim),
+            Span::styled(sanitize_plain(&item.source_label()), Style::default()),
+            Span::styled("   path: ", dim),
+            Span::styled(shown_path(item.path.as_deref(), home), Style::default()),
+            Span::styled("   status: ", dim),
+            Span::styled(format!("[{glyph}]"), stage_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  scope:  ", dim),
+            Span::styled(sanitize_plain(&item.scope), Style::default()),
+        ]),
+        Line::from(calls_spans),
+        Line::from(vec![
+            Span::styled("  sha256: ", dim),
+            Span::styled(sanitize_plain(&item.sha256), dim),
+        ]),
+        Line::from(vec![
+            Span::styled("  staged: ", dim),
+            Span::styled(
+                format!(
+                    "{approved}{} {denied}{} {undecided}{}",
+                    Staged::Approve.glyph(app.ascii),
+                    Staged::Deny.glyph(app.ascii),
+                    Staged::Undecided.glyph(app.ascii),
+                ),
+                theme.bold(),
+            ),
+            Span::styled(format!("   view: {}", item.expand.label()), dim),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(meta_lines), chunks[0]);
+
+    let mut body_lines: Vec<Line<'static>> = Vec::new();
+    body_lines.push(Line::from(Span::styled(
+        "─".repeat(chunks[1].width as usize),
+        dim,
+    )));
+    match item.expand {
+        ExpandLevel::Compact => {
+            for (badge, payload) in item.payloads() {
+                body_lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(
+                        format!("{badge:<7} "),
+                        capability_badge_style(badge, false, theme),
+                    ),
+                    Span::styled(sanitize_plain(&payload), Style::default()),
+                ]));
+            }
+            if let Some(was) = &item.was {
+                body_lines.push(Line::from(""));
+                body_lines.push(Line::from(vec![
+                    Span::styled("  was: ", dim),
+                    Span::styled(sanitize_plain(was), dim),
+                ]));
+            }
+        }
+        ExpandLevel::Full => {
+            if let Some(was) = &item.was {
+                body_lines.push(Line::from(Span::styled("  --- previous (trusted)", dim)));
+                for line in was.lines() {
+                    body_lines.push(Line::from(Span::styled(
+                        format!("  - {}", sanitize_plain(line)),
+                        theme.error(),
+                    )));
+                }
+                body_lines.push(Line::from(Span::styled("  +++ current", dim)));
+                for line in item.text.lines() {
+                    body_lines.push(Line::from(Span::styled(
+                        format!("  + {}", sanitize_plain(line)),
+                        theme.active(),
+                    )));
+                }
+            } else {
+                for line in item.text.lines() {
+                    body_lines.push(Line::from(vec![
+                        Span::styled("  | ", dim),
+                        Span::styled(sanitize_plain(line), Style::default()),
+                    ]));
+                }
+            }
+        }
+        ExpandLevel::Cascade => {
+            if let Some(cascade) = &item.cascade {
+                for line in cascade.lines() {
+                    body_lines.push(Line::from(Span::styled(
+                        format!("  {}", sanitize_plain(line)),
+                        Style::default(),
+                    )));
+                }
+            } else {
+                body_lines.push(Line::from(Span::styled(
+                    format!("  (cascade unavailable for {} item)", item.kind.label()),
+                    dim,
+                )));
+            }
+        }
+    }
+
+    let body = Paragraph::new(body_lines)
+        .scroll((modal.scroll, 0))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(body, chunks[1]);
+
+    let footer_text =
+        " [a] approve  [d] deny  [u] clear  [A/D] all  [e] expand  [Tab] next  [Enter] apply  [Esc] cancel";
+    let footer = Paragraph::new(sanitize_cell(
+        footer_text,
+        chunks[2].width as usize,
+        app.ascii,
+    ))
+    .style(dim);
+    frame.render_widget(footer, chunks[2]);
+
+    modal_area
 }
 
 fn render_columns_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) -> Rect {
@@ -2820,6 +3336,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         Line::from("  s / S                          Cycle sort column / reverse direction"),
         Line::from("  a / i / Space                  Toggle --all / cwd scope / pause"),
         Line::from("  r / R                          Force-refresh row / render templates"),
+        Line::from("  T / U                          Open trust review modal / filter untrusted"),
         Line::from("  Mouse                          Wheel scrolls viewport; click sorts/expands"),
         Line::from("  ? / q / Ctrl-C                 Toggle help / quit"),
         Line::from(""),
@@ -4875,5 +5392,155 @@ mod tests {
         assert!(mixed_screen.contains("11s/15s  07/08/★"), "{mixed_screen}");
         assert!(mixed_screen.contains("02s/08s  01/02/2"), "{mixed_screen}");
         assert!(mixed_screen.contains("45s/10m  07/08/★"), "{mixed_screen}");
+    }
+
+    fn sample_pending_trust(
+        provider: &str,
+        leaf: &str,
+        kind: &str,
+        text: &str,
+        was: Option<&str>,
+    ) -> PendingTrustItem {
+        PendingTrustItem {
+            kind: kind.into(),
+            scope: format!("{kind}:{provider}:template@~"),
+            provider: provider.into(),
+            leaf: leaf.into(),
+            path: Some("/ws/beachcomber".into()),
+            text: text.into(),
+            was: was.map(str::to_string),
+            sha256: "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567".into(),
+            calls: vec!["exec".into()],
+            detail: Some("~/proj/.comb.toml".into()),
+        }
+    }
+
+    #[test]
+    fn header_badge_tree_summary_and_all_three_views_render_untrusted_items() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        let pending = sample_pending_trust(
+            "git",
+            "client.providers.git.template.whoami",
+            "file",
+            "{{ _.exec('whoami') | trim }}",
+            Some("{{ _.exec('id -un') }}"),
+        );
+        app.apply_snapshot(Snapshot {
+            rows: vec![sample_row("git", "branch", json!("main"))],
+            pending_trust: vec![pending.clone()],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+
+        // Tree view (collapsed): header pill `!1 untrusted` + provider summary `· 1 untrusted`.
+        let tree_collapsed = render_to_string(&mut app, 130, 20);
+        assert!(
+            tree_collapsed.contains("!1 untrusted"),
+            "missing header pill:\n{tree_collapsed}"
+        );
+        assert!(
+            tree_collapsed.contains("1 field · 1 untrusted"),
+            "missing tree provider untrusted summary:\n{tree_collapsed}"
+        );
+
+        // Tree view (expanded): shows stripped segment `whoami`, `untrusted`, `[EXEC]`, `'whoami'`, `⚠ trust`.
+        app.expanded_tree_nodes.insert("git".into());
+        app.rebuild_display_entries();
+        let tree_open = render_to_string(&mut app, 130, 20);
+        assert!(tree_open.contains("whoami"), "{tree_open}");
+        assert!(tree_open.contains("untrusted"), "{tree_open}");
+        assert!(tree_open.contains("[EXEC]"), "{tree_open}");
+        assert!(tree_open.contains("'whoami'"), "{tree_open}");
+        assert!(tree_open.contains("⚠ trust"), "{tree_open}");
+        assert!(
+            !tree_open.contains("client.providers.git.template."),
+            "redundant prefix should be stripped:\n{tree_open}"
+        );
+
+        // Sourced view: shows `git.whoami` inline with untrusted styling.
+        app.set_view_mode(ViewMode::Sourced);
+        let sourced = render_to_string(&mut app, 130, 20);
+        assert!(sourced.contains("git.whoami"), "{sourced}");
+        assert!(sourced.contains("untrusted"), "{sourced}");
+        assert!(sourced.contains("[EXEC]"), "{sourced}");
+        assert!(sourced.contains("⚠ trust"), "{sourced}");
+
+        // Flat view: shows `git.whoami` inline as well.
+        app.set_view_mode(ViewMode::Flat);
+        let flat = render_to_string(&mut app, 130, 20);
+        assert!(flat.contains("git.whoami"), "{flat}");
+        assert!(flat.contains("untrusted"), "{flat}");
+        assert!(flat.contains("⚠ trust"), "{flat}");
+
+        // Expand untrusted row inline and check column-aligned sub-rows (source, kind, scope, calls, sha256, payload, text, was, action).
+        let ukey = crate::app::untrusted_key(&pending);
+        app.expanded_untrusted.insert(ukey);
+        let expanded_screen = render_to_string(&mut app, 130, 24);
+        assert!(expanded_screen.contains("source"), "{expanded_screen}");
+        assert!(
+            expanded_screen.contains("config(~/proj/.comb.toml)"),
+            "{expanded_screen}"
+        );
+        assert!(expanded_screen.contains("kind"), "{expanded_screen}");
+        assert!(expanded_screen.contains("scope"), "{expanded_screen}");
+        assert!(expanded_screen.contains("calls"), "{expanded_screen}");
+        assert!(expanded_screen.contains("sha256"), "{expanded_screen}");
+        assert!(expanded_screen.contains("deadbeef"), "{expanded_screen}");
+        assert!(expanded_screen.contains("payload"), "{expanded_screen}");
+        assert!(expanded_screen.contains("text"), "{expanded_screen}");
+        assert!(expanded_screen.contains("was"), "{expanded_screen}");
+        assert!(expanded_screen.contains("id -un"), "{expanded_screen}");
+        assert!(
+            expanded_screen.contains("press T to review"),
+            "{expanded_screen}"
+        );
+    }
+
+    #[test]
+    fn trust_review_modal_renders_compact_full_diff_and_cascade() {
+        let mut app = AppState::new();
+        app.connection = ConnectionMode::Live;
+        let pending = sample_pending_trust(
+            "git",
+            "client.providers.git.template.whoami",
+            "file",
+            "{{ _.exec('whoami') }}",
+            Some("{{ _.exec('old') }}"),
+        );
+        app.apply_snapshot(Snapshot {
+            rows: vec![sample_row("git", "branch", json!("main"))],
+            pending_trust: vec![pending],
+            health: Some(sample_health()),
+            now_unix_ms: 1_700_000_000_000,
+            ..Snapshot::default()
+        });
+
+        assert!(app.open_trust_modal());
+
+        // Level 0: Compact
+        let compact = render_to_string(&mut app, 120, 28);
+        assert!(
+            compact.contains("Trust Review (1/1) [·] — git.whoami [compact]"),
+            "{compact}"
+        );
+        assert!(compact.contains("EXEC"), "{compact}");
+        assert!(compact.contains("'whoami'"), "{compact}");
+        assert!(compact.contains("[Enter] apply"), "{compact}");
+
+        // Level 1: Full (with - was / + now diff)
+        app.trust_modal.as_mut().unwrap().cycle_expand();
+        let full = render_to_string(&mut app, 120, 28);
+        assert!(full.contains("[full]"), "{full}");
+        assert!(full.contains("--- previous (trusted)"), "{full}");
+        assert!(full.contains("- {{ _.exec('old') }}"), "{full}");
+        assert!(full.contains("+ {{ _.exec('whoami') }}"), "{full}");
+
+        // Level 2: Cascade
+        app.trust_modal.as_mut().unwrap().cycle_expand();
+        let cascade = render_to_string(&mut app, 120, 28);
+        assert!(cascade.contains("[cascade]"), "{cascade}");
+        assert!(cascade.contains("cascade for git.whoami"), "{cascade}");
     }
 }

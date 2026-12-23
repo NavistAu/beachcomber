@@ -513,6 +513,7 @@ pub struct Palette {
     // Compact status / state pills.
     pub pill_live: Style,
     pub pill_paused: Style,
+    pub pill_warn: Style,
     pub pill_err: Style,
     pub pill_scope: Style,
     pub pill_filter: Style,
@@ -578,6 +579,7 @@ impl Palette {
                 .and_then(|c| resolved_color_to_bg(c, mono)),
             pill_live: resolved_pill_to_style(resolved.pill.live, mono),
             pill_paused: resolved_pill_to_style(resolved.pill.paused, mono),
+            pill_warn: resolved_pill_to_style(resolved.pill.paused, mono),
             pill_err: resolved_pill_to_style(resolved.pill.error, mono),
             pill_scope: resolved_pill_to_style(resolved.pill.scope, mono),
             pill_filter: resolved_pill_to_style(resolved.pill.filter, mono),

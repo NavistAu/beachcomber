@@ -307,21 +307,7 @@ fn run_pending_inbox(
                     {
                         for p in parsed {
                             seen_scopes.insert((p.scope.clone(), p.leaf.clone()));
-                            items.push(trust::ui::ReviewItem {
-                                kind: trust::ui::ItemKind::from_str_kind(&p.kind),
-                                scope: p.scope,
-                                provider: p.provider,
-                                leaf: p.leaf,
-                                path: p.path,
-                                text: p.text,
-                                was: p.was,
-                                sha256: p.sha256,
-                                calls: p.calls,
-                                detail: p.detail,
-                                staged: trust::ui::Staged::Undecided,
-                                expand: trust::ui::ExpandLevel::Compact,
-                                cascade: None,
-                            });
+                            items.push(trust::ui::ReviewItem::from_pending(&p));
                         }
                     }
                 }
@@ -381,60 +367,16 @@ fn run_pending_inbox(
 /// - Approved plugins/bins write a normal `Closure` approval (and clear any `"*"` denial).
 /// - All other decisions write per-leaf entries atomically via `apply_leaf_decisions`.
 fn apply_staged_decisions(registry: &mut Registry, items: &[trust::ui::ReviewItem]) -> Outcome {
-    let mut approved_count = 0usize;
-    let mut denied_count = 0usize;
-    let mut leaf_updates: Vec<(String, String, String, Option<trust::Decision>)> = Vec::new();
-    let mut binary_approvals: Vec<trust::Closure> = Vec::new();
-
-    for item in items {
-        let Some(dec) = item.staged.to_decision() else {
-            continue;
-        };
-        match dec {
-            trust::Decision::Approve => approved_count += 1,
-            trust::Decision::Deny => denied_count += 1,
+    match trust::ui::apply_review_decisions(registry, items, How::Terminal) {
+        Ok((approved_count, denied_count)) => {
+            println!("Applied: {approved_count} approved, {denied_count} denied.");
+            Outcome::Done
         }
-        if matches!(
-            item.kind,
-            trust::ui::ItemKind::Plugin | trust::ui::ItemKind::Bin
-        ) && dec == trust::Decision::Approve
-        {
-            match registry.closure(&item.scope) {
-                Ok(c) => binary_approvals.push(c),
-                Err(e) => {
-                    crate::cli::report::error("trust", format!("{}: {e}", item.scope));
-                    return Outcome::Error;
-                }
-            }
-        } else {
-            leaf_updates.push((
-                item.scope.clone(),
-                item.leaf.clone(),
-                item.sha256.clone(),
-                Some(dec),
-            ));
-        }
-    }
-
-    if !binary_approvals.is_empty() {
-        let pairs: Vec<(&trust::Closure, How)> = binary_approvals
-            .iter()
-            .map(|c| (c, How::Terminal))
-            .collect();
-        if let Err(e) = registry.approve_all(pairs, true) {
+        Err(e) => {
             crate::cli::report::error("trust", e);
-            return Outcome::Error;
+            Outcome::Error
         }
     }
-    if !leaf_updates.is_empty()
-        && let Err(e) = registry.apply_leaf_decisions(&leaf_updates, How::Terminal)
-    {
-        crate::cli::report::error("trust", e);
-        return Outcome::Error;
-    }
-
-    println!("Applied: {approved_count} approved, {denied_count} denied.");
-    Outcome::Done
 }
 
 fn is_managed_ditty_bin(path: &Path) -> bool {
