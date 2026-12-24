@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: ['release/*']
+    branches: ['main']
   workflow_dispatch:
     inputs:
       force:
@@ -14,9 +14,9 @@ permissions:
   contents: read
 
 jobs:
-  # Pushing a `release/*` branch (e.g. `release/vX.Y.Z`, cut from green `main`
-  # after the version-bump PR lands) is the release trigger. This workflow reads
-  # the version from Cargo.toml and releases it unless that tag already exists.
+  # Merging a version-bump PR into `main` is the release trigger. This workflow
+  # reads the version from Cargo.toml and releases it unless that tag already
+  # exists (regular PRs hit `gate` and exit in ~5s).
   # There is no tag-push trigger, so no PAT / App token is needed — the
   # provenance tag `vX.Y.Z` is created inside the run by the `release` job using
   # the default GITHUB_TOKEN (nothing is *triggered* by it, so the token's
@@ -62,7 +62,7 @@ jobs:
     name: Recipes
     needs: gate
     if: needs.gate.outputs.release == 'true'
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
