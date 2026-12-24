@@ -11,26 +11,9 @@ git history.
 
 ---
 
-### Target: 0.15.0
+### Target: 0.16?.?
 
-- [x] **`comb ui` / `combtop` — live TUI sister binary.** Essentially `comb status` with a live feed plus filter, sort,
-      and explore controls (drill into nested objects, inspect lifecycle state and run stats, force refresh, 3-view `v`
-      cycle, adaptive theme surfaces, and native trust review modal). Keep TUI dependencies out of `comb` itself:
-      separate `comb-ui` binary (`comb-ui/` crate, backed by protocol `2.3` passive `events` stream and `passive: true`
-      `get`).
-- [x] **`comb ditty` & git-style external command dispatch.** Separate `comb-ditty` sister binary shipped alongside
-      `comb` for pulling community and custom ditties (configs, declarative themes, native plugins, and `comb-<name>`
-      binaries) with SHA-256 verification, unified trust review, `--allow-bin`, canonical HTTPS author URLs with scoped
-      author trust, `ditties.toml` ordering/toggles, and the `:config( :project > :user > :ditty > :default )` /
-      `:ditty` facet cascade. Git-style external command dispatch (`comb <name>` → `comb-<name>`) with managed-bin trust
-      verification and interactive first-run handoff for official ditties like `comb ui` and `comb tail`.
-- [x] **`comb tail` — chronological log & state-change tailer.** Separate `comb-tail` sister binary (CLI + TUI) with
-      `@<path>` subject filtering and persisted `_.ditty.*` defaults.
-- [x] **Built-in `_` self-data provider & unified theme system (`libbeachcomber::theme`).** Isolated in-process `_`
-      provider (`_.version`, `_.pid`, `_.uptime_secs`, `_.ditties`, `_.cache`, `_.stats`, `_.theme`, `_.themes.<name>`,
-      `_.theme_overrides`) driving unified CLI and `comb-ui` theming with native TOML and `.tmTheme` importers.
-- [x] **`:acl` policy engine (`v1`), `_.self()`, and per-facet `:cache`.** Fail-closed `version = 1` `:acl` facet with
-      sandboxed template conditions, generic `_.self()` template helper, and per-layer `:cache` suffixes.
+*(No items selected yet — move items from **Next** here as they are scoped for the next release.)*
 
 ---
 
