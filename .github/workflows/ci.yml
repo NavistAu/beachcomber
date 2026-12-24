@@ -143,7 +143,7 @@ jobs:
   test-macos-latest:
     name: Test (macOS latest)
     needs: rust-version
-    if: needs.rust-version.outputs.code == 'true'
+    if: needs.rust-version.outputs.code == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 20
