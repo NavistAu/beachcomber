@@ -74,7 +74,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-all-crates: true
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: nextest@0.9.154
       - name: Fetch locked dependencies
@@ -124,7 +124,7 @@ jobs:
 
       - name: Install cross
         if: matrix.cross
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cross@0.2.5
 
@@ -333,7 +333,7 @@ jobs:
 
       - name: Install cargo-deb
         if: matrix.format == 'deb'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-deb@3.8.0
 
@@ -343,7 +343,7 @@ jobs:
 
       - name: Install cargo-generate-rpm
         if: matrix.format == 'rpm'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-generate-rpm@0.21.1
 
@@ -410,7 +410,7 @@ jobs:
             | sed 's| \./.*\/| |; s| \./| |' > SHA256SUMS
           cat SHA256SUMS
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           # Triggered on push to release/* (not a tag), so name the tag explicitly;
           # the action creates `vX.Y.Z` on this commit with GITHUB_TOKEN.
